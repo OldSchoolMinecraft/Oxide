@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["vendor/pp-rs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+prism-core = { path = "crates/prism-core" }
+prism-parser = { path = "crates/prism-parser" }
+prism-ir = { path = "crates/prism-ir" }
+prism-compiler = { path = "crates/prism-compiler" }
+prism-api = { path = "crates/prism-api" }
+prism-runtime = { path = "crates/prism-runtime" }
+prism-minecraft = { path = "crates/prism-minecraft" }
+prism-backend-wgsl = { path = "crates/prism-backend-wgsl" }
+prism-backend-vulkan = { path = "crates/prism-backend-vulkan" }
+prism-backend-dx12 = { path = "crates/prism-backend-dx12" }
+prism-gpu = { path = "crates/prism-gpu", default-features = false }
+naga = { version = "=30.0.1", default-features = false }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "naga-ir", "parking_lot"] }
+pollster = "0.4"
+blake3 = "1.8"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[patch.crates-io]
+# Keep conditional expansion identical in pack inspection, include loading, and Naga.
+pp-rs = { path = "vendor/pp-rs" }

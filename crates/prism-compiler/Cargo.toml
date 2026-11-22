@@ -1,0 +1,14 @@
+[package]
+name = "prism-compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prism-core.workspace = true
+prism-parser.workspace = true
+prism-ir.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "prism-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prism-core.workspace = true
+pp-rs = "0.2.1"
+naga = { workspace = true, features = ["glsl-in", "wgsl-in"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "prism-minecraft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prism-core.workspace = true
+prism-api.workspace = true
+prism-ir.workspace = true
+
+prism-compiler = { workspace = true, optional = true }
+prism-parser = { workspace = true, optional = true }
+pp-rs = { version = "0.2.1", optional = true }
+zip = { version = "9.1.3", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+
+[dev-dependencies]
+prism-compiler.workspace = true
+tempfile.workspace = true
+
+[features]
+default = []
+shaderpacks = ["dep:prism-compiler", "dep:prism-parser", "dep:pp-rs", "dep:zip"]
