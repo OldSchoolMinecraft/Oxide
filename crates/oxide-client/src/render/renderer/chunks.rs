@@ -70,7 +70,27 @@ impl Renderer {
         }
         #[cfg(debug_assertions)]
         {
-            upload_mesh(&self.device, &self.queue, &mut gpu.full, &prepared.opaque);
+            let opaque = &prepared.opaque;
+            match prism_entities::chunk_sheets(&opaque.vertices, &opaque.indices) {
+                Some((indices, atlas, sheets)) => {
+                    upload_mesh_parts(
+                        &self.device,
+                        &self.queue,
+                        &mut gpu.full,
+                        &opaque.vertices,
+                        &indices,
+                    );
+                    self.prism_block_sheets
+                        .extend(sheets.iter().map(|(sheet, _)| *sheet));
+                    gpu.full_atlas = atlas;
+                    gpu.full_sheets = sheets;
+                }
+                None => {
+                    upload_mesh(&self.device, &self.queue, &mut gpu.full, opaque);
+                    gpu.full_atlas = gpu.full.count;
+                    gpu.full_sheets.clear();
+                }
+            }
             gpu.full.bounds = prepared.bounds;
         }
         if prepared.sky_baked {

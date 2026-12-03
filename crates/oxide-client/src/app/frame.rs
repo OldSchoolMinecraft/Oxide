@@ -376,6 +376,36 @@ impl App {
                     Some(&self.appearances),
                 ));
             }
+            // A shader pack's shadow pass draws the player in first person too.
+            #[cfg(debug_assertions)]
+            {
+                let own_shadow = if renderer.prism_needs_own_shadow(self.hud.third_person)
+                    && !self.hud.sleeping
+                    && !self.options.entity_preview
+                {
+                    let mut body = entity_mesh::build_world_appearance(
+                        &self.local_entities,
+                        now,
+                        self.animation_start.elapsed().as_secs_f32(),
+                        terrain,
+                        origin,
+                        view.forward(),
+                        Some(&self.appearances),
+                    );
+                    body.append(entity_mesh::local_armor(
+                        &self.local_entities,
+                        inventory,
+                        now,
+                        terrain,
+                        origin,
+                        Some(&self.appearances),
+                    ));
+                    body
+                } else {
+                    Mesh::default()
+                };
+                renderer.replace_prism_shadow_only(&own_shadow);
+            }
             let (ghost, labels) = if self.hud_visible {
                 entities.map_or_else(
                     || (Mesh::default(), Mesh::default()),

@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
+pub(crate) mod abi;
 pub(crate) mod terrain_pack;
 
 pub const PAGE_ROWS: usize = 3;
@@ -76,7 +77,7 @@ impl Menu {
         self.pending.is_some()
     }
     pub fn refresh(&mut self) -> Result<()> {
-        self.entries = entries(&crate::settings::root().join("shaderpacks"))?;
+        self.entries = entries(&pack_directory())?;
         self.page = self
             .page
             .min(self.entries.len().saturating_sub(1) / PAGE_ROWS);
@@ -137,6 +138,15 @@ impl Menu {
         Some(result.map(|candidate| (pending.entry, candidate)))
     }
 }
+/// The folder the menu scans. It also holds the converter's scratch space
+/// and diagnostics. Tests stay inside the ignored `.local` tree so an
+/// unattended run never writes to the player's data folder.
+fn pack_directory() -> PathBuf {
+    #[cfg(test)]
+    return Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
+    #[cfg(not(test))]
+    crate::settings::root().join("shaderpacks")
+}
 fn entries(directory: &Path) -> Result<Vec<Entry>> {
     std::fs::create_dir_all(directory)?;
     let mut entries = Vec::new();
@@ -190,8 +200,9 @@ pub(crate) fn load(path: &Path, dimension: i8) -> Result<Candidate> {
 fn bundle(path: &Path) -> Result<Candidate> {
     let json: serde_json::Value = serde_json::from_str(&text(path)?)?;
     ensure!(
-        json["abi"] == "prism-debug-chain-v1",
-        "Expected prism-debug-chain-v1 bundle"
+        json["abi"] == abi::DEBUG_CHAIN,
+        "Expected {} bundle",
+        abi::DEBUG_CHAIN
     );
     let passes = json["passes"].as_array().context("Missing passes array")?;
     ensure!(
@@ -249,7 +260,7 @@ fn bundle(path: &Path) -> Result<Candidate> {
     );
     Ok(candidate)
 }
-fn compiler() -> Result<PathBuf> {
+pub(crate) fn compiler() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("OXIDE_PRISM_CLI") {
         return Ok(path.into());
     }
@@ -339,8 +350,9 @@ impl PackOptions {
 
 fn convert_pack(path: &Path, dimension: i8) -> Result<Candidate> {
     let cli = compiler()?;
+    abi::check(&cli)?;
     let options = PackOptions::read(path)?;
-    let cache = crate::settings::root().join("shaderpacks/.prism-debug");
+    let cache = pack_directory().join(".prism-debug");
     std::fs::create_dir_all(&cache)?;
     static NEXT_JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let job = NEXT_JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -353,9 +365,17 @@ fn convert_pack(path: &Path, dimension: i8) -> Result<Candidate> {
         let result = terrain_pack::Pack::load(&cli, path, &output, dimension, &options);
         let _ = std::fs::remove_dir_all(output);
         let terrain = result?;
+        // Name the program behind the sky hook so a fallback is visible.
+        let sky = terrain
+            .programs
+            .iter()
+            .find(|program| program.info["name"] == terrain_pack::SKY)
+            .map_or("none, cleared to fog", |program| program.source.as_str());
         return Ok(Candidate {
             stages: Vec::new(),
-            note: format!("Experimental Prism terrain and lighting (world{dimension})"),
+            note: format!(
+                "Experimental Prism terrain and lighting (world{dimension}); sky program: {sky}"
+            ),
             dimension: Some(dimension),
             terrain: Some(std::sync::Arc::new(terrain)),
         });

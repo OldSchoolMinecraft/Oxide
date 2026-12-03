@@ -234,7 +234,7 @@ impl Renderer {
             let chunk = matches!(kind, 19 | 20);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if sky { "Sky" } else { "Terrain" }),
-                layout: Some(if kind == 9 {
+                layout: Some(if matches!(kind, 9 | 21) {
                     &sign_pipeline_layout
                 } else {
                     &pipeline_layout
@@ -249,6 +249,8 @@ impl Renderer {
                         "vs_prism_crack"
                     } else if kind == 9 {
                         "vs_sign_text"
+                    } else if kind == 21 {
+                        "vs_prism_sign_text"
                     } else if matches!(kind, 7 | 8 | 10 | 11 | 13 | 17) {
                         "vs_entities"
                     } else if sky {
@@ -289,7 +291,7 @@ impl Renderer {
                         format: wgpu::TextureFormat::Depth32Float,
                         // RenderLiving.renderLivingLabel: the visible glyph pass writes depth.
                         depth_write_enabled: Some(
-                            !sky && !breaking && !matches!(kind, 5 | 9 | 10 | 12 | 13),
+                            !sky && !breaking && !matches!(kind, 5 | 9 | 10 | 12 | 13 | 21),
                         ),
                         depth_compare: Some(if sky {
                             wgpu::CompareFunction::GreaterEqual
@@ -359,7 +361,7 @@ impl Renderer {
                                 },
                                 alpha: wgpu::BlendComponent::REPLACE,
                             })
-                        } else if hand || hud || matches!(kind, 5..=13) {
+                        } else if hand || hud || matches!(kind, 5..=13 | 21) {
                             Some(wgpu::BlendState::ALPHA_BLENDING)
                         } else {
                             None
@@ -391,6 +393,8 @@ impl Renderer {
         let label_pipeline = create_pipeline(11);
         let ghost_label_pipeline = create_pipeline(10);
         let sign_pipeline = create_pipeline(9);
+        #[cfg(debug_assertions)]
+        let prism_sign_pipeline = create_pipeline(21);
         let sign_stride = device.limits().min_uniform_buffer_offset_alignment;
         let terrain_pipeline = create_pipeline(0);
         let chunk_pipeline = create_pipeline(19);
@@ -457,6 +461,30 @@ impl Renderer {
             effect_indices: Vec::new(),
             label_indices: Vec::new(),
             shadows: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
+            prism_shadow_only: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
+            prism_entity_batches: None,
+            #[cfg(debug_assertions)]
+            prism_entity_indices: None,
+            #[cfg(debug_assertions)]
+            prism_hand_batches: None,
+            #[cfg(debug_assertions)]
+            prism_hand_indices: None,
+            #[cfg(debug_assertions)]
+            prism_particle_batches: None,
+            #[cfg(debug_assertions)]
+            prism_block_sheets: Default::default(),
+            #[cfg(debug_assertions)]
+            prism_particle_indices: None,
+            #[cfg(debug_assertions)]
+            prism_weather: None,
+            #[cfg(debug_assertions)]
+            prism_weather_indices: None,
+            #[cfg(debug_assertions)]
+            prism_skins: skins.clone(),
+            #[cfg(debug_assertions)]
+            prism_sheets: [paintings.clone(), particles.clone()],
             particles_pipeline,
             particles: DynamicMesh::default(),
             player_textures,
@@ -468,6 +496,8 @@ impl Renderer {
             label_background_count: 0,
             ghost_labels: DynamicMesh::default(),
             sign_pipeline,
+            #[cfg(debug_assertions)]
+            prism_sign_pipeline,
             sign_layout,
             sign_uniform: None,
             sign_uniform_data: Vec::new(),

@@ -905,13 +905,16 @@ fn build_filtered<'a>(
             }
         }
         #[cfg(debug_assertions)]
-        if let Some(light) = terrain.and_then(|terrain| {
-            let sample = (entity.current_position() + glam::DVec3::Y * 0.5)
-                .floor()
-                .as_ivec3();
-            terrain.prism_light(sample)
-        }) {
-            let light = light.map(|level| level * 17);
+        let light = terrain
+            .and_then(|terrain| {
+                let sample = (entity.current_position() + glam::DVec3::Y * 0.5)
+                    .floor()
+                    .as_ivec3();
+                terrain.prism_light(sample)
+            })
+            .map(|light| light.map(|level| level * 17));
+        #[cfg(debug_assertions)]
+        if let Some(light) = light {
             for vertex in &mut mesh.vertices[start..] {
                 // Power brightness and spider-eye opacity already use tint
                 // as a material parameter. Only unbake diffuse model colors.
@@ -925,7 +928,18 @@ fn build_filtered<'a>(
                 vertex.prism.light = light;
             }
         }
+        #[cfg(debug_assertions)]
+        let flames = mesh.vertices.len();
         append_fire(&mut mesh, entity, now, origin, view);
+        // Render.renderEntityOnFire sets no light of its own: under a shader
+        // pack the flames keep the light of the entity they burn on.
+        #[cfg(debug_assertions)]
+        if let Some(light) = light {
+            for vertex in &mut mesh.vertices[flames..] {
+                vertex.prism.color = [255; 4];
+                vertex.prism.light = light;
+            }
+        }
     }
     mesh
 }

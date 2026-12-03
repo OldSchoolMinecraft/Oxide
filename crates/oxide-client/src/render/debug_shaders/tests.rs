@@ -23,3 +23,13 @@ fn presentation_follows_final_dependencies() {
     candidate.stages.clear();
     assert!(candidate.presentation_stages().is_err());
 }
+
+/// Runs wherever the sibling converter is built; it needs no GPU.
+#[test]
+fn converter_abi_matches() {
+    match compiler() {
+        Ok(cli) => abi::check(&cli).unwrap(),
+        Err(error) => eprintln!("SKIPPED converter_abi_matches: {error}"),
+    }
+    assert_eq!(abi::FINAL_HEADER, format!("// {}\n", abi::FINAL));
+}

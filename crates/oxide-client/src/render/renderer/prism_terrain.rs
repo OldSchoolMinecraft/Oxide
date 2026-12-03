@@ -1,14 +1,15 @@
 //! Execute the selected pack's terrain, shadow and post-processing programs.
-use super::{Bounds, Renderer, Vertex, draw_dynamic};
+use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic, draw_dynamic_range};
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
-        OPAQUE_DEPTH, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SURFACE,
+        CELESTIAL, ENTITIES, HAND, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH,
+        SHADOW_DEPTH, SHADOW_RAW, SKY, STARS, SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
 use anyhow::{Context, Result, bail, ensure};
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{DVec3, Mat3, Mat4, Vec3, Vec4};
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem::{offset_of, size_of},
@@ -17,7 +18,10 @@ use std::{
 use web_time::Instant;
 use wgpu::util::DeviceExt;
 
-use super::prism_link::{self, LinkOptions, LinkedPass, number, packed_attributes, texture_format};
+use super::prism_entities::{Draw, Overlay, Overlays, Sheet};
+use super::prism_link::{
+    self, BindOptions, LinkOptions, LinkedPass, number, packed_attributes, texture_format,
+};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -34,7 +38,27 @@ pub(super) struct Environment {
 struct Transforms {
     view: Mat4,
     projection: Mat4,
-    position: Vec3,
+    /// The eye in the world. Single precision is only reached in `Frame::write`.
+    position: DVec3,
+}
+
+/// Iris keeps `cameraPosition` within this many blocks of zero on X and Z.
+const CAMERA_WALK_RANGE: f64 = 30000.;
+
+/// Where the pack's X or Z axis starts, given where it started last frame.
+///
+/// Packs add `cameraPosition` to a camera-relative position and take it away
+/// again, in single precision. That rounds every vertex to the float grid at
+/// the camera's coordinate, and the grid slides under a moving camera. As in
+/// Iris's `CameraPositionTracker`, the reported coordinate stays within
+/// `CAMERA_WALK_RANGE` by moving the pack's origin in whole ranges.
+pub(super) fn camera_shift(shift: f64, position: f64) -> f64 {
+    let reported = position - shift;
+    if reported.abs() > CAMERA_WALK_RANGE {
+        shift + reported - reported % CAMERA_WALK_RANGE
+    } else {
+        shift
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +80,8 @@ fn smooth(previous: f32, target: f32, half_life: f32, elapsed: f32) -> f32 {
 struct Frame {
     current: Transforms,
     previous: Transforms,
+    /// The world position the pack sees as its origin: see `camera_shift`.
+    shift: DVec3,
     shadow_view: Mat4,
     shadow_projection: Mat4,
     sun: Vec3,
@@ -66,6 +92,10 @@ struct Frame {
     wetness: f32,
     sky: Vec3,
     fog: Vec4,
+    /// From the eye to the origin of the entity mesh.
+    entity_offset: Vec3,
+    /// The first-person projection, with the loaders' depth scale.
+    hand_projection: Mat4,
     eye_light: [i32; 2],
     smoothed_eye_light: [i32; 2],
     eye_fluid: i32,
@@ -77,17 +107,49 @@ struct Frame {
 }
 
 impl Frame {
-    fn write(&self, pass: &Pass, queue: &wgpu::Queue) {
+    /// Writes the pass's uniform block and returns what it wrote.
+    fn write(&self, pass: &Pass, queue: &wgpu::Queue) -> Vec<u8> {
         let Some(buffer) = &pass.gpu.uniform else {
-            return;
+            return Vec::new();
         };
         let view = self.current.view;
         let projection = self.current.projection;
-        let origin = Mat4::from_translation(-self.current.position);
+        // Chunk and water vertices are world positions. A matrix that held the
+        // camera's translation would cancel block coordinates against it in
+        // single precision, and the rounding changes with every turn of the
+        // view. So the shader first adds `chunkOffset`, the whole block
+        // nearest the eye, which is exact, and the matrix moves by the rest.
+        let anchor = self.current.position.round();
+        let origin = Mat4::from_translation((anchor - self.current.position).as_vec3());
+        let world = matches!(
+            pass.name.as_str(),
+            "shadow" | "gbuffers_terrain" | "gbuffers_water"
+        );
+        let reported = |position: DVec3| (position - self.shift).as_vec3().to_array();
         let (model, clip) = match pass.name.as_str() {
             "shadow" => (self.shadow_view * origin, self.shadow_projection),
+            SHADOW_ENTITIES => (
+                self.shadow_view * Mat4::from_translation(self.entity_offset),
+                self.shadow_projection,
+            ),
+            // Particles share the entity mesh's origin.
+            ENTITIES | PARTICLES => (
+                view * Mat4::from_translation(self.entity_offset),
+                projection,
+            ),
+            // The first-person mesh is already in view space.
+            HAND => (Mat4::IDENTITY, self.hand_projection),
             "gbuffers_terrain" | "gbuffers_water" => (view * origin, projection),
+            // The sky plane, sun, moon and precipitation are built around
+            // the eye.
+            SKY | SUNRISE | CELESTIAL | STARS | WEATHER => (view, projection),
             _ => (Mat4::IDENTITY, Mat4::IDENTITY),
+        };
+        // RenderGlobal.renderSky fogs from the eye to 80% of the far plane.
+        let (fog_start, fog_end) = if pass.name == SKY {
+            (0., self.far * 0.8)
+        } else {
+            (self.far * 0.25, self.far)
         };
         let normal = Mat3::from_mat4(model.inverse().transpose());
         let normal =
@@ -116,19 +178,33 @@ impl Frame {
                 "shadowProjectionInverse" => {
                     write(&self.shadow_projection.inverse().to_cols_array())
                 }
-                "cameraPosition" => write(&self.current.position.to_array()),
-                "previousCameraPosition" => write(&self.previous.position.to_array()),
+                // Zero for the shadow program's entity variant, whose mesh
+                // has its own origin.
+                "chunkOffset" => {
+                    let offset = if world { -anchor } else { DVec3::ZERO };
+                    write(&offset.as_vec3().to_array());
+                }
+                "cameraPosition" => write(&reported(self.current.position)),
+                "previousCameraPosition" => write(&reported(self.previous.position)),
                 "sunPosition" => write(&view.transform_vector3(self.sun * 100.).to_array()),
                 "moonPosition" => write(&view.transform_vector3(-self.sun * 100.).to_array()),
                 "upPosition" => write(&view.transform_vector3(Vec3::Y * 100.).to_array()),
-                "eyeAltitude" => write(&[self.current.position.y]),
+                "eyeAltitude" => write(&[self.current.position.y as f32]),
                 "aspectRatio" => write(&[self.width / self.height]),
                 "near" => write(&[WORLD_NEAR]),
-                "far" | "fogEnd" => write(&[self.far]),
-                "fogStart" => write(&[self.far * 0.25]),
-                "fogScale" => write(&[1. / (self.far * 0.75)]),
+                "far" => write(&[self.far]),
+                "fogEnd" => write(&[fog_end]),
+                "fogStart" => write(&[fog_start]),
+                "fogScale" => write(&[1. / (fog_end - fog_start)]),
                 "fogDensity" => write(&[0.1]),
                 "fixedFogColor" => write(&self.fog.to_array()),
+                // No overlay. Hurt and flashing entities draw with copies of
+                // this block that differ here: see `OverlaySlot`.
+                "entityColor" => write(&[0.; 4]),
+                // Beta entities have no pack id mapping yet, and one uniform
+                // block serves the whole entity batch. Zero is "unmapped".
+                // SEUS V11 declares this and never reads it.
+                "entityId" => write(&[f32::from_bits(0)]),
                 "fogColor" => write(&self.fog.truncate().to_array()),
                 "skyColor" => write(&self.sky.to_array()),
                 "viewWidth" => write(&[self.width]),
@@ -146,13 +222,22 @@ impl Frame {
                 "isEyeInWater" => write(&[f32::from_bits(self.eye_fluid as u32)]),
                 "heldBlockLightValue" => write(&[f32::from_bits(self.held_light as u32)]),
                 "fogMode" => {
-                    let mode = if self.eye_fluid == 0 { 9729 } else { 2048 };
+                    // RenderGlobal.renderSky disables GL_FOG after the sky
+                    // plane: the sunrise fan, sun, moon and stars are unfogged.
+                    let mode = if matches!(pass.name.as_str(), SUNRISE | CELESTIAL | STARS) {
+                        0
+                    } else if self.eye_fluid == 0 {
+                        9729
+                    } else {
+                        2048
+                    };
                     write(&[f32::from_bits(mode)]);
                 }
                 _ => unreachable!("validated host uniform {name}"),
             };
         }
         queue.write_buffer(buffer, 0, &bytes);
+        bytes
     }
 }
 
@@ -173,8 +258,9 @@ fn uniform_size(name: &str) -> Option<usize> {
         | "shadowProjection"
         | "shadowProjectionInverse" => 64,
         "normalMatrix" => 48,
-        "fixedFogColor" => 16,
-        "cameraPosition"
+        "fixedFogColor" | "entityColor" => 16,
+        "chunkOffset"
+        | "cameraPosition"
         | "previousCameraPosition"
         | "sunPosition"
         | "moonPosition"
@@ -199,26 +285,171 @@ fn uniform_size(name: &str) -> Option<usize> {
         | "worldTime"
         | "isEyeInWater"
         | "heldBlockLightValue"
+        | "entityId"
         | "fogMode" => 4,
         _ => return None,
     })
+}
+
+/// The fixed-function state Beta holds while a program's geometry draws.
+/// Packs written for OpenGL loaders rely on it; none of it is in the shaders.
+#[derive(Clone, Copy)]
+struct RenderState {
+    cull: Option<wgpu::Face>,
+    blend: Option<wgpu::BlendState>,
+}
+
+impl RenderState {
+    fn of(pass: &str) -> Self {
+        match pass {
+            // RenderGlobal's opaque and cutout pass: back faces culled, no
+            // blending. The alpha test is the manifest's `alpha_cutoff`. The
+            // first-person mesh culls back faces too, as Oxide's own hand
+            // pipeline does.
+            "gbuffers_terrain" | HAND => Self {
+                cull: Some(wgpu::Face::Back),
+                blend: None,
+            },
+            // EntityRenderer's translucent pass: culling off so surfaces show
+            // from below, and GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA.
+            // renderRainSnow sets the same two, and so does renderSky for the
+            // sunrise fan. Particles fall through to the default: Beta draws
+            // them alpha-tested, unblended, both faces.
+            "gbuffers_water" | WEATHER | SUNRISE => Self {
+                cull: None,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+            },
+            // RenderGlobal.renderSky draws the sun, moon and stars with
+            // GL_SRC_ALPHA, GL_ONE; the vertex alpha fades them in rain.
+            CELESTIAL | STARS => Self {
+                cull: None,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+            },
+            // Shadow casters keep both faces, as the loaders draw them. The
+            // sky plane and the fullscreen passes have one face each.
+            _ => Self {
+                cull: None,
+                blend: None,
+            },
+        }
+    }
+}
+
+/// The loaders' hand depth scale: Iris's `HandRenderer.DEPTH`.
+const HAND_DEPTH: f32 = 0.125;
+
+/// Shadow depth along the light, relative to the camera: casters up to 100
+/// blocks toward the light and receivers up to 156 blocks past the camera.
+const SHADOW_NEAR: f32 = -100.05;
+const SHADOW_FAR: f32 = 156.;
+
+/// Offscreen pack passes flip Y to keep OpenGL's row order, which reverses
+/// the winding of Oxide's counter-clockwise meshes.
+const PACK_FRONT_FACE: wgpu::FrontFace = wgpu::FrontFace::Cw;
+
+/// The shadow program linked a second time for entity meshes, which have
+/// their own origin and no single texture.
+const SHADOW_ENTITIES: &str = "shadow_entities";
+
+/// What a colour attachment holds before the first pass of a frame draws.
+#[derive(Clone, Copy)]
+enum Clear {
+    /// colortex0 starts as the fog colour, as OptiFine and Iris clear it.
+    Fog,
+    /// colortex1 starts as white.
+    White,
+    Zero,
+}
+
+impl Clear {
+    fn of(pass: &str, attachment: &str) -> Self {
+        // Composites write every pixel. The loader rules matter where scene
+        // geometry leaves pixels untouched.
+        let shared = matches!(
+            pass,
+            SKY | SUNRISE
+                | CELESTIAL
+                | STARS
+                | "gbuffers_terrain"
+                | ENTITIES
+                | PARTICLES
+                | HAND
+                | "gbuffers_water"
+                | WEATHER
+        );
+        if shared && attachment.starts_with("color0_") {
+            Self::Fog
+        } else if shared && attachment.starts_with("color1_") {
+            Self::White
+        } else {
+            Self::Zero
+        }
+    }
+
+    fn color(self, fog: wgpu::Color) -> wgpu::Color {
+        match self {
+            Self::Fog => fog,
+            Self::White => wgpu::Color::WHITE,
+            Self::Zero => wgpu::Color::TRANSPARENT,
+        }
+    }
+}
+
+struct ColorTarget {
+    view: wgpu::TextureView,
+    /// An earlier pass of this frame already drew into this image.
+    load: bool,
+    clear: Clear,
 }
 
 struct Pass {
     name: String,
     gpu: LinkedPass,
     uniforms: Vec<(String, usize)>,
-    colors: Vec<(wgpu::TextureView, bool)>,
-    vertices: Option<wgpu::Buffer>,
+    colors: Vec<ColorTarget>,
+    /// Owned vertices and their count, for passes that draw no scene mesh.
+    vertices: Option<(wgpu::Buffer, u32)>,
     before: Vec<Transfer>,
 }
 
 #[derive(Clone, Copy)]
 enum SceneDraw<'a> {
-    Shadow { terrain: bool, range: Option<f32> },
-    Terrain(Option<&'a EntityGbuffer>),
+    Shadow {
+        terrain: bool,
+        range: Option<f32>,
+        sheets: Option<&'a BlockSheets>,
+    },
+    /// The native entity writer, and whether a pack program draws the sorted
+    /// part of the entity mesh.
+    Terrain {
+        entities: Option<(&'a EntityGbuffer, bool)>,
+        sheets: Option<&'a BlockSheets>,
+    },
     Water,
-    Fullscreen,
+    /// The pass's own vertices; `false` only clears its attachments.
+    Owned(bool),
 }
 
 impl Pass {
@@ -233,10 +464,12 @@ impl Pass {
         for transfer in &self.before {
             transfer.encode(encoder);
         }
-        let mut pass = self.begin(encoder, surface, depth, false);
-        if let Some(vertices) = &self.vertices {
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..3, 0..1);
+        let mut pass = self.begin(encoder, surface, depth, false, fog_color(renderer));
+        if let Some((vertices, count)) = &self.vertices {
+            if !matches!(draw, SceneDraw::Owned(false)) {
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.draw(0..*count, 0..1);
+            }
         } else if matches!(draw, SceneDraw::Water) {
             draw_dynamic(&mut pass, &renderer.water_mesh);
         } else if !matches!(draw, SceneDraw::Shadow { terrain: false, .. }) {
@@ -245,24 +478,59 @@ impl Pass {
                 pass.set_index_buffer(renderer.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..renderer.index_count, 0, 0..1);
             }
-            if let SceneDraw::Shadow { range, .. } = draw {
-                for chunk in renderer.chunks.values().filter(|chunk| {
-                    chunk.count != 0
-                        && range.is_none_or(|distance| {
-                            chunk.bounds.is_none_or(|bounds| {
-                                shadow_chunk_visible(bounds, renderer.camera_position, distance)
+            let chunks: Vec<&ChunkMesh> = if let SceneDraw::Shadow { range, .. } = draw {
+                renderer
+                    .chunks
+                    .values()
+                    .filter(|chunk| {
+                        chunk.count != 0
+                            && range.is_none_or(|distance| {
+                                chunk.bounds.is_none_or(|bounds| {
+                                    shadow_chunk_visible(bounds, renderer.camera_position, distance)
+                                })
                             })
-                        })
-                }) {
-                    draw_dynamic(&mut pass, &chunk.full);
-                }
+                    })
+                    .collect()
             } else {
-                for (_, key) in renderer.visible_chunks_in_depth_order().iter() {
-                    draw_dynamic(&mut pass, &renderer.chunks[key].full);
+                renderer
+                    .visible_chunks_in_depth_order()
+                    .iter()
+                    .map(|(_, key)| &renderer.chunks[key])
+                    .collect()
+            };
+            for chunk in &chunks {
+                draw_dynamic_range(&mut pass, &chunk.full, 0..chunk.full_atlas);
+            }
+            // Sign boards read their own image, so the program is bound to
+            // it for them and to the atlas again afterwards.
+            let sheets = match draw {
+                SceneDraw::Shadow { sheets, .. } | SceneDraw::Terrain { sheets, .. } => sheets,
+                _ => None,
+            };
+            let mut rebound = false;
+            for chunk in &chunks {
+                for (sheet, range) in &chunk.full_sheets {
+                    let Some(groups) = sheets.and_then(|sheets| sheets.get(sheet)) else {
+                        continue;
+                    };
+                    for (index, group) in groups.iter().enumerate() {
+                        pass.set_bind_group(index as u32, group, &[]);
+                    }
+                    rebound = true;
+                    draw_dynamic_range(&mut pass, &chunk.full, range.clone());
                 }
             }
-            if let SceneDraw::Terrain(Some(entities)) = draw {
-                entities.draw(renderer, &mut pass);
+            if rebound {
+                for (index, group) in self.gpu.bindings.iter().enumerate() {
+                    pass.set_bind_group(index as u32, group, &[]);
+                }
+            }
+            if let SceneDraw::Terrain {
+                entities: Some((entities, sorted)),
+                ..
+            } = draw
+            {
+                entities.draw(renderer, &mut pass, sorted);
             }
         }
     }
@@ -272,17 +540,20 @@ impl Pass {
         surface: &wgpu::TextureView,
         depth: Option<&wgpu::TextureView>,
         load_existing: bool,
+        fog: wgpu::Color,
     ) -> wgpu::RenderPass<'encoder> {
         let attachments: Vec<_> = if self.name == "final" {
             vec![Some(color_attachment(surface))]
         } else {
             self.colors
                 .iter()
-                .map(|(view, load)| {
-                    let mut attachment = color_attachment(view);
-                    if *load || load_existing {
-                        attachment.ops.load = wgpu::LoadOp::Load;
-                    }
+                .map(|target| {
+                    let mut attachment = color_attachment(&target.view);
+                    attachment.ops.load = if target.load || load_existing {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(target.clear.color(fog))
+                    };
                     Some(attachment)
                 })
                 .collect()
@@ -292,7 +563,12 @@ impl Pass {
             color_attachments: &attachments,
             depth_stencil_attachment: depth.map(|view| {
                 let mut attachment = depth_attachment(view);
-                if load_existing || self.name == "gbuffers_water" {
+                if load_existing
+                    || matches!(
+                        self.name.as_str(),
+                        "gbuffers_water" | ENTITIES | PARTICLES | HAND | WEATHER
+                    )
+                {
                     attachment.depth_ops.as_mut().unwrap().load = wgpu::LoadOp::Load;
                 }
                 attachment
@@ -307,12 +583,17 @@ impl Pass {
     }
 }
 
-fn shadow_chunk_visible(bounds: Bounds, camera: glam::DVec3, distance: f32) -> bool {
-    // Frustum-culled terrain can still cast onto visible receivers. Keep a
-    // conservative neighborhood around the light frustum, including tall casters.
+fn fog_color(renderer: &Renderer) -> wgpu::Color {
+    let [r, g, b, _] = renderer.fog_color.map(f64::from);
+    wgpu::Color { r, g, b, a: 1. }
+}
+
+/// Whether any part of `bounds` is inside the box of half-size `range`
+/// around the camera, which is how the loaders bound shadow casters.
+fn shadow_chunk_visible(bounds: Bounds, camera: glam::DVec3, range: f32) -> bool {
     let center = bounds.center().as_dvec3() - camera;
     let extents = (bounds.max - bounds.min).as_dvec3() * 0.5;
-    (center.abs() - extents).max_element() <= f64::from(distance) * 2.
+    (center.abs() - extents).max_element() <= f64::from(range)
 }
 
 pub(super) struct Pipeline {
@@ -323,6 +604,35 @@ pub(super) struct Pipeline {
     terrain_depth: wgpu::TextureView,
     // Copies are made immediately after the producing draw, before later passes sample them.
     opaque_shadow_copy: Transfer,
+    /// Draws entity meshes into the shadow maps before the opaque copy.
+    entity_shadow: Option<Pass>,
+    /// The translucent program with colour writes off, for Fancy graphics.
+    water_depth: Option<Pass>,
+    entity_program: Option<EntityProgram>,
+    hand_program: Option<EntityProgram>,
+    particle_program: Option<EntityProgram>,
+    /// Vertices drawn this frame by the sunrise and star passes.
+    sunrise_count: u32,
+    star_count: u32,
+    /// The star mesh as triangles, before the celestial turn.
+    star_triangles: Vec<Vec3>,
+    /// Clamps the star pass's colour targets to 1 after its additive draw.
+    star_saturate: Option<wgpu::RenderPipeline>,
+    /// The weather program bound to the rain sheet, then the snow sheet.
+    weather: Option<[Vec<wgpu::BindGroup>; 2]>,
+    /// The last pass that adds opaque depth; the depth copies follow it.
+    opaque_end: usize,
+    celestial: Option<Celestial>,
+    /// Per-texture bindings for `entity_shadow`.
+    entity_shadow_sheets: Option<EntityProgram>,
+    /// The terrain and shadow programs, bound once more for each image
+    /// that chunk geometry reads in place of the atlas (sign boards).
+    terrain_sheets: Option<EntityProgram>,
+    shadow_sheets: Option<EntityProgram>,
+    /// A failure to bind one of those is reported once.
+    sheet_error_reported: bool,
+    /// The entity pass's uniform block as last written, for its overlays.
+    entity_uniform: Vec<u8>,
     shadow_mips: Vec<Transfer>,
     shadow_water_indices: BTreeMap<Option<crate::render_scene::SectionPos>, wgpu::Buffer>,
     opaque_copy: Transfer,
@@ -331,6 +641,8 @@ pub(super) struct Pipeline {
     entity_gbuffer: Option<EntityGbuffer>,
     water: bool,
     previous: Option<History>,
+    /// The pack's origin on X and Z, carried between frames: `camera_shift`.
+    camera_shift: DVec3,
     started: Instant,
     #[cfg(test)]
     pub(crate) debug_sunlight: Option<wgpu::Texture>,
@@ -338,6 +650,15 @@ pub(super) struct Pipeline {
     pub(crate) debug_camera_depths: [wgpu::Texture; 2],
     #[cfg(test)]
     pub(crate) debug_shadow_depths: [wgpu::Texture; 2],
+    /// Every attachment by its contract name, for readback.
+    #[cfg(test)]
+    pub(crate) debug_attachments: BTreeMap<String, wgpu::Texture>,
+    /// Bytes of colour and depth attachments this pipeline allocated.
+    #[cfg(test)]
+    pub(crate) debug_attachment_bytes: u64,
+    /// Encode only this many passes, to time them cumulatively.
+    #[cfg(test)]
+    pub(crate) debug_pass_limit: Option<usize>,
 }
 
 impl Pipeline {
@@ -487,6 +808,23 @@ impl Pipeline {
         let terrain_depth = texture(device, "Prism terrain depth", size, 1, DEPTH);
         let mut transfers = Transfers::new(device);
         let mut passes = Vec::new();
+        let mut entity_shadow = None;
+        let mut water_depth = None;
+        let mut entity_program = None;
+        let mut hand_program = None;
+        let mut particle_program = None;
+        let mut star_saturate = None;
+        let star_mesh = crate::sky::stars();
+        let star_triangles: Vec<Vec3> = star_mesh
+            .indices
+            .iter()
+            .map(|&index| Vec3::from_array(star_mesh.vertices[index as usize].position))
+            .collect();
+        let mut weather = None;
+        let mut celestial = None;
+        let mut entity_shadow_sheets = None;
+        let mut terrain_sheets = None;
+        let mut shadow_sheets = None;
         let mut generated = BTreeSet::new();
         let shadow_depth = &textures[SHADOW_DEPTH];
         let opaque_shadow_copy = transfers.copy_depth(shadow_depth, &textures[SHADOW_RAW]);
@@ -509,19 +847,29 @@ impl Pipeline {
             let name = program.info["name"]
                 .as_str()
                 .context("Missing reflected pass name")?;
-            let geometry = matches!(name, "shadow" | "gbuffers_terrain" | "gbuffers_water");
+            let geometry = matches!(
+                name,
+                "shadow"
+                    | "gbuffers_terrain"
+                    | "gbuffers_water"
+                    | ENTITIES
+                    | PARTICLES
+                    | HAND
+                    | WEATHER
+            );
             let outputs = writes(program)?;
             for resource in bindings(program)? {
                 if resource["kind"] == "texture" {
                     let read = resource["attachment"]
                         .as_str()
                         .context("Missing texture attachment")?;
+                    let image = |name| {
+                        pack.loaded_outputs
+                            .get(name)
+                            .map_or(name, |owner| owner.as_str())
+                    };
                     ensure!(
-                        outputs.iter().all(|&output| output != read
-                            && pack
-                                .loaded_outputs
-                                .get(output)
-                                .is_none_or(|previous| previous != read)),
+                        outputs.iter().all(|&output| image(output) != image(read)),
                         "{name} samples a live render target"
                     );
                 }
@@ -545,11 +893,18 @@ impl Pipeline {
                     Ok((uniform.to_owned(), start))
                 })
                 .collect::<Result<_>>()?;
+            let state = RenderState::of(name);
             let mut mipmaps = pack.shadow.mipmaps.clone();
             mipmaps.extend(program.sampling.mipmaps.iter().cloned());
             let mut linear = pack.shadow.linear.clone();
             linear.insert("noisetex".into());
             linear.extend(program.sampling.linear.iter().cloned());
+            // The rain and snow sheets scroll, so their UVs run past 1.
+            let repeat: BTreeSet<String> = if name == WEATHER {
+                ["atlas".into()].into()
+            } else {
+                Default::default()
+            };
             let gpu = prism_link::link(
                 device,
                 &program.info,
@@ -564,12 +919,123 @@ impl Pipeline {
                         attributes,
                     }),
                     depth: geometry.then_some(DEPTH),
-                    blend_first: name == "gbuffers_water",
+                    // Rain and snow test depth without writing it.
+                    depth_write: name != WEATHER,
+                    blend: state.blend,
+                    cull: state.cull,
+                    front_face: PACK_FRONT_FACE,
+                    color_writes: wgpu::ColorWrites::ALL,
                     uniform_data: None,
                     mipmaps: &mipmaps,
                     linear: &linear,
+                    repeat: &repeat,
                 },
             )?;
+            if name == "gbuffers_water" {
+                // EntityRenderer.renderWorld under Fancy graphics: the
+                // translucent pass draws once with glColorMask(false) to prime
+                // depth, so only the nearest translucent face blends.
+                let gpu = prism_link::link(
+                    device,
+                    &program.info,
+                    &program.vertex,
+                    &program.fragment,
+                    LinkOptions {
+                        formats: &formats,
+                        textures: &textures,
+                        vertex: attrs.as_ref().map(|attributes| wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes,
+                        }),
+                        depth: Some(DEPTH),
+                        depth_write: true,
+                        blend: None,
+                        cull: state.cull,
+                        front_face: PACK_FRONT_FACE,
+                        color_writes: wgpu::ColorWrites::empty(),
+                        uniform_data: None,
+                        mipmaps: &mipmaps,
+                        linear: &linear,
+                        repeat: &Default::default(),
+                    },
+                )?;
+                water_depth = Some(Pass {
+                    name: name.into(),
+                    gpu,
+                    uniforms: uniforms.clone(),
+                    colors: Vec::new(),
+                    vertices: None,
+                    before: Vec::new(),
+                });
+            }
+            if matches!(name, "shadow" | "gbuffers_terrain") {
+                let sheets = Some(EntityProgram {
+                    pass: passes.len(),
+                    textures: textures.clone(),
+                    mipmaps: mipmaps.clone(),
+                    linear: linear.clone(),
+                    sheets: Default::default(),
+                    overlay_offset: None,
+                    overlays: Vec::new(),
+                    overlays_used: 0,
+                });
+                if name == "shadow" {
+                    shadow_sheets = sheets;
+                } else {
+                    terrain_sheets = sheets;
+                }
+            }
+            if name == "shadow" && (pack.shadow.draw_entities || pack.shadow.draw_player) {
+                // Entity skins live in several texture arrays, so the pack's
+                // single `tex` sampler cannot follow them. Bind opaque white:
+                // every lit entity vertex casts, whatever its texel alpha.
+                let mut opaque = textures.clone();
+                opaque.insert("atlas".into(), textures["lightmap"].clone());
+                let gpu = prism_link::link(
+                    device,
+                    &program.info,
+                    &program.vertex,
+                    &program.fragment,
+                    LinkOptions {
+                        formats: &formats,
+                        textures: &opaque,
+                        vertex: attrs.as_ref().map(|attributes| wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes,
+                        }),
+                        depth: Some(DEPTH),
+                        depth_write: true,
+                        blend: None,
+                        cull: None,
+                        front_face: PACK_FRONT_FACE,
+                        color_writes: wgpu::ColorWrites::ALL,
+                        uniform_data: None,
+                        mipmaps: &mipmaps,
+                        linear: &linear,
+                        repeat: &Default::default(),
+                    },
+                )?;
+                entity_shadow_sheets = Some(EntityProgram {
+                    pass: passes.len(),
+                    textures: opaque,
+                    mipmaps: mipmaps.clone(),
+                    linear: linear.clone(),
+                    sheets: Default::default(),
+                    overlay_offset: None,
+                    overlays: Vec::new(),
+                    overlays_used: 0,
+                });
+                entity_shadow = Some(Pass {
+                    name: SHADOW_ENTITIES.into(),
+                    gpu,
+                    uniforms: uniforms.clone(),
+                    colors: Vec::new(),
+                    vertices: None,
+                    before: Vec::new(),
+                });
+            }
             let mut before = Vec::new();
             for buffer in &program.sampling.mipmaps {
                 if generated.insert(buffer)
@@ -578,21 +1044,132 @@ impl Pipeline {
                     before.extend(transfers.mips(image, false));
                 }
             }
+            let target_formats: Vec<_> = outputs
+                .iter()
+                .filter_map(|&output| formats.get(output).copied())
+                .collect();
             let colors = outputs
                 .into_iter()
                 .filter(|&n| n != SURFACE)
-                .map(|n| {
-                    (
-                        mip_view(&textures[n], 0),
-                        pack.loaded_outputs.contains_key(n),
-                    )
+                .map(|n| ColorTarget {
+                    view: mip_view(&textures[n], 0),
+                    load: pack.loaded_outputs.contains_key(n),
+                    clear: Clear::of(name, n),
                 })
                 .collect();
             let vertices = if geometry {
                 None
+            } else if name == SKY {
+                Some(packed_vertices(device, program, &sky_plane([1.; 4]))?)
+            } else if name == SUNRISE {
+                // Sixteen fan triangles, each at most a quad once cut.
+                Some(packed_vertices(
+                    device,
+                    program,
+                    &[FULLSCREEN[0]; SUNRISE_VERTICES],
+                )?)
+            } else if name == STARS {
+                Some(packed_vertices(
+                    device,
+                    program,
+                    &vec![FULLSCREEN[0]; star_triangles.len().max(3)],
+                )?)
+            } else if name == CELESTIAL {
+                // Room for both quads after the horizon cuts them.
+                Some(packed_vertices(
+                    device,
+                    program,
+                    &[FULLSCREEN[0]; Celestial::VERTICES],
+                )?)
             } else {
-                Some(fullscreen_vertices(device, program)?)
+                Some(packed_vertices(device, program, &FULLSCREEN)?)
             };
+            if name == STARS {
+                star_saturate = Some(saturate_pipeline(device, &target_formats));
+            }
+            if name == CELESTIAL {
+                let layer = |file: &str| -> Result<Vec<wgpu::BindGroup>> {
+                    let layer = crate::assets::UI_FILES
+                        .iter()
+                        .position(|name| *name == file)
+                        .with_context(|| format!("No {file} layer"))?;
+                    let view = sheet_view(renderer, Sheet::Ui(layer as u32))
+                        .with_context(|| format!("No {file} texture"))?;
+                    prism_link::rebind(
+                        device,
+                        &program.info,
+                        &gpu,
+                        &BindOptions {
+                            textures: &textures,
+                            mipmaps: &mipmaps,
+                            linear: &linear,
+                            repeat: &repeat,
+                        },
+                        "atlas",
+                        &view,
+                        None,
+                    )
+                };
+                celestial = Some(Celestial {
+                    sun: layer("terrain/sun.png")?,
+                    moon: layer("terrain/moon.png")?,
+                    counts: [0; 2],
+                    saturate: saturate_pipeline(device, &target_formats),
+                });
+            }
+            if name == WEATHER {
+                let sheet = |file: &str| -> Result<Vec<wgpu::BindGroup>> {
+                    let layer = crate::assets::UI_FILES
+                        .iter()
+                        .position(|name| *name == file)
+                        .with_context(|| format!("No {file} layer"))?;
+                    let view = sheet_view(renderer, Sheet::Ui(layer as u32))
+                        .with_context(|| format!("No {file} texture"))?;
+                    prism_link::rebind(
+                        device,
+                        &program.info,
+                        &gpu,
+                        &BindOptions {
+                            textures: &textures,
+                            mipmaps: &mipmaps,
+                            linear: &linear,
+                            repeat: &repeat,
+                        },
+                        "atlas",
+                        &view,
+                        None,
+                    )
+                };
+                weather = Some([
+                    sheet("environment/rain.png")?,
+                    sheet("environment/snow.png")?,
+                ]);
+            }
+            if matches!(name, ENTITIES | HAND | PARTICLES) {
+                let program = Some(EntityProgram {
+                    pass: passes.len(),
+                    textures: textures.clone(),
+                    mipmaps,
+                    linear,
+                    sheets: Default::default(),
+                    // Only the entity hook's draws carry an overlay.
+                    overlay_offset: (name == ENTITIES)
+                        .then(|| {
+                            uniforms
+                                .iter()
+                                .find(|(uniform, _)| uniform == "entityColor")
+                                .map(|(_, start)| *start)
+                        })
+                        .flatten(),
+                    overlays: Vec::new(),
+                    overlays_used: 0,
+                });
+                match name {
+                    HAND => hand_program = program,
+                    PARTICLES => particle_program = program,
+                    _ => entity_program = program,
+                }
+            }
             passes.push(Pass {
                 name: name.into(),
                 gpu,
@@ -609,6 +1186,15 @@ impl Pipeline {
             .context("Missing terrain program")?;
         let entity_gbuffer = EntityGbuffer::new(renderer, terrain, &formats)?;
         let water = passes.iter().any(|pass| pass.name == "gbuffers_water");
+        let opaque_end = passes
+            .iter()
+            .rposition(|pass| {
+                matches!(
+                    pass.name.as_str(),
+                    "gbuffers_terrain" | ENTITIES | PARTICLES | HAND
+                )
+            })
+            .context("Missing terrain pass")?;
         let mut pipeline = Self {
             pack,
             dimension,
@@ -616,14 +1202,32 @@ impl Pipeline {
             shadow_depth: mip_view(shadow_depth, 0),
             terrain_depth: mip_view(&terrain_depth, 0),
             opaque_shadow_copy,
+            entity_shadow,
+            water_depth,
+            entity_program,
+            hand_program,
+            particle_program,
+            sunrise_count: 0,
+            star_count: 0,
+            star_triangles,
+            star_saturate,
+            weather,
+            opaque_end,
+            celestial,
+            entity_shadow_sheets,
+            terrain_sheets,
+            shadow_sheets,
+            sheet_error_reported: false,
+            entity_uniform: Vec::new(),
             shadow_mips,
             shadow_water_indices: BTreeMap::new(),
             opaque_copy,
             scene_copy,
-            native_depth: NativeDepth::new(device, &textures[OPAQUE_DEPTH]),
+            native_depth: NativeDepth::new(device, &textures[OPAQUE_DEPTH], &textures[SCENE_DEPTH]),
             entity_gbuffer,
             water,
             previous: None,
+            camera_shift: DVec3::ZERO,
             started: Instant::now(),
             #[cfg(test)]
             debug_sunlight: textures.get("color5_composite1").cloned(),
@@ -634,6 +1238,12 @@ impl Pipeline {
             ],
             #[cfg(test)]
             debug_shadow_depths: [textures[SHADOW_RAW].clone(), shadow_depth.clone()],
+            #[cfg(test)]
+            debug_attachments: textures.clone(),
+            #[cfg(test)]
+            debug_attachment_bytes: budget,
+            #[cfg(test)]
+            debug_pass_limit: None,
         };
         for (&key, entry) in &renderer.water.entries {
             pipeline.update_shadow_water(device, key, Some(&entry.source.mesh.indices));
@@ -671,9 +1281,17 @@ impl Pipeline {
 
     pub fn reset_history(&mut self) {
         self.previous = None;
+        self.camera_shift = DVec3::ZERO;
     }
 
     pub fn update(&mut self, renderer: &Renderer, camera: &Camera) {
+        if let Err(error) = self.bind_block_sheets(renderer)
+            && !self.sheet_error_reported
+        {
+            // The sheet's triangles are left out of the pack's passes.
+            eprintln!("Shader pack sign texture: {error:#}");
+            self.sheet_error_reported = true;
+        }
         let (width, height) = (renderer.size.0 as f32, renderer.size.1 as f32);
         let far = renderer.render_distance.max(16.);
         self.native_depth.update(&renderer.queue, far);
@@ -684,8 +1302,13 @@ impl Pipeline {
         let current = Transforms {
             view,
             projection,
-            position: camera.precise_position().as_vec3(),
+            position: camera.precise_position(),
         };
+        self.camera_shift = DVec3::new(
+            camera_shift(self.camera_shift.x, current.position.x),
+            0.,
+            camera_shift(self.camera_shift.z, current.position.z),
+        );
         let previous = self.previous.filter(|history| {
             history
                 .transforms
@@ -737,13 +1360,24 @@ impl Pipeline {
         } else {
             Vec3::ZERO
         };
-        let shadow_view = Mat4::look_to_rh(light * 256., -light, tilt * Vec3::X)
+        // The loaders' depth range: Iris's ShadowMatrices keeps the eye at the
+        // camera with NEAR = -100.05 and FAR = 156, the same span as the older
+        // 100 block pull-back with planes at 0.05 and 256. Packs tune their
+        // constant depth biases for this 256 block span.
+        let shadow_view = Mat4::look_to_rh(Vec3::ZERO, -light, tilt * Vec3::X)
             * Mat4::from_translation(-correction);
-        let shadow_projection =
-            Mat4::orthographic_rh_gl(-distance, distance, -distance, distance, -256., 768.);
+        let shadow_projection = Mat4::orthographic_rh_gl(
+            -distance,
+            distance,
+            -distance,
+            distance,
+            SHADOW_NEAR,
+            SHADOW_FAR,
+        );
         let frame = Frame {
             current,
             previous: previous.map_or(current, |history| history.transforms),
+            shift: self.camera_shift,
             shadow_view,
             shadow_projection,
             sun,
@@ -754,6 +1388,21 @@ impl Pipeline {
             wetness,
             sky: Vec4::from_array(renderer.sky_color).truncate(),
             fog: Vec4::from_array(renderer.fog_color),
+            // Iris's HandRenderer scales the projected Z by 0.125 so the hand
+            // stays in front of nearby blocks (OptiFine's MC_HAND_DEPTH).
+            hand_projection: Mat4::from_scale(Vec3::new(1., 1., HAND_DEPTH))
+                * Mat4::perspective_rh_gl(
+                    camera.hand_fov_degrees().to_radians(),
+                    width / height,
+                    WORLD_NEAR,
+                    far,
+                ),
+            entity_offset: renderer
+                .entity_origin
+                .map_or(-camera.precise_position(), |origin| {
+                    origin - camera.precise_position()
+                })
+                .as_vec3(),
             eye_light: eye_target.map(|value| value as i32),
             smoothed_eye_light: smoothed_eye_light.map(|value| value.round() as i32),
             eye_fluid: i32::from(environment.eye_fluid),
@@ -766,8 +1415,81 @@ impl Pipeline {
                 renderer.atlas_texture.height() as i32,
             ],
         };
-        for pass in &self.passes {
+        for pass in self.entity_shadow.iter().chain(&self.water_depth) {
             frame.write(pass, &renderer.queue);
+        }
+        // The sun and moon turn with the shadow light: the celestial angle
+        // about X, then the pack's sunPathRotation.
+        let celestial_vertices = self.celestial.as_mut().map(|celestial| {
+            let visible = self.dimension != -1 && renderer.atmosphere.visible > 0.;
+            let turn = tilt * Mat3::from_rotation_x(angle * std::f32::consts::TAU);
+            let (vertices, counts) = if visible {
+                celestial_quads(turn, far, renderer.atmosphere.visible)
+            } else {
+                Default::default()
+            };
+            celestial.counts = counts;
+            vertices
+        });
+        // The sunrise fan keeps its compass direction; the stars turn with the
+        // sun and moon. Both stop at the horizon and are absent in the Nether.
+        let sky_drawn = self.dimension != -1;
+        let sunrise_vertices = if sky_drawn {
+            sunrise_fan(angle, far)
+        } else {
+            Vec::new()
+        };
+        let brightness = renderer.atmosphere.brightness;
+        let star_vertices = if sky_drawn && brightness > 0. {
+            let turn = tilt * Mat3::from_rotation_x(angle * std::f32::consts::TAU);
+            star_field(&self.star_triangles, turn, far, brightness)
+        } else {
+            Vec::new()
+        };
+        self.sunrise_count = sunrise_vertices.len() as u32;
+        self.star_count = star_vertices.len() as u32;
+        let mut entity_uniform = None;
+        for (pass, program) in self.passes.iter().zip(&self.pack.programs) {
+            let written = frame.write(pass, &renderer.queue);
+            if pass.name == ENTITIES {
+                entity_uniform = Some(written);
+            }
+            let own = match pass.name.as_str() {
+                SUNRISE => Some(&sunrise_vertices),
+                STARS => Some(&star_vertices),
+                _ => None,
+            };
+            if let Some(vertices) = own
+                && !vertices.is_empty()
+                && let Some((buffer, _)) = &pass.vertices
+                && let Ok(data) = packed_vertex_data(program, vertices)
+            {
+                renderer
+                    .queue
+                    .write_buffer(buffer, 0, bytemuck::cast_slice(&data));
+            }
+            if pass.name == CELESTIAL
+                && let Some((buffer, _)) = &pass.vertices
+                && let Some(vertices) = &celestial_vertices
+                && !vertices.is_empty()
+                && let Ok(data) = packed_vertex_data(program, vertices)
+            {
+                renderer
+                    .queue
+                    .write_buffer(buffer, 0, bytemuck::cast_slice(&data));
+            }
+            if pass.name == SKY
+                && let Some((vertices, _)) = &pass.vertices
+                && let Ok(data) = packed_vertex_data(program, &sky_plane(renderer.sky_color))
+            {
+                renderer
+                    .queue
+                    .write_buffer(vertices, 0, bytemuck::cast_slice(&data));
+            }
+        }
+        if let Some(written) = entity_uniform {
+            self.entity_uniform = written;
+            self.write_entity_overlays(&renderer.queue);
         }
         self.previous = Some(History {
             transforms: current,
@@ -778,16 +1500,261 @@ impl Pipeline {
         });
     }
 
+    /// Fills each overlay's uniform block: the entity pass's own, with the
+    /// overlay as `entityColor`.
+    fn write_entity_overlays(&self, queue: &wgpu::Queue) {
+        let Some(program) = &self.entity_program else {
+            return;
+        };
+        let Some(offset) = program.overlay_offset else {
+            return;
+        };
+        if self.entity_uniform.len() < offset + 16 {
+            return;
+        }
+        let mut bytes = self.entity_uniform.clone();
+        for slot in &program.overlays[..program.overlays_used] {
+            let color = slot.color.map(|channel| f32::from(channel) / 255.);
+            bytes[offset..offset + 16].copy_from_slice(bytemuck::cast_slice(&color));
+            queue.write_buffer(&slot.uniform, 0, &bytes);
+        }
+    }
+
+    /// What the entity mesh's sort does with hurt and flashing triangles.
+    pub(super) fn entity_overlays(&self) -> Overlays {
+        match &self.entity_program {
+            Some(program) if program.overlay_offset.is_some() => Overlays::Grouped(ENTITY_OVERLAYS),
+            // The pack's program never reads `entityColor`, or only the
+            // shadow program draws the sorted mesh.
+            _ => Overlays::Dropped,
+        }
+    }
+
+    /// Gives each overlay in `draws` a uniform block and bind groups for the
+    /// sheets drawn with it.
+    pub(super) fn bind_entity_overlays(
+        &mut self,
+        renderer: &Renderer,
+        draws: &[Draw],
+    ) -> Result<()> {
+        let Some(program) = &mut self.entity_program else {
+            return Ok(());
+        };
+        program.overlays_used = 0;
+        let linked = &self.passes[program.pass].gpu;
+        let (Some(_), Some(base)) = (program.overlay_offset, &linked.uniform) else {
+            return Ok(());
+        };
+        for (sheet, overlay, _) in draws {
+            if *overlay == [0; 4] {
+                continue;
+            }
+            let used = program.overlays_used;
+            let slot = match program.overlays[..used]
+                .iter()
+                .position(|slot| slot.color == *overlay)
+            {
+                Some(slot) => slot,
+                None => {
+                    if used == program.overlays.len() {
+                        program.overlays.push(OverlaySlot {
+                            color: *overlay,
+                            uniform: renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("Prism entity overlay"),
+                                size: base.size(),
+                                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            }),
+                            sheets: Default::default(),
+                        });
+                    }
+                    program.overlays[used].color = *overlay;
+                    program.overlays_used += 1;
+                    used
+                }
+            };
+            if program.overlays[slot].sheets.contains_key(sheet) {
+                continue;
+            }
+            let view = sheet_view(renderer, *sheet)
+                .with_context(|| format!("No texture for entity sheet {sheet:?}"))?;
+            let groups = prism_link::rebind(
+                &renderer.device,
+                &self.pack.programs[program.pass].info,
+                linked,
+                &BindOptions {
+                    textures: &program.textures,
+                    mipmaps: &program.mipmaps,
+                    linear: &program.linear,
+                    repeat: &Default::default(),
+                },
+                "atlas",
+                &view,
+                Some(&program.overlays[slot].uniform),
+            )?;
+            program.overlays[slot].sheets.insert(*sheet, groups);
+        }
+        self.write_entity_overlays(&renderer.queue);
+        Ok(())
+    }
+
+    /// Vertices the sunrise and star passes draw this frame.
+    #[cfg(test)]
+    pub(crate) fn sky_counts(&self) -> (u32, u32) {
+        (self.sunrise_count, self.star_count)
+    }
+
+    /// How many images the terrain and the shadow program are bound to in
+    /// place of the atlas.
+    #[cfg(test)]
+    pub(crate) fn debug_block_sheets(&self) -> [usize; 2] {
+        [&self.terrain_sheets, &self.shadow_sheets]
+            .map(|program| program.as_ref().map_or(0, |program| program.sheets.len()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pass_names(&self) -> Vec<&str> {
+        self.passes.iter().map(|pass| pass.name.as_str()).collect()
+    }
+
     pub(super) fn composes_entities(&self) -> bool {
         self.entity_gbuffer.is_some()
     }
 
+    /// The pack has a program on the entity hook.
+    pub(super) fn runs_entity_program(&self) -> bool {
+        self.entity_program.is_some()
+    }
+
+    /// The pack has a program on the hand hook.
+    pub(super) fn runs_hand_program(&self) -> bool {
+        self.hand_program.is_some()
+    }
+
+    /// The pack has a program for particles.
+    pub(super) fn runs_particle_program(&self) -> bool {
+        self.particle_program.is_some()
+    }
+
+    /// The pack has a program on the weather hook.
+    pub(super) fn runs_weather_program(&self) -> bool {
+        self.weather.is_some()
+    }
+
+    /// The half-size of the box around the eye inside which entities cast.
+    pub(super) fn entity_caster_range(&self) -> Option<f32> {
+        self.pack.shadow.entity_range
+    }
+
+    /// A pack program draws entity meshes, so they need sorting by texture.
+    pub(super) fn sorts_entities(&self) -> bool {
+        self.entity_program.is_some() || self.entity_shadow_sheets.is_some()
+    }
+
+    /// Makes sure the entity and entity shadow programs have bind groups for
+    /// each sheet.
+    pub(super) fn bind_entity_sheets(
+        &mut self,
+        renderer: &Renderer,
+        sheets: impl Iterator<Item = Sheet>,
+    ) -> Result<()> {
+        for sheet in sheets {
+            let mut view = None;
+            let camera_pass = self.entity_program.as_ref().map(|program| program.pass);
+            let hand_pass = self.hand_program.as_ref().map(|program| program.pass);
+            let particle_pass = self.particle_program.as_ref().map(|program| program.pass);
+            for (program, linked) in [
+                (
+                    &mut self.particle_program,
+                    particle_pass.map(|pass| &self.passes[pass].gpu),
+                ),
+                (
+                    &mut self.entity_program,
+                    camera_pass.map(|pass| &self.passes[pass].gpu),
+                ),
+                (
+                    &mut self.hand_program,
+                    hand_pass.map(|pass| &self.passes[pass].gpu),
+                ),
+                (
+                    &mut self.entity_shadow_sheets,
+                    self.entity_shadow.as_ref().map(|pass| &pass.gpu),
+                ),
+            ] {
+                let (Some(program), Some(linked)) = (program, linked) else {
+                    continue;
+                };
+                if program.sheets.contains_key(&sheet) {
+                    continue;
+                }
+                if view.is_none() {
+                    view = Some(
+                        sheet_view(renderer, sheet)
+                            .with_context(|| format!("No texture for entity sheet {sheet:?}"))?,
+                    );
+                }
+                let groups = prism_link::rebind(
+                    &renderer.device,
+                    &self.pack.programs[program.pass].info,
+                    linked,
+                    &BindOptions {
+                        textures: &program.textures,
+                        mipmaps: &program.mipmaps,
+                        linear: &program.linear,
+                        repeat: &Default::default(),
+                    },
+                    "atlas",
+                    view.as_ref().expect("created above"),
+                    None,
+                )?;
+                program.sheets.insert(sheet, groups);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes sure the terrain and shadow programs have bind groups for each
+    /// image that chunk geometry reads in place of the atlas.
+    fn bind_block_sheets(&mut self, renderer: &Renderer) -> Result<()> {
+        for &sheet in &renderer.prism_block_sheets {
+            for program in [&mut self.terrain_sheets, &mut self.shadow_sheets] {
+                let Some(program) = program else {
+                    continue;
+                };
+                if program.sheets.contains_key(&sheet) {
+                    continue;
+                }
+                let view = sheet_view(renderer, sheet)
+                    .with_context(|| format!("No texture for block sheet {sheet:?}"))?;
+                let groups = prism_link::rebind(
+                    &renderer.device,
+                    &self.pack.programs[program.pass].info,
+                    &self.passes[program.pass].gpu,
+                    &BindOptions {
+                        textures: &program.textures,
+                        mipmaps: &program.mipmaps,
+                        linear: &program.linear,
+                        repeat: &Default::default(),
+                    },
+                    "atlas",
+                    &view,
+                    None,
+                )?;
+                program.sheets.insert(sheet, groups);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills Oxide's depth buffer from one of the pack's camera depths, for
+    /// native draws over the pack's image.
     pub(super) fn restore_world_depth(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        depth: WorldDepth,
     ) {
-        self.native_depth.encode(encoder, target);
+        self.native_depth.encode(encoder, target, depth);
     }
 
     pub fn encode(
@@ -796,7 +1763,13 @@ impl Pipeline {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
     ) {
-        for pass in &self.passes {
+        #[cfg(test)]
+        let passes = &self.passes[..self
+            .debug_pass_limit
+            .map_or(self.passes.len(), |limit| limit.min(self.passes.len()))];
+        #[cfg(not(test))]
+        let passes = &self.passes;
+        for (index, pass) in passes.iter().enumerate() {
             match pass.name.as_str() {
                 "shadow" => {
                     pass.encode(
@@ -806,29 +1779,89 @@ impl Pipeline {
                         renderer,
                         SceneDraw::Shadow {
                             terrain: self.pack.shadow.draw_terrain,
-                            range: self
-                                .pack
-                                .shadow
-                                .cull_terrain
-                                .then_some(self.pack.shadow.distance),
+                            range: self.pack.shadow.terrain_range,
+                            sheets: self.shadow_sheets.as_ref().map(|program| &program.sheets),
                         },
                     );
+                    let entity_casters =
+                        self.pack.shadow.draw_entities && renderer.entities.count > 0;
+                    if let Some(entities) = &self.entity_shadow
+                        && (entity_casters || renderer.prism_shadow_only.count > 0)
+                    {
+                        let mut casters = pass.begin(
+                            encoder,
+                            view,
+                            Some(&self.shadow_depth),
+                            true,
+                            fog_color(renderer),
+                        );
+                        casters.set_pipeline(&entities.gpu.pipeline);
+                        let opaque = |casters: &mut wgpu::RenderPass<'_>| {
+                            for (index, group) in entities.gpu.bindings.iter().enumerate() {
+                                casters.set_bind_group(index as u32, group, &[]);
+                            }
+                        };
+                        match (
+                            &renderer.prism_entity_batches,
+                            &renderer.prism_entity_indices,
+                            &renderer.entities.vertices,
+                            &self.entity_shadow_sheets,
+                        ) {
+                            // Sorted by texture: each group casts through its
+                            // own image, so clear texels cast nothing.
+                            _ if !entity_casters => {}
+                            (Some(batches), Some(indices), Some(vertices), Some(program)) => {
+                                casters.set_vertex_buffer(0, vertices.slice(..));
+                                casters
+                                    .set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                                // Each group lists the triangles within the
+                                // pack's entity shadow distance first.
+                                for ((sheet, _, range), near) in
+                                    batches.draws.iter().zip(&batches.casters)
+                                {
+                                    let Some(groups) = program.sheets.get(sheet) else {
+                                        continue;
+                                    };
+                                    for (index, group) in groups.iter().enumerate() {
+                                        casters.set_bind_group(index as u32, group, &[]);
+                                    }
+                                    casters.draw_indexed(range.start..range.start + near, 0, 0..1);
+                                }
+                                // The rest has no single image: opaque white.
+                                opaque(&mut casters);
+                                let native = &batches.native;
+                                casters.draw_indexed(
+                                    native.start..native.start + batches.native_casters,
+                                    0,
+                                    0..1,
+                                );
+                            }
+                            _ => {
+                                opaque(&mut casters);
+                                draw_dynamic(&mut casters, &renderer.entities);
+                            }
+                        }
+                        opaque(&mut casters);
+                        draw_dynamic(&mut casters, &renderer.prism_shadow_only);
+                    }
                     self.opaque_shadow_copy.encode(encoder);
                     if let Some(vertices) = &renderer.water_mesh.vertices
                         && !self.shadow_water_indices.is_empty()
                     {
-                        let mut water = pass.begin(encoder, view, Some(&self.shadow_depth), true);
+                        let mut water = pass.begin(
+                            encoder,
+                            view,
+                            Some(&self.shadow_depth),
+                            true,
+                            fog_color(renderer),
+                        );
                         for (key, indices) in &self.shadow_water_indices {
                             let Some(entry) = renderer.water.entries.get(key) else {
                                 continue;
                             };
-                            if self.pack.shadow.cull_terrain
+                            if let Some(range) = self.pack.shadow.terrain_range
                                 && entry.source.bounds.is_some_and(|bounds| {
-                                    !shadow_chunk_visible(
-                                        bounds,
-                                        renderer.camera_position,
-                                        self.pack.shadow.distance,
-                                    )
+                                    !shadow_chunk_visible(bounds, renderer.camera_position, range)
                                 })
                             {
                                 continue;
@@ -851,14 +1884,105 @@ impl Pipeline {
                         view,
                         Some(&self.terrain_depth),
                         renderer,
-                        SceneDraw::Terrain(self.entity_gbuffer.as_ref()),
+                        SceneDraw::Terrain {
+                            entities: self
+                                .entity_gbuffer
+                                .as_ref()
+                                .map(|writer| (writer, self.entity_program.is_some())),
+                            sheets: self.terrain_sheets.as_ref().map(|program| &program.sheets),
+                        },
                     );
-                    self.opaque_copy.encode(encoder);
-                    if !self.water {
-                        self.scene_copy.encode(encoder);
+                }
+                WEATHER => {
+                    let mut draw = pass.begin(
+                        encoder,
+                        view,
+                        Some(&self.terrain_depth),
+                        false,
+                        fog_color(renderer),
+                    );
+                    if let (Some(sheets), Some(ranges), Some(vertices), Some(indices)) = (
+                        &self.weather,
+                        &renderer.prism_weather,
+                        &renderer.rain_mesh.vertices,
+                        &renderer.prism_weather_indices,
+                    ) && renderer.rain_mesh.count > 0
+                    {
+                        draw.set_vertex_buffer(0, vertices.slice(..));
+                        draw.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for (groups, range) in sheets.iter().zip(ranges) {
+                            if range.is_empty() {
+                                continue;
+                            }
+                            for (group_index, group) in groups.iter().enumerate() {
+                                draw.set_bind_group(group_index as u32, group, &[]);
+                            }
+                            draw.draw_indexed(range.clone(), 0, 0..1);
+                        }
+                    }
+                }
+                name @ (ENTITIES | HAND | PARTICLES) => {
+                    let (program, batches, vertices, indices) = match name {
+                        HAND => (
+                            &self.hand_program,
+                            &renderer.prism_hand_batches,
+                            &renderer.hand.vertices,
+                            &renderer.prism_hand_indices,
+                        ),
+                        PARTICLES => (
+                            &self.particle_program,
+                            &renderer.prism_particle_batches,
+                            &renderer.particles.vertices,
+                            &renderer.prism_particle_indices,
+                        ),
+                        _ => (
+                            &self.entity_program,
+                            &renderer.prism_entity_batches,
+                            &renderer.entities.vertices,
+                            &renderer.prism_entity_indices,
+                        ),
+                    };
+                    let mut draw = pass.begin(
+                        encoder,
+                        view,
+                        Some(&self.terrain_depth),
+                        false,
+                        fog_color(renderer),
+                    );
+                    if let (Some(program), Some(batches), Some(vertices), Some(indices)) =
+                        (program, batches, vertices, indices)
+                    {
+                        draw.set_vertex_buffer(0, vertices.slice(..));
+                        draw.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for (sheet, overlay, range) in &batches.draws {
+                            let Some(groups) = program.groups(*sheet, *overlay) else {
+                                continue;
+                            };
+                            for (group_index, group) in groups.iter().enumerate() {
+                                draw.set_bind_group(group_index as u32, group, &[]);
+                            }
+                            draw.draw_indexed(range.clone(), 0, 0..1);
+                        }
                     }
                 }
                 "gbuffers_water" => {
+                    if let Some(prime) = &self.water_depth
+                        && renderer.atmosphere.fancy
+                        && renderer.water_mesh.count > 0
+                    {
+                        let mut depth = pass.begin(
+                            encoder,
+                            view,
+                            Some(&self.terrain_depth),
+                            false,
+                            fog_color(renderer),
+                        );
+                        depth.set_pipeline(&prime.gpu.pipeline);
+                        for (index, group) in prime.gpu.bindings.iter().enumerate() {
+                            depth.set_bind_group(index as u32, group, &[]);
+                        }
+                        draw_dynamic(&mut depth, &renderer.water_mesh);
+                    }
                     pass.encode(
                         encoder,
                         view,
@@ -868,7 +1992,69 @@ impl Pipeline {
                     );
                     self.scene_copy.encode(encoder);
                 }
-                _ => pass.encode(encoder, view, None, renderer, SceneDraw::Fullscreen),
+                name @ (SUNRISE | STARS) => {
+                    let (count, saturate) = if name == STARS {
+                        (self.star_count, self.star_saturate.as_ref())
+                    } else {
+                        (self.sunrise_count, None)
+                    };
+                    let mut draw = pass.begin(encoder, view, None, false, fog_color(renderer));
+                    if count > 0
+                        && let Some((vertices, _)) = &pass.vertices
+                    {
+                        draw.set_vertex_buffer(0, vertices.slice(..));
+                        draw.draw(0..count, 0..1);
+                        // The stars add; normalized buffers stop at 1.
+                        if let Some(saturate) = saturate {
+                            draw.set_pipeline(saturate);
+                            draw.draw(0..3, 0..1);
+                        }
+                    }
+                }
+                CELESTIAL => {
+                    let mut draw = pass.begin(encoder, view, None, false, fog_color(renderer));
+                    if let Some(celestial) = &self.celestial
+                        && let Some((vertices, _)) = &pass.vertices
+                    {
+                        let [sun, moon] = celestial.counts;
+                        if sun + moon > 0 {
+                            draw.set_vertex_buffer(0, vertices.slice(..));
+                            for (groups, range) in
+                                [(&celestial.sun, 0..sun), (&celestial.moon, sun..sun + moon)]
+                            {
+                                if range.is_empty() {
+                                    continue;
+                                }
+                                for (index, group) in groups.iter().enumerate() {
+                                    draw.set_bind_group(index as u32, group, &[]);
+                                }
+                                draw.draw(range, 0..1);
+                            }
+                            // OpenGL's normalized colour buffers stop the
+                            // additive blend at 1. These float images do not.
+                            draw.set_pipeline(&celestial.saturate);
+                            draw.draw(0..3, 0..1);
+                        }
+                    }
+                }
+                // Beta draws no sky in the Nether. The pass still clears the
+                // images that the terrain pass goes on to load.
+                SKY => pass.encode(
+                    encoder,
+                    view,
+                    None,
+                    renderer,
+                    SceneDraw::Owned(self.dimension != -1),
+                ),
+                _ => pass.encode(encoder, view, None, renderer, SceneDraw::Owned(true)),
+            }
+            // Terrain, entities and the solid hand are all in the opaque
+            // depth the pack reads as depthtex1.
+            if index == self.opaque_end {
+                self.opaque_copy.encode(encoder);
+                if !self.water {
+                    self.scene_copy.encode(encoder);
+                }
             }
         }
     }
@@ -915,31 +2101,80 @@ fn terrain_attributes(program: &Program) -> Result<Vec<wgpu::VertexAttribute>> {
         .collect()
 }
 
-fn fullscreen_vertices(device: &wgpu::Device, program: &Program) -> Result<wgpu::Buffer> {
+/// One vertex of a pass that owns its geometry, in the pack's legacy inputs.
+#[derive(Clone, Copy)]
+struct PackedVertex {
+    position: [f32; 4],
+    uv: [f32; 2],
+    color: [f32; 4],
+}
+
+/// One triangle covering the target, for composites and `final`.
+const FULLSCREEN: [PackedVertex; 3] = {
+    const fn corner(x: f32, y: f32) -> PackedVertex {
+        PackedVertex {
+            position: [x * 2. - 1., y * 2. - 1., 0., 1.],
+            uv: [x, y],
+            color: [1.; 4],
+        }
+    }
+    [corner(0., 0.), corner(2., 0.), corner(0., 2.)]
+};
+
+/// RenderGlobal's sky list: a flat plane 16 blocks above the eye, in the sky
+/// colour. Fog fades it to the fog colour toward the horizon.
+fn sky_plane(color: [f32; 4]) -> [PackedVertex; 6] {
+    const EXTENT: f32 = 384.;
+    [
+        (-1., -1.),
+        (1., -1.),
+        (1., 1.),
+        (-1., -1.),
+        (1., 1.),
+        (-1., 1.),
+    ]
+    .map(|(x, z)| PackedVertex {
+        position: [x * EXTENT, 16., z * EXTENT, 1.],
+        uv: [0.; 2],
+        color: [color[0], color[1], color[2], 1.],
+    })
+}
+
+fn packed_vertex_data(program: &Program, vertices: &[PackedVertex]) -> Result<Vec<f32>> {
     let (stride, _) = packed_attributes(&program.info)?;
     let attributes = program.info["attributes"]
         .as_array()
-        .context("Missing fullscreen layout")?;
-    let mut data = Vec::<f32>::with_capacity(3 * stride as usize / 4);
-    for (x, y) in [(0., 0.), (2., 0.), (0., 2.)] {
+        .context("Missing packed vertex layout")?;
+    let mut data = Vec::<f32>::with_capacity(vertices.len() * stride as usize / 4);
+    for vertex in vertices {
         for attr in attributes {
             match attr["name"].as_str() {
-                Some("position") => data.extend([x * 2. - 1., y * 2. - 1., 0., 1.]),
-                Some("texcoord0") => data.extend([x, y, 0., 1.]),
-                Some("vertexColor") => data.extend([1.; 4]),
+                Some("position") => data.extend(vertex.position),
+                Some("texcoord0") => data.extend([vertex.uv[0], vertex.uv[1], 0., 1.]),
+                Some("vertexColor") => data.extend(vertex.color),
                 Some("vertexNormal") => data.extend([0., 0., 1.]),
                 Some("lightcoord") => data.extend([0., 1., 0., 1.]),
-                _ => bail!("Unsupported fullscreen attribute {}", attr["name"]),
+                _ => bail!("Unsupported packed attribute {}", attr["name"]),
             }
         }
     }
-    Ok(
+    Ok(data)
+}
+
+fn packed_vertices(
+    device: &wgpu::Device,
+    program: &Program,
+    vertices: &[PackedVertex],
+) -> Result<(wgpu::Buffer, u32)> {
+    let data = packed_vertex_data(program, vertices)?;
+    Ok((
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Prism fullscreen triangle"),
+            label: Some("Prism pass vertices"),
             contents: bytemuck::cast_slice(&data),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         }),
-    )
+        vertices.len() as u32,
+    ))
 }
 
 fn mip_count((w, h): (u32, u32)) -> u32 {
@@ -1024,6 +2259,276 @@ fn depth_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAtt
         }),
         stencil_ops: None,
     }
+}
+
+/// The pack program on the sun and moon hook, bound to each body's texture.
+struct Celestial {
+    sun: Vec<wgpu::BindGroup>,
+    moon: Vec<wgpu::BindGroup>,
+    /// Vertices drawn this frame for the sun, then the moon.
+    counts: [u32; 2],
+    /// Clamps the pass's colour targets to 1 after the additive draws.
+    saturate: wgpu::RenderPipeline,
+}
+
+impl Celestial {
+    /// Two quads, each at most a pentagon once cut at the horizon.
+    const VERTICES: usize = 18;
+}
+
+/// RenderGlobal.renderSky's sun (60 wide, 100 away) and moon (40 wide, on the
+/// opposite side), turned by `turn` and cut at the horizon as Oxide's native
+/// sky shader cuts them. They shrink toward the eye when the far plane is
+/// nearer than 100; their angular size stays.
+fn celestial_quads(turn: Mat3, far: f32, alpha: f32) -> (Vec<PackedVertex>, [u32; 2]) {
+    let reach = (far * 0.9 / 108.7).min(1.);
+    let mut vertices = Vec::new();
+    let mut counts = [0; 2];
+    for (count, (half, height, mirror)) in
+        counts.iter_mut().zip([(30., 100., 1.), (20., -100., -1.)])
+    {
+        let mut polygon: Vec<(Vec3, [f32; 2])> = Vec::new();
+        let corners = [(-half, -half), (half, -half), (half, half), (-half, half)].map(|(x, z)| {
+            (
+                turn * Vec3::new(x, height, z) * reach,
+                [0.5 + mirror * x / (2. * half), 0.5 + z / (2. * half)],
+            )
+        });
+        // Keep the part above the horizon.
+        for (index, &(position, uv)) in corners.iter().enumerate() {
+            let (next, next_uv) = corners[(index + 1) % corners.len()];
+            if position.y >= 0. {
+                polygon.push((position, uv));
+            }
+            if (position.y >= 0.) != (next.y >= 0.) {
+                let t = position.y / (position.y - next.y);
+                polygon.push((
+                    position.lerp(next, t),
+                    [
+                        uv[0] + (next_uv[0] - uv[0]) * t,
+                        uv[1] + (next_uv[1] - uv[1]) * t,
+                    ],
+                ));
+            }
+        }
+        for index in 1..polygon.len().saturating_sub(1) {
+            for corner in [0, index, index + 1] {
+                let (position, uv) = polygon[corner];
+                vertices.push(PackedVertex {
+                    position: position.extend(1.).to_array(),
+                    uv,
+                    color: [1., 1., 1., alpha],
+                });
+                *count += 1;
+            }
+        }
+    }
+    (vertices, counts)
+}
+
+/// Sixteen fan triangles, each at most a quad once the horizon cuts it.
+const SUNRISE_VERTICES: usize = 16 * 6;
+
+/// The part of a triangle fan polygon above the horizon, as triangles.
+fn above_horizon(polygon: &[(Vec3, [f32; 4])], out: &mut Vec<PackedVertex>) {
+    let mut kept: Vec<(Vec3, [f32; 4])> = Vec::new();
+    for (index, &(position, color)) in polygon.iter().enumerate() {
+        let (next, next_color) = polygon[(index + 1) % polygon.len()];
+        if position.y >= 0. {
+            kept.push((position, color));
+        }
+        if (position.y >= 0.) != (next.y >= 0.) {
+            let t = position.y / (position.y - next.y);
+            kept.push((
+                position.lerp(next, t),
+                std::array::from_fn(|c| color[c] + (next_color[c] - color[c]) * t),
+            ));
+        }
+    }
+    for index in 1..kept.len().saturating_sub(1) {
+        for corner in [0, index, index + 1] {
+            let (position, color) = kept[corner];
+            out.push(PackedVertex {
+                position: position.extend(1.).to_array(),
+                uv: [0.; 2],
+                color,
+            });
+        }
+    }
+}
+
+/// RenderGlobal.renderSky's sunrise and sunset fan in its colours, cut at the
+/// horizon as Oxide's native sky cuts it. It is not turned by the pack's sun
+/// path. It shrinks toward the eye when the far plane is nearer than its rim.
+fn sunrise_fan(angle: f32, far: f32) -> Vec<PackedVertex> {
+    let mesh = crate::sky::sunrise(angle);
+    let reach = (far * 0.9 / 127.).min(1.);
+    let mut vertices = Vec::new();
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let corners = triangle.map(|index| {
+            let vertex = &mesh.vertices[index as usize];
+            (
+                Vec3::from_array(vertex.position) * reach,
+                [vertex.tint[0], vertex.tint[1], vertex.tint[2], vertex.shade],
+            )
+        });
+        above_horizon(&corners, &mut vertices);
+    }
+    vertices
+}
+
+/// The star quads above the horizon after the celestial `turn`, in
+/// RenderGlobal's colour: brightness in every channel, alpha included.
+fn star_field(triangles: &[Vec3], turn: Mat3, far: f32, brightness: f32) -> Vec<PackedVertex> {
+    let reach = (far * 0.9 / 101.).min(1.);
+    let mut vertices = Vec::new();
+    // Each star is two triangles. Whole stars drop below the horizon.
+    for star in triangles.as_chunks::<6>().0 {
+        let turned = star.map(|corner| turn * corner);
+        if turned.iter().map(|corner| corner.y).sum::<f32>() < 0. {
+            continue;
+        }
+        vertices.extend(turned.map(|corner| PackedVertex {
+            position: (corner * reach).extend(1.).to_array(),
+            uv: [0.; 2],
+            color: [brightness; 4],
+        }));
+    }
+    vertices
+}
+
+/// One fullscreen draw that leaves `min(target, 1)` in every colour target.
+fn saturate_pipeline(
+    device: &wgpu::Device,
+    formats: &[wgpu::TextureFormat],
+) -> wgpu::RenderPipeline {
+    let outputs: String = (0..formats.len())
+        .map(|index| format!("@location({index}) c{index}: vec4<f32>, "))
+        .collect();
+    let ones = vec!["vec4<f32>(1.0)"; formats.len()].join(", ");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Prism saturate"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                r#"
+            struct Targets {{ {outputs} }}
+            @vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {{
+                let p = array(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.))[index];
+                return vec4(p, 0., 1.);
+            }}
+            @fragment fn fs() -> Targets {{ return Targets({ones}); }}
+        "#
+            )
+            .into(),
+        ),
+    });
+    let minimum = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Min,
+    };
+    let targets: Vec<_> = formats
+        .iter()
+        .map(|&format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState {
+                    color: minimum,
+                    alpha: minimum,
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        })
+        .collect();
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Prism saturate"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// One pack program's bind groups for each image it draws with.
+type BlockSheets = std::collections::HashMap<Sheet, Vec<wgpu::BindGroup>>;
+
+/// A pack program that draws entity meshes, bound once per texture in use:
+/// the program on the entity hook, or the shadow program's entity variant.
+struct EntityProgram {
+    /// Its index in the pack's programs, and for the entity hook also in the
+    /// pipeline's passes.
+    pass: usize,
+    textures: BTreeMap<String, wgpu::Texture>,
+    mipmaps: BTreeSet<String>,
+    linear: BTreeSet<String>,
+    sheets: std::collections::HashMap<Sheet, Vec<wgpu::BindGroup>>,
+    /// Where `entityColor` lies in the program's uniform block, if it is
+    /// the entity hook's program and declares one.
+    overlay_offset: Option<usize>,
+    /// Reused from one upload of the entity mesh to the next; the first
+    /// `overlays_used` belong to the mesh now uploaded.
+    overlays: Vec<OverlaySlot>,
+    overlays_used: usize,
+}
+
+/// A copy of the entity program's uniform block with one `entityColor`, and
+/// the program bound to it once per texture.
+struct OverlaySlot {
+    color: Overlay,
+    uniform: wgpu::Buffer,
+    sheets: std::collections::HashMap<Sheet, Vec<wgpu::BindGroup>>,
+}
+
+/// Distinct overlays one entity mesh can carry through the pack program.
+const ENTITY_OVERLAYS: usize = 16;
+
+impl EntityProgram {
+    /// The bind groups for one sheet drawn with one overlay.
+    fn groups(&self, sheet: Sheet, overlay: Overlay) -> Option<&Vec<wgpu::BindGroup>> {
+        if overlay == [0; 4] {
+            return self.sheets.get(&sheet);
+        }
+        self.overlays[..self.overlays_used]
+            .iter()
+            .find(|slot| slot.color == overlay)
+            .and_then(|slot| slot.sheets.get(&sheet))
+    }
+}
+
+/// Level 0 of one layer, as the pack's 2D `texture` sampler binds it.
+fn sheet_view(renderer: &Renderer, sheet: Sheet) -> Option<wgpu::TextureView> {
+    let (texture, layer) = match sheet {
+        Sheet::Atlas => (&renderer.atlas_texture, 0),
+        Sheet::Skin(layer) => (&renderer.prism_skins, layer),
+        Sheet::Player(layer) => (&renderer.player_textures, layer),
+        Sheet::Ui(layer) => (&renderer.ui_texture, layer),
+        Sheet::Paintings => (&renderer.prism_sheets[0], 0),
+        Sheet::Particles => (&renderer.prism_sheets[1], 0),
+    };
+    (layer < texture.depth_or_array_layers()).then(|| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: layer,
+            array_layer_count: Some(1),
+            ..Default::default()
+        })
+    })
 }
 
 struct EntityGbuffer {
@@ -1158,24 +2663,51 @@ impl EntityGbuffer {
         );
     }
 
-    fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>) {
-        if renderer.entities.count > 0 {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &renderer.bindings, &[]);
-            pass.set_bind_group(1, &self.bindings, &[]);
-            draw_dynamic(pass, &renderer.entities);
+    /// Draws the entity mesh, or only the part a pack program cannot draw
+    /// when `sorted` and the mesh has been sorted for one.
+    fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>, sorted: bool) {
+        if renderer.entities.count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &renderer.bindings, &[]);
+        pass.set_bind_group(1, &self.bindings, &[]);
+        match (
+            &renderer.prism_entity_batches,
+            &renderer.prism_entity_indices,
+        ) {
+            (Some(batches), Some(indices)) if sorted => {
+                if let Some(vertices) = &renderer.entities.vertices
+                    && !batches.native.is_empty()
+                {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(batches.native.clone(), 0, 0..1);
+                }
+            }
+            _ => draw_dynamic(pass, &renderer.entities),
         }
     }
 }
 
 struct NativeDepth {
     pipeline: wgpu::RenderPipeline,
-    source: wgpu::BindGroup,
+    opaque: wgpu::BindGroup,
+    scene: wgpu::BindGroup,
     adjustment: wgpu::Buffer,
 }
 
+/// Which of the pack's camera depths a native draw over its image tests.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum WorldDepth {
+    /// Before translucent terrain: what the pack reads as `depthtex1`.
+    Opaque,
+    /// With water in it: `depthtex0`.
+    Scene,
+}
+
 impl NativeDepth {
-    fn new(device: &wgpu::Device, opaque: &wgpu::Texture) -> Self {
+    fn new(device: &wgpu::Device, opaque: &wgpu::Texture, scene: &wgpu::Texture) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Prism native depth"),
             source: wgpu::ShaderSource::Wgsl(
@@ -1224,23 +2756,26 @@ impl NativeDepth {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let source = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Prism opaque depth for native draws"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&mip_view(opaque, 0)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: adjustment.as_entire_binding(),
-                },
-            ],
-        });
+        let source = |label, depth: &wgpu::Texture| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&mip_view(depth, 0)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: adjustment.as_entire_binding(),
+                    },
+                ],
+            })
+        };
         Self {
             pipeline,
-            source,
+            opaque: source("Prism opaque depth for native draws", opaque),
+            scene: source("Prism scene depth for native draws", scene),
             adjustment,
         }
     }
@@ -1253,14 +2788,23 @@ impl NativeDepth {
         queue.write_buffer(&self.adjustment, 0, bytemuck::bytes_of(&adjustment));
     }
 
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        depth: WorldDepth,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Restore native world depth"),
             depth_stencil_attachment: Some(depth_attachment(target)),
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.source, &[]);
+        let source = match depth {
+            WorldDepth::Opaque => &self.opaque,
+            WorldDepth::Scene => &self.scene,
+        };
+        pass.set_bind_group(0, source, &[]);
         pass.draw(0..3, 0..1);
     }
 }

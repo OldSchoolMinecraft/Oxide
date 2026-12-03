@@ -46,10 +46,15 @@ fn link_pass(
             textures: reads,
             vertex: None,
             depth,
-            blend_first: false,
+            depth_write: true,
+            blend: None,
+            cull: None,
+            front_face: Default::default(),
+            color_writes: wgpu::ColorWrites::ALL,
             uniform_data,
             mipmaps: &mips,
             linear: &Default::default(),
+            repeat: &Default::default(),
         },
     )
 }
@@ -80,11 +85,20 @@ fn test_texture(
 }
 
 #[test]
-#[ignore = "GPU: link imported local SEUS programs against Oxide's layouts; set OXIDE_TEST_PRISM_IMPORTS"]
+#[ignore = "GPU/converter: set OXIDE_TEST_SEUS_ZIP, or OXIDE_TEST_PRISM_IMPORTS to existing per-program imports"]
 fn seus_programs_link() -> Result<()> {
-    let artifacts = std::env::var_os("OXIDE_TEST_PRISM_IMPORTS")
-        .map(PathBuf::from)
-        .context("Set OXIDE_TEST_PRISM_IMPORTS to the per-program pack-import output directory")?;
+    // Kept alive so the generated imports outlive linking.
+    let generated;
+    let artifacts = match std::env::var_os("OXIDE_TEST_PRISM_IMPORTS") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            generated = imports::Imports::from_environment("link")?;
+            for (directory, program) in generated.enabled()? {
+                generated.import(&directory, &program, &[], Value::Null)?;
+            }
+            generated.root.clone()
+        }
+    };
     let (_, _, _, device, _) =
         pollster::block_on(open_gpu(None, GraphicsBackend::Vulkan, false, None))?;
     let mut programs = Vec::new();
@@ -97,7 +111,7 @@ fn seus_programs_link() -> Result<()> {
             let manifest: Value =
                 serde_json::from_slice(&std::fs::read(path.join("manifest.json"))?)?;
             ensure!(
-                manifest["abi"] == "prism-explicit-pack-v1",
+                manifest["abi"] == crate::debug_shaders::abi::EXPLICIT_PACK,
                 "Wrong manifest ABI"
             );
             let formats = &manifest["attachments"];
@@ -145,7 +159,9 @@ fn seus_programs_link() -> Result<()> {
     Ok(())
 }
 
+mod imports;
 mod shadow;
+mod world;
 
 #[test]
 #[ignore = "GPU/converter: set OXIDE_TEST_SEUS_ZIP to a local SEUS V11 archive"]
@@ -183,6 +199,8 @@ fn seus_terrain_renders_chunks() -> Result<()> {
     );
 
     let mut terrain = crate::terrain::Terrain::empty();
+    // Per-block faces, as the client meshes while the terrain pipeline runs.
+    terrain.lighting.greedy = false;
     let mut chunk = crate::chunk::Chunk::new();
     let blocks = std::sync::Arc::get_mut(&mut chunk).expect("New chunk owner");
     for x in 0..16 {
@@ -297,27 +315,13 @@ fn seus_terrain_renders_chunks() -> Result<()> {
     let held = capture_hand(&mut renderer, &hud, &hand)?;
     hud.third_person = true;
     let hidden = capture_hand(&mut renderer, &hud, &hand)?;
-    let arm_pixels = bare
-        .pixels()
-        .zip(hidden.pixels())
-        .filter(|(pixel, hidden)| {
-            pixel != hidden && pixel[0] == 0 && pixel[1] > 60 && pixel[1] == pixel[2]
-        })
-        .count();
-    let item_pixels = held
-        .pixels()
-        .zip(hidden.pixels())
-        .filter(|(pixel, hidden)| {
-            pixel != hidden && pixel[1] == 0 && pixel[0] > 60 && pixel[0] == pixel[2]
-        })
-        .count();
-    println!(
-        "SEUS view-model coverage: {arm_pixels} bare-arm pixels, {item_pixels} held-sprite pixels"
-    );
-    assert!(
-        arm_pixels > 40 && item_pixels > 40,
-        "SEUS should present native arm and item textures in first person"
-    );
+    // The pack's hand program lights the view model and it feeds the pack's
+    // exposure and bloom, so texel colours and coverage are not readable from
+    // the final frame. seus_hand_uses_pack_program reads them from the
+    // G-buffers; here the three frames only have to differ.
+    assert_ne!(bare, hidden, "The bare arm should show in first person");
+    assert_ne!(held, hidden, "The held item should show in first person");
+    assert_ne!(held, bare, "The held item should replace the bare arm");
     assert_eq!(renderer.hand.count, 0);
     renderer.update_overlay(&hud, &inventory, &hand, &atlas.ui.glyph_widths, None, false);
 
@@ -611,11 +615,32 @@ fn check_world_additions(
         "Expected the pig in front of the pillar, found {mob_pixels}"
     );
     renderer.replace_relative_entities(&pig(11.)?, origin);
+    // The body is hidden, but its shadow may reach the ground beside the pillar.
+    let is_mob =
+        |p: &image::Rgba<u8>| p[1] > p[0].saturating_add(15) && p[1] > p[2].saturating_add(15);
+    assert_eq!(
+        renderer
+            .capture_image()?
+            .pixels()
+            .filter(|p| is_mob(p))
+            .count(),
+        baseline.pixels().filter(|p| is_mob(p)).count(),
+        "Terrain must hide the pig behind the pillar"
+    );
+    let entity_shadows = |renderer: &mut Renderer, enabled| {
+        let installed = renderer.prism_terrain.as_mut().expect("Terrain pipeline");
+        std::sync::Arc::get_mut(&mut installed.pack)
+            .expect("Sole pack owner")
+            .shadow
+            .draw_entities = enabled;
+    };
+    entity_shadows(renderer, false);
     assert_eq!(
         baseline,
         renderer.capture_image()?,
-        "Terrain must hide the pig behind the pillar"
+        "Without its shadow a hidden pig must leave the frame unchanged"
     );
+    entity_shadows(renderer, true);
     renderer.replace_relative_entities(&Mesh::default(), origin);
 
     let effects = Effects::new(None, None, false);

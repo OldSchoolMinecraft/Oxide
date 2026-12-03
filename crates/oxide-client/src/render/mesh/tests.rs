@@ -406,6 +406,66 @@ fn slabs_crop_side_uvs() {
     }
 }
 
+/// A shader pack's terrain program has one atlas sampler, so every vertex
+/// carries a coordinate into the whole atlas. Cubes address one tile and are
+/// scaled into it. Captured block models address the atlas already.
+#[cfg(debug_assertions)]
+#[test]
+fn pack_uvs_stay_in_the_block_tile() {
+    for (id, tiles) in [
+        (block::STONE, &[1][..]),
+        (block::TORCH, &[80]),
+        (block::FIRE, &[31, 47]),
+    ] {
+        let terrain = fixture(&[(IVec3::ZERO, block::WOOD), (IVec3::Y, id)]);
+        let mesh = Mesh::build(&terrain);
+        let own: Vec<_> = mesh
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.prism.material == f32::from(id))
+            .collect();
+        assert!(own.len() >= 16, "block {id}: {} vertices", own.len());
+        for vertex in own {
+            let [u, v] = vertex.prism.atlas_uv.map(|c| c * 16.);
+            assert!(
+                tiles.iter().any(|tile| {
+                    let (x, y) = ((tile % 16) as f32, (tile / 16) as f32);
+                    (x..=x + 1.).contains(&u) && (y..=y + 1.).contains(&v)
+                }),
+                "block {id}: atlas coordinate {u}, {v} in tiles is outside {tiles:?}"
+            );
+        }
+    }
+}
+
+/// A sign is a tile entity with its own texture. Its pack coordinates span
+/// that image, and its colour carries the face factor without Oxide's baked
+/// brightness, which the pack works out from the light levels.
+#[cfg(debug_assertions)]
+#[test]
+fn pack_sign_reads_its_own_image() {
+    let mut terrain = fixture(&[(IVec3::ZERO, block::WOOD)]);
+    assert!(terrain.set_remote_block(IVec3::Y, block::SIGN, 8));
+    let mesh = Mesh::build(&terrain);
+    let sign: Vec<_> = mesh
+        .vertices
+        .iter()
+        .filter(|vertex| vertex.prism.material == f32::from(block::SIGN))
+        .collect();
+    // A board and a post, six faces each.
+    assert_eq!(sign.len(), 48);
+    for vertex in sign {
+        assert_eq!(vertex.mode, 14.);
+        assert_eq!(vertex.tile, crate::assets::Skin::Sign as u32);
+        let [u, v] = vertex.prism.atlas_uv;
+        assert!((0. ..1.).contains(&u) && (0. ..1.).contains(&v));
+        assert!((u - vertex.uv[0]).abs() < 1e-3 && (v - vertex.uv[1]).abs() < 1e-3);
+        let [r, g, b, a] = vertex.prism.color;
+        assert!(r == g && g == b && a == 255);
+        assert!([128, 153, 204, 255].contains(&r), "face factor {r}");
+    }
+}
+
 #[test]
 fn tall_grass_is_crossed_and_double_sided() {
     let mut terrain = fixture(&[(IVec3::ZERO, block::TALL_GRASS)]);

@@ -1122,6 +1122,14 @@ impl Ambient {
                 for v in &mut mesh.vertices[start..] {
                     v.tint = std::array::from_fn(|i| v.tint[i] * p.tint[i]);
                 }
+                #[cfg(debug_assertions)]
+                pack_inputs(
+                    &mut mesh.vertices[start..],
+                    terrain,
+                    p.position + DVec3::Y * 0.032,
+                    p.tint,
+                    0.,
+                );
                 continue;
             }
             let light = terrain.brightness((p.position + DVec3::Y * 0.132).floor().as_ivec3(), 0);
@@ -1164,8 +1172,45 @@ impl Ambient {
                 v.tint = std::array::from_fn(|i| v.tint[i] * p.tint[i]);
                 v.uv[0] = 2. * (sprite % 16) as f32 / 16. + 0.999 / 16. - v.uv[0];
             }
+            // How far each self-lit kind's brightness is its own, as above.
+            #[cfg(debug_assertions)]
+            pack_inputs(
+                &mut mesh.vertices[start..],
+                terrain,
+                p.position + DVec3::Y * 0.132,
+                p.tint,
+                match p.kind {
+                    Kind::Flame => 1. - progress,
+                    Kind::Portal => progress.powi(4),
+                    Kind::Lava => 1.,
+                    _ => 0.,
+                },
+            );
         }
         mesh
+    }
+}
+
+/// A shader pack lights particles itself. It gets the particle's own colour
+/// and the block and sky light where it is, instead of the brightness baked
+/// into `tint`. `glow` raises block light for the kinds that shine on their
+/// own. Unloaded terrain leaves the baked colour for the renderer to pass on.
+#[cfg(debug_assertions)]
+fn pack_inputs(
+    vertices: &mut [crate::mesh::Vertex],
+    terrain: &Terrain,
+    position: DVec3,
+    tint: [f32; 3],
+    glow: f32,
+) {
+    let Some([block, sky]) = terrain.prism_light(position.floor().as_ivec3()) else {
+        return;
+    };
+    let block = block.max((glow.clamp(0., 1.) * 15.).round() as u8);
+    let [r, g, b] = tint.map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
+    for vertex in vertices {
+        vertex.prism.color = [r, g, b, 255];
+        vertex.prism.light = [block, sky].map(|level| 8 + 16 * level);
     }
 }
 
