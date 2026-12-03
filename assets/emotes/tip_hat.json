@@ -1,0 +1,276 @@
+{
+ "format": 1,
+ "name": "Tip hat",
+ "length": 46,
+ "cancel_on_move": false,
+ "models": {
+  "hat": {
+   "geometry": {
+    "format_version": "1.12.0",
+    "minecraft:geometry": [
+     {
+      "description": {
+       "identifier": "geometry.oxide.top_hat",
+       "texture_width": 64,
+       "texture_height": 32
+      },
+      "bones": [
+       {
+        "name": "hat_base",
+        "parent": "head",
+        "pivot": [
+         0,
+         32,
+         0
+        ],
+        "cubes": [
+         {
+          "origin": [
+           -5,
+           32,
+           -5
+          ],
+          "size": [
+           10,
+           1,
+           10
+          ],
+          "uv": [
+           0,
+           0
+          ]
+         },
+         {
+          "origin": [
+           -3,
+           33,
+           -3
+          ],
+          "size": [
+           6,
+           6,
+           6
+          ],
+          "uv": [
+           0,
+           11
+          ]
+         },
+         {
+          "origin": [
+           -3,
+           33,
+           -3
+          ],
+          "size": [
+           6,
+           1,
+           6
+          ],
+          "uv": [
+           24,
+           11
+          ],
+          "inflate": 0.2
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "texture": "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAABEElEQVR42u2W3QqCQBCFfQYRNUOzWDQWEZGI6NGCIAh6kCAIgl7xhBeCiD8b7cJszLn87ubMzJlxHEVJWaMs96jrI4pih6o6YIi5bgDfXyKKVvC8BcIwHmSObRoruM/GCu4z6wyY6nqXTXW9y6wzYG70WzY3+i2zzgCV/W+Yyv43zDoDOAQ5BDkEOQT/MgSTRGCz2SLLCqRpBiEkKDFyqa9rpK9xjJPn4RJFuKUpzkGAKUYm9XWN9FzBfUYm9XXddZWudxmZ1Nd111VHv2VkUl/XXf9m/xvGIWhKpk/aW0o81mu88hz3JMFTCK3sZwNM33XyH97fPjJUPkHyBph+ackbYDoEHRaLxWKxWCwWTX0AUeYv7XT8d+wAAAAASUVORK5CYII=",
+   "attach": "head"
+  }
+ },
+ "bones": {
+  "right_arm": {
+   "rot": [
+    {
+     "t": 0,
+     "v": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 8,
+     "v": [
+      -150,
+      -18,
+      0
+     ],
+     "ease": "in_out"
+    },
+    {
+     "t": 34,
+     "v": [
+      -150,
+      -18,
+      0
+     ]
+    },
+    {
+     "t": 46,
+     "v": [
+      0,
+      0,
+      0
+     ],
+     "ease": "in_out"
+    }
+   ],
+   "bend": [
+    {
+     "t": 0,
+     "v": 0
+    },
+    {
+     "t": 8,
+     "v": 62,
+     "ease": "in_out"
+    },
+    {
+     "t": 14,
+     "v": 48,
+     "ease": "in_out"
+    },
+    {
+     "t": 26,
+     "v": 48
+    },
+    {
+     "t": 34,
+     "v": 62,
+     "ease": "in_out"
+    },
+    {
+     "t": 46,
+     "v": 0,
+     "ease": "in_out"
+    }
+   ]
+  },
+  "head": {
+   "rot": [
+    {
+     "t": 0,
+     "v": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 14,
+     "v": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 20,
+     "v": [
+      14,
+      0,
+      0
+     ],
+     "ease": "in_out"
+    },
+    {
+     "t": 26,
+     "v": [
+      14,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 34,
+     "v": [
+      0,
+      0,
+      0
+     ],
+     "ease": "in_out"
+    }
+   ]
+  },
+  "hat": {
+   "pos": [
+    {
+     "t": 8,
+     "v": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 14,
+     "v": [
+      0,
+      -3,
+      -1
+     ],
+     "ease": "in_out"
+    },
+    {
+     "t": 26,
+     "v": [
+      0,
+      -3,
+      -1
+     ]
+    },
+    {
+     "t": 34,
+     "v": [
+      0,
+      0,
+      0
+     ],
+     "ease": "in_out"
+    }
+   ],
+   "rot": [
+    {
+     "t": 8,
+     "v": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 14,
+     "v": [
+      -18,
+      0,
+      0
+     ],
+     "ease": "in_out"
+    },
+    {
+     "t": 26,
+     "v": [
+      -18,
+      0,
+      0
+     ]
+    },
+    {
+     "t": 34,
+     "v": [
+      0,
+      0,
+      0
+     ],
+     "ease": "in_out"
+    }
+   ]
+  }
+ }
+}

@@ -1841,9 +1841,19 @@ fn emote_review_sheets() -> Result<()> {
         } else {
             (0., clip.length)
         };
-        let mut sheet = image::RgbaImage::new(width * 4, height * 2);
-        for column in 0..4 {
-            let ticks = from + span * (column as f32 * 0.25 + if clip.looping { 0. } else { 0.2 });
+        // A long clip is shown at twice as many moments.
+        let columns: u32 = if clip.length > 100. { 8 } else { 4 };
+        let mut sheet = image::RgbaImage::new(width * columns, height * 2);
+        for column in 0..columns {
+            let share = column as f32 / columns as f32;
+            let ticks = from
+                + span
+                    * (share
+                        + if clip.looping {
+                            0.
+                        } else {
+                            0.8 / columns as f32
+                        });
             let at = now + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
             let mesh = crate::entity_mesh::build(&entities, at, 0.);
             assert!(
@@ -1854,6 +1864,10 @@ fn emote_review_sheets() -> Result<()> {
                 clip.id
             );
             renderer.replace_entities(&mesh);
+            // The textures of the models the emote brought, as the game hands them over.
+            for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
             for (row, position) in [Vec3::new(0., 1.2, 3.), Vec3::new(2.6, 1.5, 1.5)]
                 .into_iter()
                 .enumerate()
@@ -1895,8 +1909,94 @@ fn emote_review_sheets() -> Result<()> {
         None,
         now + Duration::from_millis(600),
     );
+    crate::emote::model::layers::renderer_replaced();
+    for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+        renderer.upload_player_texture(layer, &pixels);
+    }
     renderer.replace_ui(&b.mesh, true);
     renderer.update_camera(&camera);
     renderer.capture_image()?.save(dir.join("wheel.png"))?;
+
+    // The editor as the game shows it: the player under its camera, holding the clip's pose
+    // at the playhead, with the panels over it. Once on the hat's own bone, once on the clip.
+    use crate::emote_editor::{Editor, Selection};
+    let tip_hat = library
+        .clips
+        .iter()
+        .find(|clip| clip.id == "tip_hat")
+        .unwrap();
+    for (name, size, selection, tick) in [
+        (
+            "editor-bone.png",
+            (854, 480),
+            Selection::Target(crate::emote::Target::Model(0)),
+            18.,
+        ),
+        ("editor-clip.png", (1280, 720), Selection::Clip, 30.),
+        (
+            "editor-small.png",
+            (640, 480),
+            Selection::Target(crate::emote::Target::Bone(crate::emote::Bone::RightArm)),
+            8.,
+        ),
+    ] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.sky_color = [0.35, 0.45, 0.6, 1.];
+        renderer.fog_color = [0.35, 0.45, 0.6, 1.];
+        let mut editor = Editor::new((**tip_hat).clone(), Some("tip_hat".into()), 0.);
+        match selection {
+            Selection::Target(target) => editor.select(target),
+            Selection::Clip => {
+                let (_, gui) = crate::hud::gui_size(size);
+                // The "Clip" row is the first of the list.
+                editor.press([10., 20.], false, gui, &library);
+                editor.release([10., 20.]);
+            }
+        }
+        for _ in 0..tick as usize {
+            editor.key(
+                winit::keyboard::KeyCode::ArrowRight,
+                None,
+                Default::default(),
+            );
+        }
+        let mut entities = Entities::default();
+        entities.apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Player("Emoter".into()),
+                position: DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+        entities.tracked.get_mut(&1).unwrap().emote =
+            Some(Playing::held(editor.shown(), editor.tick(), now));
+        renderer.replace_entities(&crate::entity_mesh::build(&entities, now, 0.));
+        crate::emote::model::layers::renderer_replaced();
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        let (yaw, pitch, distance) = editor.orbit();
+        let target = Vec3::new(0., 1., 0.);
+        let offset = Vec3::new(
+            -yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        ) * distance;
+        camera.look_at(target + offset, target);
+        let (scale, gui) = crate::hud::gui_size(size);
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        editor.build(&mut b, gui, &library, Some([gui.0 / 2., gui.1 / 2. - 30.]));
+        renderer.replace_ui(&b.mesh, true);
+        renderer.update_camera(&camera);
+        renderer.capture_image()?.save(dir.join(name))?;
+    }
     Ok(())
 }

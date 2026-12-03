@@ -929,6 +929,10 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) {
         use gui::{Action, Screen};
+        if self.gui.screen == Screen::EmoteEditor {
+            self.emote_editor_key(key, text);
+            return;
+        }
         if self.gui.screen == Screen::ItemsControls && self.item_bind_key(key) {
             return;
         }

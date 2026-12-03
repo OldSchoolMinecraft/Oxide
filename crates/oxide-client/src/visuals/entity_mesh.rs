@@ -25,6 +25,12 @@ pub fn skin_rectangle(skin: Skin, rect: [u8; 4]) -> u32 {
         | (u32::from(h) << 23)
 }
 
+/// Whether a player-texture layer is drawn red when its owner is hurt: a skin (the even
+/// layers; a cape is the odd one after it) or an emote's model, but not a cape.
+fn skin_layer(layer: u32) -> bool {
+    layer.is_multiple_of(2) || layer >= crate::emote::model::layers::FIRST
+}
+
 #[derive(Clone)]
 struct Part {
     pivot: Vec3,
@@ -177,8 +183,23 @@ struct Builder<'a> {
     root: Option<Mat4>,
     /// An emote's waist bend, in the same space: the turn of everything above the waist.
     waist: Option<Mat4>,
+    /// For the emote editor: which vertices belong to which bone, when it asks.
+    picks: Option<Vec<Pick>>,
 }
 impl Builder<'_> {
+    /// Notes that the vertices added since `start` are `target`'s, when picks are kept.
+    fn pick(&mut self, target: crate::emote::Target, start: usize) {
+        let end = self.mesh.vertices.len();
+        if let Some(picks) = &mut self.picks
+            && end > start
+        {
+            picks.push(Pick {
+                target,
+                vertices: start..end,
+            });
+        }
+    }
+
     /// Takes the whole-model and waist moves of a pose's emote, for the parts added after.
     fn rig(&mut self, pose: &BipedPose) {
         self.root = pose.emote.root_matrix();
@@ -314,6 +335,13 @@ impl Builder<'_> {
     }
 }
 
+/// A run of a mesh's vertices that draws one bone, for picking it with the mouse.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub target: crate::emote::Target,
+    pub vertices: std::ops::Range<usize>,
+}
+
 struct BipedPose {
     body: [f32; 3],
     arms: [[f32; 3]; 2],
@@ -349,7 +377,7 @@ fn java_mirror() -> Mat4 {
 /// The parts of a pose only an emote sets, in Java's axes: bends (`[angle, hinge turn, twist]`;
 /// limbs are right then left), the head's roll and sideways shift, scales, and the whole
 /// model's offset, turn about the hips and scale from the feet.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct EmotePose {
     arm_bends: [[f32; 3]; 2],
     leg_bends: [[f32; 3]; 2],
@@ -361,6 +389,8 @@ struct EmotePose {
     arm_scales: [[f32; 3]; 2],
     leg_scales: [[f32; 3]; 2],
     root: Option<([f32; 3], [f32; 3], [f32; 3])>,
+    /// The models the emote brings, as they stand at this moment.
+    models: Vec<crate::emote::PosedModel>,
 }
 impl Default for EmotePose {
     fn default() -> Self {
@@ -374,6 +404,7 @@ impl Default for EmotePose {
             arm_scales: [[1.; 3]; 2],
             leg_scales: [[1.; 3]; 2],
             root: None,
+            models: Vec::new(),
         }
     }
 }
@@ -410,7 +441,7 @@ const ARM_JOINT: Vec3 = Vec3::new(-1., 4., 0.);
 /// Blends a playing emote over the vanilla pose by its weight. Limbs and the torso turn to the
 /// clip's angles; the head's are added to where the player looks, or take its place; offsets,
 /// bends and scales are added.
-fn apply_emote(pose: &mut BipedPose, emote: &crate::emote::Pose) {
+fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     use crate::emote::Bone;
     let w = emote.weight;
     if w <= 0. {
@@ -483,6 +514,8 @@ fn apply_emote(pose: &mut BipedPose, emote: &crate::emote::Pose) {
             scale(Bone::Root),
         ));
     }
+    // A model has no vanilla pose to blend from: it is there for as long as the emote is.
+    pose.emote.models = emote.models;
 }
 
 #[cfg(test)]
@@ -717,6 +750,7 @@ fn build_filtered<'a>(
             angles,
             root: None,
             waist: None,
+            picks: None,
         };
         let swing = entity.swing_pair(now);
         match &entity.kind {
@@ -896,7 +930,7 @@ fn build_filtered<'a>(
         let hurt = entity.hurt(now);
         if hurt || white > 0 {
             for vertex in &mut mesh.vertices[start..] {
-                if vertex.mode == 3. || (vertex.mode == 15. && vertex.tile.is_multiple_of(2)) {
+                if vertex.mode == 3. || (vertex.mode == 15. && skin_layer(vertex.tile)) {
                     if hurt {
                         vertex.mode += 64.;
                     }
@@ -1220,10 +1254,40 @@ pub fn emote_portrait(
         angles: ModelAngles::default(),
         root: None,
         waist: None,
+        picks: None,
     };
     biped(&mut b, entity, [0.; 2], false, false, now);
     gui_relight(&mut mesh);
     mesh
+}
+
+/// A player's body and its emote's models as the world draws them about `origin`, with which
+/// vertices draw which bone: what the emote editor's mouse picks from.
+pub fn player_picks(
+    entity: &Entity,
+    now: Instant,
+    origin: glam::DVec3,
+    look: Option<crate::player_appearance::Look>,
+) -> (Mesh, Vec<Pick>) {
+    let (base, rotation) = crate::entity_pose::frame(entity, None, now, origin);
+    let mut mesh = Mesh::default();
+    let mut b = Builder {
+        classic: look.is_some_and(|look| look.classic),
+        mesh: &mut mesh,
+        base,
+        rotation,
+        scale: 1. / 16.,
+        stretch: Vec3::ONE,
+        material: player_material(look),
+        tint: [1.; 3],
+        angles: entity.model_angles(now),
+        root: None,
+        waist: None,
+        picks: Some(Vec::new()),
+    };
+    biped(&mut b, entity, entity.swing_pair(now), false, false, now);
+    let picks = b.picks.take().unwrap_or_default();
+    (mesh, picks)
 }
 
 /// GuiInventory's player: the player itself (`player`, walking, swinging, sneaking, riding,
@@ -1266,6 +1330,7 @@ pub fn portrait_with_fire(
         },
         root: None,
         waist: None,
+        picks: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     held_equipment(&mut b, entity, now);
@@ -1274,7 +1339,7 @@ pub fn portrait_with_fire(
     // RenderLiving's hurt overlay.
     if entity.hurt(now) {
         for vertex in &mut mesh.vertices {
-            if vertex.mode == 3. || (vertex.mode == 15. && vertex.tile.is_multiple_of(2)) {
+            if vertex.mode == 3. || (vertex.mode == 15. && skin_layer(vertex.tile)) {
                 vertex.mode += 64.;
             }
         }
@@ -1342,6 +1407,7 @@ pub fn local_armor(
             angles,
             root: None,
             waist: None,
+            picks: None,
         };
         armor(&mut b, &inventory.slots[5..9], entity, now);
     }
@@ -1377,6 +1443,7 @@ pub(crate) fn cuboid_reference_mesh(case: &serde_json::Value) -> Mesh {
         angles: ModelAngles::default(),
         root: None,
         waist: None,
+        picks: None,
     }
     .add(part);
     mesh
@@ -1440,6 +1507,7 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
 }
 
 mod models;
+mod props;
 use models::{biped, biped_pose, chicken, creeper, quadruped, spider, wolf};
 #[cfg(test)]
 use models::{classic_idle, classic_pose};

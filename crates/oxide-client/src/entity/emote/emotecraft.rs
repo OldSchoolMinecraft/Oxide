@@ -345,7 +345,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Clip> {
                 }
             }
             tracks.push(Track {
-                bone,
+                target: Target::Bone(bone),
                 channel,
                 keys: kept,
             });
@@ -354,7 +354,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Clip> {
     ensure!(!tracks.is_empty(), "moves no part this client knows");
     let head_follows_look = !tracks
         .iter()
-        .any(|track| track.bone == Bone::Head && track.channel == Channel::Rot);
+        .any(|track| track.target == Target::Bone(Bone::Head) && track.channel == Channel::Rot);
     let name = match &json["name"] {
         Value::String(name) => display_name(name),
         // A text component, as Minecraft writes names.
@@ -377,6 +377,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Clip> {
             cancel_on_move: true,
             head_follows_look,
             tracks,
+            models: Vec::new(),
             source: Arc::from(""),
         }
     } else {
@@ -391,6 +392,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Clip> {
             cancel_on_move: true,
             head_follows_look,
             tracks,
+            models: Vec::new(),
             source: Arc::from(""),
         }
     })

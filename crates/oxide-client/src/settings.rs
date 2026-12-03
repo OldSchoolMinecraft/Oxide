@@ -453,12 +453,17 @@ pub struct Settings {
     pub classic_logo_text: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
+    /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
+    pub emote_wheel_version: u8,
     pub bindings: Vec<KeyCode>,
 }
 pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
 /// Oxide's minimap keys follow the Controls screen's; they have their own page.
 pub const MINIMAP_BINDINGS: std::ops::Range<usize> = 13..17;
+/// The wheel's arrangement now: 3 since the rat dance took the hat tip's place on the first
+/// page, the hat tip going to the page after.
+pub const EMOTE_WHEEL_VERSION: u8 = 3;
 /// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
 /// existed keep every key they had.
 pub const EMOTE_BINDING: usize = 17;
@@ -562,6 +567,7 @@ impl Default for Settings {
             render_scale: 100,
             texture_pack: String::new(),
             emote_wheel: Vec::new(),
+            emote_wheel_version: 0,
             bindings: CONTROLS.iter().map(|c| c.1).collect(),
         }
     }
@@ -1233,6 +1239,9 @@ impl Settings {
         if let Some(v) = values.get("emote_wheel") {
             s.emote_wheel = serde_json::from_str(v).unwrap_or_default();
         }
+        if let Some(v) = values.get("emote_wheel_version") {
+            s.emote_wheel_version = v.parse().unwrap_or(0);
+        }
         s.menu_logo = match values.get("menu_logo").map(String::as_str) {
             Some("classic") => MenuLogo::Classic,
             Some("oxide") => MenuLogo::Oxide,
@@ -1398,6 +1407,10 @@ impl Settings {
         values.insert(
             "emote_wheel".into(),
             serde_json::to_string(&self.emote_wheel)?,
+        );
+        values.insert(
+            "emote_wheel_version".into(),
+            self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
         values.insert(

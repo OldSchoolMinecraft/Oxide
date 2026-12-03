@@ -92,7 +92,7 @@ pub(super) fn biped_pose(
 /// The pose with the entity's emote, if it plays one, blended over it.
 fn with_emote(mut pose: BipedPose, entity: &Entity, now: Instant) -> BipedPose {
     if let Some(playing) = &entity.emote {
-        apply_emote(&mut pose, &playing.pose(now));
+        apply_emote(&mut pose, playing.pose(now));
     }
     pose
 }
@@ -174,8 +174,10 @@ pub(super) fn biped(
     }
     let modern = matches!(b.material, Material::Player { modern: true, .. });
     let slim = matches!(b.material, Material::Player { slim: true, .. });
+    use crate::emote::{Bone, Target};
     let pose = biped_pose(b.angles, entity, swing, zombie, now, b.classic);
     b.rig(&pose);
+    let start = b.mesh.vertices.len();
     b.add(pose.head(Part::java(
         pose.head_pivot(),
         [-4., -8., -4.],
@@ -191,6 +193,8 @@ pub(super) fn biped(
         ))
         .inflate(0.5),
     );
+    b.pick(Target::Bone(Bone::Head), start);
+    let start = b.mesh.vertices.len();
     let [x, y, z] = pose.body;
     b.add(
         Part::java(
@@ -215,7 +219,9 @@ pub(super) fn biped(
             .inflate(0.25),
         );
     }
+    b.pick(Target::Bone(Bone::Torso), start);
     for i in 0..2 {
+        let start = b.mesh.vertices.len();
         let width = if thin {
             2.
         } else if slim {
@@ -254,6 +260,8 @@ pub(super) fn biped(
             b.add(overlay.inflate(0.25));
         }
         b.add(part);
+        b.pick(Target::Bone([Bone::RightArm, Bone::LeftArm][i]), start);
+        let start = b.mesh.vertices.len();
         let width = if thin { 2. } else { 4. };
         let [x, y, z] = pose.legs[i];
         let mut part = Part::java(
@@ -274,7 +282,10 @@ pub(super) fn biped(
             b.add(overlay.inflate(0.25));
         }
         b.add(part);
+        b.pick(Target::Bone([Bone::RightLeg, Bone::LeftLeg][i]), start);
     }
+    // What the emote brings with it rides on the pose just drawn.
+    super::props::models(b, &pose, slim);
 }
 
 pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], kind: u8) {

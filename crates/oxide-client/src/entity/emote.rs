@@ -1,4 +1,5 @@
-//! Emotes: keyframed clips that pose the player model's bones over the vanilla animation.
+//! Emotes: keyframed clips that pose the player model's bones over the vanilla animation, and
+//! the models (props) a clip brings with it.
 //!
 //! A clip is a JSON file (`format` 1). Times are in ticks (20 a second), angles in degrees and
 //! offsets in model pixels, all in Minecraft's model axes: +Y is down, the face looks along -Z,
@@ -9,13 +10,18 @@
 //!   "format": 1, "name": "Wave", "length": 40,
 //!   "loop": false, "loop_start": 0, "fade_in": 3, "fade_out": 4,
 //!   "cancel_on_move": true, "head_follows_look": true,
+//!   "models": {
+//!     "hat": {"file": "tophat", "attach": "head"}
+//!   },
 //!   "bones": {
 //!     "right_arm": {
 //!       "rot":   [{"t": 0, "v": [0, 0, 0]}, {"t": 6, "v": [0, 0, 115], "ease": "in_out"}],
 //!       "pos":   [{"t": 0, "v": [0, 0, 0]}],
 //!       "bend":  [{"t": 6, "v": [70, 90]}],
 //!       "scale": [{"t": 0, "v": 1}]
-//!     }
+//!     },
+//!     "hat": {"pos": [{"t": 0, "v": [0, -1, 0]}]},
+//!     "hat.brim": {"rot": [{"t": 0, "v": [0, 0, 10]}]}
 //!   }
 //! }
 //! ```
@@ -40,22 +46,43 @@
 //! unless `head_follows_look` is false. `ease` shapes the way into its key: `linear`, `in`,
 //! `out`, `in_out` or `step`.
 //!
+//! Models: each entry of `models` is a Blockbench model (`model`) under a name of the clip's
+//! choosing. `file` names it in the `models` folder beside the clips (`tophat.geo.json` with
+//! `tophat.png`); a clip sent to another player carries it instead as `geometry` (that file's
+//! JSON) and `texture` (the PNG in base64). `attach` is the part of the player its loose bones
+//! ride on (`model::Socket`; `root` if left out). Under `bones` the model's name keys the model
+//! as a whole and `name.bone` one of its bones, each with `rot`, `pos` and `scale`; a scale of
+//! 0 hides it.
+//!
 //! Names this version does not know are skipped, so later clips still load here. Emotecraft's
 //! own JSON files load too (`emotecraft`).
 
 mod emotecraft;
+mod fbx;
+mod glb;
+pub mod model;
+mod retarget;
+
+pub use model::{Model, Socket, Texture};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
-use std::{path::Path, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use web_time::Instant;
 
 pub const TICKS_PER_SECOND: f32 = 20.;
 /// How long a one-shot clip's preview rests on its last pose before it replays, in ticks.
 const PREVIEW_PAUSE: f32 = 12.;
 const FORMAT: u64 = 1;
+/// Models one clip may bring.
+pub const MAX_MODELS: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bone {
     Root,
     Head,
@@ -75,29 +102,73 @@ const BONE_NAMES: [(&str, Bone); BONES] = [
     ("right_leg", Bone::RightLeg),
     ("left_leg", Bone::LeftLeg),
 ];
+impl Bone {
+    pub const ALL: [Self; BONES] = [
+        Self::Root,
+        Self::Head,
+        Self::Torso,
+        Self::RightArm,
+        Self::LeftArm,
+        Self::RightLeg,
+        Self::LeftLeg,
+    ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Channel {
+    pub fn name(self) -> &'static str {
+        BONE_NAMES[self as usize].0
+    }
+}
+
+/// What a track moves: one of the player's bones, a model of the clip's as a whole, or one of
+/// that model's bones. Models and their bones are counted as the clip and the model list them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Bone(Bone),
+    Model(usize),
+    ModelBone(usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
     Rot,
     Pos,
     Bend,
     Scale,
 }
 impl Channel {
-    /// The channel a bone has under this name, if it has one.
-    fn named(name: &str, bone: Bone) -> Option<Self> {
-        match name {
-            "rot" => Some(Self::Rot),
-            "pos" => Some(Self::Pos),
-            "bend" if !matches!(bone, Bone::Root | Bone::Head) => Some(Self::Bend),
-            "scale" if bone != Bone::Torso => Some(Self::Scale),
-            _ => None,
+    pub const ALL: [Self; 4] = [Self::Rot, Self::Pos, Self::Bend, Self::Scale];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rot => "rot",
+            Self::Pos => "pos",
+            Self::Bend => "bend",
+            Self::Scale => "scale",
+        }
+    }
+
+    /// Whether `target` has this channel: the root and the head do not bend, the torso does
+    /// not scale, and a model's bones turn, move and scale.
+    pub fn fits(self, target: Target) -> bool {
+        match (self, target) {
+            (Self::Rot | Self::Pos, _) => true,
+            (Self::Bend, Target::Bone(bone)) => !matches!(bone, Bone::Root | Bone::Head),
+            (Self::Scale, Target::Bone(bone)) => bone != Bone::Torso,
+            (Self::Bend, _) => false,
+            (Self::Scale, _) => true,
+        }
+    }
+
+    /// The value a bone has on this channel with nothing keyed.
+    pub fn rest(self) -> [f32; 3] {
+        match self {
+            Self::Scale => [1.; 3],
+            _ => [0.; 3],
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Ease {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ease {
     Linear,
     In,
     Out,
@@ -105,6 +176,18 @@ enum Ease {
     Step,
 }
 impl Ease {
+    pub const ALL: [Self; 5] = [Self::Linear, Self::In, Self::Out, Self::InOut, Self::Step];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::In => "in",
+            Self::Out => "out",
+            Self::InOut => "in_out",
+            Self::Step => "step",
+        }
+    }
+
     fn apply(self, t: f32) -> f32 {
         match self {
             Self::Linear => t,
@@ -116,21 +199,27 @@ impl Ease {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Key {
-    tick: f32,
-    value: [f32; 3],
-    ease: Ease,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Key {
+    pub tick: f32,
+    /// Degrees for `rot` and `bend`, model pixels for `pos`, factors for `scale`.
+    pub value: [f32; 3],
+    /// The way into this key from the one before.
+    pub ease: Ease,
 }
 
-#[derive(Clone, Debug)]
-struct Track {
-    bone: Bone,
-    channel: Channel,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub target: Target,
+    pub channel: Channel,
     /// In tick order, at least one.
     keys: Vec<Key>,
 }
 impl Track {
+    pub fn keys(&self) -> &[Key] {
+        &self.keys
+    }
+
     fn sample(&self, tick: f32) -> [f32; 3] {
         let next = self.keys.partition_point(|key| key.tick <= tick);
         let Some(to) = self.keys.get(next) else {
@@ -156,14 +245,43 @@ pub struct BonePose {
     pub bend: Option<[f32; 3]>,
     pub scale: Option<[f32; 3]>,
 }
+impl BonePose {
+    fn set(&mut self, channel: Channel, value: [f32; 3], model: bool) {
+        match channel {
+            Channel::Rot => self.rot = Some(value.map(f32::to_radians)),
+            Channel::Pos => self.pos = Some(value),
+            Channel::Bend => self.bend = Some(value.map(f32::to_radians)),
+            // A model's bone may shrink to nothing, which hides it.
+            Channel::Scale if model => self.scale = Some(value.map(|v| v.clamp(0., 16.))),
+            Channel::Scale => self.scale = Some(value.map(|v| v.clamp(0.05, 8.))),
+        }
+    }
+}
+
+/// One of a clip's models at one moment: the model as a whole, then each of its bones.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelPose {
+    pub root: BonePose,
+    pub bones: Vec<BonePose>,
+}
+
+/// A model with where it rides and how it is posed.
+#[derive(Clone, Debug)]
+pub struct PosedModel {
+    pub model: Arc<Model>,
+    pub socket: Socket,
+    pub pose: ModelPose,
+}
 
 /// A sampled clip with how far it has faded in (0 to 1).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Pose {
     pub weight: f32,
     pub bones: [BonePose; BONES],
     /// Whether the head's rotation adds to where the player looks, or replaces it.
     pub head_follows_look: bool,
+    /// The clip's models as they stand at this moment.
+    pub models: Vec<PosedModel>,
 }
 impl Pose {
     pub fn bone(&self, bone: Bone) -> &BonePose {
@@ -171,7 +289,103 @@ impl Pose {
     }
 }
 
-#[derive(Clone, Debug)]
+/// A model as one clip uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    /// The clip's name for it, which its tracks go by.
+    pub name: String,
+    pub model: Arc<Model>,
+    /// The part of the player its loose root bones ride on.
+    pub socket: Socket,
+    /// Its name in the models folder, when it was read from there.
+    pub file: Option<String>,
+}
+
+/// Where a clip's `file` models come from.
+pub trait ModelFiles {
+    fn model(&self, file: &str) -> Result<Arc<Model>>;
+}
+
+/// No files: a clip from another player, or built in, carries its models itself.
+pub struct Bundled;
+impl ModelFiles for Bundled {
+    fn model(&self, file: &str) -> Result<Arc<Model>> {
+        bail!("model file {file:?} is not bundled with the emote")
+    }
+}
+
+/// The models folder beside the clips. A file is read once however many clips use it.
+pub struct ModelFolder {
+    folder: PathBuf,
+    read: RefCell<BTreeMap<String, Result<Arc<Model>, String>>>,
+}
+impl ModelFolder {
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            read: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// The models in the folder, by the name a clip's `file` gives them.
+    pub fn names(&self) -> Vec<String> {
+        let Ok(entries) = crate::fs::read_dir(&self.folder) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| Some(entry.ok()?.file_name().to_str()?.to_owned()))
+            .filter_map(|name| {
+                let stem = name
+                    .strip_suffix(".geo.json")
+                    .or_else(|| name.strip_suffix(".json"))?;
+                valid_name(stem).then(|| stem.to_owned())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn read(&self, file: &str) -> Result<Model> {
+        ensure!(valid_name(file), "model file name {file:?} is not allowed");
+        let geometry = [format!("{file}.geo.json"), format!("{file}.json")]
+            .iter()
+            .find_map(|name| crate::fs::read_to_string(self.folder.join(name)).ok())
+            .with_context(|| format!("models/{file}.geo.json is missing"))?;
+        let geometry: Value = serde_json::from_str(&geometry)
+            .with_context(|| format!("models/{file}.geo.json is not valid JSON"))?;
+        let texture = crate::fs::read(self.folder.join(format!("{file}.png")))
+            .with_context(|| format!("models/{file}.png is missing"))?;
+        Model::parse(&geometry, Texture::from_png(&texture)?)
+            .with_context(|| format!("models/{file}.geo.json"))
+    }
+}
+impl ModelFiles for ModelFolder {
+    fn model(&self, file: &str) -> Result<Arc<Model>> {
+        self.read
+            .borrow_mut()
+            .entry(file.to_owned())
+            .or_insert_with(|| {
+                self.read(file)
+                    .map(Arc::new)
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+/// A clip's name for a model, or a model's file name: letters, digits, `_` and `-`, so it is
+/// no path and no bone of the player's, and can be told from its bones after a dot.
+pub fn valid_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !BONE_NAMES.iter().any(|(bone, _)| *bone == name)
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     /// The file's stem, or the built-in's name.
     pub id: String,
@@ -186,21 +400,51 @@ pub struct Clip {
     pub cancel_on_move: bool,
     pub head_follows_look: bool,
     tracks: Vec<Track>,
-    /// The JSON the clip was read from, as it is sent to other players' clients.
+    pub models: Vec<Attached>,
+    /// The clip's JSON as it is sent to other players' clients, with its models in it.
     pub source: Arc<str>,
 }
 impl Clip {
-    /// A clip from either format this client reads: its own, or Emotecraft's.
+    /// A clip from either format this client reads: its own, or Emotecraft's. Its models must
+    /// be in the text, as they are in a clip another player sent.
     pub fn parse(id: &str, text: &str) -> Result<Self> {
-        let mut clip = Self::parse_json(id, text)?;
-        clip.source = Arc::from(text);
+        Self::parse_with(id, text, &Bundled)
+    }
+
+    /// `parse`, with the models folder to read a clip's `file` models from.
+    pub fn parse_with(id: &str, text: &str, files: &dyn ModelFiles) -> Result<Self> {
+        let json: Value = serde_json::from_str(text).context("Emote is not valid JSON")?;
+        let mut clip = Self::parse_json(id, &json, files)?;
+        // Another client has no models folder: what goes out carries the models themselves.
+        clip.source = if clip.models.iter().any(|model| model.file.is_some()) {
+            Arc::from(clip.to_json(true))
+        } else {
+            Arc::from(text)
+        };
         Ok(clip)
     }
 
-    fn parse_json(id: &str, text: &str) -> Result<Self> {
-        let json: Value = serde_json::from_str(text).context("Emote is not valid JSON")?;
+    /// An empty clip, for the editor to fill.
+    pub fn blank(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: display_name(name),
+            length: 40.,
+            looping: false,
+            loop_start: 0.,
+            fade_in: 3.,
+            fade_out: 4.,
+            cancel_on_move: true,
+            head_follows_look: true,
+            tracks: Vec::new(),
+            models: Vec::new(),
+            source: Arc::from(""),
+        }
+    }
+
+    fn parse_json(id: &str, json: &Value, files: &dyn ModelFiles) -> Result<Self> {
         if json["emote"].is_object() {
-            return emotecraft::import(id, &json).context("Emotecraft emote");
+            return emotecraft::import(id, json).context("Emotecraft emote");
         }
         let format = json["format"].as_u64().context("Emote has no format")?;
         ensure!(
@@ -225,32 +469,52 @@ impl Clip {
                     .with_context(|| format!("Emote {key} must be true or false")),
             }
         };
+        let mut models: Vec<Attached> = Vec::new();
+        if let Some(listed) = json["models"].as_object() {
+            ensure!(
+                listed.len() <= MAX_MODELS,
+                "Emote brings more than {MAX_MODELS} models"
+            );
+            for (name, entry) in listed {
+                ensure!(valid_name(name), "Emote model name {name:?} is not allowed");
+                models.push(
+                    parse_model(name, entry, files)
+                        .with_context(|| format!("Emote model {name}"))?,
+                );
+            }
+        }
         let mut tracks = Vec::new();
         let mut last_key = 0_f32;
         if let Some(bones) = json["bones"].as_object() {
             for (bone_name, channels) in bones {
-                let Some(&(_, bone)) = BONE_NAMES.iter().find(|(name, _)| name == bone_name) else {
+                let Some(target) = target_named(bone_name, &models) else {
                     continue;
                 };
                 let channels = channels
                     .as_object()
                     .with_context(|| format!("Emote bone {bone_name} must be an object"))?;
                 for (channel_name, keys) in channels {
-                    let Some(channel) = Channel::named(channel_name, bone) else {
+                    let Some(channel) = Channel::ALL
+                        .into_iter()
+                        .find(|channel| channel.name() == channel_name && channel.fits(target))
+                    else {
                         continue;
                     };
                     let keys = parse_keys(keys, channel)
                         .with_context(|| format!("Emote track {bone_name}.{channel_name}"))?;
                     last_key = last_key.max(keys.last().map_or(0., |key| key.tick));
                     tracks.push(Track {
-                        bone,
+                        target,
                         channel,
                         keys,
                     });
                 }
             }
         }
-        ensure!(!tracks.is_empty(), "Emote moves no bone this client knows");
+        ensure!(
+            !tracks.is_empty() || !models.is_empty(),
+            "Emote moves no bone this client knows"
+        );
         let length = number("length", last_key)?;
         ensure!(length > 0., "Emote length must be more than 0");
         let looping = flag("loop", false)?;
@@ -272,34 +536,476 @@ impl Clip {
             cancel_on_move: flag("cancel_on_move", true)?,
             head_follows_look: flag("head_follows_look", true)?,
             tracks,
+            models,
             source: Arc::from(""),
         })
     }
 
-    /// The bones `ticks` after the clip began; a looping clip wraps, another holds its end.
-    pub fn sample(&self, ticks: f32) -> [BonePose; BONES] {
-        let tick = if self.looping && ticks >= self.length {
+    /// The moment of the clip `ticks` after it began: a looping clip wraps, another holds its
+    /// end.
+    fn tick_at(&self, ticks: f32) -> f32 {
+        if self.looping && ticks >= self.length {
             self.loop_start + (ticks - self.loop_start) % (self.length - self.loop_start)
         } else {
             ticks.clamp(0., self.length)
-        };
+        }
+    }
+
+    /// The player's bones `ticks` after the clip began.
+    pub fn sample(&self, ticks: f32) -> [BonePose; BONES] {
+        let tick = self.tick_at(ticks);
         let mut bones = [BonePose::default(); BONES];
         for track in &self.tracks {
-            let value = track.sample(tick);
-            let bone = &mut bones[track.bone as usize];
-            match track.channel {
-                Channel::Rot => bone.rot = Some(value.map(f32::to_radians)),
-                Channel::Pos => bone.pos = Some(value),
-                Channel::Bend => bone.bend = Some(value.map(f32::to_radians)),
-                Channel::Scale => bone.scale = Some(value.map(|v| v.clamp(0.05, 8.))),
+            if let Target::Bone(bone) = track.target {
+                bones[bone as usize].set(track.channel, track.sample(tick), false);
             }
         }
         bones
     }
+
+    /// The clip's models `ticks` after it began, in the order of `models`.
+    pub fn sample_models(&self, ticks: f32) -> Vec<PosedModel> {
+        if self.models.is_empty() {
+            return Vec::new();
+        }
+        let tick = self.tick_at(ticks);
+        let mut poses: Vec<PosedModel> = self
+            .models
+            .iter()
+            .map(|attached| PosedModel {
+                model: attached.model.clone(),
+                socket: attached.socket,
+                pose: ModelPose {
+                    root: BonePose::default(),
+                    bones: vec![BonePose::default(); attached.model.bones.len()],
+                },
+            })
+            .collect();
+        for track in &self.tracks {
+            let pose = match track.target {
+                Target::Model(model) => poses.get_mut(model).map(|posed| &mut posed.pose.root),
+                Target::ModelBone(model, bone) => poses
+                    .get_mut(model)
+                    .and_then(|posed| posed.pose.bones.get_mut(bone)),
+                Target::Bone(_) => None,
+            };
+            if let Some(pose) = pose {
+                pose.set(track.channel, track.sample(tick), true);
+            }
+        }
+        poses
+    }
+
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    pub fn track(&self, target: Target, channel: Channel) -> Option<&Track> {
+        self.tracks
+            .iter()
+            .find(|track| track.target == target && track.channel == channel)
+    }
+
+    /// The value `target` has on `channel` at `tick`, in the units keys are written in: the
+    /// track's, or the channel's rest where nothing is keyed.
+    pub fn value_at(&self, target: Target, channel: Channel, tick: f32) -> [f32; 3] {
+        self.track(target, channel)
+            .map_or(channel.rest(), |track| track.sample(tick))
+    }
+
+    /// The key of `target`'s `channel` at `tick`, if one is there.
+    pub fn key_at(&self, target: Target, channel: Channel, tick: f32) -> Option<Key> {
+        self.track(target, channel)?
+            .keys
+            .iter()
+            .copied()
+            .find(|key| (key.tick - tick).abs() < 1e-3)
+    }
+
+    /// Puts a key at `tick`, in place of the one there if there is one. With no `ease` the key
+    /// there keeps its own and a new one eases in and out.
+    pub fn set_key(
+        &mut self,
+        target: Target,
+        channel: Channel,
+        tick: f32,
+        value: [f32; 3],
+        ease: Option<Ease>,
+    ) {
+        if !channel.fits(target) || !tick.is_finite() || !value.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let tick = tick.max(0.);
+        let index = match self
+            .tracks
+            .iter()
+            .position(|track| track.target == target && track.channel == channel)
+        {
+            Some(index) => index,
+            None => {
+                self.tracks.push(Track {
+                    target,
+                    channel,
+                    keys: Vec::new(),
+                });
+                self.tracks.len() - 1
+            }
+        };
+        let keys = &mut self.tracks[index].keys;
+        match keys.iter_mut().find(|key| (key.tick - tick).abs() < 1e-3) {
+            Some(key) => {
+                key.value = value;
+                key.ease = ease.unwrap_or(key.ease);
+            }
+            None => {
+                let at = keys.partition_point(|key| key.tick < tick);
+                keys.insert(
+                    at,
+                    Key {
+                        tick,
+                        value,
+                        ease: ease.unwrap_or(Ease::InOut),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Takes the key at `tick` away, and the track with its last key. False when none is there.
+    pub fn remove_key(&mut self, target: Target, channel: Channel, tick: f32) -> bool {
+        let Some(index) = self
+            .tracks
+            .iter()
+            .position(|track| track.target == target && track.channel == channel)
+        else {
+            return false;
+        };
+        let keys = &mut self.tracks[index].keys;
+        let Some(at) = keys.iter().position(|key| (key.tick - tick).abs() < 1e-3) else {
+            return false;
+        };
+        keys.remove(at);
+        if keys.is_empty() {
+            self.tracks.remove(index);
+        }
+        true
+    }
+
+    /// Moves the key at `from` to `to`, over the key there if there is one.
+    pub fn move_key(&mut self, target: Target, channel: Channel, from: f32, to: f32) -> bool {
+        let Some(key) = self.key_at(target, channel, from) else {
+            return false;
+        };
+        if (from - to).abs() < 1e-3 {
+            return true;
+        }
+        self.remove_key(target, channel, from);
+        self.remove_key(target, channel, to);
+        self.set_key(target, channel, to, key.value, Some(key.ease));
+        true
+    }
+
+    /// Brings `model` into the clip under `name`. Fails when the name is taken or the clip is
+    /// full.
+    pub fn attach_model(
+        &mut self,
+        name: &str,
+        model: Arc<Model>,
+        socket: Socket,
+        file: Option<String>,
+    ) -> Result<usize> {
+        ensure!(valid_name(name), "Model name {name:?} is not allowed");
+        ensure!(
+            self.models.len() < MAX_MODELS,
+            "An emote brings at most {MAX_MODELS} models"
+        );
+        ensure!(
+            !self.models.iter().any(|attached| attached.name == name),
+            "The emote already has a model named {name}"
+        );
+        self.models.push(Attached {
+            name: name.to_owned(),
+            model,
+            socket,
+            file,
+        });
+        Ok(self.models.len() - 1)
+    }
+
+    /// Takes a model and its tracks out of the clip.
+    pub fn detach_model(&mut self, index: usize) {
+        if index >= self.models.len() {
+            return;
+        }
+        self.models.remove(index);
+        self.tracks.retain_mut(|track| match &mut track.target {
+            Target::Bone(_) => true,
+            Target::Model(model) | Target::ModelBone(model, _) => {
+                if *model == index {
+                    return false;
+                }
+                if *model > index {
+                    *model -= 1;
+                }
+                true
+            }
+        });
+    }
+
+    /// Makes the clip come round: over its last `blend` ticks every bone is brought to where
+    /// it is at the start, and the clip is set to loop from there.
+    pub fn close_loop(&mut self, blend: f32) {
+        let length = self.length;
+        let from = (length - blend.max(1.)).max(0.).ceil();
+        for track in &mut self.tracks {
+            let (first, last) = (track.sample(0.), track.sample(length));
+            // Where the clip started, written as the end would write it, so that the blend
+            // goes the short way there. It is chosen once for the track: chosen key by key,
+            // a value halfway between two ways of writing it would take one and its
+            // neighbour the other, a whole turn apart.
+            let mut target = first;
+            if track.channel == Channel::Bend {
+                // A fold is the same fold with its angle the other way and its hinge half a
+                // turn round, and a motion that winds its hinge ends on that form.
+                let apart = |turn: f32| {
+                    let apart = (last[1] - turn).rem_euclid(360.);
+                    apart.min(360. - apart)
+                };
+                let far = |form: [f32; 3]| (last[0] - form[0]).abs() + apart(form[1]);
+                let mirrored = [-first[0], first[1] + 180., first[2]];
+                if far(mirrored) < far(first) {
+                    target = mirrored;
+                }
+            }
+            let angles = match track.channel {
+                Channel::Rot => 0..3,
+                Channel::Bend => 1..3,
+                Channel::Pos | Channel::Scale => 0..0,
+            };
+            for axis in angles {
+                target[axis] += ((last[axis] - target[axis]) / 360.).round() * 360.;
+            }
+            let mut blended = Vec::new();
+            let mut tick = from;
+            loop {
+                let share = ((tick - from) / (length - from).max(f32::EPSILON)).clamp(0., 1.);
+                let share = share * share * (3. - 2. * share);
+                let value = track.sample(tick);
+                blended.push(Key {
+                    tick,
+                    value: std::array::from_fn(|axis| {
+                        // To the hundredth, as a file keeps it.
+                        ((value[axis] + (target[axis] - value[axis]) * share) * 100.).round() / 100.
+                    }),
+                    ease: Ease::Linear,
+                });
+                if tick >= length {
+                    break;
+                }
+                tick = (tick + 1.).min(length);
+            }
+            track.keys.retain(|key| key.tick < from);
+            track.keys.extend(blended);
+        }
+        self.looping = true;
+        self.loop_start = 0.;
+    }
+
+    /// The name a target's tracks are filed under: a bone's, a model's, or `model.bone`.
+    pub fn target_name(&self, target: Target) -> Option<String> {
+        Some(match target {
+            Target::Bone(bone) => bone.name().to_owned(),
+            Target::Model(model) => self.models.get(model)?.name.clone(),
+            Target::ModelBone(model, bone) => {
+                let attached = self.models.get(model)?;
+                format!("{}.{}", attached.name, attached.model.bones.get(bone)?.name)
+            }
+        })
+    }
+
+    /// The clip as a file: its settings, its models (by `file` where they came from the models
+    /// folder, unless `bundled`, which writes every model out in full), then each bone's keys
+    /// a line apiece.
+    pub fn to_json(&self, bundled: bool) -> String {
+        let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+        let mut out = String::from("{\n");
+        let mut field = |key: &str, value: String| {
+            out.push_str(&format!("  \"{key}\": {value},\n"));
+        };
+        field("format", FORMAT.to_string());
+        field("name", quote(&self.name));
+        field("length", number_text(self.length));
+        if self.looping {
+            field("loop", "true".into());
+            if self.loop_start != 0. {
+                field("loop_start", number_text(self.loop_start));
+            }
+        }
+        field("fade_in", number_text(self.fade_in));
+        field("fade_out", number_text(self.fade_out));
+        if !self.cancel_on_move {
+            field("cancel_on_move", "false".into());
+        }
+        if !self.head_follows_look {
+            field("head_follows_look", "false".into());
+        }
+        if !self.models.is_empty() {
+            let models: Vec<String> = self
+                .models
+                .iter()
+                .map(|attached| {
+                    let mut entry = serde_json::Map::new();
+                    match &attached.file {
+                        Some(file) if !bundled => {
+                            entry.insert("file".into(), Value::String(file.clone()));
+                        }
+                        _ => {
+                            entry.insert("geometry".into(), attached.model.geometry_json());
+                            entry.insert(
+                                "texture".into(),
+                                Value::String(attached.model.texture.base64()),
+                            );
+                        }
+                    }
+                    if attached.socket != Socket::Root {
+                        entry.insert(
+                            "attach".into(),
+                            Value::String(attached.socket.name().into()),
+                        );
+                    }
+                    format!("    {}: {}", quote(&attached.name), Value::Object(entry))
+                })
+                .collect();
+            field("models", format!("{{\n{}\n  }}", models.join(",\n")));
+        }
+        // Tracks grouped by what they move, in the order the targets are met.
+        let mut targets: Vec<Target> = Vec::new();
+        for track in &self.tracks {
+            if !targets.contains(&track.target) {
+                targets.push(track.target);
+            }
+        }
+        let bones: Vec<String> = targets
+            .into_iter()
+            .filter_map(|target| {
+                let name = self.target_name(target)?;
+                let channels: Vec<String> = self
+                    .tracks
+                    .iter()
+                    .filter(|track| track.target == target)
+                    .map(|track| {
+                        let keys: Vec<String> = track
+                            .keys
+                            .iter()
+                            .map(|key| {
+                                let value = match track.channel {
+                                    Channel::Scale
+                                        if key.value[0] == key.value[1]
+                                            && key.value[1] == key.value[2] =>
+                                    {
+                                        number_text(key.value[0])
+                                    }
+                                    _ => format!("[{}]", key.value.map(number_text).join(", ")),
+                                };
+                                let ease = match key.ease {
+                                    Ease::Linear => String::new(),
+                                    ease => format!(", \"ease\": \"{}\"", ease.name()),
+                                };
+                                format!(
+                                    "        {{\"t\": {}, \"v\": {value}{ease}}}",
+                                    number_text(key.tick)
+                                )
+                            })
+                            .collect();
+                        format!(
+                            "      \"{}\": [\n{}\n      ]",
+                            track.channel.name(),
+                            keys.join(",\n")
+                        )
+                    })
+                    .collect();
+                Some(format!(
+                    "    {}: {{\n{}\n    }}",
+                    quote(&name),
+                    channels.join(",\n")
+                ))
+            })
+            .collect();
+        out.push_str(&format!(
+            "  \"bones\": {{\n{}\n  }}\n}}\n",
+            bones.join(",\n")
+        ));
+        out
+    }
+}
+
+/// A number as a clip file writes it: whole when it is whole, else to four places.
+fn number_text(value: f32) -> String {
+    let rounded = (f64::from(value) * 10_000.).round() / 10_000.;
+    if rounded.fract() == 0. {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded}")
+    }
+}
+
+/// What a `bones` key moves: a player's bone, a model, or `model.bone`.
+fn target_named(name: &str, models: &[Attached]) -> Option<Target> {
+    if let Some(&(_, bone)) = BONE_NAMES.iter().find(|(known, _)| *known == name) {
+        return Some(Target::Bone(bone));
+    }
+    let (model_name, bone_name) = match name.split_once('.') {
+        Some((model, bone)) => (model, Some(bone)),
+        None => (name, None),
+    };
+    let model = models
+        .iter()
+        .position(|attached| attached.name == model_name)?;
+    match bone_name {
+        None => Some(Target::Model(model)),
+        Some(bone_name) => {
+            let bone = models[model].model.bone(bone_name)?;
+            // A bone that is one of the player's moves as the player does.
+            models[model].model.bones[bone]
+                .bound
+                .is_none()
+                .then_some(Target::ModelBone(model, bone))
+        }
+    }
+}
+
+fn parse_model(name: &str, entry: &Value, files: &dyn ModelFiles) -> Result<Attached> {
+    let socket = match &entry["attach"] {
+        Value::Null => Socket::Root,
+        attach => attach
+            .as_str()
+            .and_then(Socket::named)
+            .context("attach is not a part of the player")?,
+    };
+    let (model, file) = match entry["file"].as_str() {
+        Some(file) => (files.model(file)?, Some(file.to_owned())),
+        None => {
+            ensure!(
+                entry["geometry"].is_object(),
+                "has neither a file nor its geometry"
+            );
+            let texture = entry["texture"]
+                .as_str()
+                .context("has geometry but no texture")?;
+            let model = Model::parse(&entry["geometry"], Texture::from_base64(texture)?)?;
+            (Arc::new(model), None)
+        }
+    };
+    Ok(Attached {
+        name: name.to_owned(),
+        model,
+        socket,
+        file,
+    })
 }
 
 /// A name as the wheel can draw it.
-fn display_name(name: &str) -> String {
+pub fn display_name(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_control() && *c != '§')
         .take(24)
@@ -350,17 +1056,27 @@ fn parse_keys(keys: &Value, channel: Channel) -> Result<Vec<Key>> {
             "key value is out of range"
         );
         let ease = match key["ease"].as_str() {
-            None | Some("linear") => Ease::Linear,
-            Some("in") => Ease::In,
-            Some("out") => Ease::Out,
-            Some("in_out") => Ease::InOut,
-            Some("step") => Ease::Step,
+            None => Ease::Linear,
             // A later version's curve: the plain one is the closest this client has.
-            Some(_) => Ease::Linear,
+            Some(name) => Ease::ALL
+                .into_iter()
+                .find(|ease| ease.name() == name)
+                .unwrap_or(Ease::Linear),
         };
         parsed.push(Key { tick, value, ease });
     }
     Ok(parsed)
+}
+
+/// How a clip's time runs for one player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Run {
+    /// Played once from its start, fading in and out.
+    Live,
+    /// The wheel's preview: at full weight, a one-shot clip replaying after a pause at its end.
+    Preview,
+    /// The editor's: held at this tick at full weight.
+    Held(f32),
 }
 
 /// A clip being played by one player.
@@ -369,8 +1085,7 @@ pub struct Playing {
     pub clip: Arc<Clip>,
     started: Instant,
     stopped: Option<Instant>,
-    /// A preview: shown at full weight, replaying a one-shot clip after a pause at its end.
-    preview: bool,
+    run: Run,
 }
 impl Playing {
     pub fn new(clip: Arc<Clip>, now: Instant) -> Self {
@@ -378,7 +1093,7 @@ impl Playing {
             clip,
             started: now,
             stopped: None,
-            preview: false,
+            run: Run::Live,
         }
     }
 
@@ -388,7 +1103,17 @@ impl Playing {
             clip,
             started,
             stopped: None,
-            preview: true,
+            run: Run::Preview,
+        }
+    }
+
+    /// The clip as the editor shows it: still, at `tick`.
+    pub fn held(clip: Arc<Clip>, tick: f32, now: Instant) -> Self {
+        Self {
+            clip,
+            started: now,
+            stopped: None,
+            run: Run::Held(tick),
         }
     }
 
@@ -404,15 +1129,15 @@ impl Playing {
 
     fn ticks(&self, now: Instant) -> f32 {
         let ticks = now.saturating_duration_since(self.started).as_secs_f32() * TICKS_PER_SECOND;
-        if self.preview && !self.clip.looping {
-            ticks % (self.clip.length + PREVIEW_PAUSE)
-        } else {
-            ticks
+        match self.run {
+            Run::Held(tick) => tick,
+            Run::Preview if !self.clip.looping => ticks % (self.clip.length + PREVIEW_PAUSE),
+            _ => ticks,
         }
     }
 
     fn weight(&self, now: Instant) -> f32 {
-        if self.preview {
+        if self.run != Run::Live {
             return 1.;
         }
         let ticks = self.ticks(now);
@@ -437,7 +1162,7 @@ impl Playing {
     }
 
     pub fn finished(&self, now: Instant) -> bool {
-        (!self.preview && !self.clip.looping && self.ticks(now) >= self.clip.length)
+        (self.run == Run::Live && !self.clip.looping && self.ticks(now) >= self.clip.length)
             || self.stopped.is_some_and(|stopped| {
                 now.saturating_duration_since(stopped).as_secs_f32() * TICKS_PER_SECOND
                     >= self.clip.fade_out
@@ -445,15 +1170,17 @@ impl Playing {
     }
 
     pub fn pose(&self, now: Instant) -> Pose {
+        let ticks = self.ticks(now);
         Pose {
             weight: self.weight(now),
-            bones: self.clip.sample(self.ticks(now)),
+            bones: self.clip.sample(ticks),
             head_follows_look: self.clip.head_follows_look,
+            models: self.clip.sample_models(ticks),
         }
     }
 }
 
-const BUILT_IN: [(&str, &str); 7] = [
+const BUILT_IN: [(&str, &str); 10] = [
     ("wave", include_str!("../../../../assets/emotes/wave.json")),
     ("clap", include_str!("../../../../assets/emotes/clap.json")),
     (
@@ -470,6 +1197,18 @@ const BUILT_IN: [(&str, &str); 7] = [
         include_str!("../../../../assets/emotes/shrug.json"),
     ),
     ("bow", include_str!("../../../../assets/emotes/bow.json")),
+    (
+        "tip_hat",
+        include_str!("../../../../assets/emotes/tip_hat.json"),
+    ),
+    (
+        "rat_dance",
+        include_str!("../../../../assets/emotes/rat_dance.json"),
+    ),
+    (
+        "scuba_dance",
+        include_str!("../../../../assets/emotes/scuba_dance.json"),
+    ),
 ];
 
 /// The clips the wheel offers: the built-in ones, then the player's own.
@@ -478,6 +1217,10 @@ pub struct Library {
     pub clips: Vec<Arc<Clip>>,
     /// Why each file that did not load was skipped, for the wheel to show.
     pub problems: Vec<String>,
+    /// The models in the models folder, for the editor to offer.
+    pub models: Vec<String>,
+    /// Other programs' animation files in the folder (`IMPORTS`), for the editor to convert.
+    pub imports: Vec<String>,
 }
 impl Library {
     pub fn built_in() -> Self {
@@ -487,23 +1230,40 @@ impl Library {
                 .map(|(id, text)| Arc::new(Clip::parse(id, text).expect("built-in emote")))
                 .collect(),
             problems: Vec::new(),
+            models: Vec::new(),
+            imports: Vec::new(),
         }
     }
 
-    /// The built-in clips with every `.json` in `folder`, in name order. A file named as a
-    /// built-in clip takes its place; one that does not load is noted and skipped.
+    /// Whether `id` is a clip that ships with the client.
+    pub fn is_built_in(id: &str) -> bool {
+        BUILT_IN.iter().any(|(known, _)| *known == id)
+    }
+
+    /// The built-in clips with every `.json` in `folder`, in name order, and the models of its
+    /// `models` folder. A file named as a built-in clip takes its place; one that does not load
+    /// is noted and skipped.
     pub fn load(folder: &Path) -> Self {
         let mut library = Self::built_in();
+        let models = ModelFolder::new(models_folder(folder));
+        library.models = models.names();
         let Ok(entries) = crate::fs::read_dir(folder) else {
             return library;
         };
-        let mut files: Vec<_> = entries
+        let has = |path: &Path, extension: &str| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+        };
+        let all: Vec<PathBuf> = entries
             .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-            })
             .collect();
+        library.imports = all
+            .iter()
+            .filter(|path| IMPORTS.iter().any(|extension| has(path, extension)))
+            .filter_map(|path| Some(path.file_name()?.to_str()?.to_owned()))
+            .collect();
+        library.imports.sort();
+        let mut files: Vec<_> = all.into_iter().filter(|path| has(path, "json")).collect();
         files.sort();
         for path in files {
             let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
@@ -511,7 +1271,7 @@ impl Library {
             };
             let clip = crate::fs::read_to_string(&path)
                 .context("Reading the file")
-                .and_then(|text| Clip::parse(id, &text));
+                .and_then(|text| Clip::parse_with(id, &text, &models));
             match clip {
                 Ok(clip) => {
                     let clip = Arc::new(clip);
@@ -529,6 +1289,36 @@ impl Library {
     pub fn find(&self, id: &str) -> Option<&Arc<Clip>> {
         self.clips.iter().find(|clip| clip.id == id)
     }
+}
+
+/// The kinds of file `import` reads besides a clip's own JSON, by their extension.
+pub const IMPORTS: [&str; 2] = ["fbx", "glb"];
+
+/// A clip made from another program's animation file, fitted to the player: a binary FBX
+/// or binary glTF file's skeleton animation (`fbx`, `glb`, `retarget`), or a clip's own JSON
+/// or Emotecraft's.
+/// What the file is goes by what is in it, not by its name.
+pub fn import(id: &str, name: &str, bytes: &[u8]) -> Result<Clip> {
+    if fbx::is_fbx(bytes) {
+        let motion = fbx::read(bytes, TICKS_PER_SECOND).context("FBX file")?;
+        return retarget::retarget(&motion, id, name).context("FBX file");
+    }
+    if glb::is_glb(bytes) {
+        let motion = glb::read(bytes, TICKS_PER_SECOND).context("GLB file")?;
+        return retarget::retarget(&motion, id, name).context("GLB file");
+    }
+    ensure!(
+        !fbx::is_text_fbx(bytes),
+        "FBX file is in the text form: export it as binary FBX"
+    );
+    let text = std::str::from_utf8(bytes)
+        .context("The file is neither a binary FBX or GLB animation nor an emote's JSON")?;
+    Clip::parse(id, text)
+}
+
+/// Where the models a clip names by `file` are kept, beside the clips in `folder`.
+pub fn models_folder(folder: &Path) -> PathBuf {
+    folder.join("models")
 }
 
 #[cfg(test)]

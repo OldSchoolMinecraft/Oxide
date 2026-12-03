@@ -122,13 +122,13 @@ impl Renderer {
         );
         let (paintings, particles) = sheet_textures(&device, &queue, atlas);
         let player_textures = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Downloaded player skins and capes"),
+            label: Some("Player skins and capes, server icons, emote models"),
             size: wgpu::Extent3d {
                 width: 64,
                 height: 64,
-                depth_or_array_layers: (crate::player_appearance::MAX_PLAYERS * 2
-                    + crate::servers::SERVER_ICON_SLOTS)
-                    as u32,
+                // Skins and capes, the server list's icons, then emotes' models.
+                depth_or_array_layers: crate::emote::model::layers::FIRST
+                    + crate::emote::model::layers::SLOTS as u32,
             },
             mip_level_count: 1,
             sample_count: 1,

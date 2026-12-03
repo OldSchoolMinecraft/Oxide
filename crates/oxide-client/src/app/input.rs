@@ -4,6 +4,10 @@ use super::*;
 
 impl App {
     pub(super) fn left_pressed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_button(false, true);
+            return;
+        }
         if self.gui.screen != gui::Screen::Game {
             let size = self.window.as_ref().unwrap().inner_size();
             // GuiControlsHMI.mouseClicked: a click off the waiting key's button lets it go.
@@ -53,6 +57,10 @@ impl App {
     }
 
     pub(super) fn left_released(&mut self) {
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_button(false, false);
+            return;
+        }
         if self.emote_wheel.open {
             self.emote_wheel_button(false);
         }
@@ -80,6 +88,10 @@ impl App {
 
     pub(super) fn cursor_moved(&mut self, position: winit::dpi::PhysicalPosition<f64>) {
         self.cursor = [position.x as f32, position.y as f32];
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_moved();
+            return;
+        }
         let size = self.window.as_ref().unwrap().inner_size();
         self.gui
             .drag_server_list(self.cursor, (size.width, size.height));
@@ -107,6 +119,23 @@ impl App {
     }
 
     pub(super) fn right_button(&mut self, state: ElementState) {
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_button(true, state == ElementState::Pressed);
+            return;
+        }
+        // A right click on the open wheel edits the emote under the pointer, or starts a new
+        // one where there is none.
+        if self.emote_wheel.open {
+            // The editor is a developer's tool: only debug builds open it.
+            if cfg!(debug_assertions) && state == ElementState::Pressed {
+                let clip = self
+                    .emote_wheel
+                    .selected(&self.emote_layout)
+                    .and_then(|id| self.emotes.find(id).cloned());
+                self.open_emote_editor(clip);
+            }
+            return;
+        }
         if state == ElementState::Released {
             if let Some(s) = &mut self.remote {
                 s.inventory.pointer_up(1);
@@ -159,6 +188,7 @@ impl App {
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
         match self.gui.screen {
+            gui::Screen::EmoteEditor => self.emote_editor_wheel(wheel_notches(delta)),
             gui::Screen::Multiplayer => self.scroll_server_list(delta),
             gui::Screen::Singleplayer | gui::Screen::TexturePacks | gui::Screen::Statistics => {
                 self.scroll_list(delta)

@@ -513,6 +513,8 @@ fn main() -> Result<()> {
         emote_view: None,
         emote_anchor: glam::DVec3::ZERO,
         emote_shared: false,
+        emote_editor: None,
+        emote_editor_view: camera::Perspective::FirstPerson,
         zoom_mouse: Default::default(),
         feedback: Vec::new(),
         cursor: [0.; 2],
@@ -659,6 +661,10 @@ struct App {
     emote_anchor: glam::DVec3,
     /// The emote playing was sent to the Hydra channel, so its end is owed there too.
     emote_shared: bool,
+    /// The emote editor, while it is open (`app::editing`).
+    emote_editor: Option<emote_editor::Editor>,
+    /// The view to return to when the editor closes.
+    emote_editor_view: camera::Perspective,
     zoom_mouse: camera::MouseSmoothing,
     feedback: Vec<(targeting::BlockHit, u8, Instant)>,
     cursor: [f32; 2],

@@ -3728,6 +3728,51 @@ fn remote_emotes_pose_only_other_players() -> Result<()> {
 }
 
 #[test]
+fn remote_emotes_bring_their_models() -> Result<()> {
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    spawn_player(&mut session, 8, "Other", now)?;
+    // What the other client sends is the clip with its model inside it, well within what the
+    // channel carries.
+    let tip_hat = built_in_emote("tip_hat");
+    assert!(tip_hat.source.len() <= crate::hydra::channel::MAX_CLIP);
+    let frame = crate::hydra::channel::emote_play(&tip_hat.id, &tip_hat.source)?;
+    assert!(frame.len() <= crate::hydra::channel::MAX_FRAME + 4);
+    session.remote_emote_started(
+        8,
+        Duration::from_millis(900),
+        "tip_hat",
+        &tip_hat.source,
+        now,
+    );
+    session.advance_remote_emotes(now);
+    let playing = session.entities.tracked[&8].emote.as_ref().expect("posed");
+    let [hat] = &playing.clip.models[..] else {
+        panic!("{:?}", playing.clip.models);
+    };
+    assert_eq!(hat.socket, crate::emote::Socket::Head);
+    assert_eq!(
+        hat.model.geometry_json(),
+        tip_hat.models[0].model.geometry_json()
+    );
+    // The other player is drawn with the hat on, from the model's own texture layer.
+    let mesh = crate::entity_mesh::build(&session.entities, now, 0.);
+    let model_layer =
+        |v: &&crate::mesh::Vertex| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST;
+    assert_eq!(mesh.vertices.iter().filter(model_layer).count(), 3 * 6 * 4);
+    // A clip that names a file on this computer instead of bringing its model is refused:
+    // another player has no say over what this client reads.
+    let reaching = r#"{"format": 1, "length": 5,
+        "models": {"hat": {"file": "tophat"}},
+        "bones": {"head": {"rot": [{"t": 0, "v": [1, 0, 0]}]}}}"#;
+    spawn_player(&mut session, 9, "Third", now)?;
+    session.remote_emote_started(9, Duration::ZERO, "reach", reaching, now);
+    assert!(session.remote_emote(9).is_none());
+    Ok(())
+}
+
+#[test]
 fn remote_emotes_outlast_their_entity_and_end() -> Result<()> {
     let (mut session, _packets, _sent, _peer) = packet_session()?;
     let now = Instant::now();

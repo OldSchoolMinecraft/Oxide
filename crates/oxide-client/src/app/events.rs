@@ -79,6 +79,10 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => self.right_button(state),
+            // A file dropped on the emote editor is an animation to convert.
+            WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::EmoteEditor => {
+                self.import_emote_file(&path);
+            }
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::Singleplayer => {
                 if let Err(error) = self.start_world_import(Some(path)) {
                     self.gui.settings_error = format!("Import failed: {error:#}");

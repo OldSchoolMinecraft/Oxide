@@ -990,3 +990,265 @@ fn scale_grows_a_bone_about_its_pivot_and_the_root_from_the_feet() {
     assert!((top(&giant) - 2. * top(&plain)).abs() < 1e-3);
     assert!((bottom(&giant) - bottom(&plain)).abs() < 1e-4);
 }
+
+/// A clip that brings one model: `bones` is the model's bones (Bedrock geometry), `attach` the
+/// socket, `tracks` the clip's own `bones`. The player is keyed still, so nothing but the
+/// tracks moves it.
+fn prop_clip(bones: &str, attach: &str, tracks: &str) -> String {
+    let texture =
+        crate::emote::Texture::from_png(&crate::emote::model::tests::png(16, 16, [7, 7, 7, 255]))
+            .unwrap()
+            .base64();
+    format!(
+        r#"{{"format": 1, "length": 60, "fade_in": 2,
+            "models": {{"prop": {{
+                "geometry": {{"minecraft:geometry": [{{
+                    "description": {{"texture_width": 16, "texture_height": 16}},
+                    "bones": {bones}
+                }}]}},
+                "texture": "{texture}",
+                "attach": "{attach}"
+            }}}},
+            "bones": {{
+                "right_arm": {{"rot": [{{"t": 0, "v": [0, 0, 0]}}]}},
+                "left_arm": {{"rot": [{{"t": 0, "v": [0, 0, 0]}}]}}
+                {tracks}
+            }}
+        }}"#
+    )
+}
+
+/// The middle of the model's vertices of an emoting player, in model pixels as the test's
+/// player stands: X as the model has it, Y up from the feet, Z toward the player's back.
+fn prop_middle(mesh: &crate::mesh::Mesh) -> Option<glam::Vec3> {
+    let pixel = 0.9375 / 16.;
+    let points: Vec<glam::Vec3> = mesh
+        .vertices
+        .iter()
+        .filter(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+        .map(|v| glam::Vec3::from_array(v.position) / pixel)
+        .collect();
+    (!points.is_empty()).then(|| {
+        let middle = points.iter().sum::<glam::Vec3>() / points.len() as f32;
+        // The test's player faces +Z in the world; the model's front is its -Z.
+        glam::Vec3::new(middle.x, middle.y, -middle.z)
+    })
+}
+
+fn near(a: glam::Vec3, b: [f32; 3]) -> bool {
+    (a - glam::Vec3::from(b)).length() < 1e-3
+}
+
+#[test]
+fn a_model_sits_where_it_was_made_on_a_player_at_rest() {
+    // A two pixel cube made a pixel above the head, on each socket in turn: with the player
+    // at rest it is where the file puts it, whatever it rides on.
+    let cube = r#"[{"name": "gem", "pivot": [0, 34, 0],
+        "cubes": [{"origin": [-1, 33, -1], "size": [2, 2, 2], "uv": [0, 0]}]}]"#;
+    for socket in crate::emote::Socket::ALL {
+        let mesh = emoting(&prop_clip(cube, socket.name(), ""));
+        let middle = prop_middle(&mesh).expect("the model is drawn");
+        assert!(near(middle, [0., 34., 0.]), "{socket:?}: {middle}");
+    }
+    // Its six faces are drawn from the model's own texture layer, a quad each.
+    let mesh = emoting(&prop_clip(cube, "head", ""));
+    let own = mesh
+        .vertices
+        .iter()
+        .filter(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+        .count();
+    assert_eq!(own, 6 * 4);
+    assert_eq!(mesh.vertices.len(), emoting("").vertices.len() + 6 * 4);
+}
+
+#[test]
+fn a_model_follows_the_part_it_rides() {
+    let cube = r#"[{"name": "gem", "pivot": [0, 34, 0],
+        "cubes": [{"origin": [-1, 33, -1], "size": [2, 2, 2], "uv": [0, 0]}]}]"#;
+    // The head nods a quarter turn down about the neck (24 up): what was ten above it is ten
+    // in front. The same nod leaves a model on the hips where it was.
+    let nod = r#", "head": {"rot": [{"t": 0, "v": [90, 0, 0]}]}"#;
+    let on_head = prop_middle(&emoting(&prop_clip(cube, "head", nod))).unwrap();
+    assert!(near(on_head, [0., 24., -10.]), "{on_head}");
+    let on_hips = prop_middle(&emoting(&prop_clip(cube, "hips", nod))).unwrap();
+    assert!(near(on_hips, [0., 34., 0.]), "{on_hips}");
+    // A bow at the waist (18 up) carries the chest and the head, with what rides them.
+    let bow = r#", "torso": {"bend": [{"t": 0, "v": 90}]}"#;
+    for socket in ["chest", "head"] {
+        let bowed = prop_middle(&emoting(&prop_clip(cube, socket, bow))).unwrap();
+        assert!(near(bowed, [0., 18., -16.]), "{socket}: {bowed}");
+    }
+    let hips = prop_middle(&emoting(&prop_clip(cube, "hips", bow))).unwrap();
+    assert!(near(hips, [0., 34., 0.]), "{hips}");
+    // The whole player dropped six pixels takes every socket down.
+    let drop = r#", "root": {"pos": [{"t": 0, "v": [0, 6, 0]}]}"#;
+    let dropped = prop_middle(&emoting(&prop_clip(cube, "left_shin", drop))).unwrap();
+    assert!(near(dropped, [0., 28., 0.]), "{dropped}");
+}
+
+#[test]
+fn the_forearm_carries_what_the_hand_holds() {
+    // A cube in the right hand: the arm hangs from (-5, 22), the hand is at its end.
+    let cube = r#"[{"name": "ball", "pivot": [-6, 13, 0],
+        "cubes": [{"origin": [-7, 12, -1], "size": [2, 2, 2], "uv": [0, 0]}]}]"#;
+    let rest = prop_middle(&emoting(&prop_clip(cube, "right_forearm", ""))).unwrap();
+    assert!(near(rest, [-6., 13., 0.]), "{rest}");
+    // The elbow, at 18 up, folds a quarter turn forward: the hand is level with it, five in
+    // front. On the upper arm the same cube stays where it hung.
+    let fold = r#", "right_arm": {"rot": [{"t": 0, "v": [0, 0, 0]}], "bend": [{"t": 0, "v": 90}]}"#;
+    let clip = |socket: &str| {
+        prop_clip(cube, socket, "").replace(
+            r#""right_arm": {"rot": [{"t": 0, "v": [0, 0, 0]}]},"#,
+            &format!("{},", &fold[2..]),
+        )
+    };
+    let held = prop_middle(&emoting(&clip("right_forearm"))).unwrap();
+    assert!(near(held, [-6., 18., -5.]), "{held}");
+    let on_arm = prop_middle(&emoting(&clip("right_arm"))).unwrap();
+    assert!(near(on_arm, [-6., 13., 0.]), "{on_arm}");
+    // A knee folds the shin back the same way.
+    let knee = r#", "left_leg": {"bend": [{"t": 0, "v": 90}]}"#;
+    let foot = r#"[{"name": "spur", "pivot": [2, 1, 0],
+        "cubes": [{"origin": [1, 0, -1], "size": [2, 2, 2], "uv": [0, 0]}]}]"#;
+    let spur = prop_middle(&emoting(&prop_clip(foot, "left_shin", knee))).unwrap();
+    assert!(near(spur, [2., 6., 5.]), "{spur}");
+}
+
+#[test]
+fn a_models_own_bones_are_keyed() {
+    // A pole standing on the ground with a flag at its top, hung from the pole.
+    let flag = r#"[
+        {"name": "flag", "parent": "pole", "pivot": [0, 10, 0],
+         "cubes": [{"origin": [0, 8, -1], "size": [6, 2, 2], "uv": [0, 0]}]},
+        {"name": "pole", "pivot": [0, 0, 0],
+         "cubes": [{"origin": [-1, 0, -1], "size": [2, 10, 2], "uv": [0, 0]}]}
+    ]"#;
+    let flag_alone = |tracks: &str| -> glam::Vec3 {
+        // The flag's eight corners are the vertices farthest from the pole's axis.
+        let mesh = emoting(&prop_clip(flag, "root", tracks));
+        let pixel = 0.9375 / 16.;
+        let points: Vec<glam::Vec3> = mesh
+            .vertices
+            .iter()
+            .filter(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+            .map(|v| glam::Vec3::from_array(v.position) / pixel)
+            .collect();
+        // Pole first (parents are drawn before their children): 24 vertices, then the flag's.
+        assert_eq!(points.len(), 48);
+        let flag = &points[24..];
+        let middle = flag.iter().sum::<glam::Vec3>() / 24.;
+        glam::Vec3::new(middle.x, middle.y, -middle.z)
+    };
+    assert!(near(flag_alone(""), [3., 9., 0.]));
+    // The flag turned a quarter about its own pivot, on the pole's axis: it swings from
+    // pointing along +X to pointing forward.
+    let swung = flag_alone(r#", "prop.flag": {"rot": [{"t": 0, "v": [0, 90, 0]}]}"#);
+    assert!(near(swung, [0., 9., -3.]), "{swung}");
+    // The pole laid a quarter turn forward about its foot takes the flag with it.
+    let laid = flag_alone(r#", "prop.pole": {"rot": [{"t": 0, "v": [90, 0, 0]}]}"#);
+    assert!(near(laid, [3., 0., -9.]), "{laid}");
+    // The model as a whole moves, and grows about its own middle (the pole and flag span
+    // -1 to 6 across and 0 to 10 up).
+    let moved = flag_alone(r#", "prop": {"pos": [{"t": 0, "v": [4, -2, 0]}]}"#);
+    assert!(near(moved, [7., 11., 0.]), "{moved}");
+    let grown = flag_alone(r#", "prop": {"scale": [{"t": 0, "v": 2}]}"#);
+    assert!(near(grown, [3.5, 13., 0.]), "{grown}");
+    // Scaled to nothing, a bone and what hangs from it are not drawn at all.
+    let hidden = emoting(&prop_clip(
+        flag,
+        "root",
+        r#", "prop.pole": {"scale": [{"t": 0, "v": 0}]}"#,
+    ));
+    assert!(prop_middle(&hidden).is_none());
+}
+
+#[test]
+fn a_models_player_bones_ride_the_player() {
+    // Made over a player template: the template's head is still in the file, with a horn
+    // added to it, and a tail on a bone of the model's own.
+    let horned = r#"[
+        {"name": "head", "pivot": [0, 24, 0], "cubes": [
+            {"origin": [-4, 24, -4], "size": [8, 8, 8], "uv": [0, 0]},
+            {"origin": [-1, 32, -1], "size": [2, 4, 2], "uv": [0, 0]}
+        ]},
+        {"name": "tail", "pivot": [0, 12, 2],
+         "cubes": [{"origin": [-1, 10, 2], "size": [2, 2, 6], "uv": [0, 0]}]}
+    ]"#;
+    let nod = r#", "head": {"rot": [{"t": 0, "v": [90, 0, 0]}]}"#;
+    let mesh = emoting(&prop_clip(horned, "hips", nod));
+    let pixel = 0.9375 / 16.;
+    let points: Vec<glam::Vec3> = mesh
+        .vertices
+        .iter()
+        .filter(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+        .map(|v| glam::Vec3::from_array(v.position) / pixel)
+        .collect();
+    // The template's head is the player's to draw: the horn and the tail are all there is.
+    assert_eq!(points.len(), 2 * 24);
+    let middle = |points: &[glam::Vec3]| {
+        let middle = points.iter().sum::<glam::Vec3>() / points.len() as f32;
+        glam::Vec3::new(middle.x, middle.y, -middle.z)
+    };
+    // The horn nods with the head, though the model is attached to the hips; the tail stays.
+    assert!(near(middle(&points[..24]), [0., 24., -10.]));
+    assert!(near(middle(&points[24..]), [0., 11., 5.]));
+}
+
+#[test]
+fn picks_name_the_bone_under_each_vertex() {
+    use crate::emote::{Bone, Clip, Playing, Target};
+    let now = std::time::Instant::now();
+    let mut entities = crate::entities::Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet: glam::DVec3::new(3., 64., -2.),
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let flag = r#"[
+        {"name": "pole", "pivot": [0, 0, 0],
+         "cubes": [{"origin": [-1, 0, -1], "size": [2, 10, 2], "uv": [0, 0]}]},
+        {"name": "rightArm", "pivot": [-5, 22, 0],
+         "cubes": [{"origin": [-9, 12, -1], "size": [1, 2, 2], "uv": [0, 0]}]}
+    ]"#;
+    let clip = Clip::parse("test", &prop_clip(flag, "root", "")).unwrap();
+    let entity = entities.tracked.get_mut(&0).unwrap();
+    entity.emote = Some(Playing::held(std::sync::Arc::new(clip), 0., now));
+    let origin = glam::DVec3::new(3., 64., -2.);
+    let (mesh, picks) = super::player_picks(entity, now, origin, None);
+    // Every vertex belongs to exactly one pick, in order.
+    let mut next = 0;
+    for pick in &picks {
+        assert_eq!(pick.vertices.start, next);
+        next = pick.vertices.end;
+    }
+    assert_eq!(next, mesh.vertices.len());
+    let targets: Vec<Target> = picks.iter().map(|pick| pick.target).collect();
+    assert_eq!(
+        targets,
+        [
+            Target::Bone(Bone::Head),
+            Target::Bone(Bone::Torso),
+            Target::Bone(Bone::RightArm),
+            Target::Bone(Bone::RightLeg),
+            Target::Bone(Bone::LeftArm),
+            Target::Bone(Bone::LeftLeg),
+            // The model's own bone, then its cuff on the player's arm, which picks the arm.
+            Target::ModelBone(0, 0),
+            Target::Bone(Bone::RightArm),
+        ]
+    );
+    // The head's two boxes (the head and the hat layer over it).
+    assert_eq!(picks[0].vertices.len(), 2 * 24);
+    // The mesh is about the origin it was asked for: the player stands at it.
+    let low = mesh
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::MAX, f32::min);
+    assert!(low.abs() < 1e-4, "{low}");
+}

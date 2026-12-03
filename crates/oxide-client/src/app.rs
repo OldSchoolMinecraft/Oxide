@@ -5,6 +5,7 @@ use super::*;
 
 mod benchmarking;
 mod commands;
+mod editing;
 mod emotes;
 mod events;
 mod frame;
@@ -307,6 +308,8 @@ impl App {
             b.set_gpu_vendor(renderer.adapter_info().vendor);
         }
         self.renderer = Some(renderer);
+        // A new renderer has none of the emote models' textures.
+        emote::model::layers::renderer_replaced();
         self.apply_options(false);
         if self.gui.options.fullscreen {
             self.apply_fullscreen();

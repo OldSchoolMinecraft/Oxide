@@ -32,7 +32,14 @@ impl App {
         }
         let before = self.emote_layout.clone();
         self.emote_layout.sync(&self.emotes);
-        if self.emote_layout != before {
+        // On a wheel arranged before the rat dance shipped, it and the hat tip change places
+        // once: the dance on the first page, the hat tip on the page after.
+        let migrate = self.gui.options.emote_wheel_version < settings::EMOTE_WHEEL_VERSION;
+        if migrate {
+            self.emote_layout.replace("tip_hat", "rat_dance");
+            self.gui.options.emote_wheel_version = settings::EMOTE_WHEEL_VERSION;
+        }
+        if migrate || self.emote_layout != before {
             self.save_emote_layout();
         }
     }
@@ -52,8 +59,7 @@ impl App {
         let clip = self
             .emote_wheel
             .selected(&self.emote_layout)
-            .and_then(|id| self.emotes.find(id))
-            .cloned();
+            .and_then(|id| self.emotes.find(id).cloned());
         self.emote_wheel.close();
         if let Some(clip) = clip.filter(|_| !dragging) {
             self.play_emote(clip);
@@ -68,12 +74,8 @@ impl App {
             return;
         }
         match self.emote_wheel.release(&mut self.emote_layout) {
-            emote_wheel::Released::Play(slot) => {
-                let clip = self
-                    .emote_layout
-                    .get(slot)
-                    .and_then(|id| self.emotes.find(id))
-                    .cloned();
+            emote_wheel::Released::Play(id) => {
+                let clip = self.emotes.find(&id).cloned();
                 self.emote_wheel.close();
                 if let Some(clip) = clip {
                     self.play_emote(clip);
@@ -114,7 +116,14 @@ impl App {
 
     /// Each frame: opens and shuts the wheel with its key, ends the emote when the player does
     /// something else, and gives the view back once it is over.
-    pub(super) fn update_emote(&mut self, now: Instant) {
+    pub(super) fn update_emote(&mut self, now: Instant, seconds: f32) {
+        // The editor poses the player itself; the other players' emotes still play.
+        if self.update_emote_editor(now, seconds) {
+            if let Some(session) = &mut self.remote {
+                session.advance_remote_emotes(now);
+            }
+            return;
+        }
         let held = self.emote_wheel_held();
         if held && !self.emote_wheel.open {
             self.reload_emotes();

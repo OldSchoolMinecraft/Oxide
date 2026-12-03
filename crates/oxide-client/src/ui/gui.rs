@@ -60,6 +60,9 @@ pub enum Screen {
     ItemsOptions,
     ItemsControls,
     ItemsTabs,
+    /// Oxide's emote editor, over the world: it draws and takes input itself
+    /// (`emote_editor`), so this screen has no buttons of its own.
+    EmoteEditor,
 }
 impl Screen {
     fn is_shaders(self) -> bool {
@@ -343,7 +346,8 @@ impl Gui {
             | Screen::Statistics
             | Screen::Achievements
             | Screen::Death
-            | Screen::Respawning => true,
+            | Screen::Respawning
+            | Screen::EmoteEditor => true,
             screen if screen.minimap_settings().is_some() => {
                 self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
             }

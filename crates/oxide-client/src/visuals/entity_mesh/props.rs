@@ -1,0 +1,260 @@
+//! The models an emote brings (`emote::model`), drawn on the player: each rides one of the
+//! player's sockets, in the pose it was made in over a player at rest.
+
+use super::*;
+use crate::emote::{
+    BonePose, Target,
+    model::{Cube, CubeUv, SOCKETS, Socket, layers},
+};
+
+fn at(point: impl Into<Vec3>) -> Mat4 {
+    Mat4::from_translation(point.into())
+}
+
+/// ModelRenderer's turn, in Java's axes: about X, then Y, then Z.
+fn turn([x, y, z]: [f32; 3]) -> Mat4 {
+    Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, z, y, x))
+}
+
+/// Where each of the player's parts has gone: for every socket, the move that takes a point of
+/// the player at rest (Java model coordinates) to where the pose puts it, the root's own move
+/// apart (`Builder::java_frame` has that).
+pub(super) fn sockets(pose: &BipedPose, slim: bool) -> [Mat4; SOCKETS] {
+    let emote = &pose.emote;
+    // What the waist bend does to all that rides above it, as the head and arms have it.
+    let waist = emote
+        .waist_matrix(pose.body_y)
+        .map_or(Mat4::IDENTITY, |waist| {
+            java_mirror() * waist * java_mirror()
+        });
+    // A box's lower half, folded about the joint in its middle.
+    let fold = |joint: Vec3, bend: [f32; 3], forward: f32, scale: Vec3| {
+        let joint = joint * scale;
+        bend_turn(bend, forward).map_or(Mat4::IDENTITY, |turn| {
+            at(joint) * Mat4::from_quat(turn) * at(-joint)
+        })
+    };
+    let torso = at([0., pose.body_y, 0.]) * turn(pose.body);
+    // The torso's upper half makes the waist's turn in the torso's own box.
+    let waist_joint = Vec3::new(0., WAIST, 0.);
+    let chest = torso
+        * bend_turn(emote.waist, 1.).map_or(Mat4::IDENTITY, |turn| {
+            at(waist_joint) * Mat4::from_quat(turn) * at(-waist_joint)
+        });
+    let head = waist
+        * at(pose.head_pivot())
+        * turn([pose.head[0], pose.head[1], emote.head_roll])
+        * Mat4::from_scale(emote.head_scale.into());
+    let mut out = [Mat4::IDENTITY; SOCKETS];
+    out[Socket::Hips as usize] = torso;
+    out[Socket::Chest as usize] = chest;
+    out[Socket::Head as usize] = head;
+    for (i, (upper, lower)) in [
+        (Socket::RightArm, Socket::RightForearm),
+        (Socket::LeftArm, Socket::LeftForearm),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let side = if i == 0 { -1. } else { 1. };
+        let rest = Vec3::new(side * 5., 2., 0.);
+        let scale = Vec3::from(emote.arm_scales[i]);
+        // The elbow is in the middle of the arm's box, which a slim arm has a pixel narrower.
+        let joint = Vec3::new(side * if slim { 0.5 } else { 1. }, 4., 0.);
+        let arm = waist * at(pose.arm_pivots[i]) * turn(pose.arms[i]);
+        out[upper as usize] = arm * Mat4::from_scale(scale) * at(-rest);
+        out[lower as usize] =
+            arm * fold(joint, emote.arm_bends[i], -1., scale) * Mat4::from_scale(scale) * at(-rest);
+    }
+    for (i, (upper, lower)) in [
+        (Socket::RightLeg, Socket::RightShin),
+        (Socket::LeftLeg, Socket::LeftShin),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let side = if i == 0 { -1. } else { 1. };
+        let rest = Vec3::new(side * 2., 12., 0.);
+        let scale = Vec3::from(emote.leg_scales[i]);
+        let joint = Vec3::new(0., 6., 0.);
+        let leg = at(pose.leg_pivots[i]) * turn(pose.legs[i]);
+        out[upper as usize] = leg * Mat4::from_scale(scale) * at(-rest);
+        out[lower as usize] =
+            leg * fold(joint, emote.leg_bends[i], 1., scale) * Mat4::from_scale(scale) * at(-rest);
+    }
+    out
+}
+
+/// A model bone's own move: its keys' offset, turn (added to its turn at rest) and scale,
+/// about its pivot.
+fn local(pivot: [f32; 3], rest: [f32; 3], pose: &BonePose) -> Mat4 {
+    let pivot = Vec3::from(pivot);
+    let rot = pose.rot.unwrap_or_default();
+    at(pivot + Vec3::from(pose.pos.unwrap_or_default()))
+        * turn(std::array::from_fn(|axis| rest[axis] + rot[axis]))
+        * Mat4::from_scale(pose.scale.unwrap_or([1.; 3]).into())
+        * at(-pivot)
+}
+
+/// The player's bone a socket is part of, for the editor to select by.
+fn socket_bone(socket: Socket) -> crate::emote::Bone {
+    use crate::emote::Bone;
+    match socket {
+        Socket::Root => Bone::Root,
+        Socket::Hips | Socket::Chest => Bone::Torso,
+        Socket::Head => Bone::Head,
+        Socket::RightArm | Socket::RightForearm => Bone::RightArm,
+        Socket::LeftArm | Socket::LeftForearm => Bone::LeftArm,
+        Socket::RightLeg | Socket::RightShin => Bone::RightLeg,
+        Socket::LeftLeg | Socket::LeftShin => Bone::LeftLeg,
+    }
+}
+
+/// Draws the models of the pose's emote. `slim` is whether the player's arms are.
+pub(super) fn models(b: &mut Builder<'_>, pose: &BipedPose, slim: bool) {
+    if pose.emote.models.is_empty() {
+        return;
+    }
+    let sockets = sockets(pose, slim);
+    let frame = b.java_frame();
+    for (model_index, posed) in pose.emote.models.iter().enumerate() {
+        // Every texture layer is taken this frame: the model waits for one.
+        let Some(layer) = layers::layer(&posed.model.texture) else {
+            continue;
+        };
+        let model = &posed.model;
+        // The model as a whole turns and grows about its own middle.
+        let whole = local(model.center, [0.; 3], &posed.pose.root);
+        let mut placed: Vec<Mat4> = Vec::with_capacity(model.bones.len());
+        for (bone_index, bone) in model.bones.iter().enumerate() {
+            let keys = posed
+                .pose
+                .bones
+                .get(bone_index)
+                .copied()
+                .unwrap_or_default();
+            let (matrix, target) = match (bone.bound, bone.parent) {
+                // One of the player's own bones: where the player has it.
+                (Some(socket), _) => (sockets[socket as usize], Target::Bone(socket_bone(socket))),
+                (None, Some(parent)) => (
+                    placed[parent] * local(bone.pivot, bone.rotation, &keys),
+                    Target::ModelBone(model_index, bone_index),
+                ),
+                (None, None) => (
+                    sockets[bone.rides.unwrap_or(posed.socket) as usize]
+                        * whole
+                        * local(bone.pivot, bone.rotation, &keys),
+                    Target::ModelBone(model_index, bone_index),
+                ),
+            };
+            placed.push(matrix);
+            let start = b.mesh.vertices.len();
+            for cube in &bone.cubes {
+                cube_faces(b, frame * matrix, cube, model.uv_size, layer);
+            }
+            b.pick(target, start);
+        }
+    }
+}
+
+/// ModelBox's corners and faces (+X, -X, -Y, +Y, -Z, +Z), as `model_box::cuboid` has them, for
+/// a cube of any size with its texture counted in the model's own texels.
+fn cube_faces(b: &mut Builder<'_>, transform: Mat4, cube: &Cube, uv_size: [f32; 2], layer: u32) {
+    let transform = if cube.rotation == [0.; 3] {
+        transform
+    } else {
+        transform * at(cube.pivot) * turn(cube.rotation) * at(-Vec3::from(cube.pivot))
+    };
+    let (min, size) = (Vec3::from(cube.min), Vec3::from(cube.size));
+    let corners = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [1., 0., 1.],
+        [1., 1., 1.],
+        [0., 1., 1.],
+    ]
+    .map(|corner| {
+        let mut corner = Vec3::from_array(corner);
+        if cube.mirror {
+            corner.x = 1. - corner.x;
+        }
+        let point =
+            min - Vec3::splat(cube.inflate) + corner * (size + Vec3::splat(cube.inflate * 2.));
+        transform.transform_point3(point)
+    });
+    const INDICES: [[usize; 4]; 6] = [
+        [5, 1, 2, 6],
+        [0, 4, 7, 3],
+        [5, 4, 0, 1],
+        [2, 3, 7, 6],
+        [1, 0, 3, 2],
+        [4, 5, 6, 7],
+    ];
+    // Box UV counts whole texels of each side, as ModelBox does.
+    let [w, h, d] = cube.size.map(f32::floor);
+    let rects: [Option<[f32; 4]>; 6] = match cube.uv {
+        CubeUv::Box([u, v]) => [
+            [u + d + w, v + d, d, h],
+            [u, v + d, d, h],
+            [u + d, v, w, d],
+            [u + d + w, v, w, d],
+            [u + d, v + d, w, h],
+            [u + d + w + d, v + d, w, h],
+        ]
+        .map(Some),
+        CubeUv::Faces(faces) => faces,
+    };
+    // A quad's corners take its rectangle's right top, left top, left bottom, right bottom.
+    const SPREAD: [[f32; 2]; 4] = [[1., 0.], [0., 0.], [0., 1.], [1., 1.]];
+    // Kept a twentieth of a layer's texel inside the rectangle, so no neighbour bleeds in.
+    let inset = 0.05 / emote_texture_side();
+    for (face, rect) in rects.into_iter().enumerate() {
+        let Some([u, v, width, height]) = rect else {
+            continue;
+        };
+        let mut quad = INDICES[face].map(|corner| corners[corner]);
+        let mut spread = SPREAD;
+        if cube.mirror {
+            quad.reverse();
+            spread.reverse();
+        }
+        let normal = (quad[1] - quad[0]).cross(quad[2] - quad[0]);
+        // A flat cube's sides, or a bone scaled away to nothing.
+        if normal.length_squared() < 1e-12 || !normal.is_finite() {
+            continue;
+        }
+        let shade = crate::lighting::model_light(normal.normalize());
+        let base = b.mesh.vertices.len() as u32;
+        for (position, [s, t]) in quad.into_iter().zip(spread) {
+            let along = |start: f32, extent: f32, share: f32, side: f32| {
+                let edge = (start + extent * share) / side;
+                let middle = (start + extent * 0.5) / side;
+                edge + (middle - edge).signum() * inset * f32::from(extent != 0.)
+            };
+            b.mesh.vertices.push(Vertex {
+                #[cfg(debug_assertions)]
+                prism: Default::default(),
+                position_low: [0.; 3],
+                position: position.to_array(),
+                uv: [
+                    along(u, width, s, uv_size[0]),
+                    along(v, height, t, uv_size[1]),
+                ],
+                tint: b.tint,
+                shade,
+                mode: 15.,
+                tile: layer,
+            });
+        }
+        b.mesh
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+fn emote_texture_side() -> f32 {
+    crate::emote::model::TEXTURE_SIDE as f32
+}
