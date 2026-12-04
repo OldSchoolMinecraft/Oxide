@@ -72,6 +72,7 @@ impl App {
             singleplayer::level_dir(&world).display()
         ));
         let name = self.options.username.clone();
+        self.playing_world = world.name.clone();
         let native = jar.is_none();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();

@@ -210,6 +210,8 @@ pub struct LocalWorld {
     /// PlayerHelper.INV_BEFORE_DEATH: the armour and main inventory keepitems saved from a
     /// death, back on respawning.
     kept: Option<[Option<ItemStack>; 40]>,
+    /// Creative mode, as release 1.6.4 has it (`creative`): the level's `GameType` is 1.
+    pub(crate) creative: bool,
 }
 
 /// What happened to the player since the session last looked.
@@ -577,6 +579,7 @@ impl LocalWorld {
             dir: dir.to_owned(),
             cheats: commands::Cheats::default(),
             kept: None,
+            creative: save.creative(),
             save,
         };
         // World's constructor: the saved player's dimension picks the world that opens.

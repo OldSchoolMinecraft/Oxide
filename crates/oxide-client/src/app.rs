@@ -15,6 +15,7 @@ mod input;
 mod items;
 mod menu;
 mod pets;
+mod presence;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod touch;
 

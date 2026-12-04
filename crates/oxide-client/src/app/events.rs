@@ -125,6 +125,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.update_pad(event_loop);
+        self.update_presence();
         #[cfg(target_arch = "wasm32")]
         {
             self.poll_web_renderer(event_loop);

@@ -459,7 +459,8 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
-            // beside Credits, then the pet beside its age.
+            // beside Credits, the pet beside its age, then its name beside Discord.
+            Screen::OxideSettings if i >= 4 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             Screen::OxideSettings if i >= 2 => i + 4,
             _ => i,

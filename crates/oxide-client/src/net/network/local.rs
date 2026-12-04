@@ -43,6 +43,11 @@ impl Session {
         self.local.is_some()
     }
 
+    /// The singleplayer world is in Creative mode.
+    pub fn creative(&self) -> bool {
+        self.local.as_ref().is_some_and(|world| world.creative)
+    }
+
     /// World.difficultySetting follows the options every tick in singleplayer.
     pub fn set_difficulty(&mut self, difficulty: u8) {
         if let Some(world) = &mut self.local {

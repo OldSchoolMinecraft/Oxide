@@ -206,6 +206,11 @@ impl<T> Save<T> {
     pub fn time(&self) -> i64 {
         self.data().long("Time")
     }
+    /// WorldInfo's `GameType`, as release 1.6.4 keeps it: 1 is Creative. Beta has no such
+    /// field, so a world without one is Survival.
+    pub fn creative(&self) -> bool {
+        self.data().int("GameType") == 1
+    }
     pub fn set_spawn(&mut self, spawn: IVec3) {
         let data = self.data_mut();
         data.set("SpawnX", Tag::Int(spawn.x));
