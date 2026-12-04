@@ -2493,3 +2493,115 @@ fn generated_caves_lit_from_side() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn placed_spawner_makes_pigs() -> Result<()> {
+    use crate::world_mobs::Species;
+    let dir = std::env::temp_dir().join(format!("oxide-spawner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Spawner", "173", 2, &AtomicBool::new(false))?;
+    // A grass field up in the daylight, the player at its edge and a spawner in the middle.
+    let at = world.player.feet.floor().as_ivec3();
+    let base = IVec3::new(at.x + 6, 100, at.z);
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.set_block(base + IVec3::new(x, 0, z), block::GRASS, 0);
+        }
+    }
+    world.player.feet = base.as_dvec3() + DVec3::new(0.5, 1., 5.5);
+    let spawner = base + IVec3::Y;
+    let key = tile_key(spawner);
+    assert!(world.set_block(spawner, block::SPAWNER, 0));
+    let state = |w: &LocalWorld| match w.tiles.get(&key) {
+        Some(Tile::Spawner(s)) => Some((s.mob.clone(), s.delay)),
+        _ => None,
+    };
+    // Its pigs are the ones within its own count's reach: 8 blocks, 4 up and down.
+    let area = BoundingBox {
+        min: spawner.as_dvec3(),
+        max: spawner.as_dvec3() + DVec3::ONE,
+    }
+    .inflate(DVec3::new(8., 4., 8.));
+    let pigs = |w: &LocalWorld| {
+        w.entities
+            .values()
+            .filter(|e| {
+                e.living().is_some_and(|l| l.species == Species::Pig) && e.bounds().intersects(area)
+            })
+            .count()
+    };
+    // Placing it makes a pig spawner, as BlockContainer.onBlockAdded does, 20 ticks from
+    // its first try; the cage shows a pig, turning.
+    world.tick()?;
+    assert_eq!(state(&world), Some(("Pig".into(), 19)));
+    let caged = world.terrain.spawners[&key];
+    assert_eq!(caged.mob, Some(90));
+    assert!(caged.yaw > caged.last_yaw);
+    for _ in 0..19 {
+        world.tick()?;
+    }
+    assert_eq!(state(&world), Some(("Pig".into(), 0)));
+    assert_eq!(pigs(&world), 0);
+    // Out of delay, it tries every tick until a pig fits on the grass; then it waits 200
+    // to 799 ticks, having puffed where the pig appeared.
+    world.particles.clear();
+    let mut tries = 0;
+    while pigs(&world) == 0 {
+        tries += 1;
+        assert!(tries < 200, "the spawner never made a pig");
+        world.tick()?;
+    }
+    let delay = state(&world).unwrap().1;
+    assert!((200..800).contains(&delay), "delay {delay}");
+    let puffs = world
+        .particles
+        .iter()
+        .filter(|p| p.0 == crate::ambient_particles::Spawned::Explode)
+        .count();
+    assert!(puffs >= 20, "{puffs} puffs");
+    // With six pigs about it makes no more, and waits again.
+    for _ in 0..40 {
+        if let Some(Tile::Spawner(s)) = world.tiles.get_mut(&key) {
+            s.delay = 0;
+        }
+        world.tick()?;
+        assert!(pigs(&world) <= 6, "{} pigs", pigs(&world));
+    }
+    assert_eq!(pigs(&world), 6);
+    assert!(state(&world).unwrap().1 >= 200);
+    // It keeps its mob and delay through a save, and does nothing with nobody within 16
+    // blocks.
+    world.save(true)?;
+    let saved = world.saving.read(chunk_of(spawner))?.unwrap();
+    let tag = saved
+        .extra
+        .list("TileEntities")
+        .iter()
+        .find(|t| t.string("id") == "MobSpawner")
+        .cloned()
+        .expect("the spawner is saved");
+    assert_eq!(tag.string("EntityId"), "Pig");
+    assert_eq!(
+        IVec3::new(tag.int("x"), tag.int("y"), tag.int("z")),
+        spawner
+    );
+    world
+        .entities
+        .retain(|_, e| !matches!(e.kind, Kind::Mob(_)));
+    if let Some(Tile::Spawner(s)) = world.tiles.get_mut(&key) {
+        s.delay = 0;
+    }
+    world.player.feet = spawner.as_dvec3() + DVec3::new(0.5, 0., 20.5);
+    for _ in 0..20 {
+        world.tick()?;
+    }
+    assert_eq!(state(&world), Some(("Pig".into(), 0)));
+    assert_eq!(pigs(&world), 0);
+    // Breaking it takes the tile entity and the caged pig with it.
+    assert!(world.set_block(spawner, block::AIR, 0));
+    assert!(state(&world).is_none());
+    assert!(!world.terrain.spawners.contains_key(&key));
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

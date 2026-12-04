@@ -110,7 +110,8 @@ impl Class {
             _ => None,
         })
     }
-    fn holds(self, kind: &Kind) -> bool {
+    /// `instanceof`: whether an entity of `kind` is one of this class.
+    pub(super) fn holds(self, kind: &Kind) -> bool {
         let species = match kind {
             Kind::Mob(l) => Some(l.species),
             _ => None,

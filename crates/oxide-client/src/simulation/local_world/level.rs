@@ -61,6 +61,7 @@ impl block_update::Level for LocalWorld {
     fn remove_tile_entity(&mut self, p: IVec3) {
         self.serials.remove(&tile_key(p));
         self.terrain.pistons.remove(&tile_key(p));
+        self.terrain.spawners.remove(&tile_key(p));
         if let Some(tile) = self.tiles.remove(&tile_key(p)) {
             self.scatter_contents(p, tile.items());
         }

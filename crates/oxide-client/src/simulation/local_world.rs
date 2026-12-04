@@ -886,6 +886,7 @@ impl LocalWorld {
         }
         self.terrain.chunks.clear();
         self.terrain.pistons.clear();
+        self.terrain.spawners.clear();
         self.gone
             .extend(self.entities.keys().map(|&id| (id, false)));
         self.entities.clear();
