@@ -69,6 +69,13 @@ pub struct Player {
     /// A dead singleplayer body, which moves in EntityPlayer.onDeath's 0.2 block box.
     pub dead: bool,
     pub flight_speed: Option<u16>,
+    /// Release 1.6.4's PlayerCapabilities in Creative mode: allowFlying, and isFlying.
+    pub can_fly: bool,
+    pub flying: bool,
+    /// EntityPlayerSP.flyToggleTimer: the ticks left for a second press of jump to start or
+    /// stop flying, and whether jump was held on the last tick.
+    fly_toggle: u8,
+    was_jumping: bool,
     previous: DVec3,
     pub velocity: DVec3,
     pub on_ground: bool,
@@ -145,6 +152,10 @@ impl Player {
             feet,
             dead: false,
             flight_speed: None,
+            can_fly: false,
+            flying: false,
+            fly_toggle: 0,
+            was_jumping: false,
             previous: feet,
             velocity: DVec3::ZERO,
             on_ground: false,
@@ -330,6 +341,22 @@ impl Player {
         // ground in the air; forward and back climb or dive with the view, sneak and jump
         // drop and rise at a jump's speed.
         let spc_fly = cheats.fly && self.flight_speed.is_none();
+        // Release 1.6.4's EntityPlayerSP.onLivingUpdate in Creative: a second press of jump
+        // within seven ticks of the first starts or stops flying.
+        self.fly_toggle = self.fly_toggle.saturating_sub(1);
+        if !self.can_fly || self.dead {
+            self.flying = false;
+        } else if input.jump && !self.was_jumping {
+            if self.fly_toggle == 0 {
+                self.fly_toggle = 7;
+            } else {
+                self.flying = !self.flying;
+                self.fly_toggle = 0;
+            }
+        }
+        self.was_jumping = input.jump;
+        // The other ways of flying have their own rules.
+        let flying = self.flying && self.flight_speed.is_none() && !spc_fly;
         if spc_fly {
             self.on_ground = true;
             let horizontal = |velocity: &mut DVec3, pitch: f32| {
@@ -395,6 +422,15 @@ impl Player {
                 0.
             };
         }
+        // Release 1.6.4's Creative flying: sneak sinks and jump rises, 0.15 a tick each.
+        if flying {
+            if input.sneak {
+                self.velocity.y -= 0.15;
+            }
+            if input.jump {
+                self.velocity.y += 0.15;
+            }
+        }
         let in_lava = cheats.fluids
             && if self.alpha {
                 environment::blocks(wet).any(|p| environment::lava(terrain.block(p)))
@@ -432,6 +468,9 @@ impl Player {
             0.02_f32
         } else if self.on_ground {
             0.1_f32 * (0.16277136_f32 / (friction * friction * friction))
+        } else if flying {
+            // PlayerCapabilities.getFlySpeed in place of jumpMovementFactor.
+            0.05_f32
         } else {
             0.02_f32
         };
@@ -442,6 +481,9 @@ impl Player {
                 self.velocity.y = cheats.jump();
             }
         }
+        // EntityPlayer.moveEntityWithHeading while flying: the move leaves motionY at six
+        // tenths of what it began with, in place of gravity.
+        let lift = self.velocity.y;
         let sneak = if input.sneak { 0.3_f32 } else { 1. };
         let mut forward = input.forward * sneak * 0.98_f32;
         let mut strafe = input.strafe * sneak * 0.98_f32;
@@ -633,6 +675,13 @@ impl Player {
                 * f64::from(0.98_f32);
             self.velocity.x *= f64::from(friction);
             self.velocity.z *= f64::from(friction);
+        }
+        if flying {
+            self.velocity.y = lift * 0.6;
+            // EntityPlayerSP.onLivingUpdate: landing ends the flight.
+            if self.on_ground {
+                self.flying = false;
+            }
         }
         // Entity.moveEntity omits walking distance while sneaking on ground; flying with
         // SinglePlayerCommands, afterUpdate puts the distance back, so no steps sound.

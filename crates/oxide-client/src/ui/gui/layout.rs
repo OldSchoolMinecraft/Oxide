@@ -880,13 +880,25 @@ fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
     let (left, top) = ((w / 2.).floor() - 100., (h / 4.).floor());
-    if screen == Screen::CreateWorld {
+    // Creating a world, release 1.6.4's Game Mode button comes first and the others move down.
+    let below = if screen == Screen::CreateWorld {
         add(
             [left, top + 108., 200., 20.],
+            if gui.world_creative {
+                "Game Mode: Creative"
+            } else {
+                "Game Mode: Survival"
+            },
+            true,
+            Action::WorldMode,
+        );
+        add(
+            [left, top + 132., 200., 20.],
             "Create New World",
             !gui.world_name.is_empty(),
             Action::CreateConfirm,
         );
+        24.
     } else {
         add(
             [left, top + 108., 200., 20.],
@@ -894,9 +906,10 @@ fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             !gui.world_name.trim().is_empty(),
             Action::RenameConfirm,
         );
-    }
+        0.
+    };
     add(
-        [left, top + 132., 200., 20.],
+        [left, top + 132. + below, 200., 20.],
         "Cancel",
         true,
         Action::Singleplayer,

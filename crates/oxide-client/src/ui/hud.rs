@@ -162,6 +162,8 @@ pub struct Hud {
     pub air: Option<i16>,
     pub show_debug: bool,
     pub flight_speed: Option<u16>,
+    /// The singleplayer world is in Creative mode.
+    pub creative: bool,
     pub debug: crate::debug_overlay::DebugOverlay,
     /// How far into a portal the player is, this frame.
     pub portal: f32,
@@ -296,7 +298,10 @@ impl Hud {
             4.,
         );
         let blink = self.flash > 0.5 && ((self.flash * 20.) as u32 / 3) % 2 == 1;
-        for heart in 0..10 {
+        // Release 1.6.4's PlayerControllerMP.shouldDrawHUD: Creative has no health, air or
+        // armour to show.
+        let bars = !self.creative;
+        for heart in (0..10).filter(|_| bars) {
             let jitter = if self.health <= 4 {
                 (((self.time * 20.) as u32)
                     .wrapping_mul(312871)
@@ -333,8 +338,8 @@ impl Hud {
                 );
             }
         }
-        let armor = inventory.armor();
-        if let Some(air) = self.air {
+        let armor = if bars { inventory.armor() } else { 0 };
+        if let Some(air) = self.air.filter(|_| bars) {
             let full = ((f32::from(air) - 2.) * 10. / 300.).ceil().max(0.) as u32;
             let total = (f32::from(air) * 10. / 300.).ceil().max(0.) as u32;
             for i in 0..total.min(10) {

@@ -399,7 +399,7 @@ impl LocalWorld {
         }
         // EntityLiving.kill, once posY (the eyes) is below -64.
         if self.eyes().y < -64. {
-            self.attack(4);
+            self.attack_unstoppably(None, 4);
         }
         if self.player.health > 0 && !self.player.sleeping && self.inside_opaque_block() {
             self.attack(1);
@@ -505,6 +505,14 @@ impl LocalWorld {
         }
     }
 
+    /// A hit that Creative mode does not stop: the void's, and the kill command's.
+    pub(super) fn attack_unstoppably(&mut self, by: Option<Attacker>, amount: i32) -> bool {
+        let before = std::mem::replace(&mut self.harms_creative, true);
+        let hit = self.attack_by(by, amount, false);
+        self.harms_creative = before;
+        hit
+    }
+
     /// EntityPlayer.attackEntityFrom with no attacker, then EntityLiving's: within the last
     /// fresh hit's invulnerability a hit only deals what it exceeds the last by, without the
     /// hurt. Returns whether it hit.
@@ -523,6 +531,12 @@ impl LocalWorld {
     ) -> bool {
         let from = by.map(|b| b.at);
         if self.player.health <= 0 {
+            return false;
+        }
+        // Release 1.6.4's EntityPlayer.attackEntityFrom: in Creative (capabilities.
+        // disableDamage) only what DamageSource.canHarmInCreative allows gets through, the
+        // void and the kill command.
+        if self.creative && !self.harms_creative {
             return false;
         }
         if self.player.sleeping {

@@ -1,4 +1,5 @@
-//! Survival picking: 4 blocks, 3 for entities, nearest visible selection box.
+//! Survival picking: 4 blocks, 3 for entities, nearest visible selection box. Creative mode
+//! reaches as far as release 1.6.4's does (`Reach::CREATIVE`).
 use crate::geometry::BoundingBox;
 use crate::{
     entities::{Entities, Kind},
@@ -9,6 +10,25 @@ use web_time::Instant;
 
 pub const BLOCK_REACH: f64 = 4.;
 pub const ENTITY_REACH: f64 = 3.;
+/// How far the player reaches: PlayerController.getBlockReachDistance, and the limit
+/// EntityRenderer.getMouseOver puts on entities.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    pub block: f64,
+    pub entity: f64,
+}
+impl Reach {
+    /// Beta: 4 blocks, 3 for entities.
+    pub const SURVIVAL: Self = Self {
+        block: BLOCK_REACH,
+        entity: ENTITY_REACH,
+    };
+    /// Release 1.6.4's Creative mode: 5 blocks, and entities to 6 (extendedReach).
+    pub const CREATIVE: Self = Self {
+        block: 5.,
+        entity: 6.,
+    };
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockHit {
     pub pos: IVec3,
@@ -152,8 +172,8 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
     )
 }
 
-fn pick_block(terrain: &Terrain, origin: DVec3, direction: DVec3) -> Option<BlockHit> {
-    trace(terrain, origin, origin + direction * BLOCK_REACH, false)
+fn pick_block(terrain: &Terrain, origin: DVec3, direction: DVec3, reach: f64) -> Option<BlockHit> {
+    trace(terrain, origin, origin + direction * reach, false)
 }
 /// World.rayTraceBlocks_do from `origin` to `end`; with `liquids`, still and flowing source
 /// blocks stop it as full cubes (BlockFluid.canCollideCheck), as an empty bucket's ray does.
@@ -264,6 +284,7 @@ fn trace_by(
     }
     None
 }
+#[cfg(test)]
 pub fn pick(
     terrain: &Terrain,
     entities: Option<&Entities>,
@@ -271,12 +292,24 @@ pub fn pick(
     direction: DVec3,
     now: Instant,
 ) -> Option<Target> {
+    pick_within(terrain, entities, origin, direction, now, Reach::SURVIVAL)
+}
+/// EntityRenderer.getMouseOver: the block the look meets within reach, or an entity nearer
+/// than it.
+pub fn pick_within(
+    terrain: &Terrain,
+    entities: Option<&Entities>,
+    origin: DVec3,
+    direction: DVec3,
+    now: Instant,
+    reach: Reach,
+) -> Option<Target> {
     if !origin.is_finite() || !direction.is_finite() || direction.length_squared() < 1e-12 {
         return None;
     }
     let direction = direction.normalize();
-    let block = pick_block(terrain, origin, direction);
-    let mut nearest = block.map_or(BLOCK_REACH + 1e-8, |hit| hit.distance);
+    let block = pick_block(terrain, origin, direction, reach.block);
+    let mut nearest = block.map_or(reach.block.max(reach.entity) + 1e-8, |hit| hit.distance);
     let mut target = block.map(Target::Block);
     if let Some(entities) = entities {
         for (&id, entity) in &entities.tracked {
@@ -297,7 +330,7 @@ pub fn pick(
                     origin,
                     direction,
                     bb.inflate(DVec3::splat(border)),
-                    ENTITY_REACH,
+                    reach.entity,
                 )
                 && distance < nearest
             {

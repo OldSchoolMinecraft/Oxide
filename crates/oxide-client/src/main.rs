@@ -527,6 +527,8 @@ fn main() -> Result<()> {
         presence_checked: Instant::now(),
         presence_since: (String::new(), 0),
         playing_world: String::new(),
+        new_world_creative: false,
+        creative: Default::default(),
         perspective: camera::Perspective::FirstPerson,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
@@ -681,6 +683,10 @@ struct App {
     presence_since: (String, u64),
     /// The name of the singleplayer world being played.
     playing_world: String,
+    /// The world about to open was just created in Creative mode.
+    new_world_creative: bool,
+    /// The Creative inventory, which a Creative world opens in place of the player's own.
+    creative: creative_inventory::Creative,
     perspective: camera::Perspective,
     /// The emotes the wheel offers.
     emotes: emote::Library,

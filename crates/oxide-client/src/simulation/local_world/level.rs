@@ -238,6 +238,9 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     fn player(&self) -> Option<DVec3> {
         Some(self.eyes())
     }
+    fn prey(&self) -> Option<DVec3> {
+        (!self.creative).then(|| self.eyes())
+    }
     fn sound(&mut self, sound: crate::sound_rules::Sound) {
         LocalWorld::sound(self, sound);
     }

@@ -208,6 +208,8 @@ pub enum Action {
     ImportWorld,
     CreateWorld,
     CreateConfirm,
+    /// The Create New World screen's Game Mode button: Survival or Creative.
+    WorldMode,
     DeleteWorld,
     DeleteConfirm,
     PlayWorld,
@@ -300,6 +302,8 @@ pub struct Gui {
     pub pending_binding: Option<usize>,
     pub world_name: String,
     pub world_seed: String,
+    /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
+    pub world_creative: bool,
     /// GuiSelectWorld's list and its scrolling.
     pub importing_world: bool,
     pub world_rows: Vec<crate::menus::WorldRow>,
@@ -488,6 +492,7 @@ impl Gui {
             pending_binding: None,
             world_name: "New World".into(),
             world_seed: String::new(),
+            world_creative: false,
             importing_world: false,
             world_rows: Vec::new(),
             list: Default::default(),

@@ -439,25 +439,43 @@ impl Session {
     /// PlayerControllerSP: digging and using blocks act on the world at once.
     pub(super) fn interact_local(&mut self, command: crate::interactions::Command) {
         use crate::interactions::Command;
-        self.with_world(|session, world| match command {
-            Command::Dig { status, hit } => {
-                if let Some(broken) = world.dig(status, hit, &mut session.inventory)
-                    && session.changes.len() < 4096
-                {
-                    session.changes.push((hit.pos, broken, (0, 0)));
+        self.with_world(|session, world| {
+            // Release 1.6.4's PlayerControllerMP in Creative: the stack in the hand is put
+            // back as it was after it is used, so nothing is used up or worn.
+            let index = 36 + usize::from(session.inventory.selected);
+            let held = session.inventory.slots[index].filter(|_| world.creative);
+            match command {
+                Command::Dig { status, hit } => {
+                    if let Some(broken) = world.dig(status, hit, &mut session.inventory)
+                        && session.changes.len() < 4096
+                    {
+                        session.changes.push((hit.pos, broken, (0, 0)));
+                    }
                 }
+                Command::Use(Some(hit)) => world.place(hit, &mut session.inventory),
+                // Minecraft.clickMouse(1) at air: sendUseItem.
+                Command::Use(None) => world.use_item(&mut session.inventory),
+                // At an entity: PlayerController.interactWithEntity, then sendUseItem too.
+                Command::Entity { id, attack: false } => {
+                    world.use_on_entity(id, &mut session.inventory);
+                    world.use_item(&mut session.inventory);
+                }
+                Command::Entity { id, attack: true } => {
+                    world.attack_entity(id, &mut session.inventory)
+                }
+                Command::Hit(_) | Command::Mining(_) | Command::Release => {}
             }
-            Command::Use(Some(hit)) => world.place(hit, &mut session.inventory),
-            // Minecraft.clickMouse(1) at air: sendUseItem.
-            Command::Use(None) => world.use_item(&mut session.inventory),
-            // At an entity: PlayerController.interactWithEntity, then sendUseItem too.
-            Command::Entity { id, attack: false } => {
-                world.use_on_entity(id, &mut session.inventory);
-                world.use_item(&mut session.inventory);
+            if held.is_some() {
+                session.inventory.slots[index] = held;
             }
-            Command::Entity { id, attack: true } => world.attack_entity(id, &mut session.inventory),
-            Command::Hit(_) | Command::Mining(_) | Command::Release => {}
         });
+    }
+
+    /// Release 1.6.4's game mode in native singleplayer: Creative or Survival.
+    pub fn set_creative(&mut self, creative: bool) {
+        if let Some(world) = &mut self.local {
+            world.set_creative(creative);
+        }
     }
 
     /// World.saveWorld(true) when leaving a singleplayer world.

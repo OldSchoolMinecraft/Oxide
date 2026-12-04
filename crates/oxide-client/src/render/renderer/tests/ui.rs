@@ -1826,3 +1826,68 @@ fn missing_textures_screen_is_readable() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "GPU: captures the Creative inventory's tabs, search and survival inventory"]
+fn creative_inventory_renders() -> Result<()> {
+    use crate::creative_inventory::{Context, Creative, Tab};
+    let atlas = Atlas::load(None, false)?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/creative");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    let stack = |id, count| {
+        Some(crate::inventory::ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    let mut slots = [None; 45];
+    slots[5] = stack(310, 1);
+    slots[9] = stack(17, 12);
+    slots[36] = stack(276, 1);
+    slots[37] = stack(1, 64);
+    slots[44] = stack(50, 33);
+    let mut screen = Creative::default();
+    screen.show();
+    let mut previous = None;
+    for (tab, name, mouse) in [
+        (Tab::Building, "building", [150, 70]),
+        (Tab::Decorations, "decorations", [0, 0]),
+        (Tab::Tools, "tools", [0, 0]),
+        (Tab::Search, "search", [0, 0]),
+        (Tab::Inventory, "inventory", [0, 0]),
+    ] {
+        screen.select(tab);
+        let ctx = Context {
+            size: [w as i32, h as i32],
+            mouse,
+            shift: false,
+            slots: &slots,
+            cursor: None,
+        };
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        if let Some((text, at)) = screen.build(&ctx, &mut b) {
+            crate::item_browser::draw_tooltip(&mut b, &text, at);
+        }
+        renderer.replace_ui(&b.mesh, true);
+        let pixels = renderer.capture_image()?;
+        // The panel's face shows, and each tab looks different from the last.
+        let face = pixels
+            .pixels()
+            .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
+            .count();
+        assert!(face > 5000, "{name}: {face} panel pixels");
+        assert_ne!(previous.as_ref(), Some(&pixels), "{name}");
+        pixels.save(dir.join(format!("{name}.png")))?;
+        previous = Some(pixels);
+    }
+    Ok(())
+}

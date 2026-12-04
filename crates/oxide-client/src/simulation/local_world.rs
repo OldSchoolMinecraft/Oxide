@@ -210,8 +210,13 @@ pub struct LocalWorld {
     /// PlayerHelper.INV_BEFORE_DEATH: the armour and main inventory keepitems saved from a
     /// death, back on respawning.
     kept: Option<[Option<ItemStack>; 40]>,
-    /// Creative mode, as release 1.6.4 has it (`creative`): the level's `GameType` is 1.
+    /// Creative mode, as release 1.6.4 has it: the level's `GameType` is 1. Nothing hurts or
+    /// hunts the player, blocks break at once and drop nothing, and what is used is not used
+    /// up.
     pub(crate) creative: bool,
+    /// The hit being dealt is one Creative mode does not stop (DamageSource.
+    /// canHarmInCreative).
+    harms_creative: bool,
 }
 
 /// What happened to the player since the session last looked.
@@ -580,6 +585,7 @@ impl LocalWorld {
             cheats: commands::Cheats::default(),
             kept: None,
             creative: save.creative(),
+            harms_creative: false,
             save,
         };
         // World's constructor: the saved player's dimension picks the world that opens.
@@ -804,6 +810,12 @@ impl LocalWorld {
     /// WorldProvider.isHellWorld.
     pub(crate) fn in_nether(&self) -> bool {
         self.player.dimension == -1
+    }
+
+    /// Release 1.6.4's game mode, Survival or Creative, kept in level.dat as `GameType`.
+    pub(crate) fn set_creative(&mut self, creative: bool) {
+        self.creative = creative;
+        self.save.set_creative(creative);
     }
 
     /// Minecraft.func_6255_d a step at a time: builds the chunks around the player for up to

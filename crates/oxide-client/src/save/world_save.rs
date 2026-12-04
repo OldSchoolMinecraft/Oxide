@@ -211,6 +211,10 @@ impl<T> Save<T> {
     pub fn creative(&self) -> bool {
         self.data().int("GameType") == 1
     }
+    pub fn set_creative(&mut self, creative: bool) {
+        self.data_mut()
+            .set("GameType", Tag::Int(i32::from(creative)));
+    }
     pub fn set_spawn(&mut self, spawn: IVec3) {
         let data = self.data_mut();
         data.set("SpawnX", Tag::Int(spawn.x));

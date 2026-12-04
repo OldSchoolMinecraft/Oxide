@@ -5,6 +5,7 @@ use super::*;
 
 mod benchmarking;
 mod commands;
+mod creative;
 mod editing;
 mod emotes;
 mod events;

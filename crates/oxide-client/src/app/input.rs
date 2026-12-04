@@ -38,7 +38,9 @@ impl App {
             }
             return;
         }
-        if self.item_browser_active() {
+        if self.creative_screen_active() {
+            self.creative_press(0);
+        } else if self.item_browser_active() {
             self.item_press(0);
         } else if self.emote_wheel.open {
             self.emote_wheel_button(true);
@@ -81,6 +83,7 @@ impl App {
                 eprintln!("Container click failed: {e:#}");
             }
         }
+        self.creative.release();
         if self.gui.screen == gui::Screen::Game && self.remote.is_some() {
             self.item_release(0);
         }
@@ -102,7 +105,9 @@ impl App {
                 lighting != (self.gui.options.fancy, self.gui.options.smooth_lighting),
             );
         }
-        if self.item_browser_active() {
+        if self.creative_screen_active() {
+            self.creative_moved();
+        } else if self.item_browser_active() {
             self.item_moved();
         }
         // The recipe viewer covers its container.
@@ -144,6 +149,8 @@ impl App {
                 }
             }
             self.using_item = false;
+        } else if state == ElementState::Pressed && self.creative_screen_active() {
+            self.creative_press(1);
         } else if state == ElementState::Pressed && self.item_browser_active() {
             self.item_press(1);
         } else {
@@ -194,6 +201,7 @@ impl App {
                 self.scroll_list(delta)
             }
             gui::Screen::Chat | gui::Screen::Sleep => self.scroll_chat(delta),
+            _ if self.creative_screen_active() => self.creative_wheel(delta),
             _ if self.item_browser_active() => self.item_wheel(delta),
             _ if self.captured => self.scroll_hotbar(delta),
             _ => {}
@@ -338,7 +346,11 @@ impl App {
     ) -> bool {
         // HowManyItems over a container or its viewer: the search box, its keys, then
         // the game's.
-        if self.item_browser_active() {
+        if self.creative_screen_active() {
+            if self.creative_key(key, text) {
+                return true;
+            }
+        } else if self.item_browser_active() {
             if self.item_key(key, text, repeat) {
                 return true;
             }
@@ -398,6 +410,10 @@ impl App {
                         // the tick in a portal, before a frame shows it.
                         if !self.player.in_portal() {
                             s.inventory.open_player();
+                            // A Creative world's inventory is release 1.6.4's item list.
+                            if s.creative() {
+                                self.creative.show();
+                            }
                             self.capture(false);
                         }
                     }

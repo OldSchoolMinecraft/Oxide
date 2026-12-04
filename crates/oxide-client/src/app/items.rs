@@ -70,7 +70,9 @@ impl App {
 
     /// A container or the recipe viewer is open over the game.
     pub(super) fn item_browser_active(&self) -> bool {
+        // The Creative inventory has the screen to itself.
         self.gui.screen == gui::Screen::Game
+            && !self.creative.open
             && (self.items.viewer.is_some()
                 || self
                     .remote
