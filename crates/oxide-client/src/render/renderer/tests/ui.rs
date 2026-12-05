@@ -1931,6 +1931,97 @@ fn creative_inventory_renders() -> Result<()> {
     Ok(())
 }
 
+/// The player's own inventory, with the player standing in it.
+#[test]
+#[ignore = "GPU: captures the survival inventory and its player"]
+fn survival_inventory_shows_the_player() -> Result<()> {
+    // With OXIDE_TEST_PACK naming a texture pack, as that pack draws it.
+    let atlas = Atlas::load(None, false)?;
+    let atlas = match std::env::var_os("OXIDE_TEST_PACK") {
+        Some(pack) => atlas.with_pack(Path::new(&pack))?,
+        None => atlas,
+    };
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/inventory");
+    std::fs::create_dir_all(&dir)?;
+    let mut inventory = crate::inventory::Inventory::default();
+    inventory.open_player();
+    let hud = crate::hud::Hud::new(20);
+    let (mut ui, _, window) = hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);
+    ui.append(window);
+    renderer.replace_ui(&ui, true);
+    let pixels = renderer.capture_image()?;
+    pixels.save(dir.join("survival.png"))?;
+    // Steve's shirt is in the picture: the player is drawn.
+    let shirt = pixels
+        .pixels()
+        .filter(|p| p[2] > 120 && p[1] > 100 && p[0] < 60)
+        .count();
+    assert!(shirt > 200, "{shirt} shirt pixels");
+    Ok(())
+}
+
+/// The clock and the compass, large, at a few times of day and headings, as the items sheet
+/// has them after their animation has run.
+#[test]
+#[ignore = "GPU: captures the clock's dial and the compass's needle on the items sheet"]
+fn clock_and_compass_items_render() -> Result<()> {
+    // With OXIDE_TEST_PACK naming a texture pack, as that pack draws them.
+    let atlas = Atlas::load(None, false)?;
+    let atlas = match std::env::var_os("OXIDE_TEST_PACK") {
+        Some(pack) => atlas.with_pack(Path::new(&pack))?,
+        None => atlas,
+    };
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/instruments");
+    std::fs::create_dir_all(&dir)?;
+    atlas.ui.layers[13].save(dir.join("dial-layer.png"))?;
+    let stack = |id| crate::inventory::ItemStack {
+        id,
+        count: 1,
+        damage: 0,
+    };
+    let mut shots = Vec::new();
+    for (name, time, yaw) in [
+        ("noon", 6000, 0.),
+        ("dusk", 12000, 90.),
+        ("midnight", 18000, 180.),
+        ("dawn", 0, 270.),
+    ] {
+        // The needles swing in over many ticks.
+        for _ in 0..200 {
+            renderer.update_instruments(
+                0.05,
+                glam::DVec3::ZERO,
+                yaw,
+                glam::IVec3::X * 100,
+                time,
+                0,
+            );
+        }
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale: 12.,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        b.solid([0., 0., 72., 40.], [0.25; 3]);
+        b.item(stack(347), 4., 4.);
+        b.item(stack(345), 28., 4.);
+        renderer.replace_ui(&b.mesh, true);
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        shots.push(pixels);
+    }
+    // The dial turns with the time, and the needle with the heading.
+    assert_ne!(shots[0], shots[2]);
+    assert_ne!(shots[1], shots[3]);
+    Ok(())
+}
+
 /// Fetches a few of release 1.6.4's languages into a folder of its own and draws the
 /// Options and Language screens in them. It sets the data folder and the language for the
 /// process, so it is run by itself.

@@ -130,6 +130,31 @@ fn font_is_taken_out_of_the_jar_and_nothing_else() {
     assert!(font_files(&bloated).is_err());
 }
 
+/// A data folder an earlier build left the font in, without the Creative inventory's
+/// textures: they are fetched beside it, and the font is written over without complaint.
+/// It sets the data folder for the process, so it is run by itself.
+#[test]
+#[ignore = "network: downloads release 1.6.4's jar from Mojang twice"]
+fn creative_textures_are_fetched_beside_an_older_font() -> Result<()> {
+    let home = std::env::temp_dir().join(format!("oxide-creative-fetch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    ensure_files(None)?;
+    let creative = crate::creative_inventory::folder();
+    std::fs::remove_dir_all(&creative)?;
+    assert!(have_font() && creative_textures_missing());
+    ensure_creative_textures()?;
+    assert!(!creative_textures_missing());
+    for name in crate::creative_inventory::TEXTURES {
+        let image = image::open(creative.join(name))?;
+        assert_eq!((image.width(), image.height()), (256, 256), "{name}");
+    }
+    assert!(crate::creative_inventory::load_textures());
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
 /// Fetches German, the list and the font from Mojang into a folder of its own, and reads
 /// them back. It sets the data folder for the process, so it is run by itself.
 #[test]
