@@ -81,6 +81,88 @@ fn instruments_follow_spawn_and_time() {
     }
 }
 
+/// A pack's clock that leaves its face clear, as Faithful's does, is given the default
+/// clock's face there and shows the dial; nothing outside its ring is touched.
+#[test]
+fn clock_without_a_face_gets_the_defaults() {
+    use image::{Rgba, RgbaImage};
+    let magenta = Rgba([200, 0, 200, 255]);
+    let gold = Rgba([220, 200, 40, 255]);
+    let clear = Rgba([0, 0, 0, 0]);
+    // The default clock, 16 across: a gold disc whose middle four by four is the face.
+    let default = RgbaImage::from_fn(16, 16, |x, y| {
+        if (6..10).contains(&x) && (6..10).contains(&y) {
+            magenta
+        } else if (4..12).contains(&x) && (4..12).contains(&y) {
+            gold
+        } else {
+            clear
+        }
+    });
+    // An HD clock, 64 across: a gold ring round a clear middle a little larger than the
+    // default's face, and one clear pixel knocked out of the ring's outside corner.
+    let hd = || {
+        let mut clock = RgbaImage::from_fn(64, 64, |x, y| {
+            if (22..42).contains(&x) && (22..42).contains(&y) {
+                clear
+            } else if (16..48).contains(&x) && (16..48).contains(&y) {
+                gold
+            } else {
+                clear
+            }
+        });
+        clock.put_pixel(16, 16, clear);
+        clock
+    };
+    let mut clock = hd();
+    give_face(&mut clock, &default);
+    // The whole clear middle is face now, as bright as the default's, and the ring is gold.
+    for (x, y) in [(22, 22), (31, 31), (41, 41), (22, 41)] {
+        assert_eq!(*clock.get_pixel(x, y), magenta, "{x},{y}");
+    }
+    assert_eq!(*clock.get_pixel(20, 31), gold);
+    // Outside the ring nothing is drawn, the knocked-out corner included.
+    assert_eq!(*clock.get_pixel(16, 16), clear);
+    assert_eq!(*clock.get_pixel(2, 2), clear);
+    assert_eq!(clock.pixels().filter(|p| face(p)).count(), 20 * 20);
+    // A clock with a face of its own, or one that painted its face, is left as it is.
+    let mut own = hd();
+    own.put_pixel(30, 30, Rgba([255, 0, 255, 255]));
+    let before = own.clone();
+    give_face(&mut own, &default);
+    assert_eq!(own, before);
+    let mut painted = RgbaImage::from_pixel(64, 64, gold);
+    give_face(&mut painted, &default);
+    assert!(painted.pixels().all(|p| *p == gold));
+    // And without a face to borrow there is nothing to give.
+    let mut clock = hd();
+    give_face(&mut clock, &RgbaImage::from_pixel(16, 16, gold));
+    assert_eq!(clock, hd());
+    // Through the instruments: the faceless clock's middle shows the dial, not nothing.
+    let mut ui = hd_ui(1024, 1024, 16);
+    let tile = 64;
+    let (ox, oy) = (70 % 16 * tile, 70 / 16 * tile);
+    for (x, y, pixel) in hd().enumerate_pixels() {
+        ui.layers[2].put_pixel(ox + x, oy + y, *pixel);
+    }
+    let faceless = Instruments::new(&ui);
+    assert!(!faceless.base[1].pixels().any(face));
+    ui.default_clock = Some(default);
+    let mut instruments = Instruments::new(&ui);
+    assert_eq!(
+        instruments.base[1].pixels().filter(|p| face(p)).count(),
+        400
+    );
+    let frames = instruments
+        .advance(0.05, DVec3::ZERO, 0., IVec3::ZERO, 6000, 0)
+        .unwrap();
+    let clock = RgbaImage::from_raw(64, 64, frames[1].1.clone()).unwrap();
+    let middle = clock.get_pixel(31, 31);
+    // The synthetic dial is green on one side and blue on the other, dimmed by the face.
+    assert!(middle[3] == 255 && middle[0] == 0 && (middle[1] > 0 || middle[2] > 0));
+    assert_eq!(*clock.get_pixel(20, 31), gold);
+}
+
 /// A synthetic HD pack: a grey compass, and a clock whose face is the magenta mask.
 fn hd_ui(item_side: u32, ui_side: u32, dial_side: u32) -> crate::assets::UiAssets {
     let tile = item_side / 16;
