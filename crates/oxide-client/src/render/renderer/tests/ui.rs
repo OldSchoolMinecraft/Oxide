@@ -1828,16 +1828,16 @@ fn missing_textures_screen_is_readable() -> Result<()> {
 }
 
 #[test]
-#[ignore = "GPU: captures the Creative inventory's tabs, search and survival inventory"]
+#[ignore = "GPU and network: captures the Creative inventory from release 1.6.4's textures"]
 fn creative_inventory_renders() -> Result<()> {
     use crate::creative_inventory::{Context, Creative, Tab};
+    // The pack's textures first: they are in the real data folder.
     let atlas = Atlas::load(None, false)?;
     let size = (854, 480);
-    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
-    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/creative");
     std::fs::create_dir_all(&dir)?;
     let (scale, (w, h)) = crate::hud::gui_size(size);
+    let gui = [w as i32, h as i32];
     let stack = |id, count| {
         Some(crate::inventory::ItemStack {
             id,
@@ -1851,44 +1851,83 @@ fn creative_inventory_renders() -> Result<()> {
     slots[36] = stack(276, 1);
     slots[37] = stack(1, 64);
     slots[44] = stack(50, 33);
-    let mut screen = Creative::default();
-    screen.show();
-    let mut previous = None;
-    for (tab, name, mouse) in [
-        (Tab::Building, "building", [150, 70]),
-        (Tab::Decorations, "decorations", [0, 0]),
-        (Tab::Tools, "tools", [0, 0]),
-        (Tab::Search, "search", [0, 0]),
-        (Tab::Inventory, "inventory", [0, 0]),
-    ] {
-        screen.select(tab);
-        let ctx = Context {
-            size: [w as i32, h as i32],
-            mouse,
-            shift: false,
-            slots: &slots,
-            cursor: None,
-        };
-        let mut b = crate::hud::Builder {
-            mesh: Mesh::default(),
-            scale,
-            glyph_widths: &atlas.ui.glyph_widths,
-        };
-        if let Some((text, at)) = screen.build(&ctx, &mut b) {
-            crate::item_browser::draw_tooltip(&mut b, &text, at);
+    let hud = crate::hud::Hud::new(20);
+    let inventory = crate::inventory::Inventory::default();
+    // Each tab, as `folder` names the pictures: first from flat colors, then, once release
+    // 1.6.4's textures are fetched, from those.
+    let shoot = |renderer: &mut Renderer, folder: &str| -> Result<Vec<image::RgbaImage>> {
+        let mut screen = Creative::default();
+        screen.show();
+        let mut shots = Vec::new();
+        for (tab, name, mouse, scroll) in [
+            (Tab::Building, "building", [150, 70], 0_i32),
+            (Tab::Building, "building-scrolled", [0, 0], -1),
+            (Tab::Building, "building-end", [0, 0], -99),
+            (Tab::Food, "food", [0, 0], 0),
+            (Tab::Search, "search", [150, 70], 0),
+            (Tab::Inventory, "inventory", [0, 0], 0),
+        ] {
+            screen.select(tab);
+            for _ in 0..scroll.abs() {
+                screen.wheel(scroll);
+            }
+            let ctx = Context {
+                size: gui,
+                mouse,
+                shift: false,
+                slots: &slots,
+                cursor: None,
+            };
+            let mut b = crate::hud::Builder {
+                mesh: Mesh::default(),
+                scale,
+                glyph_widths: &atlas.ui.glyph_widths,
+            };
+            let tooltip = screen.build(&ctx, &mut b);
+            if let Some((feet, eyes, doll)) = screen.doll(gui) {
+                b.mesh
+                    .append(hud.doll(&inventory, None, feet, eyes, doll, scale));
+            }
+            if let Some(tooltip) = tooltip {
+                crate::creative_inventory::draw_tooltip(&mut b, &tooltip, gui);
+            }
+            renderer.replace_ui(&b.mesh, true);
+            let pixels = renderer.capture_image()?;
+            pixels.save(dir.join(format!("{folder}-{name}.png")))?;
+            shots.push(pixels);
         }
-        renderer.replace_ui(&b.mesh, true);
-        let pixels = renderer.capture_image()?;
-        // The panel's face shows, and each tab looks different from the last.
-        let face = pixels
-            .pixels()
-            .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
-            .count();
-        assert!(face > 5000, "{name}: {face} panel pixels");
-        assert_ne!(previous.as_ref(), Some(&pixels), "{name}");
-        pixels.save(dir.join(format!("{name}.png")))?;
-        previous = Some(pixels);
+        Ok(shots)
+    };
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let plain = shoot(&mut renderer, "plain")?;
+    // Release 1.6.4's textures, into a data folder of this test's own.
+    let home = std::env::temp_dir().join(format!("oxide-creative-gui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    assert!(crate::lang::fetch::creative_textures_missing());
+    crate::lang::fetch::ensure_creative_textures()?;
+    assert!(!crate::lang::fetch::creative_textures_missing());
+    assert!(crate::creative_inventory::load_textures());
+    assert!(crate::creative_inventory::textures_changed());
+    renderer.reload_assets(&atlas);
+    let textured = shoot(&mut renderer, "textured")?;
+    // The panel's face is 1.6.4's grey either way, and the textures change every picture.
+    for (i, (plain, textured)) in plain.iter().zip(&textured).enumerate() {
+        let face = |pixels: &image::RgbaImage| {
+            pixels
+                .pixels()
+                .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
+                .count()
+        };
+        assert!(face(plain) > 5000 && face(textured) > 5000, "picture {i}");
+        assert_ne!(plain, textured, "picture {i}");
     }
+    // The scroll bar's knob moves down its track as the list is scrolled.
+    assert_ne!(textured[0], textured[1]);
+    assert_ne!(textured[1], textured[2]);
+    std::fs::remove_dir_all(&home)?;
     Ok(())
 }
 

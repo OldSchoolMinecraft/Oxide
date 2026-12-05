@@ -140,6 +140,7 @@ impl ApplicationHandler for App {
         self.update_pad(event_loop);
         self.update_presence();
         self.sync_creative_screen();
+        self.poll_creative_textures();
         self.poll_language();
         #[cfg(target_arch = "wasm32")]
         {

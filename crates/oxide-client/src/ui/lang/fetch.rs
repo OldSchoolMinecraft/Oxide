@@ -168,6 +168,75 @@ fn font_files(jar: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
+/// The Creative inventory's textures out of a 1.6.4 jar, by the names they are kept under.
+fn creative_files(jar: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(jar)).context("the jar is not a ZIP")?;
+    let mut files = Vec::new();
+    for name in crate::creative_inventory::TEXTURES {
+        let path = format!("assets/minecraft/textures/gui/container/creative_inventory/{name}");
+        let mut entry = archive
+            .by_name(&path)
+            .with_context(|| format!("the jar has no {name}"))?;
+        let mut data = Vec::new();
+        entry.by_ref().take(MAX_PAGE + 1).read_to_end(&mut data)?;
+        ensure!(data.len() as u64 <= MAX_PAGE, "{name} is too large");
+        files.push((name.to_owned(), data));
+    }
+    Ok(files)
+}
+
+/// 1.6.4's client jar, checked against the SHA-1 its version file names it by.
+fn client_jar(agent: &ureq::Agent, version: &serde_json::Value) -> Result<Vec<u8>> {
+    let (url, hash) = download_entry(&version["downloads"]["client"]).context("client jar")?;
+    let jar = get(agent, &url, MAX_JAR).context("client jar")?;
+    ensure!(sha1(&jar) == hash, "the client jar does not match");
+    Ok(jar)
+}
+
+/// Keeps what Oxide uses of the jar: the Unicode font and the Creative inventory's textures.
+/// Both come with the one download, whichever was wanted.
+fn save_jar_assets(jar: &[u8]) -> Result<()> {
+    let creative = crate::creative_inventory::folder();
+    for (name, data) in creative_files(jar)? {
+        write(&creative.join(name), &data)?;
+    }
+    let font = folder().join("font");
+    let mut files = font_files(jar)?;
+    // The sizes last: they are what says the font is all there.
+    files.sort_by_key(|(name, _)| name == "glyph_sizes.bin");
+    for (name, data) in files {
+        write(&font.join(name), &data)?;
+    }
+    Ok(())
+}
+
+fn have_creative_textures() -> bool {
+    let folder = crate::creative_inventory::folder();
+    crate::creative_inventory::TEXTURES
+        .iter()
+        .all(|name| folder.join(name).is_file())
+}
+
+/// Whether `ensure_creative_textures` has anything to fetch.
+pub fn creative_textures_missing() -> bool {
+    !have_creative_textures()
+}
+
+/// Makes release 1.6.4's Creative inventory textures available in the data folder, out of
+/// its jar. What is already there is not fetched again.
+pub fn ensure_creative_textures() -> Result<()> {
+    if have_creative_textures() {
+        return Ok(());
+    }
+    ensure!(
+        !crate::settings::offline(),
+        "offline mode is on, so the Creative inventory's textures were not downloaded"
+    );
+    let agent = agent();
+    let version = version(&agent)?;
+    save_jar_assets(&client_jar(&agent, &version)?)
+}
+
 fn have_font() -> bool {
     folder().join("font/glyph_sizes.bin").is_file()
 }
@@ -219,16 +288,7 @@ pub fn ensure_files(code: Option<&str>) -> Result<()> {
         }
     }
     if !have_font() {
-        let (url, hash) = download_entry(&version["downloads"]["client"]).context("client jar")?;
-        let jar = get(&agent, &url, MAX_JAR).context("client jar")?;
-        ensure!(sha1(&jar) == hash, "the client jar does not match");
-        let font = folder().join("font");
-        let mut files = font_files(&jar)?;
-        // The sizes last: they are what says the font is all there.
-        files.sort_by_key(|(name, _)| name == "glyph_sizes.bin");
-        for (name, data) in files {
-            write(&font.join(name), &data)?;
-        }
+        save_jar_assets(&client_jar(&agent, &version)?)?;
     }
     Ok(())
 }

@@ -22,9 +22,6 @@ fn context<'a>(
     })
 }
 
-/// A tooltip's text and where it goes.
-type Tooltip = (String, [i32; 2]);
-
 /// The Creative inventory's mesh and the tooltip to draw over the held item.
 pub(super) fn build_screen(
     screen: &creative_inventory::Creative,
@@ -33,7 +30,7 @@ pub(super) fn build_screen(
     cursor: [f32; 2],
     size: (u32, u32),
     glyph_widths: &[u8; 256],
-) -> Option<(Mesh, Option<Tooltip>)> {
+) -> Option<(Mesh, Option<creative_inventory::Tooltip>)> {
     let ctx = context(session, keys, cursor, size)?;
     let mut b = hud::Builder {
         mesh: Mesh::default(),
@@ -126,6 +123,57 @@ impl App {
         };
         let actions = self.creative.press(&ctx, button);
         self.apply_creative(actions);
+    }
+
+    /// The left button up: a tab under the pointer is chosen, the scroll bar let go.
+    pub(super) fn creative_release(&mut self) {
+        if !self.creative.open {
+            return;
+        }
+        let size = self.window_size();
+        if let Some(ctx) = context(self.remote.as_ref(), &self.keys, self.cursor, size) {
+            self.creative.release(&ctx);
+        }
+    }
+
+    /// Opens the screen, and the first time fetches release 1.6.4's textures for it in the
+    /// background; until they are there it is drawn from flat colors.
+    pub(super) fn show_creative_screen(&mut self) {
+        self.creative.show();
+        if creative_inventory::load_textures() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.creative_job.is_none()
+            && !settings::offline()
+            && lang::fetch::creative_textures_missing()
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(lang::fetch::ensure_creative_textures());
+                let _ = wake.send_event(());
+            });
+            self.creative_job = Some(rx);
+        }
+    }
+
+    /// Each frame: fetched textures are loaded, and go to the renderer with the font's
+    /// pages when either changed.
+    pub(super) fn poll_creative_textures(&mut self) {
+        if let Some(result) = self
+            .creative_job
+            .as_ref()
+            .and_then(|job| job.try_recv().ok())
+        {
+            self.creative_job = None;
+            match result {
+                Ok(()) => {
+                    creative_inventory::load_textures();
+                }
+                Err(error) => eprintln!("Creative inventory textures: {error:#}"),
+            }
+        }
     }
 
     pub(super) fn creative_moved(&mut self) {

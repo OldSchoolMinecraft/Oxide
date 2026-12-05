@@ -1,15 +1,27 @@
 //! The Creative inventory: release 1.6.4's GuiContainerCreative, holding only what Beta 1.7.3
-//! has. Its tabs, their order and what each holds are 1.6.4's (`tab_of`), less Brewing, which
-//! Beta has nothing for; within a tab the items come in ID order, as 1.6.4 lists them.
+//! has. Its tabs, their places and what each holds are 1.6.4's (`tab_of`); Brewing, which Beta
+//! has nothing for, is left out and its place stays empty. Within a tab the items come in ID
+//! order, as 1.6.4 lists them.
 //!
 //! The screen stands in for the player's inventory while the world is in Creative mode. Its
 //! list hands out items without end: a click takes one, Shift a whole stack, and a click with
 //! something else held throws that away. The nine slots under the list are the hotbar, and the
 //! last tab is the player's own inventory with a slot that destroys what is put in it.
 //!
-//! 1.6.4 draws the screen from textures of its own that Beta's texture packs don't have, so
-//! the panel, slots and tabs are drawn here from flat colors in the same places.
+//! Everything is where GuiContainerCreative puts it, and is drawn from 1.6.4's own textures
+//! (`textures/gui/container/creative_inventory`): the tabs, the three backgrounds and the
+//! scroll bar's knob. Those are Mojang's and are not part of Oxide: they are read from
+//! `creative` in the data folder, where `lang::fetch` puts them out of 1.6.4's jar the first
+//! time the screen is opened. Until they are there (or offline) the same screen is drawn from
+//! flat colors in the same places.
 use crate::{hud::Builder, inventory::ItemStack};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+};
 use winit::keyboard::KeyCode;
 
 /// GuiContainerCreative's xSize and ySize.
@@ -20,6 +32,8 @@ const COLUMNS: usize = 9;
 const ROWS: usize = 5;
 /// GuiTextField.setMaxStringLength for the search.
 const SEARCH_LENGTH: usize = 15;
+/// How far the scroll bar's knob travels: the track's 112 less 17.
+const KNOB_TRAVEL: f32 = 95.;
 
 const PANEL: [f32; 3] = [198. / 255.; 3];
 const DARK: [f32; 3] = [85. / 255.; 3];
@@ -95,8 +109,8 @@ impl Tab {
         stack(id, 0)
     }
 
-    /// Whether the tab is in the top row, and its column there. The search and the inventory
-    /// keep the right edge; Materials moves up into the place Brewing leaves.
+    /// CreativeTabs.isTabInFirstRow and getTabColumn: 1.6.4's tab indices 0 to 11, six to a
+    /// row. Brewing is index 9, the fourth of the lower row, which nothing takes here.
     fn place(self) -> (bool, i32) {
         match self {
             Self::Building => (true, 0),
@@ -108,7 +122,7 @@ impl Tab {
             Self::Food => (false, 0),
             Self::Tools => (false, 1),
             Self::Combat => (false, 2),
-            Self::Materials => (false, 3),
+            Self::Materials => (false, 4),
             Self::Inventory => (false, 5),
         }
     }
@@ -178,6 +192,89 @@ pub fn name(item: ItemStack) -> String {
     crate::item_browser::nice_name(item, false)
 }
 
+/// 1.6.4's textures for the screen, by the names they are kept under in `folder()`, in the
+/// order of their layers: the tabs and the knob, then the list's, the search's and the
+/// inventory's backgrounds.
+pub const TEXTURES: [&str; 4] = [
+    "tabs.png",
+    "tab_items.png",
+    "tab_item_search.png",
+    "tab_inventory.png",
+];
+const TABS: u32 = 0;
+
+/// `creative` in the data folder.
+pub fn folder() -> PathBuf {
+    crate::settings::root().join("creative")
+}
+
+fn texture_slot() -> &'static RwLock<Option<Arc<Vec<image::RgbaImage>>>> {
+    static LOADED: RwLock<Option<Arc<Vec<image::RgbaImage>>>> = RwLock::new(None);
+    &LOADED
+}
+/// Whether the textures are loaded, without taking the lock.
+static HAS_TEXTURES: AtomicBool = AtomicBool::new(false);
+/// The GUI texture layer the first of them is on.
+static FIRST_LAYER: AtomicU32 = AtomicU32::new(0);
+/// They changed since the renderer last took them.
+static TEXTURES_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Reads the textures from the data folder, all four or none. True when they are there.
+pub fn load_textures() -> bool {
+    if HAS_TEXTURES.load(Ordering::Relaxed) {
+        return true;
+    }
+    let images: Option<Vec<image::RgbaImage>> = TEXTURES
+        .iter()
+        .map(|name| {
+            let bytes = crate::fs::read(folder().join(name)).ok()?;
+            let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+            (image.dimensions() == (256, 256)).then_some(image)
+        })
+        .collect();
+    let Some(images) = images else {
+        return false;
+    };
+    *texture_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(images));
+    HAS_TEXTURES.store(true, Ordering::Relaxed);
+    TEXTURES_CHANGED.store(true, Ordering::Relaxed);
+    true
+}
+
+/// Whether the textures changed since this was last asked: the renderer's GUI textures are
+/// then out of date.
+pub fn textures_changed() -> bool {
+    TEXTURES_CHANGED.swap(false, Ordering::Relaxed)
+}
+
+/// The GUI's texture layers with the screen's textures after them, each scaled to the
+/// layers' size. The renderer uploads these.
+pub fn with_textures(mut layers: Vec<image::RgbaImage>) -> Vec<image::RgbaImage> {
+    FIRST_LAYER.store(layers.len() as u32, Ordering::Relaxed);
+    let loaded = texture_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(images) = loaded {
+        let (width, height) = layers.first().map_or((256, 256), |l| l.dimensions());
+        for image in images.iter() {
+            layers.push(if image.dimensions() == (width, height) {
+                image.clone()
+            } else {
+                image::imageops::resize(image, width, height, image::imageops::FilterType::Nearest)
+            });
+        }
+    }
+    layers
+}
+
+/// The layer `tabs.png` is on, when the textures are loaded: the backgrounds follow it.
+fn skin() -> Option<u32> {
+    HAS_TEXTURES
+        .load(Ordering::Relaxed)
+        .then(|| FIRST_LAYER.load(Ordering::Relaxed))
+}
+
 /// What the screen reads of the game.
 pub struct Context<'a> {
     /// The GUI's size and the pointer, in its units.
@@ -213,6 +310,13 @@ pub enum Key {
     Close,
 }
 
+/// GuiContainer.drawHoveringText's lines, and the pointer they hang from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tooltip {
+    pub lines: Vec<String>,
+    pub mouse: [i32; 2],
+}
+
 /// What is under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Over {
@@ -239,6 +343,8 @@ pub struct Creative {
     items: Vec<ItemStack>,
     /// The scroll bar is held.
     dragging: bool,
+    /// When the screen opened, which the search's cursor blinks from.
+    opened: web_time::Instant,
 }
 
 impl Default for Creative {
@@ -250,6 +356,7 @@ impl Default for Creative {
             search: String::new(),
             items: items(Tab::Building),
             dragging: false,
+            opened: web_time::Instant::now(),
         }
     }
 }
@@ -264,9 +371,14 @@ fn inside(mouse: [i32; 2], [x, y, w, h]: [i32; 4]) -> bool {
     mouse[0] >= x && mouse[1] >= y && mouse[0] < x + w && mouse[1] < y + h
 }
 
-/// Slot's hover area: the item's 16 square and a pixel around it.
+/// GuiContainer.isPointInRegion: the region and a pixel around it, less the far edge.
+fn in_region(mouse: [i32; 2], [x, y, w, h]: [i32; 4]) -> bool {
+    inside(mouse, [x - 1, y - 1, w + 2, h + 2])
+}
+
+/// Slot's hover area: the item's 16 square as isPointInRegion takes it.
 fn over_slot(mouse: [i32; 2], [x, y]: [i32; 2]) -> bool {
-    inside(mouse, [x - 1, y - 1, 18, 18])
+    in_region(mouse, [x, y, 16, 16])
 }
 
 /// The panel's top left corner (GuiContainer's guiLeft and guiTop).
@@ -285,6 +397,31 @@ fn tab_rect(tab: Tab, [left, top]: [i32; 2]) -> [i32; 4] {
     };
     let y = if upper { top - 28 } else { top + HEIGHT - 4 };
     [x, y, 28, 32]
+}
+
+/// Where GuiContainerCreative.func_74232_a and renderCreativeInventoryHoveringText look for
+/// a tab: 32 high outside the panel, and the last column two pixels to the right of where it
+/// is drawn.
+fn tab_corner(tab: Tab, [left, top]: [i32; 2]) -> [i32; 2] {
+    let (upper, column) = tab.place();
+    let x = if column == 5 {
+        WIDTH - 28 + 2
+    } else {
+        28 * column + column
+    };
+    [left + x, if upper { top - 32 } else { top + HEIGHT }]
+}
+
+/// func_74232_a: a click here is the tab's. Both far edges count.
+fn clicks_tab(mouse: [i32; 2], tab: Tab, at: [i32; 2]) -> bool {
+    let [x, y] = tab_corner(tab, at);
+    inside(mouse, [x, y, 29, 33])
+}
+
+/// renderCreativeInventoryHoveringText: the pointer here names the tab.
+fn names_tab(mouse: [i32; 2], tab: Tab, at: [i32; 2]) -> bool {
+    let [x, y] = tab_corner(tab, at);
+    in_region(mouse, [x + 3, y + 3, 23, 27])
 }
 
 /// Where the list's `index`th visible item is drawn.
@@ -317,7 +454,8 @@ fn bin([left, top]: [i32; 2]) -> [i32; 2] {
     [left + 173, top + 112]
 }
 
-/// The scroll bar's track: 14 wide, down the list's right side.
+/// Where a press takes hold of the scroll bar: 14 wide down the list's right side
+/// (GuiContainerCreative.drawScreen). The knob itself is 12 wide.
 fn track([left, top]: [i32; 2]) -> [i32; 4] {
     [left + 175, top + 18, 14, 112]
 }
@@ -327,6 +465,7 @@ impl Creative {
     pub fn show(&mut self) {
         self.open = true;
         self.dragging = false;
+        self.opened = web_time::Instant::now();
         self.refresh();
     }
 
@@ -394,12 +533,16 @@ impl Creative {
         self.items.get(index).map(|&item| (index, item))
     }
 
+    /// The scroll bar's knob: where its top left corner is, 12 wide and 15 high
+    /// (drawGuiContainerBackgroundLayer).
+    fn knob(&self, [left, top]: [i32; 2]) -> [i32; 2] {
+        [left + 175, top + 18 + (KNOB_TRAVEL * self.scroll) as i32]
+    }
+
     fn over(&self, ctx: &Context<'_>) -> Over {
         let at = origin(ctx.size);
-        if let Some(&tab) = Tab::ALL
-            .iter()
-            .find(|&&tab| inside(ctx.mouse, tab_rect(tab, at)) && !self.covered(tab, ctx))
-        {
+        // GuiContainerCreative.mouseClicked looks at the tabs before anything else.
+        if let Some(&tab) = Tab::ALL.iter().find(|&&tab| clicks_tab(ctx.mouse, tab, at)) {
             return Over::Tab(tab);
         }
         if !inside(ctx.mouse, [at[0], at[1], WIDTH, HEIGHT]) {
@@ -424,23 +567,13 @@ impl Creative {
             .map_or(Over::Panel, Over::Slot)
     }
 
-    /// The part of a tab that is not the current one lies under the panel.
-    fn covered(&self, tab: Tab, ctx: &Context<'_>) -> bool {
-        let at = origin(ctx.size);
-        tab != self.tab && inside(ctx.mouse, [at[0], at[1], WIDTH, HEIGHT])
-    }
-
-    /// A mouse button down (GuiContainerCreative.handleMouseClick). `button` is 0 for the
-    /// left, 1 for the right and 2 for the middle.
+    /// A mouse button down (GuiContainerCreative.mouseClicked and handleMouseClick). `button`
+    /// is 0 for the left, 1 for the right and 2 for the middle.
     pub fn press(&mut self, ctx: &Context<'_>, button: u8) -> Vec<Action> {
         let held = ctx.cursor;
         match self.over(ctx) {
-            Over::Tab(tab) => {
-                if button == 0 {
-                    self.select(tab);
-                }
-                Vec::new()
-            }
+            // A tab takes the press and is chosen when the button comes up.
+            Over::Tab(_) => Vec::new(),
             Over::Scroll => {
                 if button == 0 {
                     self.dragging = true;
@@ -527,8 +660,13 @@ impl Creative {
         (0..COLUMNS * ROWS).any(|visible| over_slot(ctx.mouse, list_slot(visible, at)))
     }
 
-    pub fn release(&mut self) {
-        self.dragging = false;
+    /// The left button up (GuiContainerCreative.mouseMovedOrUp): the scroll bar is let go,
+    /// and a tab under the pointer is chosen.
+    pub fn release(&mut self, ctx: &Context<'_>) {
+        let scrolling = std::mem::take(&mut self.dragging);
+        if !scrolling && let Over::Tab(tab) = self.over(ctx) {
+            self.select(tab);
+        }
     }
 
     /// The pointer moved: a held scroll bar follows it.
@@ -635,60 +773,121 @@ impl Creative {
         self.refresh();
     }
 
-    /// Draws the screen and returns the tooltip, for the game to draw over the held item:
-    /// the name of the item or the tab under the pointer.
-    pub fn build(&self, ctx: &Context<'_>, b: &mut Builder<'_>) -> Option<(String, [i32; 2])> {
+    /// Where the inventory tab stands the player (GuiInventory.func_110423_a's place): its
+    /// feet, the height it looks from, and its size. None on the other tabs.
+    pub fn doll(&self, size: [i32; 2]) -> Option<([f32; 2], f32, f32)> {
+        let [left, top] = origin(size);
+        (self.tab == Tab::Inventory).then(|| {
+            (
+                [(left + 43) as f32, (top + 45) as f32],
+                (top + 15) as f32,
+                20.,
+            )
+        })
+    }
+
+    /// Draws the screen and returns the tooltip, for the game to draw over the held item.
+    pub fn build(&self, ctx: &Context<'_>, b: &mut Builder<'_>) -> Option<Tooltip> {
+        self.draw(ctx, b, skin())
+    }
+
+    /// `build`, from 1.6.4's textures when `skin` names the layer the first is on, otherwise
+    /// from flat colors.
+    fn draw(&self, ctx: &Context<'_>, b: &mut Builder<'_>, skin: Option<u32>) -> Option<Tooltip> {
         let _translating = crate::lang::translating();
         let at = origin(ctx.size);
         let [left, top] = at;
-        // GuiScreen.drawDefaultBackground over the world.
-        b.alpha(
-            [0., 0., ctx.size[0] as f32, ctx.size[1] as f32],
-            [16. / 255.; 3],
-            192. / 255.,
+        // GuiScreen.drawDefaultBackground over the world: 0xC0101010 down to 0xD0101010.
+        gradient(
+            b,
+            [0, 0, ctx.size[0], ctx.size[1]],
+            ([16. / 255.; 3], 192. / 255.),
+            ([16. / 255.; 3], 208. / 255.),
         );
+        // drawGuiContainerBackgroundLayer: the other tabs, the background over their feet,
+        // the search's text, the knob, then the tab that is open.
         for tab in Tab::ALL.into_iter().filter(|&tab| tab != self.tab) {
-            draw_tab(b, tab, at, false);
+            draw_tab(b, tab, at, false, skin);
         }
-        panel(b, [left, top, WIDTH, HEIGHT], PANEL);
-        draw_tab(b, self.tab, at, true);
+        match skin {
+            Some(first) => {
+                let background = match self.tab {
+                    Tab::Search => 2,
+                    Tab::Inventory => 3,
+                    _ => 1,
+                };
+                sprite(b, first + background, [left, top, WIDTH, HEIGHT], [0, 0]);
+            }
+            None => self.draw_plain_background(b, at),
+        }
+        if self.tab == Tab::Search {
+            // GuiTextField without its own background: white, shadowed, a cursor that
+            // blinks every six ticks.
+            let blink = (self.opened.elapsed().as_millis() / 300).is_multiple_of(2);
+            let text = format!("{}{}", self.search, if blink { "_" } else { "" });
+            b.text(&text, (left + 82) as f32, (top + 6) as f32, [1.; 3]);
+        }
+        if self.tab != Tab::Inventory {
+            let [x, y] = self.knob(at);
+            match skin {
+                // tabs.png has the knob at 232, and the one that can't move beside it.
+                Some(first) => {
+                    let u = if self.scrolls() { 232 } else { 244 };
+                    sprite(b, first + TABS, [x, y, 12, 15], [u, 0]);
+                }
+                None => {
+                    let face = if self.scrolls() { PANEL } else { DARK };
+                    panel(b, [x, y, 12, 15], face);
+                }
+            }
+        }
+        draw_tab(b, self.tab, at, true, skin);
+        for tab in Tab::ALL {
+            let [x, y, ..] = tab_rect(tab, at);
+            // renderCreativeTab: six in, and a pixel nearer the panel on its own side.
+            let lift = if tab.place().0 { 9 } else { 7 };
+            b.item(tab.icon(), (x + 6) as f32, (y + lift) as f32);
+        }
+        // drawGuiContainerForegroundLayer: the tab's name, except over the inventory.
+        if self.tab != Tab::Inventory {
+            b.text_plain(self.tab.name(), (left + 8) as f32, (top + 6) as f32, TEXT);
+        }
         let over = self.over(ctx);
         let mut hovered = None;
         if self.tab == Tab::Inventory {
-            let [x, y] = bin(at);
-            slot(b, [x, y]);
-            cross(b, [x, y]);
             if over == Over::Bin {
-                hovered = Some([x, y]);
+                hovered = Some(bin(at));
             }
         } else {
-            b.text_plain(self.tab.name(), (left + 8) as f32, (top + 6) as f32, TEXT);
-            if self.tab == Tab::Search {
-                let [x, y, w, h] = [left + 81, top + 4, 90, 12].map(|v| v as f32);
-                b.solid([x - 1., y - 1., w + 2., h + 2.], SLOT_EDGE);
-                b.solid([x, y, w, h], [0.; 3]);
-                b.text(&format!("{}_", self.search), x + 2., y + 2., [1.; 3]);
-            }
             for visible in 0..COLUMNS * ROWS {
                 let place = list_slot(visible, at);
-                slot(b, place);
                 if let Some((index, item)) = self.shown(visible) {
                     b.item(item, place[0] as f32, place[1] as f32);
                     if over == Over::Item(index) {
                         hovered = Some(place);
                     }
+                } else if over == Over::Panel && over_slot(ctx.mouse, place) {
+                    hovered = Some(place);
                 }
             }
-            self.draw_scroll_bar(b, at);
         }
         for index in 5..45 {
             let Some(place) = player_slot(self.tab, index, at) else {
                 continue;
             };
-            slot(b, place);
-            if let Some(item) = ctx.slots[index] {
-                b.item(item, place[0] as f32, place[1] as f32);
-                b.item_overlay(item, place[0] as f32, place[1] as f32);
+            let (x, y) = (place[0] as f32, place[1] as f32);
+            match ctx.slots[index] {
+                Some(item) => {
+                    b.item(item, x, y);
+                    b.item_overlay(item, x, y);
+                }
+                // SlotArmor.getBackgroundIconIndex: an empty armour slot shows its outline,
+                // the last column of items.png.
+                None if (5..=8).contains(&index) => {
+                    let row = (index - 5) as f32 * 16.;
+                    b.sprite([x, y, 16., 16.], [240., row, 16., 16.], 6.);
+                }
+                None => {}
             }
             if over == Over::Slot(index) {
                 hovered = Some(place);
@@ -698,54 +897,152 @@ impl Creative {
         if let Some([x, y]) = hovered {
             b.alpha([x as f32, y as f32, 16., 16.], [1.; 3], 128. / 255.);
         }
-        for tab in Tab::ALL {
-            let [x, y, ..] = tab_rect(tab, at);
-            // The icon sits a pixel nearer the panel on its own side.
-            let lift = if tab.place().0 { 9 } else { 7 };
-            b.item(tab.icon(), (x + 6) as f32, (y + lift) as f32);
-        }
-        // Nothing is named while something is held (GuiContainer.drawScreen).
-        if ctx.cursor.is_some() {
-            return None;
-        }
-        let text = match over {
-            Over::Tab(tab) => tab.name().to_owned(),
-            Over::Item(index) => name(self.items[index]),
-            Over::Slot(index) => ctx.slots[index].map(name).unwrap_or_default(),
-            Over::Bin => "Destroy Item".to_owned(),
-            _ => String::new(),
-        };
-        (!text.is_empty()).then(|| {
-            // Kept inside the screen's right edge and below its top.
-            let width = b.width(&text) as i32;
-            let [mut x, mut y] = ctx.mouse;
-            if x + width + 12 > ctx.size[0] - 3 {
-                x -= x + width + 12 - ctx.size[0] + 2;
-            }
-            if y - 15 < 0 {
-                y = 15;
-            }
-            (text, [x, y])
-        })
+        self.tooltip(ctx, over)
     }
 
-    /// The scroll bar: its track, and the knob as far down it as the list is scrolled, dark
-    /// when there is nothing to scroll.
-    fn draw_scroll_bar(&self, b: &mut Builder<'_>, at: [i32; 2]) {
-        let [x, y, w, h] = track(at);
-        let [fx, fy, fw, fh] = [x, y, w, h].map(|v| v as f32);
-        b.solid([fx - 1., fy - 1., fw + 2., fh + 2.], SLOT_EDGE);
-        b.solid([fx, fy, fw + 1., fh + 1.], [1.; 3]);
-        b.solid([fx, fy, fw, fh], SLOT);
-        let scrolls = self.scrolls();
-        let offset = if scrolls {
-            ((h - 17) as f32 * self.scroll) as i32
+    /// The screen's background from flat colors, where the textures are not there: the panel,
+    /// its slots, the search's box and the scroll bar's track.
+    fn draw_plain_background(&self, b: &mut Builder<'_>, at: [i32; 2]) {
+        let [left, top] = at;
+        panel(b, [left, top, WIDTH, HEIGHT], PANEL);
+        if self.tab == Tab::Inventory {
+            let place = bin(at);
+            slot(b, place);
+            cross(b, place);
         } else {
-            0
-        };
-        let face = if scrolls { PANEL } else { DARK };
-        panel(b, [x + 1, y + 1 + offset, 12, 15], face);
+            if self.tab == Tab::Search {
+                let [x, y, w, h] = [left + 80, top + 4, 90, 12].map(|v| v as f32);
+                b.solid([x - 1., y - 1., w + 2., h + 2.], SLOT_EDGE);
+                b.solid([x, y, w, h], [0.; 3]);
+            }
+            for visible in 0..COLUMNS * ROWS {
+                slot(b, list_slot(visible, at));
+            }
+            // The track the knob runs in: 12 wide, as the knob is.
+            let [x, y, w, h] = [left + 175, top + 18, 12, 112].map(|v| v as f32);
+            b.solid([x - 1., y - 1., w + 2., h + 2.], SLOT_EDGE);
+            b.solid([x, y, w + 1., h + 1.], [1.; 3]);
+            b.solid([x, y, w, h], SLOT);
+        }
+        for index in 5..45 {
+            if let Some(place) = player_slot(self.tab, index, at) {
+                slot(b, place);
+            }
+        }
     }
+
+    /// What the pointer names (GuiContainerCreative.drawScreen): the item under it unless
+    /// something is held, with its tab's name under it on the search; else a tab; else the
+    /// "Destroy Item" slot.
+    fn tooltip(&self, ctx: &Context<'_>, over: Over) -> Option<Tooltip> {
+        let at = origin(ctx.size);
+        let translated = |text: &str| crate::lang::shown(text).into_owned();
+        let mut lines = Vec::new();
+        let item = match over {
+            Over::Item(index) => Some(self.items[index]),
+            Over::Slot(index) => ctx.slots[index],
+            _ => None,
+        };
+        if let Some(item) = item.filter(|_| ctx.cursor.is_none()) {
+            let named = name(item);
+            if !named.is_empty() {
+                lines.push(translated(&named));
+                // drawItemStackTooltip on the search: the item's tab, in blue.
+                if self.tab == Tab::Search
+                    && let Some(tab) = tab_of(item.id)
+                {
+                    lines.push(format!("§9{}", translated(tab.name())));
+                }
+            }
+        }
+        if lines.is_empty()
+            && let Some(tab) = Tab::ALL
+                .into_iter()
+                .find(|&tab| names_tab(ctx.mouse, tab, at))
+        {
+            lines.push(translated(tab.name()));
+        }
+        if lines.is_empty() && self.tab == Tab::Inventory && over == Over::Bin {
+            lines.push(translated("Destroy Item"));
+        }
+        (!lines.is_empty()).then_some(Tooltip {
+            lines,
+            mouse: ctx.mouse,
+        })
+    }
+}
+
+/// GuiContainer.drawHoveringText, release 1.6.4's tooltip: a dark box with a purple edge
+/// beside the pointer, kept on the screen, its first line set apart from the rest.
+pub fn draw_tooltip(b: &mut Builder<'_>, tooltip: &Tooltip, size: [i32; 2]) {
+    // The lines are already in the chosen language.
+    let width = tooltip
+        .lines
+        .iter()
+        .map(|line| b.width(line) as i32)
+        .max()
+        .unwrap_or(0);
+    let lines = tooltip.lines.len() as i32;
+    let mut x = tooltip.mouse[0] + 12;
+    let mut y = tooltip.mouse[1] - 12;
+    let mut height = 8;
+    if lines > 1 {
+        height += 2 + (lines - 1) * 10;
+    }
+    if x + width > size[0] {
+        x -= 28 + width;
+    }
+    if y + height + 6 > size[1] {
+        y = size[1] - height - 6;
+    }
+    // 0xF0100010, and an edge from 0x505000FF down to 0x5028007F.
+    let fill = ([16. / 255., 0., 16. / 255.], 240. / 255.);
+    let light = ([80. / 255., 0., 1.], 80. / 255.);
+    let dark = ([40. / 255., 0., 127. / 255.], 80. / 255.);
+    gradient(b, [x - 3, y - 4, width + 6, 1], fill, fill);
+    gradient(b, [x - 3, y + height + 3, width + 6, 1], fill, fill);
+    gradient(b, [x - 3, y - 3, width + 6, height + 6], fill, fill);
+    gradient(b, [x - 4, y - 3, 1, height + 6], fill, fill);
+    gradient(b, [x + width + 3, y - 3, 1, height + 6], fill, fill);
+    gradient(b, [x - 3, y - 2, 1, height + 4], light, dark);
+    gradient(b, [x + width + 2, y - 2, 1, height + 4], light, dark);
+    gradient(b, [x - 3, y - 3, width + 6, 1], light, light);
+    gradient(b, [x - 3, y + height + 2, width + 6, 1], dark, dark);
+    for (i, line) in tooltip.lines.iter().enumerate() {
+        b.text(line, x as f32, y as f32, [1.; 3]);
+        y += if i == 0 { 12 } else { 10 };
+    }
+}
+
+/// Gui.drawGradientRect: a rectangle from one color and opacity at the top to another at the
+/// bottom.
+fn gradient(
+    b: &mut Builder<'_>,
+    [x, y, w, h]: [i32; 4],
+    (top, top_alpha): ([f32; 3], f32),
+    (bottom, bottom_alpha): ([f32; 3], f32),
+) {
+    let start = b.mesh.vertices.len();
+    b.alpha([x as f32, y as f32, w as f32, h as f32], top, top_alpha);
+    // `Builder::quad` lays the corners out from the bottom left round to the top left.
+    for vertex in &mut b.mesh.vertices[start..start + 2] {
+        vertex.tint = bottom;
+        vertex.shade = bottom_alpha;
+    }
+}
+
+/// A piece of one of 1.6.4's textures: `rect` on the screen from `[u, v]` on the layer's 256
+/// pixels (Gui.drawTexturedModalRect).
+fn sprite(b: &mut Builder<'_>, layer: u32, [x, y, w, h]: [i32; 4], [u, v]: [i32; 2]) {
+    let (u0, v0) = (u as f32 / 256., v as f32 / 256.);
+    let (u1, v1) = ((u + w) as f32 / 256., (v + h) as f32 / 256.);
+    b.quad(
+        [x as f32, y as f32, w as f32, h as f32],
+        [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+        55.,
+        layer,
+        [1.; 3],
+    );
 }
 
 /// A raised panel, as Beta's own screens are: a black edge with the corners cut, light along
@@ -780,10 +1077,17 @@ fn cross(b: &mut Builder<'_>, [x, y]: [i32; 2]) {
     }
 }
 
-/// A tab: the current one runs into the panel, the others stand behind it, darker.
-fn draw_tab(b: &mut Builder<'_>, tab: Tab, at: [i32; 2], current: bool) {
+/// A tab (GuiContainerCreative.renderCreativeTab). From tabs.png its picture is 28 across by
+/// its column, in four rows of 32: the upper tabs behind and in front, then the lower ones.
+/// From flat colors the open one runs into the panel and the others stand behind it, darker.
+fn draw_tab(b: &mut Builder<'_>, tab: Tab, at: [i32; 2], current: bool, skin: Option<u32>) {
     let [x, y, w, h] = tab_rect(tab, at);
-    let upper = tab.place().0;
+    let (upper, column) = tab.place();
+    if let Some(first) = skin {
+        let row = i32::from(current) * 32 + if upper { 0 } else { 64 };
+        sprite(b, first + TABS, [x, y, w, h], [column * 28, row]);
+        return;
+    }
     if !current {
         // Its four pixels under the panel are the panel's.
         let y = if upper { y } else { y + 4 };

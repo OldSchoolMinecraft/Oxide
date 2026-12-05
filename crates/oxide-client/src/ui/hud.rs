@@ -234,6 +234,41 @@ impl Hud {
         (hud, crosshair)
     }
 
+    /// GuiInventory's player (func_110423_a in release 1.6.4): standing with its feet at
+    /// `feet`, `size` GUI pixels to a block, looking at the pointer from the height `eyes`.
+    /// The Creative inventory stands a smaller one on its own tab.
+    pub fn doll(
+        &self,
+        inventory: &Inventory,
+        player: Option<&crate::entities::Entity>,
+        feet: [f32; 2],
+        eyes: f32,
+        size: f32,
+        scale: f32,
+    ) -> Mesh {
+        let pose = crate::entity_mesh::PortraitPose::from_cursor(
+            feet[0] - (self.cursor[0] / scale).floor(),
+            eyes - (self.cursor[1] / scale).floor(),
+        );
+        let mut doll = crate::entity_mesh::portrait_with_fire(
+            inventory,
+            self.look,
+            pose,
+            self.on_fire,
+            player,
+        );
+        doll.indices = far_to_near(&doll);
+        for v in &mut doll.vertices {
+            let p = glam::Vec3::from_array(v.position);
+            v.position = [
+                (feet[0] + p.x * size) * scale,
+                (feet[1] - p.y * size) * scale,
+                p.z,
+            ];
+        }
+        doll
+    }
+
     /// Vanilla draws GuiIngame (including chat) before the current GuiScreen.
     /// `player` is the local player's entity, which the inventory draws.
     pub fn build_layers(
@@ -511,27 +546,14 @@ impl Hud {
                 );
             }
             if window.kind == 4 {
-                let pose = crate::entity_mesh::PortraitPose::from_cursor(
-                    left + 51. - (self.cursor[0] / scale as f32).floor(),
-                    top + 25. - (self.cursor[1] / scale as f32).floor(),
-                );
-                let mut doll = crate::entity_mesh::portrait_with_fire(
+                b.mesh.append(self.doll(
                     inventory,
-                    self.look,
-                    pose,
-                    self.on_fire,
                     player,
-                );
-                doll.indices = far_to_near(&doll);
-                for v in &mut doll.vertices {
-                    let p = glam::Vec3::from_array(v.position);
-                    v.position = [
-                        (left + 51. + p.x * 30.) * scale as f32,
-                        (top + 75. - p.y * 30.) * scale as f32,
-                        p.z,
-                    ];
-                }
-                b.mesh.append(doll);
+                    [left + 51., top + 75.],
+                    top + 25.,
+                    30.,
+                    scale as f32,
+                ));
             }
             for (slot, stack) in window.slots.iter().enumerate() {
                 let [x, y] = slot_position(window, slot, (w, h));

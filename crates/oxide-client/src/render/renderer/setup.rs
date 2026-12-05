@@ -118,7 +118,9 @@ impl Renderer {
             &device,
             &queue,
             "Beta GUI, icons, items, font",
-            &crate::lang::with_glyph_pages(&atlas.ui.layers),
+            &crate::creative_inventory::with_textures(crate::lang::with_glyph_pages(
+                &atlas.ui.layers,
+            )),
         );
         let (paintings, particles) = sheet_textures(&device, &queue, atlas);
         let player_textures = device.create_texture(&wgpu::TextureDescriptor {

@@ -532,6 +532,7 @@ fn main() -> Result<()> {
         new_world_creative: false,
         creative: Default::default(),
         language_job: None,
+        creative_job: None,
         perspective: camera::Perspective::FirstPerson,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
@@ -594,6 +595,8 @@ fn main() -> Result<()> {
     }
     #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
     app.start_language();
+    // The Creative inventory's textures, if an earlier run fetched them.
+    creative_inventory::load_textures();
     let ran = event_loop.run_app(&mut app);
     if let Some(renderer) = &mut app.renderer {
         renderer.cancel_startup();
@@ -695,6 +698,8 @@ struct App {
     creative: creative_inventory::Creative,
     /// A language being fetched (`app::languages`).
     language_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
+    /// The Creative inventory's textures being fetched (`app::creative`).
+    creative_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
     perspective: camera::Perspective,
     /// The emotes the wheel offers.
     emotes: emote::Library,

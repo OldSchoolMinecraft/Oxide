@@ -190,6 +190,12 @@ Creative mode is 1.6.4's, in Beta's world:
   1.7.3's blocks and items are in it, in 1.6.4's tabs and order. Click an item to take one,
   Shift-click for a stack, a number key to put a stack in that hotbar slot.
 
+The screen is laid out as 1.6.4 lays it out and drawn from 1.6.4's own textures: its tabs
+(Brewing's place stays empty), backgrounds and scroll bar. Those are Mojang's and are not part
+of Oxide: the first time the screen is opened the client fetches them from Mojang's servers,
+out of 1.6.4's 5 MB jar, into `creative` in its data folder. Until they are there, and with
+`--offline`, the same screen is drawn from flat colors.
+
 What 1.6.4 keeps out of its tabs is out here too (fire, fluids, the monster spawner, and the
 like); HowManyItems and `/give` still have them. A monster spawner you place makes pigs, as
 in Beta, where pigs can spawn: on grass in the light.

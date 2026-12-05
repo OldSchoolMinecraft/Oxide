@@ -85,8 +85,10 @@ impl App {
                 }
             }
         }
+        // Both are asked, so neither change is left for a second reload.
+        let changed = [lang::font_changed(), creative_inventory::textures_changed()];
         if let Some(renderer) = &mut self.renderer
-            && lang::font_changed()
+            && changed.contains(&true)
         {
             renderer.reload_assets(&self.atlas);
         }

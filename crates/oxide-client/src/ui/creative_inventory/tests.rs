@@ -90,28 +90,60 @@ fn tabs_hold_only_beta_items_in_id_order() {
 }
 
 #[test]
-fn tabs_do_not_overlap_and_select_on_click() {
-    let rects: Vec<[i32; 4]> = Tab::ALL
-        .iter()
-        .map(|&tab| tab_rect(tab, origin(SIZE)))
-        .collect();
+fn tabs_are_where_release_puts_them_and_open_on_release() {
+    let at = origin(SIZE);
+    let rects: Vec<[i32; 4]> = Tab::ALL.iter().map(|&tab| tab_rect(tab, at)).collect();
     for (i, a) in rects.iter().enumerate() {
         for b in &rects[i + 1..] {
             let apart = a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] != b[1];
             assert!(apart, "{a:?} and {b:?}");
         }
     }
+    // renderCreativeTab: 28 across and a pixel between, the sixth against the right edge;
+    // the upper row 28 above the panel and the lower 4 short of its foot.
+    let place = |tab| {
+        let [x, y, ..] = tab_rect(tab, at);
+        [x - at[0], y - at[1]]
+    };
+    assert_eq!(place(Tab::Building), [0, -28]);
+    assert_eq!(place(Tab::Decorations), [29, -28]);
+    assert_eq!(place(Tab::Misc), [116, -28]);
+    assert_eq!(place(Tab::Search), [167, -28]);
+    assert_eq!(place(Tab::Food), [0, 132]);
+    assert_eq!(place(Tab::Combat), [58, 132]);
+    // Materials keeps the fifth place: the fourth is Brewing's, and stays empty.
+    assert_eq!(place(Tab::Materials), [116, 132]);
+    assert_eq!(place(Tab::Inventory), [167, 132]);
+    assert!(Tab::ALL.iter().all(|tab| place(*tab) != [87, 132]));
     let slots = [None; 45];
     let mut screen = Creative::default();
     screen.show();
     assert_eq!(screen.tab(), Tab::Building);
     for tab in Tab::ALL {
+        // The press is the tab's, but it opens when the button comes up
+        // (GuiContainerCreative.mouseMovedOrUp).
         assert!(screen.press(&context(&slots, at_tab(tab)), 0).is_empty());
+        if tab != Tab::Building {
+            assert_ne!(screen.tab(), tab);
+        }
+        screen.release(&context(&slots, at_tab(tab)));
         assert_eq!(screen.tab(), tab);
     }
-    // The right button does not change tabs.
-    screen.press(&context(&slots, at_tab(Tab::Tools)), 1);
+    // Let go anywhere else, nothing opens.
+    screen.release(&context(&slots, [2, 2]));
     assert_eq!(screen.tab(), Tab::Inventory);
+    // func_74232_a's area: 32 high outside the panel, both far edges counted, and the last
+    // column two pixels right of where it is drawn.
+    let corner = |tab| tab_corner(tab, at);
+    let [x, y] = corner(Tab::Building);
+    assert_eq!([x - at[0], y - at[1]], [0, -32]);
+    assert!(clicks_tab([x, y], Tab::Building, at));
+    assert!(clicks_tab([x + 28, y + 32], Tab::Building, at));
+    assert!(!clicks_tab([x + 29, y + 32], Tab::Building, at));
+    assert!(!clicks_tab([x, y - 1], Tab::Building, at));
+    let [x, y] = corner(Tab::Inventory);
+    assert_eq!([x - at[0], y - at[1]], [169, 136]);
+    assert!(!clicks_tab([x - 1, y + 5], Tab::Inventory, at));
 }
 
 #[test]
@@ -359,9 +391,18 @@ fn long_lists_scroll_by_rows() {
     assert_eq!(screen.first_row(), 0);
     screen.moved(&context(&slots, [x + w / 2, y + h - 1]));
     assert_eq!(screen.first_row(), last);
-    screen.release();
+    screen.release(&context(&slots, [x + w / 2, y + h - 1]));
     screen.moved(&context(&slots, [x + w / 2, y + 1]));
     assert_eq!(screen.first_row(), last);
+    // The knob is drawn 12 wide at the track's left, and travels 95 of its 112 pixels
+    // (drawGuiContainerBackgroundLayer).
+    let at = origin(SIZE);
+    assert_eq!(screen.knob(at), [at[0] + 175, at[1] + 18 + 95]);
+    screen.scroll = 0.;
+    assert_eq!(screen.knob(at), [at[0] + 175, at[1] + 18]);
+    screen.scroll = 0.5;
+    assert_eq!(screen.knob(at), [at[0] + 175, at[1] + 18 + 47]);
+    screen.scroll = 1.;
     // A short list has nothing to scroll, and the wheel leaves it alone.
     screen.select(Tab::Food);
     assert!(!screen.scrolls());
@@ -390,7 +431,7 @@ fn screen_draws_and_names_what_is_under_the_pointer() {
             glyph_widths: &widths,
         };
         let tooltip = screen.build(ctx, &mut b);
-        (b.mesh.vertices.len(), tooltip.map(|(text, _)| text))
+        (b.mesh.vertices.len(), tooltip.map(|t| t.lines.join("|")))
     };
     let mut screen = Creative::default();
     screen.show();
@@ -416,7 +457,121 @@ fn screen_draws_and_names_what_is_under_the_pointer() {
     let mut holding = context(&slots, hotbar);
     holding.cursor = slots[36];
     assert_eq!(build(&screen, &holding).1, None);
+    // A tab is named even then (renderCreativeInventoryHoveringText).
+    let mut over_tab = context(&slots, at_tab(Tab::Tools));
+    over_tab.cursor = slots[36];
+    assert_eq!(build(&screen, &over_tab).1.as_deref(), Some("Tools"));
+    // On the search an item's tab is named under it, in blue.
+    screen.select(Tab::Search);
+    let (_, tooltip) = build(&screen, &context(&slots, middle(list_slot(0, at))));
+    assert_eq!(tooltip.as_deref(), Some("Stone|§9Building Blocks"));
     screen.select(Tab::Inventory);
     let (_, tooltip) = build(&screen, &context(&slots, middle(bin(at))));
     assert_eq!(tooltip.as_deref(), Some("Destroy Item"));
+    assert_eq!(
+        screen.doll(SIZE),
+        Some((
+            [(at[0] + 43) as f32, (at[1] + 45) as f32],
+            (at[1] + 15) as f32,
+            20.
+        ))
+    );
+    screen.select(Tab::Tools);
+    assert_eq!(screen.doll(SIZE), None);
+}
+
+#[test]
+fn textures_draw_the_same_screen_in_the_same_places() {
+    let slots = [None; 45];
+    let widths = [6_u8; 256];
+    let at = origin(SIZE);
+    let mut screen = Creative::default();
+    screen.show();
+    // Every quad drawn from the textures: its layer, where it is and what it shows.
+    let textured = |screen: &Creative| -> Vec<(u32, [i32; 4], [i32; 2])> {
+        let mut b = Builder {
+            mesh: crate::mesh::Mesh::default(),
+            scale: 1.,
+            glyph_widths: &widths,
+        };
+        screen.draw(&context(&slots, [0, 0]), &mut b, Some(40));
+        b.mesh
+            .vertices
+            .chunks(4)
+            .filter(|quad| quad[0].mode == 55.)
+            .map(|quad| {
+                // Bottom left, bottom right, top right, top left.
+                let (x, y) = (quad[3].position[0], quad[3].position[1]);
+                let (w, h) = (quad[1].position[0] - x, quad[1].position[1] - y);
+                let [u, v] = quad[3].uv.map(|c| (c * 256.).round() as i32);
+                (quad[0].tile, [x, y, w, h].map(|c| c.round() as i32), [u, v])
+            })
+            .collect()
+    };
+    let quads = textured(&screen);
+    // Ten tabs behind, the background, the knob, and the open tab in front.
+    assert_eq!(quads.len(), 13);
+    // tab_items.png whole, at the panel's corner.
+    assert!(quads.contains(&(41, [at[0], at[1], 195, 136], [0, 0])));
+    // The open tab from the row of tabs in front; one behind from the first row; a lower
+    // one behind from the third, by its column.
+    assert!(quads.contains(&(40, [at[0], at[1] - 28, 28, 32], [0, 32])));
+    assert!(quads.contains(&(40, [at[0] + 29, at[1] - 28, 28, 32], [28, 0])));
+    assert!(quads.contains(&(40, [at[0] + 116, at[1] + 132, 28, 32], [112, 64])));
+    assert!(quads.contains(&(40, [at[0] + 167, at[1] + 132, 28, 32], [140, 64])));
+    // The knob, 12 by 15 from 232, at the top of its track; scrolled, 95 lower.
+    assert!(quads.contains(&(40, [at[0] + 175, at[1] + 18, 12, 15], [232, 0])));
+    screen.scroll = 1.;
+    assert!(textured(&screen).contains(&(40, [at[0] + 175, at[1] + 113, 12, 15], [232, 0])));
+    // A list too short to scroll shows the knob that can't move.
+    screen.select(Tab::Food);
+    assert!(textured(&screen).contains(&(40, [at[0] + 175, at[1] + 18, 12, 15], [244, 0])));
+    // The search and the inventory have backgrounds of their own, and the inventory no knob.
+    screen.select(Tab::Search);
+    assert!(textured(&screen).contains(&(42, [at[0], at[1], 195, 136], [0, 0])));
+    screen.select(Tab::Inventory);
+    let quads = textured(&screen);
+    assert!(quads.contains(&(43, [at[0], at[1], 195, 136], [0, 0])));
+    assert!(quads.contains(&(40, [at[0] + 167, at[1] + 132, 28, 32], [140, 96])));
+    assert_eq!(quads.len(), 12);
+    // Without the textures nothing asks for their layers.
+    let mut b = Builder {
+        mesh: crate::mesh::Mesh::default(),
+        scale: 1.,
+        glyph_widths: &widths,
+    };
+    screen.draw(&context(&slots, [0, 0]), &mut b, None);
+    assert!(b.mesh.vertices.iter().all(|v| v.mode != 55.));
+}
+
+#[test]
+fn tooltip_is_releases_box_kept_on_the_screen() {
+    let widths = [6_u8; 256];
+    let draw = |lines: &[&str], mouse: [i32; 2]| {
+        let mut b = Builder {
+            mesh: crate::mesh::Mesh::default(),
+            scale: 1.,
+            glyph_widths: &widths,
+        };
+        let tooltip = Tooltip {
+            lines: lines.iter().map(|line| line.to_string()).collect(),
+            mouse,
+        };
+        draw_tooltip(&mut b, &tooltip, SIZE);
+        // The box's filled middle is the third quad: its corner and size.
+        let quad = &b.mesh.vertices[8..12];
+        let (x, y) = (quad[3].position[0], quad[3].position[1]);
+        let (w, h) = (quad[1].position[0] - x, quad[1].position[1] - y);
+        [x, y, w, h].map(|c| c.round() as i32)
+    };
+    // "Stone" is 30 wide: twelve right of the pointer and twelve up, three around it.
+    assert_eq!(draw(&["Stone"], [100, 100]), [109, 85, 36, 14]);
+    // A second line is ten lower, after two more under the first.
+    assert_eq!(draw(&["Stone", "§9Building Blocks"], [100, 100])[3], 26);
+    // Near the right edge it goes to the pointer's left, and near the foot it is lifted.
+    assert_eq!(
+        draw(&["Stone"], [SIZE[0] - 10, 100])[0],
+        SIZE[0] - 10 + 12 - 28 - 30 - 3
+    );
+    assert_eq!(draw(&["Stone"], [100, SIZE[1] - 2])[1], SIZE[1] - 8 - 6 - 3);
 }

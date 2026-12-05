@@ -83,7 +83,7 @@ impl App {
                 eprintln!("Container click failed: {e:#}");
             }
         }
-        self.creative.release();
+        self.creative_release();
         if self.gui.screen == gui::Screen::Game && self.remote.is_some() {
             self.item_release(0);
         }
@@ -412,8 +412,9 @@ impl App {
                         if !self.player.in_portal() {
                             s.inventory.open_player();
                             // A Creative world's inventory is release 1.6.4's item list.
-                            if s.creative() {
-                                self.creative.show();
+                            let creative = s.creative();
+                            if creative {
+                                self.show_creative_screen();
                             }
                             self.capture(false);
                         }

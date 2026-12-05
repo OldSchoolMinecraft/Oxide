@@ -742,6 +742,7 @@ impl App {
                 && (inventory.window.is_some() || self.items.viewer.is_some());
             let glyph_widths = &self.atlas.ui.glyph_widths;
             let mut tooltip = None;
+            let mut creative_tooltip = None;
             if creative
                 && let Some((mesh, named)) = super::creative::build_screen(
                     &self.creative,
@@ -753,7 +754,19 @@ impl App {
                 )
             {
                 ui.append(mesh);
-                tooltip = named;
+                creative_tooltip = named;
+                // Its inventory tab stands the player beside the armour.
+                let (scale, (w, h)) = hud::gui_size(size);
+                if let Some((feet, eyes, doll)) = self.creative.doll([w as i32, h as i32]) {
+                    ui.append(self.hud.doll(
+                        inventory,
+                        self.local_entities.tracked.get(&0),
+                        feet,
+                        eyes,
+                        doll,
+                        scale,
+                    ));
+                }
             }
             if browser
                 && let Some(ctx) = super::items::context(
@@ -783,6 +796,17 @@ impl App {
                     glyph_widths,
                 };
                 item_browser::draw_tooltip(&mut b, &text, at);
+                ui.append(b.mesh);
+            }
+            // The Creative inventory's is release 1.6.4's.
+            if let Some(tooltip) = creative_tooltip {
+                let (scale, (w, h)) = hud::gui_size(size);
+                let mut b = hud::Builder {
+                    mesh: Mesh::default(),
+                    scale,
+                    glyph_widths,
+                };
+                creative_inventory::draw_tooltip(&mut b, &tooltip, [w as i32, h as i32]);
                 ui.append(b.mesh);
             }
             if let Some(wheel) = wheel_ui {
