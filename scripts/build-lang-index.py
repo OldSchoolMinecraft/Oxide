@@ -72,9 +72,11 @@ for item in inventory["items"]:
             items.add(name)
 
 # Keys that only share a word with something Oxide says: Realms, fireworks, enchantments,
-# skulls and the translation test.
+# skulls and the translation test. Resource packs are 1.6.4's name for what Beta calls texture
+# packs: its words for them would rename Beta's, so Oxide's stay in English.
 SKIP = ("mco.", "translation.test", "enchantment.", "item.fireworksCharge.", "item.skull.",
-        "item.fireworks.", "potion.", "commands.", "demo.", "book.", "entity.generic")
+        "item.fireworks.", "potion.", "commands.", "demo.", "book.", "entity.generic",
+        "resourcePack.", "options.resourcepack")
 for value in list(by_value):
     kept = [k for k in by_value[value] if not k.startswith(SKIP)]
     if kept and "%" not in value:
@@ -88,8 +90,6 @@ OVERRIDES = {
     "Wooden Stairs": "tile.stairsWood.name",
     "Jack 'o' Lantern": "tile.litpumpkin.name",
     "Normal": "options.difficulty.normal",
-    "Mods and Texture Packs": "options.resourcepack",
-    "Texture Packs": "resourcePack.title",
 }
 lower = {}
 for value, keys in by_value.items():

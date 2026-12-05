@@ -93,6 +93,22 @@ fn every_indexed_string_names_a_key() {
             "{text}: {key}"
         );
     }
+    // Beta's texture packs are not 1.6.4's resource packs: their buttons keep their own
+    // words rather than take "Select Resource Pack".
+    assert!(
+        index
+            .iter()
+            .all(|(_, key)| !key.to_lowercase().contains("resourcepack")),
+    );
+    for text in [
+        "Texture Packs",
+        "Select Texture Pack",
+        "Open texture pack folder",
+    ] {
+        assert_eq!(index.get(text), None, "{text}");
+    }
+    assert_eq!(german().translate("Texture Packs"), None);
+    assert_eq!(german().translate("Texture Packs..."), None);
     assert_eq!(index.get("Done"), Some(&"gui.done"));
     assert_eq!(index.get("Stone"), Some(&"tile.stone.name"));
     // Beta's own wording finds the same item's 1.6.4 key.
