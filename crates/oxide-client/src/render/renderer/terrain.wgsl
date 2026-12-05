@@ -332,6 +332,15 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
     if in.mode == 53.0 {
         return minimap_color(in);
     }
+    if in.mode == 55.0 {
+        // Release 1.6.4's Unicode glyph pages, on the layers after the GUI's own: the
+        // vertex names the layer.
+        let size = vec2<f32>(textureDimensions(ui_textures));
+        let pixel = clamp(vec2<i32>(floor(in.uv * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let glyph = textureLoad(ui_textures, pixel, i32(in.tile), 0);
+        if glyph.a < 0.1 { discard; }
+        return vec4(glyph.rgb * in.tint * in.shade, glyph.a);
+    }
     if in.mode == 54.0 {
         let fallback = (in.tile & 0x80000000u) != 0u;
         let layer = i32(in.tile & 0x7fffffffu);

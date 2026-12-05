@@ -791,7 +791,7 @@ impl Renderer {
             &self.device,
             &self.queue,
             "Beta GUI, icons, items, font",
-            &atlas.ui.layers,
+            &crate::lang::with_glyph_pages(&atlas.ui.layers),
         );
         let layout = self.terrain_pipeline.get_bind_group_layout(0);
         let (paintings, particles) = sheet_textures(&self.device, &self.queue, atlas);

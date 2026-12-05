@@ -110,6 +110,13 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         // GuiSelectWorld.initButtons.
         Screen::Singleplayer => world_list_buttons(gui, &mut add, w, h),
         Screen::TexturePacks => texture_packs_buttons(&mut add, w, h),
+        // GuiLanguage: Done under the list.
+        Screen::Language => add(
+            [(w / 2.).floor() - 75., h - 38., 150., 20.],
+            "Done",
+            true,
+            Action::LanguageDone,
+        ),
         // GuiCreateWorld and GuiRenameWorld: the first button wants a name.
         Screen::CreateWorld | Screen::RenameWorld => world_form_buttons(gui, &mut add, w, h),
         // GuiYesNo's two GuiSmallButtons.
@@ -459,7 +466,8 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
-            // beside Credits, then the pet beside its age.
+            // beside Credits, the pet beside its age, then its name beside Discord.
+            Screen::OxideSettings if i >= 4 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             Screen::OxideSettings if i >= 2 => i + 4,
             _ => i,
@@ -523,6 +531,13 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             "Multiplayer Settings...",
             true,
             Action::MultiplayerSettings,
+        );
+        // Release 1.6.4's GuiOptions has it in the same corner.
+        add(
+            [w / 2. - 155., h / 6. + 144., 150., 20.],
+            "Language...",
+            true,
+            Action::Language,
         );
     } else if screen == Screen::VideoSettings {
         // The row above Done: the debug-only button on the left, the
@@ -879,13 +894,25 @@ fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
     let (left, top) = ((w / 2.).floor() - 100., (h / 4.).floor());
-    if screen == Screen::CreateWorld {
+    // Creating a world, release 1.6.4's Game Mode button comes first and the others move down.
+    let below = if screen == Screen::CreateWorld {
         add(
             [left, top + 108., 200., 20.],
+            if gui.world_creative {
+                "Game Mode: Creative"
+            } else {
+                "Game Mode: Survival"
+            },
+            true,
+            Action::WorldMode,
+        );
+        add(
+            [left, top + 132., 200., 20.],
             "Create New World",
             !gui.world_name.is_empty(),
             Action::CreateConfirm,
         );
+        24.
     } else {
         add(
             [left, top + 108., 200., 20.],
@@ -893,9 +920,10 @@ fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             !gui.world_name.trim().is_empty(),
             Action::RenameConfirm,
         );
-    }
+        0.
+    };
     add(
-        [left, top + 132., 200., 20.],
+        [left, top + 132. + below, 200., 20.],
         "Cancel",
         true,
         Action::Singleplayer,

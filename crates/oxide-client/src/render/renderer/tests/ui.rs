@@ -1826,3 +1826,125 @@ fn missing_textures_screen_is_readable() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "GPU: captures the Creative inventory's tabs, search and survival inventory"]
+fn creative_inventory_renders() -> Result<()> {
+    use crate::creative_inventory::{Context, Creative, Tab};
+    let atlas = Atlas::load(None, false)?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/creative");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    let stack = |id, count| {
+        Some(crate::inventory::ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    let mut slots = [None; 45];
+    slots[5] = stack(310, 1);
+    slots[9] = stack(17, 12);
+    slots[36] = stack(276, 1);
+    slots[37] = stack(1, 64);
+    slots[44] = stack(50, 33);
+    let mut screen = Creative::default();
+    screen.show();
+    let mut previous = None;
+    for (tab, name, mouse) in [
+        (Tab::Building, "building", [150, 70]),
+        (Tab::Decorations, "decorations", [0, 0]),
+        (Tab::Tools, "tools", [0, 0]),
+        (Tab::Search, "search", [0, 0]),
+        (Tab::Inventory, "inventory", [0, 0]),
+    ] {
+        screen.select(tab);
+        let ctx = Context {
+            size: [w as i32, h as i32],
+            mouse,
+            shift: false,
+            slots: &slots,
+            cursor: None,
+        };
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        if let Some((text, at)) = screen.build(&ctx, &mut b) {
+            crate::item_browser::draw_tooltip(&mut b, &text, at);
+        }
+        renderer.replace_ui(&b.mesh, true);
+        let pixels = renderer.capture_image()?;
+        // The panel's face shows, and each tab looks different from the last.
+        let face = pixels
+            .pixels()
+            .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
+            .count();
+        assert!(face > 5000, "{name}: {face} panel pixels");
+        assert_ne!(previous.as_ref(), Some(&pixels), "{name}");
+        pixels.save(dir.join(format!("{name}.png")))?;
+        previous = Some(pixels);
+    }
+    Ok(())
+}
+
+/// Fetches a few of release 1.6.4's languages into a folder of its own and draws the
+/// Options and Language screens in them. It sets the data folder and the language for the
+/// process, so it is run by itself.
+#[test]
+#[ignore = "GPU and network: captures the menus in German, Russian, Japanese and Arabic"]
+fn menus_render_in_other_languages() -> Result<()> {
+    use crate::gui::{Gui, Screen};
+    // The textures first: they are in the real data folder.
+    let atlas = Atlas::load(None, false)?;
+    let home = std::env::temp_dir().join(format!("oxide-lang-render-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/languages");
+    std::fs::create_dir_all(&dir)?;
+    let mut gui = Gui::new(true);
+    let capture = |renderer: &mut Renderer, gui: &Gui, name: &str| -> Result<_> {
+        renderer.replace_ui(
+            &gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None),
+            true,
+        );
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        Ok(pixels)
+    };
+    gui.screen = Screen::Options;
+    let mut previous = capture(&mut renderer, &gui, "options-en_US")?;
+    for code in ["de_DE", "ru_RU", "ja_JP", "ar_SA"] {
+        crate::lang::fetch::ensure_files(Some(code))?;
+        assert!(crate::lang::apply(code), "{code}");
+        assert!(crate::lang::font_changed());
+        renderer.reload_assets(&atlas);
+        gui.options.language = code.into();
+        gui.screen = Screen::Options;
+        let options = capture(&mut renderer, &gui, &format!("options-{code}"))?;
+        // Each language's screen reads differently from the last.
+        assert_ne!(options, previous, "{code}");
+        previous = options;
+    }
+    // The list of languages, each named in its own script.
+    gui.languages = crate::lang::languages();
+    gui.screen = Screen::Language;
+    capture(&mut renderer, &gui, "language-list")?;
+    // And the title screen in Russian.
+    crate::lang::apply("ru_RU");
+    renderer.reload_assets(&atlas);
+    gui.options.language = "ru_RU".into();
+    gui.screen = Screen::Main;
+    capture(&mut renderer, &gui, "main-ru_RU")?;
+    crate::lang::set_active(None);
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}

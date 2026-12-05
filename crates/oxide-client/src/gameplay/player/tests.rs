@@ -902,3 +902,93 @@ fn alpha_movement() {
     assert!((top - 1.375).abs() < 1e-9 && dip >= 0.5, "{top} {dip}");
     assert!(end.y == 1. && end.z > 8.5, "{end}");
 }
+
+#[test]
+fn creative_flight_toggles_on_double_jump() {
+    let terrain = floor();
+    let mut player = Player::new(DVec3::new(8.5, 1., 8.5));
+    player.on_ground = true;
+    let idle = Input::default();
+    let jump = Input { jump: true, ..idle };
+    let sneak = Input {
+        sneak: true,
+        ..idle
+    };
+    let forward = Input {
+        forward: 1.,
+        ..idle
+    };
+    let step = |player: &mut Player, input: Input| player.advance(TICK, &terrain, input, 0.);
+    let land = |player: &mut Player| {
+        for _ in 0..60 {
+            step(player, idle);
+        }
+        assert!(player.on_ground, "{:?}", player.feet);
+    };
+    // Outside Creative mode a second press of jump is only a jump.
+    step(&mut player, jump);
+    step(&mut player, idle);
+    step(&mut player, jump);
+    assert!(!player.flying);
+    land(&mut player);
+    player.can_fly = true;
+    // A second press more than seven ticks after the first does nothing either.
+    step(&mut player, jump);
+    for _ in 0..8 {
+        step(&mut player, idle);
+    }
+    step(&mut player, jump);
+    assert!(!player.flying);
+    land(&mut player);
+    // Within seven ticks it starts the flight.
+    step(&mut player, jump);
+    step(&mut player, idle);
+    step(&mut player, jump);
+    assert!(player.flying);
+    // Jump held climbs, settling at 0.375 of a block a tick.
+    let mut last = player.feet.y;
+    let mut rise = 0.;
+    for _ in 0..30 {
+        step(&mut player, jump);
+        rise = player.feet.y - last;
+        last = player.feet.y;
+    }
+    assert!((rise - 0.375).abs() < 1e-3, "{rise}");
+    assert!(player.feet.y > 8.);
+    // Let go, the player comes to rest in the air and stays there.
+    for _ in 0..60 {
+        step(&mut player, idle);
+    }
+    let hover = player.feet.y;
+    step(&mut player, idle);
+    assert!((player.feet.y - hover).abs() < 1e-9 && player.flying);
+    assert!(!player.on_ground);
+    // Forward, it gathers speed by the fly speed's 0.049 a tick against the air's 0.91,
+    // toward 0.544 of a block a tick, and stays level. (Twelve ticks keep it over the floor.)
+    let mut pace = 0.;
+    for _ in 0..12 {
+        let before = player.feet;
+        step(&mut player, forward);
+        pace = (player.feet - before).length();
+    }
+    let expected = 0.049 * (1. - 0.91_f64.powi(12)) / 0.09;
+    assert!((pace - expected).abs() < 1e-3, "{pace} for {expected}");
+    assert!((player.feet.y - hover).abs() < 1e-6);
+    // Sneak sinks, and landing ends the flight.
+    for _ in 0..200 {
+        if !player.flying {
+            break;
+        }
+        step(&mut player, sneak);
+    }
+    assert!(player.on_ground && !player.flying, "{:?}", player.feet);
+    assert!((player.feet.y - 1.).abs() < 1e-9);
+    // Leaving Creative mode ends a flight where it is.
+    step(&mut player, jump);
+    step(&mut player, idle);
+    step(&mut player, jump);
+    assert!(player.flying);
+    player.can_fly = false;
+    step(&mut player, idle);
+    assert!(!player.flying);
+}

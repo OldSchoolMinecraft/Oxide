@@ -163,6 +163,7 @@ impl App {
         self.hud.fancy = self.gui.options.fancy;
         self.hud.flight_speed = (self.flight.active && self.gui.screen == gui::Screen::Game)
             .then_some(self.gui.options.flight_speed);
+        self.hud.creative = self.remote.as_ref().is_some_and(|s| s.creative());
         self.hud.show_debug = self.show_performance;
         self.hud.debug.hide_watermark = !self.gui.options.debug_watermark;
         self.hud.debug.performance = self.gui.options.debug_performance;
@@ -728,13 +729,32 @@ impl App {
                 self.gui.screen,
                 gui::Screen::ItemsOptions | gui::Screen::ItemsControls | gui::Screen::ItemsTabs
             );
-            if !items_screen && self.items.viewer.is_none() {
+            // The Creative inventory stands in for the player's own, and for HowManyItems
+            // beside it.
+            let creative = self.creative.open
+                && self.gui.screen == gui::Screen::Game
+                && inventory.window.is_some();
+            if !items_screen && self.items.viewer.is_none() && !creative {
                 ui.append(window_ui);
             }
             let browser = self.gui.screen == gui::Screen::Game
+                && !creative
                 && (inventory.window.is_some() || self.items.viewer.is_some());
             let glyph_widths = &self.atlas.ui.glyph_widths;
             let mut tooltip = None;
+            if creative
+                && let Some((mesh, named)) = super::creative::build_screen(
+                    &self.creative,
+                    self.remote.as_ref(),
+                    &self.keys,
+                    self.cursor,
+                    size,
+                    glyph_widths,
+                )
+            {
+                ui.append(mesh);
+                tooltip = named;
+            }
             if browser
                 && let Some(ctx) = super::items::context(
                     self.remote.as_ref(),

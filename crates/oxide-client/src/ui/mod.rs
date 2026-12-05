@@ -2,6 +2,7 @@
 
 pub mod chat_links;
 pub mod clipboard;
+pub mod creative_inventory;
 pub mod debug_overlay;
 pub mod emote_editor;
 pub mod emote_wheel;
@@ -9,6 +10,7 @@ pub mod gui;
 pub mod hud;
 pub mod item_browser;
 pub mod key_names;
+pub mod lang;
 pub mod menus;
 pub mod minimap;
 pub mod recipe_viewer;

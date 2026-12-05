@@ -42,6 +42,8 @@ pub struct Controller {
     awaiting: Option<(IVec3, (u8, u8), u8)>,
     /// Native singleplayer mines by PlayerControllerSP's rules instead.
     pub local: bool,
+    /// The singleplayer world is in Creative mode: blocks break at a click.
+    pub creative: bool,
     /// An Alpha 1.2.6 or Beta 1.1_02 server breaks the block itself, counting a dig packet
     /// a tick.
     pub alpha: bool,
@@ -243,6 +245,16 @@ impl Controller {
         cooling: bool,
         mut out: Vec<Command>,
     ) -> Vec<Command> {
+        // Release 1.6.4's PlayerControllerMP in Creative: the click breaks the block, and
+        // held, another breaks every time blockHitDelay's five ticks run out. Nothing cracks.
+        if self.creative {
+            self.mining = None;
+            if std::mem::take(&mut self.pressed) || !cooling {
+                out.push(Command::Dig { status: 0, hit: h });
+                self.cooldown = 5;
+            }
+            return out;
+        }
         if std::mem::take(&mut self.pressed) {
             out.push(Command::Dig { status: 0, hit: h });
         }

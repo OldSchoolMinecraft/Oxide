@@ -110,7 +110,8 @@ impl Class {
             _ => None,
         })
     }
-    fn holds(self, kind: &Kind) -> bool {
+    /// `instanceof`: whether an entity of `kind` is one of this class.
+    pub(super) fn holds(self, kind: &Kind) -> bool {
         let species = match kind {
             Kind::Mob(l) => Some(l.species),
             _ => None,
@@ -266,13 +267,12 @@ impl LocalWorld {
         let armour = i32::from(crate::inventory::armor(&self.player.slots));
         let amount = (i32::from(self.player.health) + 1) * 25 / (25 - armour).max(1) + 25;
         let at = self.player.feet;
-        self.attack_by(
+        self.attack_unstoppably(
             Some(Attacker {
                 at,
                 who: Some(Target::Player),
             }),
             amount,
-            false,
         );
     }
     /// health: EntityLiving.health set outright.

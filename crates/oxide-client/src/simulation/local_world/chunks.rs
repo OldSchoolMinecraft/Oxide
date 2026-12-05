@@ -373,6 +373,9 @@ impl LocalWorld {
             self.terrain
                 .pistons
                 .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
+            self.terrain
+                .spawners
+                .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
             self.terrain.unload_signs(key);
             self.extra.remove(&key);
             self.changed.insert(key);

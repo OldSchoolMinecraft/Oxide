@@ -14,6 +14,9 @@ pub enum Spawned {
     SnowballPoof,
     /// "note": its velocity's X is the pitch over 24, which colours it.
     Note,
+    Flame,
+    /// "explode": a puff, as a mob leaves or a spawner makes one.
+    Explode,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -338,7 +341,40 @@ impl Ambient {
             Spawned::LargeSmoke => self.spawn(Kind::Smoke, position, velocity, true, None),
             Spawned::SnowballPoof => self.poof(position, 332),
             Spawned::Note => self.spawn(Kind::Note, position, velocity, false, None),
+            Spawned::Flame => self.spawn(Kind::Flame, position, velocity, false, None),
+            Spawned::Explode => self.puff(position, velocity),
         }
+    }
+
+    /// EntityExplodeFX: a puff at `position`, its speed shaken by up to a twentieth.
+    fn puff(&mut self, position: DVec3, velocity: DVec3) {
+        if self.dropped() {
+            return;
+        }
+        let velocity = velocity
+            + DVec3::new(
+                f64::from((self.random.double() * 2. - 1.) as f32 * 0.05),
+                f64::from((self.random.double() * 2. - 1.) as f32 * 0.05),
+                f64::from((self.random.double() * 2. - 1.) as f32 * 0.05),
+            );
+        let value = self.random.float() * 0.3 + 0.7;
+        let scale = self.random.float() * self.random.float() * 6. + 1.;
+        let lifetime = (16. / (f64::from(self.random.float()) * 0.8 + 0.2)) as u32 + 2;
+        self.particles.push(Particle {
+            gravity: 0.,
+            jitter: [0.; 2],
+            radius: f64::from(0.2_f32) / 2.,
+            kind: Kind::Explode,
+            position,
+            previous: position,
+            start: position,
+            velocity,
+            age: 0,
+            lifetime,
+            scale,
+            tint: [value; 3],
+            sprite: 0,
+        });
     }
 
     /// EntitySlimeFX: EntityFX's random burst, falling like snow, half size, of `item`'s icon.

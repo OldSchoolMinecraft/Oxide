@@ -2493,3 +2493,289 @@ fn generated_caves_lit_from_side() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn placed_spawner_makes_pigs() -> Result<()> {
+    use crate::world_mobs::Species;
+    let dir = std::env::temp_dir().join(format!("oxide-spawner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Spawner", "173", 2, &AtomicBool::new(false))?;
+    // A grass field up in the daylight, the player at its edge and a spawner in the middle.
+    let at = world.player.feet.floor().as_ivec3();
+    let base = IVec3::new(at.x + 6, 100, at.z);
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.set_block(base + IVec3::new(x, 0, z), block::GRASS, 0);
+        }
+    }
+    world.player.feet = base.as_dvec3() + DVec3::new(0.5, 1., 5.5);
+    let spawner = base + IVec3::Y;
+    let key = tile_key(spawner);
+    assert!(world.set_block(spawner, block::SPAWNER, 0));
+    let state = |w: &LocalWorld| match w.tiles.get(&key) {
+        Some(Tile::Spawner(s)) => Some((s.mob.clone(), s.delay)),
+        _ => None,
+    };
+    // Its pigs are the ones within its own count's reach: 8 blocks, 4 up and down.
+    let area = BoundingBox {
+        min: spawner.as_dvec3(),
+        max: spawner.as_dvec3() + DVec3::ONE,
+    }
+    .inflate(DVec3::new(8., 4., 8.));
+    let pigs = |w: &LocalWorld| {
+        w.entities
+            .values()
+            .filter(|e| {
+                e.living().is_some_and(|l| l.species == Species::Pig) && e.bounds().intersects(area)
+            })
+            .count()
+    };
+    // Placing it makes a pig spawner, as BlockContainer.onBlockAdded does, 20 ticks from
+    // its first try; the cage shows a pig, turning.
+    world.tick()?;
+    assert_eq!(state(&world), Some(("Pig".into(), 19)));
+    let caged = world.terrain.spawners[&key];
+    assert_eq!(caged.mob, Some(90));
+    assert!(caged.yaw > caged.last_yaw);
+    for _ in 0..19 {
+        world.tick()?;
+    }
+    assert_eq!(state(&world), Some(("Pig".into(), 0)));
+    assert_eq!(pigs(&world), 0);
+    // Out of delay, it tries every tick until a pig fits on the grass; then it waits 200
+    // to 799 ticks, having puffed where the pig appeared.
+    world.particles.clear();
+    let mut tries = 0;
+    while pigs(&world) == 0 {
+        tries += 1;
+        assert!(tries < 200, "the spawner never made a pig");
+        world.tick()?;
+    }
+    let delay = state(&world).unwrap().1;
+    assert!((200..800).contains(&delay), "delay {delay}");
+    let puffs = world
+        .particles
+        .iter()
+        .filter(|p| p.0 == crate::ambient_particles::Spawned::Explode)
+        .count();
+    assert!(puffs >= 20, "{puffs} puffs");
+    // With six pigs about it makes no more, and waits again.
+    for _ in 0..40 {
+        if let Some(Tile::Spawner(s)) = world.tiles.get_mut(&key) {
+            s.delay = 0;
+        }
+        world.tick()?;
+        assert!(pigs(&world) <= 6, "{} pigs", pigs(&world));
+    }
+    assert_eq!(pigs(&world), 6);
+    assert!(state(&world).unwrap().1 >= 200);
+    // It keeps its mob and delay through a save, and does nothing with nobody within 16
+    // blocks.
+    world.save(true)?;
+    let saved = world.saving.read(chunk_of(spawner))?.unwrap();
+    let tag = saved
+        .extra
+        .list("TileEntities")
+        .iter()
+        .find(|t| t.string("id") == "MobSpawner")
+        .cloned()
+        .expect("the spawner is saved");
+    assert_eq!(tag.string("EntityId"), "Pig");
+    assert_eq!(
+        IVec3::new(tag.int("x"), tag.int("y"), tag.int("z")),
+        spawner
+    );
+    world
+        .entities
+        .retain(|_, e| !matches!(e.kind, Kind::Mob(_)));
+    if let Some(Tile::Spawner(s)) = world.tiles.get_mut(&key) {
+        s.delay = 0;
+    }
+    world.player.feet = spawner.as_dvec3() + DVec3::new(0.5, 0., 20.5);
+    for _ in 0..20 {
+        world.tick()?;
+    }
+    assert_eq!(state(&world), Some(("Pig".into(), 0)));
+    assert_eq!(pigs(&world), 0);
+    // Breaking it takes the tile entity and the caged pig with it.
+    assert!(world.set_block(spawner, block::AIR, 0));
+    assert!(state(&world).is_none());
+    assert!(!world.terrain.spawners.contains_key(&key));
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn creative_mode_spares_player_and_items() -> Result<()> {
+    use crate::world_mobs::{Species, Surroundings, new_mob};
+    let dir = std::env::temp_dir().join(format!("oxide-creative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&dir, "Creative", "173", 2, &cancel)?;
+    // A world is Survival until it is told otherwise.
+    assert!(!world.creative);
+    // A stone floor up in the air to work on.
+    let at = world.player.feet.floor().as_ivec3();
+    let base = IVec3::new(at.x, 100, at.z);
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.set_block(base + IVec3::new(x, 0, z), block::STONE, 0);
+        }
+    }
+    world.player.feet = base.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+    let items = |w: &LocalWorld| {
+        w.entities
+            .values()
+            .filter(|e| matches!(e.kind, Kind::Item { .. }))
+            .count()
+    };
+    let hit = |w: &LocalWorld, pos: IVec3, face| BlockHit {
+        pos,
+        face,
+        state: w.terrain.block_state(pos),
+        bounds: Default::default(),
+        distance: 0.,
+    };
+    let stack = |id: u16, count| {
+        Some(ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    // In Survival a hit hurts.
+    assert!(world.attack(3));
+    assert_eq!(world.player.health, 17);
+    world.life.hearts = 0;
+    // A zombie beside the player comes for it.
+    let seed = world.seed_entity();
+    let beside = base.as_dvec3() + DVec3::new(3.5, 1., 0.5);
+    let zombie = new_mob(Species::Zombie, beside, seed, &mut world);
+    let zombie = world.add_entity(zombie).expect("loaded");
+    let hunted = |w: &LocalWorld| w.entities[&zombie].living().unwrap().target;
+    for _ in 0..40 {
+        if hunted(&world).is_some() {
+            break;
+        }
+        world.update_entities();
+    }
+    assert_eq!(hunted(&world), Some(Target::Player));
+    world.set_creative(true);
+    // In Creative nothing hunts the player: the zombie forgets it and finds nobody.
+    assert!(Surroundings::player(&world).is_some());
+    assert!(Surroundings::prey(&world).is_none());
+    world.entities.get_mut(&zombie).unwrap().living_mut().target = None;
+    let health = world.player.health;
+    for _ in 0..60 {
+        world.update_entities();
+        assert_eq!(hunted(&world), None);
+    }
+    world.entities.remove(&zombie);
+    // Nothing hurts either: a hit, a fall, drowning.
+    assert!(!world.attack(5));
+    world.queue_movement_damage(8, true);
+    world.queue_movement_damage(2, false);
+    world.update_entities();
+    assert_eq!(world.player.health, health);
+    // The void and the kill command still do.
+    world.life.hearts = 0;
+    assert!(world.attack_unstoppably(None, 2));
+    assert_eq!(world.player.health, health - 2);
+    // A block breaks at the click, drops nothing and wears nothing.
+    let mut inventory = Inventory::default();
+    inventory.slots[36] = stack(278, 1);
+    let stone = base + IVec3::new(2, 0, 2);
+    let before = items(&world);
+    let broken = world.dig(0, hit(&world, stone, 1), &mut inventory);
+    assert_eq!(broken, Some((block::STONE, 0)));
+    assert_eq!(world.terrain.block(stone), block::AIR);
+    assert_eq!(items(&world), before);
+    assert_eq!(inventory.slots[36], stack(278, 1));
+    // Obsidian is no harder.
+    let obsidian = base + IVec3::new(2, 0, -2);
+    world.set_block(obsidian, block::OBSIDIAN, 0);
+    inventory.slots[36] = None;
+    assert!(
+        world
+            .dig(0, hit(&world, obsidian, 1), &mut inventory)
+            .is_some()
+    );
+    assert_eq!(world.terrain.block(obsidian), block::AIR);
+    // A sword in the hand breaks nothing.
+    inventory.slots[36] = stack(276, 1);
+    let kept = base + IVec3::new(-2, 0, 2);
+    assert_eq!(world.dig(0, hit(&world, kept, 1), &mut inventory), None);
+    assert_eq!(world.terrain.block(kept), block::STONE);
+    inventory.slots[36] = None;
+    // A click that puts out fire does only that.
+    world.set_block(kept + IVec3::Y, block::FIRE, 0);
+    assert_eq!(world.dig(0, hit(&world, kept, 1), &mut inventory), None);
+    assert_eq!(world.terrain.block(kept + IVec3::Y), block::AIR);
+    assert_eq!(world.terrain.block(kept), block::STONE);
+    // A door goes whole from either half, and leaves no door behind.
+    let door = base + IVec3::new(-2, 1, -2);
+    for upper in [true, false] {
+        world.set_block(door, block::WOOD_DOOR, 0);
+        world.set_block(door + IVec3::Y, block::WOOD_DOOR, 8);
+        let half = if upper { door + IVec3::Y } else { door };
+        let before = items(&world);
+        assert!(world.dig(0, hit(&world, half, 2), &mut inventory).is_some());
+        assert_eq!(world.terrain.block(door), block::AIR);
+        assert_eq!(world.terrain.block(door + IVec3::Y), block::AIR);
+        assert_eq!(items(&world), before, "upper half: {upper}");
+    }
+    // The bow needs no arrow, and its arrow is not one to pick up.
+    inventory.slots = [None; 45];
+    inventory.slots[36] = stack(261, 1);
+    let arrows = |w: &LocalWorld| {
+        w.entities
+            .values()
+            .filter(|e| matches!(e.kind, Kind::Arrow(_)))
+            .count()
+    };
+    world.use_item(&mut inventory);
+    assert_eq!(arrows(&world), 1);
+    world.set_creative(false);
+    world.use_item(&mut inventory);
+    assert_eq!(arrows(&world), 1, "Survival needs an arrow");
+    world.set_creative(true);
+    // The mode is the level's: it is there when the world opens again.
+    world.save(true)?;
+    drop(world);
+    let world = LocalWorld::open(&dir, "Creative", "173", 2, &cancel)?;
+    assert!(world.creative);
+    // Through the session, what is used is not used up: a block placed, a tool worn.
+    let floor = world.player.feet.floor().as_ivec3() - IVec3::Y;
+    let mut session = Session::singleplayer(world);
+    assert!(session.creative());
+    let on = |session: &Session, pos: IVec3| BlockHit {
+        pos,
+        face: 1,
+        state: session.terrain.block_state(pos),
+        bounds: Default::default(),
+        distance: 0.,
+    };
+    let (first, second) = (floor + IVec3::new(3, 0, 0), floor + IVec3::new(3, 0, 2));
+    assert_eq!(session.terrain.block(first), block::STONE);
+    session.inventory.slots[36] = stack(block::GLASS.into(), 3);
+    session.interact(Command::Use(Some(on(&session, first))))?;
+    assert_eq!(session.terrain.block(first + IVec3::Y), block::GLASS);
+    assert_eq!(session.inventory.slots[36], stack(block::GLASS.into(), 3));
+    // Flint and steel lights without wearing.
+    session.inventory.slots[36] = stack(259, 1);
+    session.interact(Command::Use(Some(on(&session, second))))?;
+    assert_eq!(session.terrain.block(second + IVec3::Y), block::FIRE);
+    assert_eq!(session.inventory.slots[36], stack(259, 1));
+    // Back in Survival the same block is used up as it is placed.
+    session.set_creative(false);
+    assert!(!session.creative());
+    let third = floor + IVec3::new(3, 0, -2);
+    session.inventory.slots[36] = stack(block::GLASS.into(), 3);
+    session.interact(Command::Use(Some(on(&session, third))))?;
+    assert_eq!(session.terrain.block(third + IVec3::Y), block::GLASS);
+    assert_eq!(session.inventory.slots[36], stack(block::GLASS.into(), 2));
+    drop(session);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

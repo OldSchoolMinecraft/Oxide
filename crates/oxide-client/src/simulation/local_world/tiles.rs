@@ -1,7 +1,15 @@
-//! Tile entities in the world: chests, furnaces, dispensers, note blocks and moving pistons, their
-//! ticks, and the container windows the player opens.
+//! Tile entities in the world: chests, furnaces, dispensers, note blocks, moving pistons and mob
+//! spawners, their ticks, and the container windows the player opens.
 
 use super::*;
+
+/// EntityList's ID and Oxide's mob for a spawner's `EntityId`, matched as Java's map does:
+/// exactly.
+fn spawner_mob(name: &str) -> Option<(i32, crate::world_mobs::Species)> {
+    Class::spawnable()
+        .find(|(known, ..)| *known == name)
+        .map(|(_, id, species)| (id, species))
+}
 
 impl LocalWorld {
     pub(super) fn insert_tile(&mut self, p: IVec3, tile: Tile) {
@@ -18,9 +26,153 @@ impl LocalWorld {
             };
             self.terrain.pistons.insert(tile_key(p), moving);
         }
+        let spawner = matches!(tile, Tile::Spawner(_));
         self.tiles.insert(tile_key(p), tile);
         self.serials.insert(tile_key(p), self.next_serial);
         self.next_serial += 1;
+        if spawner {
+            self.show_spawner(p);
+        }
+    }
+
+    /// What TileEntityMobSpawnerRenderer draws in the cage at `p`: the spawner's mob, turned
+    /// as far as its last tick left it.
+    fn show_spawner(&mut self, p: IVec3) {
+        let Some(Tile::Spawner(s)) = self.tiles.get(&tile_key(p)) else {
+            return;
+        };
+        let caged = crate::spawners::Caged {
+            mob: spawner_mob(&s.mob).map(|(id, _)| id as u8),
+            last_yaw: s.last_yaw as f32,
+            yaw: s.yaw as f32,
+            at: Instant::now(),
+        };
+        self.terrain.spawners.insert(tile_key(p), caged);
+    }
+
+    /// TileEntityMobSpawner.updateEntity. With a player within 16 blocks the mob in the cage
+    /// turns and the delay runs down; at its end, four tries at a mob up to 4 blocks out and
+    /// one up or down, each where its getCanSpawnHere allows, unless six of its kind are
+    /// already within 8 blocks (4 up and down). A spawning sets the delay to 200 to 799 ticks.
+    fn tick_spawner(&mut self, p: IVec3) {
+        let key = tile_key(p);
+        let centre = p.as_dvec3() + DVec3::splat(0.5);
+        // World.getClosestPlayer measures from posY, the eyes.
+        let near = self.eyes().distance_squared(centre) < 256.;
+        let Some(Tile::Spawner(s)) = self.tiles.get_mut(&key) else {
+            return;
+        };
+        let turning = s.last_yaw != s.yaw;
+        s.last_yaw = s.yaw;
+        if !near {
+            if turning {
+                self.show_spawner(p);
+            }
+            return;
+        }
+        // Where its smoke and flame go, which the client's own particles draw
+        // (`ambient_particles`): three of World.rand's floats all the same.
+        for _ in 0..3 {
+            self.random.float();
+        }
+        s.yaw += f64::from(1000.0_f32 / (s.delay as f32 + 200.));
+        while s.yaw > 360. {
+            s.yaw -= 360.;
+            s.last_yaw -= 360.;
+        }
+        if s.delay == -1 {
+            s.delay = 200 + self.random.int(600) as i32;
+        }
+        let waiting = s.delay > 0;
+        if waiting {
+            s.delay -= 1;
+        }
+        let mob = spawner_mob(&s.mob);
+        self.show_spawner(p);
+        if waiting {
+            return;
+        }
+        // EntityList.createEntityInWorld gives nothing for a name it doesn't know.
+        let Some((_, species)) = mob else {
+            return;
+        };
+        let class = Class::Species(species);
+        let area = BoundingBox {
+            min: p.as_dvec3(),
+            max: p.as_dvec3() + DVec3::ONE,
+        }
+        .inflate(DVec3::new(8., 4., 8.));
+        for _ in 0..4 {
+            let crowd = self
+                .entities
+                .values()
+                .filter(|e| !e.dead && class.holds(&e.kind) && e.bounds().intersects(area))
+                .count();
+            if crowd >= 6 {
+                self.rewind_spawner(p);
+                return;
+            }
+            let x = f64::from(p.x) + (self.random.double() - self.random.double()) * 4.;
+            let y = f64::from(p.y + self.random.int(3) as i32 - 1);
+            let z = f64::from(p.z) + (self.random.double() - self.random.double()) * 4.;
+            let yaw = self.random.float() * 360.;
+            let seed = self.seed_entity();
+            let mut mob = crate::world_mobs::new_mob(species, DVec3::new(x, y, z), seed, self);
+            (mob.yaw, mob.pitch) = (yaw, 0.);
+            mob.previous = mob.position;
+            if !self.can_spawn(&mut mob) {
+                continue;
+            }
+            let id = self.add_entity(mob);
+            let (smoke, flame) = (
+                crate::ambient_particles::Spawned::Smoke,
+                crate::ambient_particles::Spawned::Flame,
+            );
+            for _ in 0..20 {
+                let mut offset = || (f64::from(self.random.float()) - 0.5) * 2.;
+                let at = centre + DVec3::new(offset(), offset(), offset());
+                self.particle(smoke, at, DVec3::ZERO);
+                self.particle(flame, at, DVec3::ZERO);
+            }
+            if let Some(id) = id {
+                self.spawn_puffs(id);
+            }
+            self.rewind_spawner(p);
+        }
+    }
+
+    /// TileEntityMobSpawner.updateDelay.
+    fn rewind_spawner(&mut self, p: IVec3) {
+        let delay = 200 + self.random.int(600) as i32;
+        if let Some(Tile::Spawner(s)) = self.tiles.get_mut(&tile_key(p)) {
+            s.delay = delay;
+            self.modified.insert(chunk_of(p));
+        }
+    }
+
+    /// EntityLiving.spawnExplosionParticle: twenty puffs about the mob, by its own random.
+    fn spawn_puffs(&mut self, id: i32) {
+        let Some(mob) = self.entities.get_mut(&id) else {
+            return;
+        };
+        let (feet, bb) = (mob.position, mob.bounds());
+        let width = (bb.max.x - bb.min.x) as f32;
+        let height = (bb.max.y - bb.min.y) as f32;
+        let rand = &mut mob.living_mut().rand;
+        let mut puffs = Vec::with_capacity(20);
+        for _ in 0..20 {
+            let speed = DVec3::new(rand.gaussian(), rand.gaussian(), rand.gaussian()) * 0.02;
+            let at =
+                feet + DVec3::new(
+                    f64::from(rand.float() * width * 2.) - f64::from(width),
+                    f64::from(rand.float() * height),
+                    f64::from(rand.float() * width * 2.) - f64::from(width),
+                ) - speed * 10.;
+            puffs.push((at, speed));
+        }
+        for (at, speed) in puffs {
+            self.particle(crate::ambient_particles::Spawned::Explode, at, speed);
+        }
     }
 
     /// World.getBlockTileEntity: Chunk.getChunkBlockTileEntity makes a container's missing
@@ -305,12 +457,18 @@ impl LocalWorld {
     }
 
     /// World.updateEntities' TileEntity.updateEntity, in the order the tile entities came:
-    /// furnaces burn, and moving blocks move on. Tile entities set meanwhile wait a tick.
+    /// furnaces burn, moving blocks move on and spawners spawn. Tile entities set meanwhile
+    /// wait a tick.
     pub(super) fn tick_tiles(&mut self) {
+        // BlockContainer.onBlockAdded: a spawner a player placed has its tile entity, a pig's.
+        // Only one a player is near does anything, so those are the ones made here.
+        for p in crate::spawners::nearby(&self.terrain, self.eyes()) {
+            self.tile(p);
+        }
         let mut order: Vec<_> = self
             .tiles
             .iter()
-            .filter(|(_, t)| matches!(t, Tile::Furnace(_) | Tile::Piston(_)))
+            .filter(|(_, t)| matches!(t, Tile::Furnace(_) | Tile::Piston(_) | Tile::Spawner(_)))
             .filter_map(|(k, _)| self.serials.get(k).map(|&s| (s, *k)))
             .collect();
         order.sort_unstable();
@@ -331,6 +489,7 @@ impl LocalWorld {
                     }
                 }
                 Some(Tile::Piston(_)) => self.tick_piston(p),
+                Some(Tile::Spawner(_)) => self.tick_spawner(p),
                 _ => {}
             }
         }

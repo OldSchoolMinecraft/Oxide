@@ -61,6 +61,7 @@ impl block_update::Level for LocalWorld {
     fn remove_tile_entity(&mut self, p: IVec3) {
         self.serials.remove(&tile_key(p));
         self.terrain.pistons.remove(&tile_key(p));
+        self.terrain.spawners.remove(&tile_key(p));
         if let Some(tile) = self.tiles.remove(&tile_key(p)) {
             self.scatter_contents(p, tile.items());
         }
@@ -236,6 +237,9 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     /// The dead player stays in World.playerEntities until the respawn.
     fn player(&self) -> Option<DVec3> {
         Some(self.eyes())
+    }
+    fn prey(&self) -> Option<DVec3> {
+        (!self.creative).then(|| self.eyes())
     }
     fn sound(&mut self, sound: crate::sound_rules::Sound) {
         LocalWorld::sound(self, sound);

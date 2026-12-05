@@ -72,6 +72,9 @@ impl App {
             singleplayer::level_dir(&world).display()
         ));
         let name = self.options.username.clone();
+        self.playing_world = world.name.clone();
+        // A world just made in Creative mode: its level says so from its first save.
+        let creative = std::mem::take(&mut self.new_world_creative);
         let native = jar.is_none();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -98,6 +101,10 @@ impl App {
                         &cancel,
                     )?;
                     world.username = name.clone();
+                    if creative {
+                        world.set_creative(true);
+                        world.save(false)?;
+                    }
                     return Ok((network::Session::singleplayer(world), None));
                 };
                 let server = singleplayer::LocalServer::start(
@@ -650,9 +657,11 @@ impl App {
             Action::CreateWorld => {
                 self.gui.world_name = "New World".into();
                 self.gui.world_seed.clear();
+                self.gui.world_creative = false;
                 self.gui.screen = Screen::CreateWorld;
                 self.gui.focus(true);
             }
+            Action::WorldMode => self.gui.world_creative = !self.gui.world_creative,
             Action::CreateConfirm => {
                 let world = singleplayer::create(
                     &singleplayer::worlds_root(),
@@ -660,6 +669,7 @@ impl App {
                     &self.gui.world_seed,
                 )?;
                 self.statistics.add(1001, 1);
+                self.new_world_creative = self.gui.world_creative;
                 self.play_world(world)?;
             }
             Action::PlayWorld => {
@@ -719,6 +729,9 @@ impl App {
             Action::UseLegacyPack => self.use_bundled_pack(&assets::bundled_packs::LEGACYPACK)?,
             #[cfg(target_arch = "wasm32")]
             Action::UseLegacyPack => {}
+            Action::Language => self.open_languages(),
+            Action::PickLanguage(row) => self.pick_language(row),
+            Action::LanguageDone => self.gui.screen = Screen::Options,
             Action::PackDone => {
                 self.select_texture_pack(self.gui.selected.unwrap_or(0))?;
                 self.gui.close_texture_packs();
@@ -1125,6 +1138,7 @@ impl App {
                     self.menu_action(Action::Main, event_loop)
                 }
                 Screen::TexturePacks => self.gui.close_texture_packs(),
+                Screen::Language => self.gui.screen = Screen::Options,
                 Screen::Singleplayer => self.menu_action(Action::Main, event_loop),
                 Screen::Credits => self.menu_action(Action::CreditsDone, event_loop),
                 Screen::Multiplayer | Screen::Error => self.menu_action(Action::Main, event_loop),

@@ -286,7 +286,7 @@ impl Entity {
         if species == Species::Spider && self.brightness(world) >= 0.5 {
             return None;
         }
-        let player = world.player()?;
+        let player = world.prey()?;
         if (player - self.position).length_squared() >= 256. {
             return None;
         }
@@ -489,8 +489,8 @@ impl Entity {
         if world.difficulty() == 0 {
             self.dead = true;
         }
-        let player = world.player();
-        self.despawn(player);
+        self.despawn(world.player());
+        let player = world.prey();
         let position = self.position;
         let l = self.living_mut();
         let d = l.waypoint - position;

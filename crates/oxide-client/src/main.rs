@@ -522,6 +522,16 @@ fn main() -> Result<()> {
         appearances,
         local_entities: entities::Entities::default(),
         pet: Default::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        presence: discord::Presence::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        presence_checked: Instant::now(),
+        #[cfg(not(target_arch = "wasm32"))]
+        presence_since: (String::new(), 0),
+        playing_world: String::new(),
+        new_world_creative: false,
+        creative: Default::default(),
+        language_job: None,
         perspective: camera::Perspective::FirstPerson,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
@@ -583,6 +593,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
+    app.start_language();
     let ran = event_loop.run_app(&mut app);
     if let Some(renderer) = &mut app.renderer {
         renderer.cancel_startup();
@@ -668,6 +679,22 @@ struct App {
     local_entities: entities::Entities,
     /// The animal that follows the player, which only this client draws.
     pet: pet::Companion,
+    /// What Discord shows of the game (`app::presence`).
+    #[cfg(not(target_arch = "wasm32"))]
+    presence: discord::Presence,
+    #[cfg(not(target_arch = "wasm32"))]
+    presence_checked: Instant,
+    /// The first line of the activity shown and when it began, in seconds since 1970.
+    #[cfg(not(target_arch = "wasm32"))]
+    presence_since: (String, u64),
+    /// The name of the singleplayer world being played.
+    playing_world: String,
+    /// The world about to open was just created in Creative mode.
+    new_world_creative: bool,
+    /// The Creative inventory, which a Creative world opens in place of the player's own.
+    creative: creative_inventory::Creative,
+    /// A language being fetched (`app::languages`).
+    language_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
     perspective: camera::Perspective,
     /// The emotes the wheel offers.
     emotes: emote::Library,

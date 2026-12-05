@@ -123,6 +123,7 @@ pub enum Setting {
     MenuLogo,
     Pet,
     PetAge,
+    DiscordPresence,
     Renderer,
     Minimap,
     MapZoom,
@@ -226,11 +227,12 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 4] = [
+    pub const OXIDE: [Self; 5] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::Pet,
         Self::PetAge,
+        Self::DiscordPresence,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -464,6 +466,11 @@ pub struct Settings {
     pub pet_kitten: bool,
     /// The pet's name as typed, `&` color codes and all; empty for none (`pet::name_text`).
     pub pet_name: String,
+    /// What Discord shows of the game (`discord`): 0 nothing, 1 that it is being played, 2
+    /// the world's name or the server's address as well.
+    pub discord_presence: u8,
+    /// The language the screens are drawn in, by release 1.6.4's code (`lang`).
+    pub language: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
@@ -574,6 +581,8 @@ impl Default for Settings {
             pet: crate::pet::Pet::None,
             pet_kitten: false,
             pet_name: String::new(),
+            discord_presence: 1,
+            language: crate::lang::ENGLISH.into(),
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
@@ -838,6 +847,14 @@ impl Settings {
                 "Pet Age: {}",
                 if self.pet_kitten { "Young" } else { "Adult" }
             ),
+            DiscordPresence => format!(
+                "Discord Status: {}",
+                match self.discord_presence {
+                    0 => "OFF",
+                    1 => "ON",
+                    _ => "Detailed",
+                }
+            ),
             DebugPerformance => format!("F3 Performance Panel: {}", on(self.debug_performance)),
             MenuLogo => format!(
                 "Logo: {}",
@@ -1049,6 +1066,7 @@ impl Settings {
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             Pet => self.pet = self.pet.next(),
             PetAge => self.pet_kitten = !self.pet_kitten,
+            DiscordPresence => self.discord_presence = (self.discord_presence + 1) % 3,
             DebugPerformance => self.debug_performance = !self.debug_performance,
             MenuLogo => {
                 self.menu_logo = match self.menu_logo {
@@ -1258,6 +1276,10 @@ impl Settings {
         {
             s.pet_name = crate::pet::clean_name(&v);
         }
+        number!(discord_presence, 2);
+        if let Some(v) = values.get("lang").filter(|v| crate::lang::valid_code(v)) {
+            s.language = v.to_string();
+        }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
         boolean!(fancy, "fancy");
@@ -1404,7 +1426,8 @@ impl Settings {
             debug_watermark,
             debug_performance,
             disable_osm_cosmetics,
-            flight_speed
+            flight_speed,
+            discord_presence
         );
         values.insert("ao".into(), self.smooth_lighting.to_string());
         put!(
@@ -1457,6 +1480,7 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("lang".into(), self.language.clone());
         values.insert("pet".into(), self.pet.key().into());
         values.insert("pet_kitten".into(), self.pet_kitten.to_string());
         values.insert(

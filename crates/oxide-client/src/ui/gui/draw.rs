@@ -86,6 +86,8 @@ impl Gui {
         chat: Option<&VecDeque<(String, Instant)>>,
         local_look: Option<crate::player_appearance::Look>,
     ) -> (Mesh, Mesh) {
+        // The menus are drawn in the chosen language.
+        let _translating = crate::lang::translating();
         let (scale, (w, h)) = gui_size(size);
         let mut b = Builder {
             mesh: Mesh::default(),
@@ -179,6 +181,7 @@ impl Gui {
                 | Screen::RenameWorld
                 | Screen::DeleteWorld
                 | Screen::TexturePacks
+                | Screen::Language
                 | Screen::Travelling
         ) || (self.screen.is_shaders() && !self.shows_world())
             || (self.screen.minimap_settings().is_some() && !self.shows_world())
@@ -281,6 +284,7 @@ impl Gui {
             // GuiSelectWorld.
             Screen::Singleplayer => self.draw_world_list(b, w, h),
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
+            Screen::Language => self.draw_languages(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
             Screen::DeleteWorld => self.draw_delete_world(b, w),
             Screen::MissingTextures => self.draw_missing_textures(b, w, h),
@@ -958,6 +962,32 @@ impl Gui {
         if !self.settings_error.is_empty() {
             b.center(&self.settings_error, w / 2., h - 12., [1., 0.4, 0.4]);
         }
+    }
+
+    /// GuiLanguage: the list, its title, and the warning under it (or what is being
+    /// fetched).
+    fn draw_languages(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let l = crate::menus::Layout::languages(w, h, self.languages.len());
+        let code = crate::lang::active_code();
+        let chosen = self
+            .languages
+            .iter()
+            .position(|language| language.code == self.options.language)
+            .or_else(|| self.languages.iter().position(|l| l.code == code));
+        crate::menus::languages(b, &l, self.list.scrolled, &self.languages, chosen);
+        let middle = (w / 2.).floor();
+        b.center("Language...", middle, 16., [1.; 3]);
+        let note = if self.language_notice.is_empty() {
+            // options.languageWarning is a format string: its percent sign is doubled.
+            let warning = crate::lang::key("options.languageWarning").map_or_else(
+                || "Language translations may not be 100% accurate".to_owned(),
+                |warning| warning.replace("%%", "%"),
+            );
+            format!("({warning})")
+        } else {
+            self.language_notice.clone()
+        };
+        b.center(&note, middle, h - 56., [128. / 255.; 3]);
     }
 
     fn draw_delete_world(&self, b: &mut Builder<'_>, w: f32) {

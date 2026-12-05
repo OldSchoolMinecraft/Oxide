@@ -5,6 +5,7 @@ use super::*;
 
 mod benchmarking;
 mod commands;
+mod creative;
 mod editing;
 mod emotes;
 mod events;
@@ -13,8 +14,10 @@ mod game;
 pub(crate) mod gamepad;
 mod input;
 mod items;
+mod languages;
 mod menu;
 mod pets;
+mod presence;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod touch;
 

@@ -311,6 +311,11 @@ impl App {
             self.flight.active = false;
         }
         self.player.flight_speed = self.flight.active.then_some(self.gui.options.flight_speed);
+        // Creative mode lets the player fly, off a mount.
+        self.player.can_fly = self
+            .remote
+            .as_ref()
+            .is_some_and(|s| s.creative() && s.vehicle.is_none());
         self.player.alpha = self
             .remote
             .as_ref()
@@ -457,12 +462,18 @@ impl App {
         else {
             return Ok(());
         };
-        self.target = targeting::pick(
+        let creative = self.remote.as_ref().is_some_and(|s| s.creative());
+        self.target = targeting::pick_within(
             terrain,
             self.remote.as_ref().map(|s| &s.entities),
             self.camera.eye(),
             self.camera.forward().as_dvec3(),
             now,
+            if creative {
+                targeting::Reach::CREATIVE
+            } else {
+                targeting::Reach::SURVIVAL
+            },
         );
         let inventory = self
             .remote
@@ -488,6 +499,7 @@ impl App {
             on_ground: self.player.on_ground,
         };
         self.interaction.local = self.remote.as_ref().is_some_and(|s| s.is_local());
+        self.interaction.creative = creative;
         self.interaction.alpha = self
             .remote
             .as_ref()

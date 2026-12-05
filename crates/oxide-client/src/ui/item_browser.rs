@@ -1623,6 +1623,8 @@ fn place_tooltip(b: &Builder<'_>, text: &str, [mut x, mut y]: [i32; 2], w: i32) 
 
 /// Utils.drawStoredToolTip, at a place `place_tooltip` gave.
 pub fn draw_tooltip(b: &mut Builder<'_>, text: &str, [x, y]: [i32; 2]) {
+    // An item's name is in the chosen language.
+    let _translating = crate::lang::translating();
     let (x, y) = ((x + 12) as f32, (y - 12) as f32);
     b.alpha(
         [x - 3., y - 3., b.width(text) + 6., 14.],
