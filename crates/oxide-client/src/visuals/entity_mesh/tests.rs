@@ -1,5 +1,5 @@
 #[test]
-fn local_player_keeps_classic_look() {
+fn local_player_walks_classic_when_set() {
     use crate::{
         entities::Entities,
         player_appearance::{Appearances, Look},
@@ -20,17 +20,17 @@ fn local_player_keeps_classic_look() {
         );
     }
     let now = start + std::time::Duration::from_millis(500);
-    let make = |classic| {
-        let appearances = Appearances::fixture(&[(
-            "Local",
-            Look {
-                layer: 0,
-                cape: false,
-                modern: false,
-                slim: false,
-                classic,
-            },
-        )]);
+    let appearances = Appearances::fixture(&[(
+        "Local",
+        Look {
+            layer: 0,
+            cape: false,
+            modern: false,
+            slim: false,
+        },
+    )]);
+    let mut make = |classic| {
+        entities.set_local_classic_walk(classic);
         super::build_world_appearance(
             &entities,
             now,
@@ -50,7 +50,7 @@ fn local_player_keeps_classic_look() {
             .iter()
             .zip(&classic.vertices)
             .any(|(a, b)| a.position != b.position),
-        "the local player's classic perk must change its moving pose"
+        "the local player's classic walk setting must change its moving pose"
     );
 }
 #[test]
@@ -499,7 +499,6 @@ fn inventory_uses_modern_limbs() {
                 cape: false,
                 modern,
                 slim,
-                classic: false,
             }),
             PortraitPose::default(),
         )
@@ -604,7 +603,6 @@ fn self_disguise_draws_pig() {
             cape: false,
             modern: true,
             slim: true,
-            classic: true,
         },
     )]);
     let mut pose = crate::protocol::Pose {
@@ -620,6 +618,8 @@ fn self_disguise_draws_pig() {
     });
     for (disguise, skin) in [(None, None), (Some(90), Some(Skin::Pig)), (None, None)] {
         entities.update_local_disguise("Local", pose, false, disguise, now);
+        // The classic walk is a player's; a disguise's model is drawn as that mob.
+        entities.set_local_classic_walk(true);
         let mesh = build_world_appearance(
             &entities,
             now,
@@ -637,7 +637,7 @@ fn self_disguise_draws_pig() {
                     .all(|v| v.mode == 3. && v.tile & 31 == skin as u32)
             );
             assert!(
-                local_armor(&entities, &inventory, now, None, pose.feet, None)
+                local_armor(&entities, &inventory, now, None, pose.feet)
                     .vertices
                     .is_empty()
             );
@@ -650,7 +650,7 @@ fn self_disguise_draws_pig() {
         } else {
             assert!(mesh.vertices.iter().all(|v| v.mode == 15.));
             assert!(
-                !local_armor(&entities, &inventory, now, None, pose.feet, None)
+                !local_armor(&entities, &inventory, now, None, pose.feet)
                     .vertices
                     .is_empty()
             );
@@ -670,7 +670,6 @@ fn monster_disguise_restores_model() {
             cape: false,
             modern: true,
             slim: true,
-            classic: true,
         },
     )]);
     let mut spawn = |kind| {
@@ -687,6 +686,7 @@ fn monster_disguise_restores_model() {
                 now,
             )
             .unwrap();
+        entities.tracked.get_mut(&7).unwrap().classic_walk = true;
         build_world_appearance(
             &entities,
             now,

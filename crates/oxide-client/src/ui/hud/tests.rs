@@ -209,7 +209,6 @@ fn inventory_player_draws_armour() {
         cape: false,
         modern: false,
         slim: false,
-        classic: false,
     };
     let doll = crate::entity_mesh::portrait_with_fire(&inventory, Some(look), pose, false, None);
     let order = far_to_near(&doll);

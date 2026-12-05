@@ -120,6 +120,7 @@ pub enum Setting {
     DebugWatermark,
     DebugPerformance,
     DisableOsmCosmetics,
+    ClassicWalk,
     MenuLogo,
     Pet,
     PetAge,
@@ -227,12 +228,13 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 5] = [
+    pub const OXIDE: [Self; 6] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::Pet,
         Self::PetAge,
         Self::DiscordPresence,
+        Self::ClassicWalk,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -458,6 +460,9 @@ pub struct Settings {
     /// Oxide's F3 performance panel and Shift+F3 breakdown. Off by default.
     pub debug_performance: bool,
     pub disable_osm_cosmetics: bool,
+    /// This player walks with the classic animation. A Hydra server passes it on, so other
+    /// Oxide players see it too.
+    pub classic_walk: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
@@ -576,6 +581,7 @@ impl Default for Settings {
             debug_watermark: true,
             debug_performance: false,
             disable_osm_cosmetics: false,
+            classic_walk: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             pet: crate::pet::Pet::None,
@@ -841,6 +847,7 @@ impl Settings {
             DisableOsmCosmetics => {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
+            ClassicWalk => format!("Classic Walk: {}", on(self.classic_walk)),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
             Pet => format!("Pet: {}", self.pet.label()),
             PetAge => format!(
@@ -1063,6 +1070,7 @@ impl Settings {
                 }
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
+            ClassicWalk => self.classic_walk = !self.classic_walk,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             Pet => self.pet = self.pet.next(),
             PetAge => self.pet_kitten = !self.pet_kitten,
@@ -1265,6 +1273,7 @@ impl Settings {
         number!(map_coordinate_size, 2);
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
+        boolean!(classic_walk, "classic_walk");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1426,6 +1435,7 @@ impl Settings {
             debug_watermark,
             debug_performance,
             disable_osm_cosmetics,
+            classic_walk,
             flight_speed,
             discord_presence
         );

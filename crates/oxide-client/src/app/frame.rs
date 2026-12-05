@@ -114,6 +114,12 @@ impl App {
             self.remote.as_ref().and_then(|s| s.own_disguise),
             now,
         );
+        // The classic walk is this client's setting; a Hydra server tells the other players.
+        let classic_walk = self.gui.options.classic_walk;
+        self.local_entities.set_local_classic_walk(classic_walk);
+        if let Some(session) = &self.remote {
+            session.share_status(classic_walk);
+        }
         self.hud.on_fire = self
             .remote
             .as_ref()
@@ -386,7 +392,6 @@ impl App {
                     now,
                     terrain,
                     origin,
-                    Some(&self.appearances),
                 ));
             }
             // The pet, which the emote editor's view of the player leaves out.

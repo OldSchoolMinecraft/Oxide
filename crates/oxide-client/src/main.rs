@@ -423,7 +423,7 @@ fn main() -> Result<()> {
         }
     }
     println!(
-        "WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: permitted flight; Tab+wheel: flight speed."
+        "WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: flight where the server permits it; Tab+wheel: flight speed."
     );
     let title = if let Some(server) = &options.server {
         format!("Oxide | Beta server {server} | {chunk_count} chunks")
@@ -452,7 +452,7 @@ fn main() -> Result<()> {
         None => statistics::Statistics::load(&options.username),
     };
     statistics.add(1000, 1);
-    let flight = flight::Flight::lookup(&options.username);
+    let flight = flight::Flight::default();
     let mut auto_login = auto_login::AutoLogin::new(settings::root().join("login-passwords.json"));
     if remote.as_ref().is_some_and(|s| !s.is_local())
         && let Some(address) = &options.server

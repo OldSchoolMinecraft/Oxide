@@ -6,9 +6,11 @@
 //! server says ([`Event`]) for the game to take each frame, and a writer thread sends what the game
 //! queues, so the game thread never blocks on the network. The channel lives as long as the game
 //! [`super::network`] connection that offered it; a failure is logged and never disconnects the
-//! game. The messages themselves are in [`channel`].
+//! game. The messages themselves are in [`channel`]; the permission nodes the server sends this
+//! player are checked with [`Permissions`].
 
 pub mod channel;
+mod permissions;
 
 use std::{
     collections::VecDeque,
@@ -26,9 +28,14 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use tcpmodem::{Multiplexer, VirtualStream};
 
-pub use channel::Event;
+pub use channel::{ClientStatus, Event};
+pub use permissions::Permissions;
 
 use crate::protocol::HYDRA_CHANNEL_HOST_LIMIT;
+
+/// What this client calls itself in its CLIENT_STATUS.
+pub const CLIENT_NAME: &str = "Oxide";
+pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Channel protocol versions this client speaks; the TCPModem wire protocol is version 1.
 pub const SUPPORTED_PROTOCOL_VERSIONS: std::ops::RangeInclusive<i32> = 1..=1;
@@ -55,6 +62,9 @@ enum Slot {
 
 struct Shared {
     slot: Mutex<Slot>,
+    /// What the server was last told, or is to be told once the channel opens. Locked only while
+    /// `slot` is, so a status set as the channel opens is sent exactly once.
+    status: Mutex<Option<ClientStatus>>,
     closed: AtomicBool,
     events: Mutex<VecDeque<Event>>,
 }
@@ -70,6 +80,7 @@ impl Default for HydraChannel {
         Self {
             shared: Arc::new(Shared {
                 slot: Mutex::new(Slot::Idle),
+                status: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 events: Mutex::new(VecDeque::new()),
             }),
@@ -128,6 +139,15 @@ impl HydraChannel {
                 match result {
                     Ok(open) if !shared.closed.load(Ordering::Acquire) => {
                         println!("Hydra channel open to {host}:{port}");
+                        // The status the game set while we were connecting; if it cannot be
+                        // queued it is forgotten, so the game's next `set_status` sends it.
+                        let mut status = lock(&shared.status);
+                        if let Some(current) = *status
+                            && !send_status(&open, current)
+                        {
+                            *status = None;
+                        }
+                        drop(status);
                         *slot = Slot::Open(open);
                     }
                     // The game connection ended while we were connecting.
@@ -177,6 +197,22 @@ impl HydraChannel {
         }
     }
 
+    /// Tells the server what this client is and how it is set up: as soon as the channel opens,
+    /// and again whenever `status` differs from what it was last told. Cheap to call every
+    /// frame; never blocks.
+    pub fn set_status(&self, status: ClientStatus) {
+        let slot = lock(&self.shared.slot);
+        let mut current = lock(&self.shared.status);
+        if *current == Some(status) {
+            return;
+        }
+        *current = match &*slot {
+            // Not sent: left unset so the next call tries again.
+            Slot::Open(open) if !send_status(open, status) => None,
+            _ => Some(status),
+        };
+    }
+
     /// What the server said since the last call, oldest first.
     pub fn take_events(&self) -> Vec<Event> {
         lock(&self.shared.events).drain(..).collect()
@@ -191,6 +227,18 @@ impl HydraChannel {
             let _ = thread::Builder::new()
                 .name("hydra-channel-close".into())
                 .spawn(move || open.mux.close());
+        }
+    }
+}
+
+/// Queues a CLIENT_STATUS on an open channel; false when the writer is backed up or gone.
+fn send_status(open: &Open, status: ClientStatus) -> bool {
+    match channel::client_status(CLIENT_NAME, CLIENT_VERSION, status) {
+        Ok(frame) => open.outgoing.try_send(frame).is_ok(),
+        Err(error) => {
+            eprintln!("Hydra channel: the client status is not sent: {error:#}");
+            // Trying again would fail the same way.
+            true
         }
     }
 }

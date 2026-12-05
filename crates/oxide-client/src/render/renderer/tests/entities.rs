@@ -263,7 +263,7 @@ fn player_swings_render() -> Result<()> {
             let mut mesh = crate::entity_mesh::build_world(&entities, at, 0., None, origin);
             if is_local {
                 mesh.append(crate::entity_mesh::local_armor(
-                    &entities, &inventory, at, None, origin, None,
+                    &entities, &inventory, at, None, origin,
                 ));
             }
             renderer.replace_relative_entities(&mesh, origin);
@@ -291,7 +291,7 @@ fn player_swings_render() -> Result<()> {
                 let mut mesh = crate::entity_mesh::build_world(&idle, at, 0., None, origin);
                 if is_local {
                     mesh.append(crate::entity_mesh::local_armor(
-                        &idle, &inventory, at, None, origin, None,
+                        &idle, &inventory, at, None, origin,
                     ));
                 }
                 renderer.replace_relative_entities(&mesh, origin);
@@ -364,7 +364,6 @@ fn third_person_and_cursor_skin_render() -> Result<()> {
         cape: false,
         modern: true,
         slim: true,
-        classic: false,
     };
     let mut camera = Camera::new(&crate::terrain::Terrain::empty());
     camera.set_remote(crate::protocol::Pose {
@@ -1294,17 +1293,17 @@ fn hydra_classic_appearance_render() -> Result<()> {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/hydra-appearance");
     std::fs::create_dir_all(&dir)?;
     let mut normal = None;
+    let looks = Appearances::fixture(&[(
+        "Hydra",
+        Look {
+            layer: 0,
+            cape: true,
+            modern: true,
+            slim: false,
+        },
+    )]);
     for (classic, name) in [(false, "standard"), (true, "classic")] {
-        let looks = Appearances::fixture(&[(
-            "Hydra",
-            Look {
-                layer: 0,
-                cape: true,
-                modern: true,
-                slim: false,
-                classic,
-            },
-        )]);
+        entities.tracked.get_mut(&1).unwrap().classic_walk = classic;
         let mesh = crate::entity_mesh::build_world_appearance(
             &entities,
             now,
@@ -1479,7 +1478,6 @@ fn downloaded_players_render() -> Result<()> {
             cape: true,
             modern: true,
             slim: true,
-            classic: false,
         },
     )]);
     renderer.upload_player_texture(

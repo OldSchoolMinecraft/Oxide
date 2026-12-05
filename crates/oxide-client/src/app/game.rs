@@ -301,7 +301,12 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_physics).as_secs_f64();
         self.last_physics = now;
-        self.flight.poll();
+        // The server decides who may fly, and can take it back while the player is in the air.
+        self.flight.permit(
+            self.remote
+                .as_ref()
+                .is_some_and(|s| s.permitted(flight::PERMISSION)),
+        );
         if self.remote.is_none()
             || self
                 .remote

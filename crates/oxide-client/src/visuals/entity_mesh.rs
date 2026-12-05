@@ -731,13 +731,7 @@ fn build_filtered<'a>(
         tint = tint.map(|c| c * brightness);
         let start = mesh.vertices.len();
         let mut b = Builder {
-            classic: if let Kind::Player(name) = &entity.kind {
-                appearances
-                    .and_then(|a| a.look(name))
-                    .is_some_and(|look| look.classic)
-            } else {
-                false
-            },
+            classic: entity.classic_walk && matches!(entity.kind, Kind::Player(_)),
             mesh: &mut mesh,
             base,
             rotation,
@@ -1296,7 +1290,7 @@ pub fn player_picks(
     let (base, rotation) = crate::entity_pose::frame(entity, None, now, origin);
     let mut mesh = Mesh::default();
     let mut b = Builder {
-        classic: look.is_some_and(|look| look.classic),
+        classic: entity.classic_walk,
         mesh: &mut mesh,
         base,
         rotation,
@@ -1338,7 +1332,7 @@ pub fn portrait_with_fire(
     let entity = player.unwrap_or(&entities.tracked[&0]);
     let mut mesh = Mesh::default();
     let mut b = Builder {
-        classic: look.is_some_and(|look| look.classic),
+        classic: entity.classic_walk,
         mesh: &mut mesh,
         base: Vec3::ZERO,
         rotation: Quat::from_rotation_x(pose.pitch)
@@ -1404,7 +1398,6 @@ pub fn local_armor(
     now: Instant,
     terrain: Option<&crate::terrain::Terrain>,
     origin: glam::DVec3,
-    appearances: Option<&crate::player_appearance::Appearances>,
 ) -> Mesh {
     let mut mesh = Mesh::default();
     if let Some(entity) = entities.tracked.get(&0)
@@ -1414,13 +1407,7 @@ pub fn local_armor(
         let brightness = terrain.map_or(1., |t| crate::lighting::entity_brightness(t, entity));
         let (base, rotation) = crate::entity_pose::frame(entity, terrain, now, origin);
         let mut b = Builder {
-            classic: if let Kind::Player(name) = &entity.kind {
-                appearances
-                    .and_then(|a| a.look(name))
-                    .is_some_and(|look| look.classic)
-            } else {
-                false
-            },
+            classic: entity.classic_walk,
             mesh: &mut mesh,
             base,
             rotation,

@@ -3515,8 +3515,9 @@ fn accept_hydra_client(
 }
 
 /// A Hydra server sees the login's dimension marker and offers the channel before its own
-/// Packet1Login; the client connects, presents the offer's token and, once welcomed, emotes
-/// travel both ways. A second offer is ignored.
+/// Packet1Login; the client connects, presents the offer's token and, once welcomed, says how
+/// it is set up, is told its permissions and the other players' status, and emotes travel both
+/// ways. A second offer is ignored.
 #[test]
 fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     use crate::{hydra::channel, wire::ReadJavaExt};
@@ -3526,7 +3527,8 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let channel_port = i32::from(channel_listener.local_addr()?.port());
     let wave = built_in_emote("wave");
     let server_wave = wave.source.to_string();
-    let server = thread::spawn(move || -> Result<(String, String)> {
+    type Seen = ((String, String), Vec<(String, String, u32)>);
+    let server = thread::spawn(move || -> Result<Seen> {
         let (mut peer, _) = game.accept()?;
         peer.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut read = std::io::BufReader::new(peer.try_clone()?);
@@ -3559,6 +3561,19 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         peer.write_all(&bytes)?;
 
         let (mux, stream) = accept_hydra_client(&channel_listener, "tok-1")?;
+        // The client says what it is and that its player walks classic.
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
+        let mut statuses = vec![channel::server::read_client_status(&frame)?];
+        // It is staff, bar one node; another player (entity 8) walks classic too.
+        (&stream).write_all(&channel::server::permissions(&[
+            "-oxide.staff.vanish",
+            "oxide.staff.*",
+        ])?)?;
+        (&stream).write_all(&channel::server::player_status(
+            8,
+            channel::FLAG_CLASSIC_WALK,
+        ))?;
         // Another player (entity 8) is already waving; then stops.
         (&stream).write_all(&channel::server::emote_played(
             8,
@@ -3567,6 +3582,10 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             &server_wave,
         )?)?;
         (&stream).flush()?;
+        // The player turns the classic walk off: one more status, not one per frame.
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
+        statuses.push(channel::server::read_client_status(&frame)?);
         // The client's own emote arrives with its clip.
         let frame =
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no EMOTE_PLAY")?;
@@ -3575,6 +3594,9 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no EMOTE_STOP")?;
         ensure!(frame.kind == channel::EMOTE_STOP, "expected EMOTE_STOP");
         (&stream).write_all(&channel::server::emote_stopped(8))?;
+        // The permissions are taken back and the other player's walk is the usual one again.
+        (&stream).write_all(&channel::server::permissions(&[])?)?;
+        (&stream).write_all(&channel::server::player_status(8, 0))?;
         (&stream).flush()?;
         // Only one channel: a second connection attempt would show up here.
         channel_listener.set_nonblocking(true)?;
@@ -3585,7 +3607,7 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             thread::sleep(Duration::from_millis(10));
         }
         ensure!(!mux.is_open(), "channel outlived the game connection");
-        Ok(played)
+        Ok((played, statuses))
     });
     let connection = Connection::connect(
         &game_address.to_string(),
@@ -3608,6 +3630,13 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     session.entities.own_id = Some(1);
     spawn_player(&mut session, 8, "Waver", Instant::now())?;
     assert!(session.hydra_open());
+    assert!(
+        !session.permitted("oxide.staff.flight"),
+        "nothing is permitted before the server's list arrives"
+    );
+    // The game says this every frame; the server hears it once.
+    session.share_status(true);
+    session.share_status(true);
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -3624,6 +3653,13 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let playing = session.entities.tracked[&8].emote.clone().unwrap();
     assert_eq!(playing.clip.id, "wave");
     assert_eq!(playing.clip.length, wave.length);
+    // The permissions and the other player's status came before the emote.
+    assert!(session.permitted("oxide.staff.flight"));
+    assert!(!session.permitted("oxide.staff.vanish"));
+    assert!(!session.permitted("oxide.cosmetic.cape"));
+    assert!(session.entities.tracked[&8].classic_walk);
+
+    session.share_status(false);
 
     let clap = built_in_emote("clap");
     assert!(session.share_emote(&clap));
@@ -3631,7 +3667,9 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         session.advance_remote_emotes(Instant::now());
-        if session.remote_emote(8).is_none_or(|p| p.stopping()) {
+        if session.remote_emote(8).is_none_or(|p| p.stopping())
+            && !session.entities.tracked[&8].classic_walk
+        {
             break;
         }
         ensure!(
@@ -3640,10 +3678,26 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(
+        !session.permitted("oxide.staff.flight"),
+        "an empty list takes the permissions back"
+    );
     drop(session);
-    let (id, clip) = server.join().unwrap()?;
+    let ((id, clip), statuses) = server.join().unwrap()?;
     assert_eq!(id, "clap");
     assert_eq!(clip, &*clap.source);
+    let version = crate::hydra::CLIENT_VERSION.to_owned();
+    assert_eq!(
+        statuses,
+        [
+            (
+                "Oxide".to_owned(),
+                version.clone(),
+                channel::FLAG_CLASSIC_WALK
+            ),
+            ("Oxide".to_owned(), version, 0)
+        ]
+    );
     Ok(())
 }
 
@@ -3724,6 +3778,64 @@ fn remote_emotes_pose_only_other_players() -> Result<()> {
         session.entities.tracked[&12].emote.is_none(),
         "only players emote"
     );
+    Ok(())
+}
+
+/// The classic walk a Hydra server reports is drawn on that player alone, whenever its entity
+/// arrives, until the server says otherwise.
+#[test]
+fn player_status_marks_only_other_players() -> Result<()> {
+    use crate::hydra::channel::FLAG_CLASSIC_WALK;
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    spawn_player(&mut session, 7, "Me", now)?;
+    spawn_player(&mut session, 8, "Other", now)?;
+    session.entities.apply(
+        crate::entities::Update::Spawn {
+            id: 12,
+            kind: crate::entities::Kind::Mob(90),
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    // Entity 9 is not in view yet; 0x40 is a flag this client does not know.
+    for entity in [7, 8, 9, 12] {
+        session.hydra_player_status(entity, FLAG_CLASSIC_WALK | 0x40);
+    }
+    session.hydra_player_status(10, 0x40);
+    session.advance_remote_emotes(now);
+    // The session does not track its own player's entity.
+    let classic = |session: &Session, id: i32| {
+        session
+            .entities
+            .tracked
+            .get(&id)
+            .is_some_and(|entity| entity.classic_walk)
+    };
+    assert!(classic(&session, 8));
+    assert!(
+        !classic(&session, 7),
+        "our own walk is this client's setting"
+    );
+    assert!(!classic(&session, 12), "only players walk classic");
+    spawn_player(&mut session, 9, "Late", now)?;
+    spawn_player(&mut session, 10, "Usual", now)?;
+    session.advance_remote_emotes(now);
+    assert!(classic(&session, 9), "the status waited for its player");
+    assert!(!classic(&session, 10));
+
+    session.hydra_player_status(8, 0);
+    session.advance_remote_emotes(now);
+    assert!(!classic(&session, 8) && classic(&session, 9));
+
+    // Permissions count only while the server's channel is there to take them back.
+    session.hydra_permissions(vec!["oxide.*".into()]);
+    assert!(!session.hydra_open());
+    assert!(!session.permitted("oxide.staff.flight"));
     Ok(())
 }
 

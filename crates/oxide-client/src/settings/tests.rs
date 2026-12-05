@@ -320,6 +320,24 @@ fn osm_cosmetics_toggle_persists() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+/// The classic walk is the player's own choice, off until they turn it on in Oxide Settings.
+#[test]
+fn classic_walk_toggle_persists() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-classic-walk-options-{}.txt",
+        std::process::id()
+    ));
+    let mut options = Settings::load(&path);
+    assert!(!options.classic_walk);
+    assert_eq!(options.label(Setting::ClassicWalk), "Classic Walk: OFF");
+    assert!(Setting::OXIDE.contains(&Setting::ClassicWalk));
+    options.change(Setting::ClassicWalk);
+    options.save(&path)?;
+    assert!(Settings::load(&path).classic_walk);
+    assert_eq!(options.label(Setting::ClassicWalk), "Classic Walk: ON");
+    std::fs::remove_file(path)?;
+    Ok(())
+}
 #[test]
 fn f3_panel_defaults_off() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-f3-options-{}.txt", std::process::id()));

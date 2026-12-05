@@ -164,7 +164,6 @@ fn head_arrow_uses_skin() {
         cape: false,
         modern: true,
         slim: false,
-        classic: false,
     };
     for (local_look, layer) in [
         (Some(local), local.layer),

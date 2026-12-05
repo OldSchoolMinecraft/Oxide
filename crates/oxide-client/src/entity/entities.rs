@@ -126,6 +126,9 @@ pub struct Entity {
     pub item_group: ItemGroup,
     /// The emote a player is playing over its vanilla animation.
     pub emote: Option<crate::emote::Playing>,
+    /// The player walks with the classic animation: this client's own setting for its player,
+    /// and what a Hydra server passes on for the others.
+    pub classic_walk: bool,
 }
 
 /// Oxide draws dropped items of one kind lying together as one stack, as later releases
@@ -530,6 +533,12 @@ impl Entities {
             self.tracked
                 .get(&pickup.collector)
                 .map_or(pickup.last_target, |entity| entity.transform(now).0)
+        }
+    }
+    /// Whether this client's own player walks with the classic animation (its setting).
+    pub fn set_local_classic_walk(&mut self, classic: bool) {
+        if let Some(local) = self.tracked.get_mut(&0) {
+            local.classic_walk = classic;
         }
     }
     pub fn set_local_held(&mut self, stack: Option<crate::inventory::ItemStack>) {
@@ -983,6 +992,7 @@ impl Entities {
                         mirrored: false,
                         item_group: ItemGroup::Alone,
                         emote: None,
+                        classic_walk: false,
                     },
                 );
             }

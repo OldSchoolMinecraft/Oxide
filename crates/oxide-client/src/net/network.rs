@@ -451,6 +451,8 @@ pub struct Session {
     last_position: Instant,
     /// The other players' emotes, from a Hydra server's channel.
     remote_emotes: remote_emotes::RemoteEmotes,
+    /// This player's permissions and the other players' status, from the same channel.
+    hydra_status: hydra_status::HydraStatus,
 }
 
 impl Session {
@@ -755,6 +757,7 @@ impl Session {
             last_region: Instant::now(),
             last_position: Instant::now(),
             remote_emotes: Default::default(),
+            hydra_status: Default::default(),
         }
     }
 
@@ -1227,6 +1230,7 @@ fn run_local_tick_batch(
 
 mod alpha;
 mod commands;
+mod hydra_status;
 mod local;
 mod poll;
 mod remote_emotes;

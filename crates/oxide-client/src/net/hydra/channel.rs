@@ -5,12 +5,21 @@
 //! payload, big-endian. A string is a u16 byte length and UTF-8; a text is a u32 byte length and
 //! UTF-8. Unknown frame types are skipped, so a later server can add messages.
 //!
-//! | type | name       | client → server   | server → client                          |
-//! |------|------------|-------------------|------------------------------------------|
-//! | 0x01 | HELLO      | string token      |                                          |
-//! | 0x02 | WELCOME    |                   | (empty): the token was accepted          |
-//! | 0x10 | EMOTE_PLAY | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
-//! | 0x11 | EMOTE_STOP | (empty)           | i32 entity                               |
+//! | type | name          | client → server      | server → client                          |
+//! |------|---------------|----------------------|------------------------------------------|
+//! | 0x01 | HELLO         | string token         |                                          |
+//! | 0x02 | WELCOME       |                      | (empty): the token was accepted          |
+//! | 0x03 | CLIENT_STATUS | string client, string version, i32 flags |                      |
+//! | 0x04 | PLAYER_STATUS |                      | i32 entity, i32 flags                    |
+//! | 0x10 | EMOTE_PLAY    | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
+//! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
+//! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
+//!
+//! CLIENT_STATUS says what this client is and how it is set up; it goes out once the server has
+//! welcomed us and again whenever it changes. The server passes the flags other players may see
+//! on to their clients as PLAYER_STATUS. PERMISSIONS is this player's whole list of permission
+//! nodes that start with `oxide`, sent once welcomed and whenever it changes. A message may grow
+//! fields at its end in a later version; bytes past the ones known here are ignored.
 
 use std::{
     io::{self, Read},
@@ -21,8 +30,14 @@ use anyhow::{Context, Result, bail, ensure};
 
 pub const HELLO: u8 = 0x01;
 pub const WELCOME: u8 = 0x02;
+pub const CLIENT_STATUS: u8 = 0x03;
+pub const PLAYER_STATUS: u8 = 0x04;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
+pub const PERMISSIONS: u8 = 0x20;
+
+/// Status flag: the player walks with the classic animation.
+pub const FLAG_CLASSIC_WALK: u32 = 1;
 
 /// Longest token, in bytes.
 pub const MAX_TOKEN: usize = 64;
@@ -30,6 +45,12 @@ pub const MAX_TOKEN: usize = 64;
 pub const MAX_EMOTE_ID: usize = 64;
 /// Largest clip JSON, in bytes.
 pub const MAX_CLIP: usize = 256 * 1024;
+/// Longest client name or version, in bytes.
+pub const MAX_CLIENT_STRING: usize = 64;
+/// Longest permission node, in bytes.
+pub const MAX_PERMISSION: usize = 128;
+/// Most permission nodes in one PERMISSIONS message.
+pub const MAX_PERMISSIONS: usize = 256;
 /// Largest frame either side accepts.
 pub const MAX_FRAME: usize = MAX_CLIP + 1024;
 /// The WELCOME is empty; anything this big before it is not a Hydra server.
@@ -41,9 +62,30 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
-/// What the server tells this client about other players.
+/// What this client tells the server about itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientStatus {
+    /// The player turned the classic walking animation on.
+    pub classic_walk: bool,
+}
+
+impl ClientStatus {
+    pub fn flags(self) -> u32 {
+        if self.classic_walk {
+            FLAG_CLASSIC_WALK
+        } else {
+            0
+        }
+    }
+}
+
+/// What the server tells this client about itself and the other players.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// This player's permission nodes that start with `oxide`, replacing any earlier list.
+    Permissions(Vec<String>),
+    /// The status flags (`FLAG_*`) of the player whose entity is `entity`.
+    PlayerStatus { entity: i32, flags: u32 },
     /// The player whose entity is `entity` started `clip` (its JSON), `elapsed` ago.
     EmotePlayed {
         entity: i32,
@@ -98,6 +140,11 @@ impl Writer {
     }
 
     #[cfg(test)]
+    fn short(mut self, value: u16) -> Self {
+        self.payload.extend(value.to_be_bytes());
+        self
+    }
+
     fn int(mut self, value: i32) -> Self {
         self.payload.extend(value.to_be_bytes());
         self
@@ -149,8 +196,12 @@ impl Body<'_> {
         Ok(i32::from_be_bytes(self.take(4)?.try_into()?))
     }
 
+    fn short(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into()?))
+    }
+
     fn string(&mut self, max: usize) -> Result<String> {
-        let length = usize::from(u16::from_be_bytes(self.take(2)?.try_into()?));
+        let length = usize::from(self.short()?);
         ensure!(
             length <= max,
             "string of {length} bytes is longer than {max}"
@@ -171,6 +222,15 @@ impl Body<'_> {
 
 pub fn hello(token: &str) -> Result<Vec<u8>> {
     Ok(Writer::new(HELLO).string(token, MAX_TOKEN)?.frame())
+}
+
+/// What this client is (`client`, `version`) and how it is set up.
+pub fn client_status(client: &str, version: &str, status: ClientStatus) -> Result<Vec<u8>> {
+    Ok(Writer::new(CLIENT_STATUS)
+        .string(client, MAX_CLIENT_STRING)?
+        .string(version, MAX_CLIENT_STRING)?
+        .int(status.flags() as i32)
+        .frame())
 }
 
 /// This client's player started an emote: its id and its clip's JSON.
@@ -204,8 +264,24 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
         EMOTE_STOP => Some(Event::EmoteStopped {
             entity: body.int()?,
         }),
+        PLAYER_STATUS => Some(Event::PlayerStatus {
+            entity: body.int()?,
+            flags: body.int()? as u32,
+        }),
+        PERMISSIONS => {
+            let count = usize::from(body.short()?);
+            ensure!(
+                count <= MAX_PERMISSIONS,
+                "{count} permission nodes are more than {MAX_PERMISSIONS}"
+            );
+            let mut nodes = Vec::with_capacity(count);
+            for _ in 0..count {
+                nodes.push(body.string(MAX_PERMISSION)?);
+            }
+            Some(Event::Permissions(nodes))
+        }
         WELCOME => None,
-        HELLO => bail!("the server sent HELLO"),
+        HELLO | CLIENT_STATUS => bail!("the server sent a client's message {}", frame.kind),
         // A later server's message this client does not know.
         _ => None,
     })
@@ -231,6 +307,36 @@ pub mod server {
 
     pub fn emote_stopped(entity: i32) -> Vec<u8> {
         Writer::new(EMOTE_STOP).int(entity).frame()
+    }
+
+    pub fn player_status(entity: i32, flags: u32) -> Vec<u8> {
+        Writer::new(PLAYER_STATUS)
+            .int(entity)
+            .int(flags as i32)
+            .frame()
+    }
+
+    pub fn permissions(nodes: &[&str]) -> Result<Vec<u8>> {
+        let mut writer = Writer::new(PERMISSIONS).short(nodes.len() as u16);
+        for node in nodes {
+            writer = writer.string(node, MAX_PERMISSION)?;
+        }
+        Ok(writer.frame())
+    }
+
+    /// The client name, version and flags of a client's CLIENT_STATUS.
+    pub fn read_client_status(frame: &Frame) -> Result<(String, String, u32)> {
+        ensure!(
+            frame.kind == CLIENT_STATUS,
+            "expected CLIENT_STATUS, got {}",
+            frame.kind
+        );
+        let mut body = Body(&frame.payload);
+        Ok((
+            body.string(MAX_CLIENT_STRING)?,
+            body.string(MAX_CLIENT_STRING)?,
+            body.int()? as u32,
+        ))
     }
 
     /// The token in a client's HELLO.

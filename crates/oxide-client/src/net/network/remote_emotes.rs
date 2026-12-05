@@ -72,7 +72,8 @@ impl Session {
         }
     }
 
-    /// Each frame: takes what the channel brought and poses the other players.
+    /// Each frame: takes what the channel brought (emotes, and the permissions and player status
+    /// `hydra_status` keeps) and poses the other players.
     pub fn advance_remote_emotes(&mut self, now: Instant) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -92,10 +93,15 @@ impl Session {
                     crate::hydra::Event::EmoteStopped { entity } => {
                         self.remote_emote_stopped(entity, now)
                     }
+                    crate::hydra::Event::Permissions(nodes) => self.hydra_permissions(nodes),
+                    crate::hydra::Event::PlayerStatus { entity, flags } => {
+                        self.hydra_player_status(entity, flags)
+                    }
                 }
             }
         }
         self.pose_remote_players(now);
+        self.apply_player_status();
     }
 
     /// Another player started an emote `elapsed` ago. A clip this client cannot read is skipped.
