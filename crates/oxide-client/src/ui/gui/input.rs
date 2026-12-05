@@ -342,6 +342,12 @@ impl Gui {
                     return Some(Action::Select(row));
                 }
             }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
+                if let Press::Slot(row, _) = self.list.press(&l, p) {
+                    return Some(Action::PickLanguage(row));
+                }
+            }
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 let tab = self.stats.tab;
@@ -419,6 +425,10 @@ impl Gui {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
                 self.list.drag(&l, p[1]);
             }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
+                self.list.drag(&l, p[1]);
+            }
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 self.stats.lists[self.stats.tab].drag(&l, p[1]);
@@ -445,6 +455,10 @@ impl Gui {
             }
             Screen::TexturePacks => {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
+                self.list.wheel(&l, notches);
+            }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
                 self.list.wheel(&l, notches);
             }
             Screen::Statistics => {

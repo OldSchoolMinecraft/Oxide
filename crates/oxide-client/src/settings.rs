@@ -469,6 +469,8 @@ pub struct Settings {
     /// What Discord shows of the game (`discord`): 0 nothing, 1 that it is being played, 2
     /// the world's name or the server's address as well.
     pub discord_presence: u8,
+    /// The language the screens are drawn in, by release 1.6.4's code (`lang`).
+    pub language: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
@@ -580,6 +582,7 @@ impl Default for Settings {
             pet_kitten: false,
             pet_name: String::new(),
             discord_presence: 1,
+            language: crate::lang::ENGLISH.into(),
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
@@ -1274,6 +1277,9 @@ impl Settings {
             s.pet_name = crate::pet::clean_name(&v);
         }
         number!(discord_presence, 2);
+        if let Some(v) = values.get("lang").filter(|v| crate::lang::valid_code(v)) {
+            s.language = v.to_string();
+        }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
         boolean!(fancy, "fancy");
@@ -1474,6 +1480,7 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("lang".into(), self.language.clone());
         values.insert("pet".into(), self.pet.key().into());
         values.insert("pet_kitten".into(), self.pet_kitten.to_string());
         values.insert(

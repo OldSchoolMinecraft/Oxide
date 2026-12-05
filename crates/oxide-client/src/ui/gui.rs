@@ -42,6 +42,8 @@ pub enum Screen {
     Performance,
     Controls,
     TexturePacks,
+    /// Release 1.6.4's GuiLanguage.
+    Language,
     Singleplayer,
     CreateWorld,
     RenameWorld,
@@ -210,6 +212,10 @@ pub enum Action {
     CreateConfirm,
     /// The Create New World screen's Game Mode button: Survival or Creative.
     WorldMode,
+    /// Options > Language..., a language of its list, and its Done.
+    Language,
+    PickLanguage(usize),
+    LanguageDone,
     DeleteWorld,
     DeleteConfirm,
     PlayWorld,
@@ -304,6 +310,9 @@ pub struct Gui {
     pub world_seed: String,
     /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
     pub world_creative: bool,
+    /// The Language screen's list, and what it says under it while a language is fetched.
+    pub languages: Vec<crate::lang::Language>,
+    pub language_notice: String,
     /// GuiSelectWorld's list and its scrolling.
     pub importing_world: bool,
     pub world_rows: Vec<crate::menus::WorldRow>,
@@ -377,6 +386,7 @@ impl Gui {
             | Screen::LogoText
             | Screen::PetName
             | Screen::Performance
+            | Screen::Language
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
         }
@@ -493,6 +503,8 @@ impl Gui {
             world_name: "New World".into(),
             world_seed: String::new(),
             world_creative: false,
+            languages: Vec::new(),
+            language_notice: String::new(),
             importing_world: false,
             world_rows: Vec::new(),
             list: Default::default(),

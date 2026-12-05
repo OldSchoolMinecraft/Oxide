@@ -1,0 +1,426 @@
+*yawn*	options.sensitivity.min
+3D Anaglyph	options.anaglyph
+Achievements	gui.achievements
+Acquire Hardware	achievement.acquireIron
+Add Server	selectServer.add
+All	options.particles.all
+Apple	item.apple.name
+Are you sure you want to delete this world?	selectWorld.deleteQuestion
+Arrow	item.arrow.name
+Attack a tree until a block of wood pops out	achievement.mineWood.desc
+Attack and destroy a monster	achievement.killEnemy.desc
+Auto	options.guiScale.auto
+Back	gui.back
+Back to game	menu.returnToGame
+Back to title screen	gui.toMenu
+Bake Bread	achievement.makeBread
+Bed	tile.bed.name
+Bedrock	tile.bedrock.name
+Benchmarking	achievement.buildWorkBench
+Black Wool	tile.cloth.black.name
+Block of Diamond	tile.blockDiamond.name
+Block of Gold	tile.blockGold.name
+Block of Iron	tile.blockIron.name
+Blocks	stat.blocksButton
+Blue Wool	tile.cloth.blue.name
+Boat	item.boat.name
+Bone	item.bone.name
+Bone Meal	item.dyePowder.white.name
+Book	item.book.name
+Bookshelf	tile.bookshelf.name
+Bow	item.bow.name
+Bowl	item.bowl.name
+Bread	item.bread.name
+Brick	item.brick.name
+Bricks	tile.brick.name
+Bright	options.gamma.max
+Brightness	options.gamma
+Brown Wool	tile.cloth.brown.name
+Bucket	item.bucket.name
+Building Blocks	itemGroup.buildingBlocks
+Building terrain	menu.generatingTerrain
+Button	tile.button.name
+Cactus	tile.cactus.name
+Cactus Green	item.dyePowder.green.name
+Cake	tile.cake.name
+Cancel	gui.cancel
+Catch and cook fish!	achievement.cookFish.desc
+Chain Boots	item.bootsChain.name
+Chain Chestplate	item.chestplateChain.name
+Chain Helmet	item.helmetChain.name
+Chain Leggings	item.leggingsChain.name
+Charcoal	item.charcoal.name
+Chat	options.chat.visibility
+Chest	tile.chest.name
+Chicken	entity.Chicken.name
+Clay	tile.clay.name
+Clock	item.clock.name
+Clouds	options.renderClouds
+Coal	item.coal.name
+Coal Ore	tile.oreCoal.name
+Cobblestone	tile.stonebrick.name
+Cobweb	tile.web.name
+Cocoa Beans	item.dyePowder.brown.name
+Colors	options.chat.color
+Combat	itemGroup.combat
+Compass	item.compass.name
+Connect	multiplayer.connect
+Connecting to the server...	connect.connecting
+Construct a better pickaxe	achievement.buildBetterPickaxe.desc
+Construct a furnace out of eight stone blocks	achievement.buildFurnace.desc
+Controls	controls.title
+Controls...	options.controls
+Cooked Fish	item.fishCooked.name
+Cooked Porkchop	item.porkchopCooked.name
+Cookie	item.cookie.name
+Cow	entity.Cow.name
+Cow Tipper	achievement.killCow
+Craft a workbench with four blocks of planks	achievement.buildWorkBench.desc
+Crafting	container.crafting
+Crafting Table	tile.workbench.name
+Create New World	selectWorld.create
+Creative	selectWorld.gameMode.creative
+Creeper	entity.Creeper.name
+Crops	tile.crops.name
+Cyan Dye	item.dyePowder.cyan.name
+Cyan Wool	tile.cloth.cyan.name
+Damage Dealt	stat.damageDealt
+Damage Taken	stat.damageTaken
+Dandelion Yellow	item.dyePowder.yellow.name
+Decoration Blocks	itemGroup.decorations
+Default	generator.default
+Delete	selectWorld.delete
+Delicious Fish	achievement.cookFish
+Destroy Item	inventory.binSlot
+Detector Rail	tile.detectorRail.name
+Diamond	item.diamond.name
+Diamond Axe	item.hatchetDiamond.name
+Diamond Boots	item.bootsDiamond.name
+Diamond Chestplate	item.chestplateDiamond.name
+Diamond Helmet	item.helmetDiamond.name
+Diamond Hoe	item.hoeDiamond.name
+Diamond Leggings	item.leggingsDiamond.name
+Diamond Ore	tile.oreDiamond.name
+Diamond Pickaxe	item.pickaxeDiamond.name
+Diamond Shovel	item.shovelDiamond.name
+Diamond Sword	item.swordDiamond.name
+Difficulty	options.difficulty
+Direct Connect	selectServer.direct
+Dirt	tile.dirt.name
+Disconnect	menu.disconnect
+Dispenser	tile.dispenser.name
+Distance Climbed	stat.climbOneCm
+Distance Dove	stat.diveOneCm
+Distance Fallen	stat.fallOneCm
+Distance Flown	stat.flyOneCm
+Distance Swum	stat.swimOneCm
+Distance Walked	stat.walkOneCm
+Distance by Boat	stat.boatOneCm
+Distance by Minecart	stat.minecartOneCm
+Distance by Pig	stat.pigOneCm
+Done	gui.done
+Downloading terrain	multiplayer.downloadingTerrain
+Drop	key.drop
+Easy	options.difficulty.easy
+Edit	selectServer.edit
+Egg	item.egg.name
+English	language.name
+Enter the IP of a server to connect to it:	multiplayer.ipinfo
+FOV	options.fov
+Fancy	options.graphics.fancy
+Far	options.renderDistance.far
+Farmland	tile.farmland.name
+Fast	options.graphics.fast
+Feather	item.feather.name
+Fence	tile.fence.name
+Fire	tile.fire.name
+Fireball	entity.Fireball.name
+Fish Caught	stat.fishCaught
+Fishing Rod	item.fishingRod.name
+Flint	item.flint.name
+Flint and Steel	item.flintAndSteel.name
+Flower	tile.flower.name
+Fly a pig off a cliff	achievement.flyPig.desc
+Focused Height	options.chat.height.focused
+Foodstuffs	itemGroup.food
+Forward	key.forward
+Fullscreen	options.fullscreen
+Furnace	tile.furnace.name
+GUI Scale	options.guiScale
+Game Mode	selectWorld.gameMode
+Game over!	deathScreen.title.hardcore
+Games quit	stat.leaveGame
+General	stat.generalButton
+Getting Wood	achievement.mineWood
+Getting an Upgrade	achievement.buildBetterPickaxe
+Ghast	entity.Ghast.name
+Giant	entity.Giant.name
+Glass	tile.glass.name
+Glowstone	tile.lightgem.name
+Glowstone Dust	item.yellowDust.name
+Gold Ingot	item.ingotGold.name
+Gold Ore	tile.oreGold.name
+Golden Apple	item.appleGold.name
+Golden Axe	item.hatchetGold.name
+Golden Chestplate	item.chestplateGold.name
+Golden Helmet	item.helmetGold.name
+Golden Hoe	item.hoeGold.name
+Golden Leggings	item.leggingsGold.name
+Golden Pickaxe	item.pickaxeGold.name
+Golden Shovel	item.shovelGold.name
+Golden Sword	item.swordGold.name
+Golden boots	item.bootsGold.name
+Graphics	options.graphics
+Grass	tile.tallgrass.name
+Gravel	tile.gravel.name
+Gray Dye	item.dyePowder.gray.name
+Gray Wool	tile.cloth.gray.name
+Green Wool	tile.cloth.green.name
+Gunpowder	item.sulphur.name
+HYPERSPEED!!!	options.sensitivity.max
+Hard	options.difficulty.hard
+Harvest some leather	achievement.killCow.desc
+Hidden	options.hidden
+Hot Topic	achievement.buildFurnace
+Ice	tile.ice.name
+Ink Sac	item.dyePowder.black.name
+Inventory	key.inventory
+Invert mouse	options.invertMouse
+Iron Axe	item.hatchetIron.name
+Iron Boots	item.bootsIron.name
+Iron Chestplate	item.chestplateIron.name
+Iron Door	tile.doorIron.name
+Iron Helmet	item.helmetIron.name
+Iron Hoe	item.hoeIron.name
+Iron Ingot	item.ingotIron.name
+Iron Leggings	item.leggingsIron.name
+Iron Ore	tile.oreIron.name
+Iron Pickaxe	item.pickaxeIron.name
+Iron Shovel	item.shovelIron.name
+Iron Sword	item.swordIron.name
+Item	entity.Item.name
+Items	stat.itemsButton
+Items Dropped	stat.drop
+Jack 'o' Lantern	tile.litpumpkin.name
+Join Server	selectServer.select
+Jukebox	tile.jukebox.name
+Jump	key.jump
+Jumps	stat.jump
+Ladder	tile.ladder.name
+Language...	options.language
+Lapis Lazuli	item.dyePowder.blue.name
+Lapis Lazuli Block	tile.blockLapis.name
+Lapis Lazuli Ore	tile.oreLapis.name
+Large	options.guiScale.large
+Large chest	container.chestDouble
+Lava	tile.lava.name
+Lava bucket	item.bucketLava.name
+Leather	item.leather.name
+Leather Boots	item.bootsCloth.name
+Leather Cap	item.helmetCloth.name
+Leather Pants	item.leggingsCloth.name
+Leather Tunic	item.chestplateCloth.name
+Leave Bed	multiplayer.stopSleeping
+Leave blank for a random seed	selectWorld.seedInfo
+Leaves	tile.leaves.name
+Left	key.left
+Lever	tile.lever.name
+Light Blue Dye	item.dyePowder.lightBlue.name
+Light Blue Wool	tile.cloth.lightBlue.name
+Light Gray Dye	item.dyePowder.silver.name
+Light Gray Wool	tile.cloth.silver.name
+Lime Dye	item.dyePowder.lime.name
+Lime Wool	tile.cloth.lime.name
+Locked chest	tile.lockedchest.name
+Logging in...	connect.authorizing
+Magenta Dye	item.dyePowder.magenta.name
+Magenta Wool	tile.cloth.magenta.name
+Map	item.map.name
+Materials	itemGroup.materials
+Max FPS	performance.max
+Milk	item.milk.name
+Minecart	item.minecart.name
+Minecart with Chest	item.minecartChest.name
+Minecart with Furnace	item.minecartFurnace.name
+Minecraft Multiplayer is currently not finished, but there	multiplayer.info1
+Minecraft Server	selectServer.defaultName
+Minutes Played	stat.playOneMinute
+Miscellaneous	itemGroup.misc
+Mob	entity.Mob.name
+Mob Kills	stat.mobKills
+Monster	entity.Monster.name
+Monster Hunter	achievement.killEnemy
+Monster Spawner	tile.mobSpawner.name
+Moody	options.gamma.min
+Moss Stone	tile.stoneMoss.name
+Multiplayer	menu.multiplayer
+Multiplayer Settings...	options.multiplayer.title
+Multiplayer joins	stat.joinMultiplayer
+Mushroom	tile.mushroom.name
+Mushroom Stew	item.mushroomStew.name
+Music	options.music
+Music Disc	item.record.name
+Netherrack	tile.hellrock.name
+New World	selectWorld.newWorld
+Normal	options.difficulty.normal
+Note Block	tile.musicBlock.name
+Number of Deaths	stat.deaths
+OFF	options.off
+ON	options.on
+Obsidian	tile.obsidian.name
+Ocelot	entity.Ozelot.name
+Off	options.ao.off
+On A Rail	achievement.onARail
+Opacity	options.chat.opacity
+Options	options.title
+Options...	menu.options
+Orange Dye	item.dyePowder.orange.name
+Orange Wool	tile.cloth.orange.name
+Painting	item.painting.name
+Paper	item.paper.name
+Particles	options.particles
+Peaceful	options.difficulty.peaceful
+Performance	options.framerateLimit
+Pig	entity.Pig.name
+Pink Dye	item.dyePowder.pink.name
+Pink Wool	tile.cloth.pink.name
+Piston	tile.pistonBase.name
+Play Selected World	selectWorld.select
+Player Kills	stat.playerKills
+Portal	tile.portal.name
+Powered Rail	tile.goldenRail.name
+Pressure Plate	tile.pressurePlate.name
+Prompt on Links	options.chat.links.prompt
+Pumpkin	tile.pumpkin.name
+Purple Dye	item.dyePowder.purple.name
+Purple Wool	tile.cloth.purple.name
+Quake Pro	options.fov.max
+Quit Game	menu.quit
+Quit game	menu.quit
+Quitting	disconnect.quitting
+Rail	tile.rail.name
+Raw Fish	item.fishRaw.name
+Raw Porkchop	item.porkchopRaw.name
+Red Wool	tile.cloth.red.name
+Redstone	item.redstone.name
+Redstone Dust	tile.redstoneDust.name
+Redstone Ore	tile.oreRedstone.name
+Redstone Repeater	item.diode.name
+Redstone Torch	tile.notGate.name
+Refresh	selectServer.refresh
+Rename	selectWorld.rename
+Rename World	selectWorld.renameTitle
+Render Distance	options.renderDistance
+Respawn	deathScreen.respawn
+Respawning	menu.respawning
+Right	key.right
+Rose	tile.rose.name
+Rose Red	item.dyePowder.red.name
+Saddle	item.saddle.name
+Sand	tile.sand.name
+Sandstone	tile.sandStone.name
+Sandstone Slab	tile.stoneSlab.sand.name
+Sapling	tile.sapling.oak.name
+Save and quit to title	menu.returnToMenu
+Saves loaded	stat.loadWorld
+Scale	options.chat.scale
+Score	deathScreen.score
+Search Items	itemGroup.search
+Seed for the World Generator	selectWorld.enterSeed
+Seeds	item.seeds.name
+Select World	selectWorld.title
+Sensitivity	options.sensitivity
+Server address	addServer.enterIp
+Server name	addServer.enterName
+Shears	item.shears.name
+Sheep	entity.Sheep.name
+Short	options.renderDistance.short
+Shown	options.visible
+Sign	tile.sign.name
+Singleplayer	menu.singleplayer
+Skeleton	entity.Skeleton.name
+Slime	entity.Slime.name
+Slimeball	item.slimeball.name
+Small	options.guiScale.small
+Smelt an iron ingot	achievement.acquireIron.desc
+Smooth Lighting	options.ao
+Sneak	key.sneak
+Snow	tile.snow.name
+Snowball	item.snowball.name
+Soul Sand	tile.hellsand.name
+Sound	options.sound
+Spider	entity.Spider.name
+Sponge	tile.sponge.name
+Squid	entity.Squid.name
+Statistics	gui.stats
+Stick	item.stick.name
+Sticky Piston	tile.pistonStickyBase.name
+Stone	tile.stone.name
+Stone Axe	item.hatchetStone.name
+Stone Hoe	item.hoeStone.name
+Stone Pickaxe	item.pickaxeStone.name
+Stone Shovel	item.shovelStone.name
+Stone Slab	tile.stoneSlab.stone.name
+Stone Stairs	tile.stairsStone.name
+Stone Sword	item.swordStone.name
+String	item.string.name
+Sugar	item.sugar.name
+Sugar Canes	item.reeds.name
+Sugar cane	tile.reeds.name
+Survival	selectWorld.gameMode.survival
+Survival Inventory	itemGroup.inventory
+TNT	tile.tnt.name
+Taken!	achievement.taken
+Taking Inventory	achievement.openInventory
+Texture Packs	resourcePack.title
+The Lie	achievement.bakeCake
+This bed is occupied	tile.bed.occupied
+Time to Farm!	achievement.buildHoe
+Time to Mine!	achievement.buildPickaxe
+Time to Strike!	achievement.buildSword
+Times Crafted	stat.crafted
+Times Depleted	stat.depleted
+Times Mined	stat.mined
+Times Used	stat.used
+Times played	stat.startGame
+Tiny	options.renderDistance.tiny
+Toggle Fog	key.fog
+Tools	itemGroup.tools
+Torch	tile.torch.name
+Transportation	itemGroup.transportation
+Trapdoor	tile.trapdoor.name
+Turn wheat into bread	achievement.makeBread.desc
+Unfocused Height	options.chat.height.unfocused
+Use planks and sticks to make a hoe	achievement.buildHoe.desc
+Use planks and sticks to make a pickaxe	achievement.buildPickaxe.desc
+Use planks and sticks to make a sword	achievement.buildSword.desc
+Video Settings	options.videoTitle
+Video Settings...	options.video
+View Bobbing	options.viewBobbing
+Water	tile.water.name
+Water Bucket	item.bucketWater.name
+Web Links	options.chat.links
+Wheat	item.wheat.name
+Wheat, sugar, milk and eggs!	achievement.bakeCake.desc
+When Pigs Fly	achievement.flyPig
+Width	options.chat.width
+Wolf	entity.Wolf.name
+Wood	tile.log.name
+Wooden Axe	item.hatchetWood.name
+Wooden Door	tile.doorWood.name
+Wooden Hoe	item.hoeWood.name
+Wooden Pickaxe	item.pickaxeWood.name
+Wooden Planks	tile.wood.name
+Wooden Shovel	item.shovelWood.name
+Wooden Slab	tile.stoneSlab.wood.name
+Wooden Stairs	tile.stairsWood.name
+Wooden Sword	item.swordWood.name
+Wool	tile.cloth.name
+World	selectWorld.world
+World Name	selectWorld.enterName
+Yellow Wool	tile.cloth.yellow.name
+You can only sleep at night	tile.bed.noSleep
+Your home bed was missing or obstructed	tile.bed.notValid
+Zombie	entity.Zombie.name
+en_US	language.code
+is some buggy early testing going on.	multiplayer.info2

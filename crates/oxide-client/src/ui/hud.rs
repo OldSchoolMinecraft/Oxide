@@ -24,6 +24,13 @@ pub fn font_glyph(c: char) -> Option<u8> {
         .filter(|&g| g < 256)
         .map(|g| g as u8)
 }
+/// FontRenderer's unicodeFlag: in a language written in the Unicode font, every character
+/// that font has is drawn in it, so a line is all of one hand. A space stays Beta's.
+fn unicode_first(c: char) -> Option<crate::lang::Glyph> {
+    (c != ' ' && crate::lang::unicode())
+        .then(|| crate::lang::glyph(c))
+        .flatten()
+}
 /// Tessellator.setNormal: (byte)(x * 128), (byte)(y * 127), (byte)(z * 127),
 /// sign-extended and ORed into one word that GL reads back as three bytes.
 /// x = +1 wraps to -128, so Beta lights the +X face as if it faced -X.
@@ -236,6 +243,8 @@ impl Hud {
         glyph_widths: &[u8; 256],
         player: Option<&crate::entities::Entity>,
     ) -> (Mesh, Mesh, Mesh) {
+        // The containers' titles are drawn in the chosen language.
+        let _translating = crate::lang::translating();
         let scale = gui_size(size).0 as u32;
         let (w, h) = (
             (size.0 as f32 / scale as f32).ceil(),
@@ -811,27 +820,37 @@ impl Builder<'_> {
             vertex.position = [x * self.scale, y * self.scale, 0.];
         }
     }
+    /// The width of `text` as it is drawn: in the chosen language on a screen (`lang`).
     pub fn width(&self, text: &str) -> f32 {
+        self.shown_width(&crate::lang::shown(text))
+    }
+    fn shown_width(&self, text: &str) -> f32 {
         let mut chars = text.chars();
         let mut width = 0.;
         while let Some(c) = chars.next() {
             if c == '§' {
                 chars.next();
+            } else if let Some(glyph) = unicode_first(c) {
+                width += glyph.advance();
             } else if let Some(glyph) = font_glyph(c) {
                 width += f32::from(self.glyph_widths[glyph as usize]);
+            } else if let Some(glyph) = crate::lang::glyph(c) {
+                width += glyph.advance();
             }
         }
         width
     }
     pub fn center(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
         // Gui.drawCenteredString: whole numbers, so an odd width leans right.
-        self.text(text, x.floor() - (self.width(text) / 2.).floor(), y, color);
+        let text = crate::lang::shown(text);
+        let left = x.floor() - (self.shown_width(&text) / 2.).floor();
+        self.text_impl(&text, left, y, color, true);
     }
     pub fn text(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
-        self.text_impl(text, x, y, color, true);
+        self.text_impl(&crate::lang::shown(text), x, y, color, true);
     }
     pub fn text_plain(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
-        self.text_impl(text, x, y, color, false);
+        self.text_impl(&crate::lang::shown(text), x, y, color, false);
     }
     fn text_impl(&mut self, text: &str, x: f32, y: f32, color: [f32; 3], shadow: bool) {
         // Java FontRenderer takes integer GUI coordinates, including centered text.
@@ -852,7 +871,21 @@ impl Builder<'_> {
                     }
                     continue;
                 }
-                let Some(c) = font_glyph(c) else {
+                let Some(c) = font_glyph(c).filter(|_| unicode_first(c).is_none()) else {
+                    // Release 1.6.4's FontRenderer.renderUnicodeChar, for a letter Beta's
+                    // font lacks: half the size of its 16 pixel page, from the page's layer.
+                    if let Some(glyph) = crate::lang::glyph(c) {
+                        let (u, v, w) = (glyph.x / 256., glyph.y / 256., glyph.width / 256.);
+                        let h = 15.98 / 256.;
+                        self.quad(
+                            [x, y + offset, glyph.width / 2., 7.99],
+                            [[u, v + h], [u + w, v + h], [u + w, v], [u, v]],
+                            55.,
+                            glyph.layer,
+                            tint,
+                        );
+                        x += glyph.advance();
+                    }
                     continue;
                 };
                 let (u, v) = (f32::from(c % 16) * 16., f32::from(c / 16) * 16.);

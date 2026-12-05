@@ -20,12 +20,15 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Singleplayer** with Beta world generation, mobs, redstone, pistons, the
   Nether and McRegion saves. Java Beta worlds can be
   imported.
+- **Creative mode** in singleplayer: release 1.6.4's, with only Beta 1.7.3's blocks and items.
+- **Languages:** release 1.6.4's translations, chosen under Options > Language.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
 - **Texture packs**, including HD packs.
 - **Skins and cloaks**, including slim (Alex) skins.
 - **Emotes and pets:** an emote wheel, and a cat, a farm animal or a mini ghast that follows you about.
 - **Performance options**, zoom, FOV and brightness sliders, and an F3
   performance panel.
+- **Discord Rich Presence**, which can be turned off.
 - **Windows, Linux and macOS** on DirectX 12, Vulkan, Metal or OpenGL, plus a
   web build with touch controls.
 
@@ -53,7 +56,7 @@ This opens the main menu. Useful options:
 | `--pet-textures path` | Copies pet textures: the cats' from a Minecraft 1.2 or later JAR or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
-| `--offline` | Never downloads textures or sounds |
+| `--offline` | Never downloads textures, sounds or languages |
 
 The default textures are not in the source tree either: the client downloads them
 once (about 450 KB) into its data folder and shows them as the "Default" texture pack.
@@ -164,6 +167,62 @@ The Aether animals' textures are the Aether mod's, and are not part of Oxide eit
 mod's ZIP (Aether 1.02 for Beta 1.7.3) to `--pet-textures`, or drop it on the Oxide Settings
 screen, and they are copied into `pets/aether`. Without them those four pets are drawn in one
 plain color each.
+
+## Creative mode
+
+**Create New World** has a **Game Mode** button: Survival or Creative. A world already made
+changes with `/gamemode creative` and `/gamemode survival` (or `/gamemode` alone, which
+switches to the other). The mode is kept in the world's `level.dat` as `GameType`, as release
+1.6.4 keeps it; Java Beta 1.7.3 ignores it.
+
+Creative mode is 1.6.4's, in Beta's world:
+
+- Nothing hurts you but falling out of the world and `/kill`, and monsters leave you alone.
+  The health, air and armour bars are hidden.
+- Blocks break at a click and drop nothing; held, another breaks every few ticks. A sword in
+  the hand breaks nothing.
+- What you use is not used up: blocks, food, buckets, tools. The bow needs no arrows.
+- Tap jump twice to fly: jump rises, sneak sinks, and landing ends the flight.
+- You reach 5 blocks instead of 4, and the middle mouse button takes the block you look at.
+- The inventory key opens the Creative inventory: 1.6.4's tabs (Building Blocks, Decoration
+  Blocks, Redstone, Transportation, Miscellaneous, Foodstuffs, Tools, Combat, Materials), a
+  search, and your own inventory with a slot that destroys what is put in it. Only Beta
+  1.7.3's blocks and items are in it, in 1.6.4's tabs and order. Click an item to take one,
+  Shift-click for a stack, a number key to put a stack in that hotbar slot.
+
+What 1.6.4 keeps out of its tabs is out here too (fire, fluids, the monster spawner, and the
+like); HowManyItems and `/give` still have them. A monster spawner you place makes pigs, as
+in Beta, where pigs can spawn: on grass in the light.
+
+## Languages
+
+**Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the
+containers' titles and the items' names in it. Oxide's own additions (Oxide Settings, the
+minimap, emotes, pets) have no translation in 1.6.4 and stay in English.
+
+The translations are Mojang's and are not part of Oxide. The first time the list or a
+language is wanted, the client downloads it from Mojang's servers into `lang` in its data
+folder (a language is about 100 KB; 1.6.4's Unicode font, for the letters Beta's font does
+not have, is fetched once with the list, out of 1.6.4's 5 MB jar). Every file is checked against
+the SHA-1 Mojang names it by. With `--offline` nothing is fetched; the files can be put there
+by hand instead: `languages.json` (1.6.4's `pack.mcmeta`), `xx_XX.lang`, and
+`font/glyph_sizes.bin` with `font/unicode_page_xx.png`.
+
+Languages written in other letters (Russian, Greek, Chinese, Japanese, Korean and the rest)
+are drawn in 1.6.4's Unicode font, and Hebrew and Arabic right to left, Arabic with its
+letters joined.
+
+## Discord
+
+Oxide tells the Discord app on the same computer what you are doing: in the menus, playing
+singleplayer (Survival or Creative, and in the Nether) or playing multiplayer.
+**Options > Oxide Settings > Discord Status** is **ON**, **OFF** or **Detailed**; only
+Detailed names the world or the server's address.
+
+A build shows a presence only when it has a Discord application ID: make an application at
+<https://discord.com/developers/applications> (its name is the "Playing" title and its icon
+the picture), then build with `OXIDE_DISCORD_APP_ID` set to its ID. The same variable at run
+time, or a `discord-app-id.txt` in the data folder holding the ID, overrides it.
 
 ## Development checks
 

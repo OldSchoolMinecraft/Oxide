@@ -45,6 +45,12 @@ impl Layout {
         layout.bottom = h - 51.;
         layout
     }
+    /// GuiLanguage's list.
+    pub fn languages(w: f32, h: f32, count: usize) -> Self {
+        let mut layout = Self::new(w, h, 18., 0., count);
+        layout.bottom = h - 61.;
+        layout
+    }
     fn middle(&self) -> f32 {
         (self.w / 2.).floor()
     }
@@ -288,6 +294,22 @@ pub fn worlds(
 
 /// GuiTexturePackSlot.drawSlot, with thumbnails rasterized at the slot's on-screen pixel size
 /// so icons larger than 32 pixels keep their detail at higher GUI scales.
+/// GuiSlotLanguage.drawSlot: each language's name and region, centred.
+pub fn languages(
+    b: &mut Builder<'_>,
+    l: &Layout,
+    scrolled: f32,
+    languages: &[crate::lang::Language],
+    selected: Option<usize>,
+) {
+    let middle = l.middle();
+    list(b, l, scrolled, selected, &mut |b, row, _, y| {
+        if let Some(language) = row.and_then(|row| languages.get(row)) {
+            b.center(&language.label(), middle, y + 1., [1.; 3]);
+        }
+    });
+}
+
 pub fn texture_packs(
     b: &mut Builder<'_>,
     l: &Layout,

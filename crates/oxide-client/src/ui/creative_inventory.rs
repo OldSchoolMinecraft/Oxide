@@ -254,6 +254,12 @@ impl Default for Creative {
     }
 }
 
+/// A character the search can show: one of Beta's font, or of the Unicode font's loaded
+/// pages.
+fn drawable(c: char) -> bool {
+    crate::hud::font_glyph(c).is_some() || crate::lang::glyph(c).is_some()
+}
+
 fn inside(mouse: [i32; 2], [x, y, w, h]: [i32; 4]) -> bool {
     mouse[0] >= x && mouse[1] >= y && mouse[0] < x + w && mouse[1] < y + h
 }
@@ -350,9 +356,16 @@ impl Creative {
     fn refresh(&mut self) {
         self.items = items(self.tab);
         if self.tab == Tab::Search && !self.search.is_empty() {
+            // By the name as it is shown, in the chosen language, or by its English one.
+            let _translating = crate::lang::translating();
             let wanted = self.search.to_lowercase();
-            self.items
-                .retain(|&item| name(item).to_lowercase().contains(&wanted));
+            self.items.retain(|&item| {
+                let english = name(item);
+                english.to_lowercase().contains(&wanted)
+                    || crate::lang::shown(&english)
+                        .to_lowercase()
+                        .contains(&wanted)
+            });
         }
         self.scroll = self.scroll.clamp(0., 1.);
     }
@@ -595,7 +608,7 @@ impl Creative {
                 let typed = text
                     .unwrap_or_default()
                     .chars()
-                    .filter(|c| !c.is_control() && crate::hud::font_glyph(*c).is_some());
+                    .filter(|c| !c.is_control() && drawable(*c));
                 for c in typed {
                     if self.search.chars().count() < SEARCH_LENGTH {
                         self.search.push(c);
@@ -613,10 +626,7 @@ impl Creative {
         if self.tab != Tab::Search {
             return;
         }
-        for c in text
-            .chars()
-            .filter(|c| !c.is_control() && crate::hud::font_glyph(*c).is_some())
-        {
+        for c in text.chars().filter(|c| !c.is_control() && drawable(*c)) {
             if self.search.chars().count() < SEARCH_LENGTH {
                 self.search.push(c);
             }
@@ -628,6 +638,7 @@ impl Creative {
     /// Draws the screen and returns the tooltip, for the game to draw over the held item:
     /// the name of the item or the tab under the pointer.
     pub fn build(&self, ctx: &Context<'_>, b: &mut Builder<'_>) -> Option<(String, [i32; 2])> {
+        let _translating = crate::lang::translating();
         let at = origin(ctx.size);
         let [left, top] = at;
         // GuiScreen.drawDefaultBackground over the world.

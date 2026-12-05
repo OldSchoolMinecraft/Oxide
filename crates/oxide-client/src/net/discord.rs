@@ -120,7 +120,7 @@ fn pick_id(candidates: impl IntoIterator<Item = Option<String>>) -> Option<Strin
 pub fn application_id() -> Option<String> {
     pick_id([
         std::env::var("OXIDE_DISCORD_APP_ID").ok(),
-        crate::fs::read_to_string(&crate::settings::root().join("discord-app-id.txt")).ok(),
+        crate::fs::read_to_string(crate::settings::root().join("discord-app-id.txt")).ok(),
         Some(APPLICATION_ID.to_owned()),
     ])
 }

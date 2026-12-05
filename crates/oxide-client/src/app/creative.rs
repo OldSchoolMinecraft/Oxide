@@ -22,6 +22,9 @@ fn context<'a>(
     })
 }
 
+/// A tooltip's text and where it goes.
+type Tooltip = (String, [i32; 2]);
+
 /// The Creative inventory's mesh and the tooltip to draw over the held item.
 pub(super) fn build_screen(
     screen: &creative_inventory::Creative,
@@ -30,7 +33,7 @@ pub(super) fn build_screen(
     cursor: [f32; 2],
     size: (u32, u32),
     glyph_widths: &[u8; 256],
-) -> Option<(Mesh, Option<(String, [i32; 2])>)> {
+) -> Option<(Mesh, Option<Tooltip>)> {
     let ctx = context(session, keys, cursor, size)?;
     let mut b = hud::Builder {
         mesh: Mesh::default(),

@@ -729,6 +729,9 @@ impl App {
             Action::UseLegacyPack => self.use_bundled_pack(&assets::bundled_packs::LEGACYPACK)?,
             #[cfg(target_arch = "wasm32")]
             Action::UseLegacyPack => {}
+            Action::Language => self.open_languages(),
+            Action::PickLanguage(row) => self.pick_language(row),
+            Action::LanguageDone => self.gui.screen = Screen::Options,
             Action::PackDone => {
                 self.select_texture_pack(self.gui.selected.unwrap_or(0))?;
                 self.gui.close_texture_packs();
@@ -1135,6 +1138,7 @@ impl App {
                     self.menu_action(Action::Main, event_loop)
                 }
                 Screen::TexturePacks => self.gui.close_texture_packs(),
+                Screen::Language => self.gui.screen = Screen::Options,
                 Screen::Singleplayer => self.menu_action(Action::Main, event_loop),
                 Screen::Credits => self.menu_action(Action::CreditsDone, event_loop),
                 Screen::Multiplayer | Screen::Error => self.menu_action(Action::Main, event_loop),

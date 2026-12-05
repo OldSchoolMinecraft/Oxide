@@ -14,6 +14,7 @@ mod game;
 pub(crate) mod gamepad;
 mod input;
 mod items;
+mod languages;
 mod menu;
 mod pets;
 mod presence;

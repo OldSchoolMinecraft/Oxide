@@ -197,9 +197,10 @@ impl App {
         match self.gui.screen {
             gui::Screen::EmoteEditor => self.emote_editor_wheel(wheel_notches(delta)),
             gui::Screen::Multiplayer => self.scroll_server_list(delta),
-            gui::Screen::Singleplayer | gui::Screen::TexturePacks | gui::Screen::Statistics => {
-                self.scroll_list(delta)
-            }
+            gui::Screen::Singleplayer
+            | gui::Screen::TexturePacks
+            | gui::Screen::Language
+            | gui::Screen::Statistics => self.scroll_list(delta),
             gui::Screen::Chat | gui::Screen::Sleep => self.scroll_chat(delta),
             _ if self.creative_screen_active() => self.creative_wheel(delta),
             _ if self.item_browser_active() => self.item_wheel(delta),

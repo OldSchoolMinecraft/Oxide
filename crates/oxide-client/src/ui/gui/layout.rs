@@ -110,6 +110,13 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         // GuiSelectWorld.initButtons.
         Screen::Singleplayer => world_list_buttons(gui, &mut add, w, h),
         Screen::TexturePacks => texture_packs_buttons(&mut add, w, h),
+        // GuiLanguage: Done under the list.
+        Screen::Language => add(
+            [(w / 2.).floor() - 75., h - 38., 150., 20.],
+            "Done",
+            true,
+            Action::LanguageDone,
+        ),
         // GuiCreateWorld and GuiRenameWorld: the first button wants a name.
         Screen::CreateWorld | Screen::RenameWorld => world_form_buttons(gui, &mut add, w, h),
         // GuiYesNo's two GuiSmallButtons.
@@ -524,6 +531,13 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             "Multiplayer Settings...",
             true,
             Action::MultiplayerSettings,
+        );
+        // Release 1.6.4's GuiOptions has it in the same corner.
+        add(
+            [w / 2. - 155., h / 6. + 144., 150., 20.],
+            "Language...",
+            true,
+            Action::Language,
         );
     } else if screen == Screen::VideoSettings {
         // The row above Done: the debug-only button on the left, the

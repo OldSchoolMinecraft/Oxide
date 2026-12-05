@@ -10,6 +10,7 @@ pub mod gui;
 pub mod hud;
 pub mod item_browser;
 pub mod key_names;
+pub mod lang;
 pub mod menus;
 pub mod minimap;
 pub mod recipe_viewer;
