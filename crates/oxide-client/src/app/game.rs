@@ -645,24 +645,16 @@ impl App {
                             .activate(terrain, hit.pos, self.camera.precise_position());
                     }
                     let held = input.held.map_or(0, |s| s.id);
-                    let breaks = if self.interaction.creative {
-                        // Release 1.6.4's clickBlockCreative: every block goes at the
-                        // click, unless the click put out fire or a sword is in the hand.
-                        let fire = hit.pos + targeting::delta(hit.face.min(5));
-                        status == 0
-                            && !matches!(held, 267 | 268 | 272 | 276 | 283)
-                            && terrain.block(fire) != block::FIRE
-                    } else {
-                        status == 2
-                            || status == 0
-                                && registry::strength(
-                                    held,
-                                    hit.state.0,
-                                    input.in_water,
-                                    input.on_ground,
-                                ) >= 1.
-                    };
-                    if breaks {
+                    let strength =
+                        registry::strength(held, hit.state.0, input.in_water, input.on_ground);
+                    let fire = hit.pos + targeting::delta(hit.face.min(5));
+                    if interactions::breaks_now(
+                        self.interaction.creative,
+                        status,
+                        held,
+                        strength,
+                        terrain.block(fire) == block::FIRE,
+                    ) {
                         self.effects.block_sound(
                             hit.state.0,
                             false,

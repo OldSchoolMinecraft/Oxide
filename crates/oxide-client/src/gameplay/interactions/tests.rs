@@ -531,6 +531,32 @@ fn creative_breaks_and_places_at_releases_pace() {
     assert_eq!(pace(false), [0, 5, 10]);
 }
 
+/// The break's sound and debris are due whenever the block goes: in Creative at every click,
+/// stone as much as grass.
+#[test]
+fn creative_clicks_break_every_block() {
+    let (stone, grass) = (0.03, 1.5);
+    // Survival: the click breaks only what gives way at once; the mining's end breaks the rest.
+    assert!(!breaks_now(false, 0, 0, stone, false));
+    assert!(breaks_now(false, 0, 0, grass, false));
+    assert!(breaks_now(false, 2, 0, stone, false));
+    assert!(!breaks_now(false, 1, 0, stone, false));
+    // Creative: any block at the click, bare-handed or with a tool.
+    assert!(breaks_now(true, 0, 0, stone, false));
+    assert!(breaks_now(true, 0, 0, grass, false));
+    assert!(breaks_now(true, 0, 278, stone, false));
+    // Not with a sword in the hand, of any of the five.
+    for sword in [267, 268, 272, 276, 283] {
+        assert!(!breaks_now(true, 0, sword, grass, false), "sword {sword}");
+    }
+    // Not when the click put out fire, and there is no mining to end.
+    assert!(!breaks_now(true, 0, 0, stone, true));
+    assert!(!breaks_now(true, 2, 0, stone, false));
+    // Fire on the face changes nothing in Survival: World.onBlockHit puts it out and the
+    // block is clicked all the same.
+    assert!(breaks_now(false, 0, 0, grass, true));
+}
+
 #[test]
 fn alpha_tool_strength() {
     use crate::block::{FARMLAND, STONE};

@@ -358,6 +358,22 @@ impl Controller {
         out
     }
 }
+/// Whether a dig command breaks its block there and then, so that the break's sound and
+/// debris are due (World.playAuxSFX 2001). `status` is 0 for the click and 2 for the last of
+/// the mining; `strength` is Block.blockStrength for the held tool, and `fire` says the click
+/// was on a face with fire against it.
+///
+/// Outside Creative the mining's end breaks it, and the click only a block that gives way at
+/// once. In Creative (release 1.6.4's clickBlockCreative) every click breaks its block,
+/// unless it put out fire instead or a sword is in the hand.
+pub fn breaks_now(creative: bool, status: u8, held: u16, strength: f32, fire: bool) -> bool {
+    if creative {
+        status == 0 && !fire && !matches!(held, 267 | 268 | 272 | 276 | 283)
+    } else {
+        status == 2 || status == 0 && strength >= 1.
+    }
+}
+
 /// Block.blockStrength. Alpha 1.2.6's gold tools dig like wood, and its shovels are no faster
 /// on farmland or soul sand.
 pub fn strength(alpha: bool, tool: u16, block: u8, in_water: bool, on_ground: bool) -> f32 {
