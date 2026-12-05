@@ -463,6 +463,74 @@ fn alpha_streams_dig_packets() {
     assert!(c.advance(0.05, released, &t).is_empty());
 }
 
+/// Release 1.6.4's PlayerControllerMP in Creative, tick by tick: the click breaks, held it
+/// breaks again 5 ticks on and every 6 after, and nothing cracks.
+#[test]
+fn creative_breaks_and_places_at_releases_pace() {
+    let (t, h) = fixture();
+    let mut c = Controller {
+        local: true,
+        creative: true,
+        ..Default::default()
+    };
+    let mining = InteractionInput {
+        attack: true,
+        target: Some(Target::Block(h)),
+        on_ground: true,
+        ..Default::default()
+    };
+    c.press_attack();
+    let mut breaks = Vec::new();
+    for tick in 0..24 {
+        let commands = c.advance(0.05, mining, &t);
+        assert!(c.cracks().is_none(), "tick {tick}");
+        if !commands.is_empty() {
+            assert_eq!(
+                commands,
+                [Command::Dig { status: 0, hit: h }],
+                "tick {tick}"
+            );
+            breaks.push(tick);
+        }
+    }
+    assert_eq!(breaks, [0, 5, 11, 17, 23]);
+    // Letting go and clicking again breaks at once, whatever was left of the delay.
+    let idle = InteractionInput {
+        attack: false,
+        ..mining
+    };
+    assert!(c.advance(0.05, idle, &t).is_empty());
+    c.press_attack();
+    assert_eq!(
+        c.advance(0.05, mining, &t),
+        [Command::Dig { status: 0, hit: h }]
+    );
+    // Use held places every 4 ticks in Creative, and every 5 as Beta does outside it.
+    let pace = |creative| {
+        let mut c = Controller {
+            local: true,
+            creative,
+            ..Default::default()
+        };
+        let placing = InteractionInput {
+            use_item: true,
+            target: Some(Target::Block(h)),
+            on_ground: true,
+            ..Default::default()
+        };
+        c.press_use();
+        let mut uses = Vec::new();
+        for tick in 0..13 {
+            if c.advance(0.05, placing, &t) == [Command::Use(Some(h))] {
+                uses.push(tick);
+            }
+        }
+        uses
+    };
+    assert_eq!(pace(true), [0, 4, 8, 12]);
+    assert_eq!(pace(false), [0, 5, 10]);
+}
+
 #[test]
 fn alpha_tool_strength() {
     use crate::block::{FARMLAND, STONE};

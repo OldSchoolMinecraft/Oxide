@@ -204,6 +204,14 @@ pub struct Ticks {
     pub(crate) torch_updates: Vec<(IVec3, i64)>,
 }
 
+#[cfg(test)]
+impl Ticks {
+    /// How many scheduled ticks are waiting, due or not.
+    pub(crate) fn waiting(&self) -> usize {
+        self.due.len()
+    }
+}
+
 /// Block.tickRate for the blocks that schedule ticks.
 fn tick_rate(id: u8) -> i64 {
     match id {
@@ -476,9 +484,20 @@ impl<L: Level> Blocks<'_, L> {
     }
     /// World.TickUpdates: up to 1000 due ticks, each run if its area is loaded and the block is
     /// still there.
+    ///
+    /// Not Beta's: a tick of sand or gravel that has something under it does nothing, and is
+    /// not counted among the 1000. Every block of gravel that terrain generation places
+    /// queues one (Chunk.setBlockID calls onBlockAdded), some four hundred a chunk, so a new
+    /// world starts with hundreds of thousands of them, and counted, they held back all else
+    /// for the first seconds: sand placed in the air hung there, water stood still, buttons
+    /// stayed in. The ticks still run, in Beta's order; only the count leaves them out, up to
+    /// `IDLE_TICKS` a tick so the first tick stays short.
     pub(crate) fn run_ticks(&mut self) {
-        let count = self.level.ticks().due.len().min(1000);
-        for _ in 0..count {
+        /// How many ticks that do nothing are passed over in one world tick.
+        const IDLE_TICKS: usize = 100_000;
+        let mut count = self.level.ticks().due.len().min(1000);
+        let mut idle = 0;
+        while count > 0 && idle < IDLE_TICKS {
             let time = self.level.time();
             let ticks = self.level.ticks();
             let Some(entry) = ticks.due.first_entry() else {
@@ -489,10 +508,17 @@ impl<L: Level> Blocks<'_, L> {
             }
             let (p, id) = entry.remove();
             ticks.pending.remove(&(p, id));
-            if self.chunks_exist(p - IVec3::splat(8), p + IVec3::splat(8))
-                && id != block::AIR
-                && self.id(p) == id
-            {
+            let loaded = self.chunks_exist(p - IVec3::splat(8), p + IVec3::splat(8));
+            // BlockSand.tryToFall has nowhere to fall to.
+            let resting = loaded
+                && matches!(id, block::SAND | block::GRAVEL)
+                && !(p.y >= 0 && can_fall_below(self.id(p - IVec3::Y)));
+            if resting {
+                idle += 1;
+                continue;
+            }
+            count -= 1;
+            if loaded && id != block::AIR && self.id(p) == id {
                 self.tick(p, id, true);
             }
         }

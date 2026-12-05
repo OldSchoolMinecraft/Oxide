@@ -170,7 +170,8 @@ impl LocalWorld {
         let plan = (0..128)
             .contains(&hit.pos.y)
             .then(|| placement::plan(&self.terrain, hit, stack, self.player.feet, self.player.yaw));
-        let Some(plan) = plan.flatten() else {
+        // World.canBlockBePlacedAt: not where something that keeps blocks out stands.
+        let Some(plan) = plan.flatten().filter(|plan| self.placement_clear(plan)) else {
             self.use_item(inventory);
             return;
         };
@@ -193,6 +194,29 @@ impl LocalWorld {
             count: stack.count - 1,
             ..stack
         });
+    }
+
+    /// World.checkIfAABBIsClear over the blocks' collision boxes: none of the entities that
+    /// keep blocks out (Entity.preventEntitySpawning: mobs, falling blocks, lit TNT, boats and
+    /// minecarts) is in them. A block with no collision box, a torch or a flower, goes
+    /// anywhere.
+    fn placement_clear(&self, plan: &placement::Placement) -> bool {
+        !plan.blocks.iter().any(|&(p, id, meta)| {
+            crate::shapes::collision(p, id, meta).any(|bb| {
+                self.entities.values().any(|e| {
+                    !e.dead
+                        && matches!(
+                            e.kind,
+                            Kind::Mob(_)
+                                | Kind::Tnt { .. }
+                                | Kind::Falling { .. }
+                                | Kind::Boat { .. }
+                                | Kind::Minecart { .. }
+                        )
+                        && e.bounds().intersects(bb)
+                })
+            })
+        })
     }
 
     /// Item.onItemUse for the items that act on a block: flint and steel lights the face,

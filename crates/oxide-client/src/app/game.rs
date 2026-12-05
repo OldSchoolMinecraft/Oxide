@@ -631,7 +631,9 @@ impl App {
                         }
                         placements.push(plan);
                         used_item = true;
-                        consumed_placement |= stack.count > 1;
+                        // Minecraft.clickMouse(1): the held item dips when its stack
+                        // shrinks, and in release 1.6.4's Creative mode on every placement.
+                        consumed_placement |= stack.count > 1 || self.interaction.creative;
                     }
                     if self.remote.is_some() {
                         queued.push(command);
@@ -642,15 +644,25 @@ impl App {
                         self.effects
                             .activate(terrain, hit.pos, self.camera.precise_position());
                     }
-                    if status == 2
-                        || status == 0
-                            && registry::strength(
-                                input.held.map_or(0, |s| s.id),
-                                hit.state.0,
-                                input.in_water,
-                                input.on_ground,
-                            ) >= 1.
-                    {
+                    let held = input.held.map_or(0, |s| s.id);
+                    let breaks = if self.interaction.creative {
+                        // Release 1.6.4's clickBlockCreative: every block goes at the
+                        // click, unless the click put out fire or a sword is in the hand.
+                        let fire = hit.pos + targeting::delta(hit.face.min(5));
+                        status == 0
+                            && !matches!(held, 267 | 268 | 272 | 276 | 283)
+                            && terrain.block(fire) != block::FIRE
+                    } else {
+                        status == 2
+                            || status == 0
+                                && registry::strength(
+                                    held,
+                                    hit.state.0,
+                                    input.in_water,
+                                    input.on_ground,
+                                ) >= 1.
+                    };
+                    if breaks {
                         self.effects.block_sound(
                             hit.state.0,
                             false,

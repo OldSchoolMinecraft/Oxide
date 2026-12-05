@@ -2779,3 +2779,126 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// Sand placed in the air again and again, as a held button places it: each block falls and
+/// lands on the last, and none is placed into the one still falling (World.
+/// canBlockBePlacedAt keeps a block out of a falling block, a mob, a boat, a minecart or
+/// lit TNT). Placed into it, the new block was taken by the falling one, which then dropped
+/// as an item.
+#[test]
+fn sand_placed_over_falling_sand_waits_for_it() -> Result<()> {
+    use crate::world_mobs::{Species, new_mob};
+    let dir = std::env::temp_dir().join(format!("oxide-sand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&dir, "Sand", "173", 2, &cancel)?;
+    world.set_creative(true);
+    // A stone floor in the air, the player at one end and a pillar to build off at the other.
+    let at = world.player.feet.floor().as_ivec3();
+    let base = IVec3::new(at.x, 90, at.z);
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.set_block(base + IVec3::new(x, 0, z), block::STONE, 0);
+        }
+    }
+    world.player.feet = base.as_dvec3() + DVec3::new(-3.5, 1., 0.5);
+    let pillar = base + IVec3::new(2, 0, 0);
+    for y in 1..=8 {
+        world.set_block(pillar + IVec3::Y * y, block::STONE, 0);
+    }
+    let sand = Some(ItemStack {
+        id: block::SAND.into(),
+        count: 64,
+        damage: 0,
+    });
+    let count = |w: &LocalWorld, wanted: fn(&Kind) -> bool| {
+        w.entities.values().filter(|e| wanted(&e.kind)).count()
+    };
+    let items = |w: &LocalWorld| {
+        count(
+            w,
+            |k| matches!(k, Kind::Item { stack, .. } if stack.id == u16::from(block::SAND)),
+        )
+    };
+    // The world's own gravel and sand fall elsewhere: only what is over the floor counts.
+    let centre = base.as_dvec3();
+    let falling = move |w: &LocalWorld| {
+        w.entities
+            .values()
+            .filter(|e| matches!(e.kind, Kind::Falling { .. }) && e.position.distance(centre) < 16.)
+            .count()
+    };
+    // The west face of the pillar's top: the block beside it has seven of air under it.
+    let top = pillar + IVec3::Y * 8;
+    let spot = top - IVec3::X;
+    let hit = |w: &LocalWorld| BlockHit {
+        pos: top,
+        face: 4,
+        state: w.terrain.block_state(top),
+        bounds: Default::default(),
+        distance: 0.,
+    };
+    let mut inventory = Inventory::default();
+    let mut placed = 0;
+    // A new world has a tick waiting for every block of gravel it generated, which must not
+    // keep the sand waiting: nearly all of them have nothing to do.
+    assert!(world.ticks.waiting() > 50_000, "{}", world.ticks.waiting());
+    let mut fell_after = None;
+    for tick in 0..120 {
+        // Every fourth tick, as release 1.6.4's Creative mode repeats a held use.
+        if tick % 4 == 0 && tick < 80 {
+            inventory.slots[36] = sand;
+            let before = world.terrain.block(spot);
+            world.place(hit(&world), &mut inventory);
+            if before == block::AIR && world.terrain.block(spot) == block::SAND {
+                placed += 1;
+            }
+        }
+        if placed == 1 && fell_after.is_none() && falling(&world) > 0 {
+            fell_after = Some(tick);
+        }
+        world.update_entities();
+        world.blocks(|b| b.run_ticks());
+        world.time += 1;
+        assert_eq!(items(&world), 0, "sand dropped as an item at tick {tick}");
+    }
+    // BlockSand's tick is three ticks after it is placed; in a world a moment old the
+    // gravel's are passed over first, a hundred thousand a tick, and it falls a few later.
+    // (Counted among the thousand, they kept it hanging for over a hundred.)
+    assert!(
+        fell_after.is_some_and(|tick| (3..=10).contains(&tick)),
+        "{fell_after:?}"
+    );
+    assert!(world.ticks.waiting() < 2000, "{}", world.ticks.waiting());
+    assert_eq!(falling(&world), 0);
+    // Every block that was placed is in the column under the spot, and the column is whole.
+    let column = (1..=8)
+        .take_while(|&y| world.terrain.block(base + IVec3::new(1, y, 0)) == block::SAND)
+        .count();
+    assert!(placed >= 4, "{placed} placed");
+    assert_eq!(column, placed.min(8));
+    // A mob standing in the way keeps a block out too.
+    let seed = world.seed_entity();
+    let pig = new_mob(
+        Species::Pig,
+        base.as_dvec3() + DVec3::new(-1.5, 1., 2.5),
+        seed,
+        &mut world,
+    );
+    world.add_entity(pig).expect("loaded");
+    let under_pig = base + IVec3::new(-2, 0, 2);
+    let on_floor = BlockHit {
+        pos: under_pig,
+        face: 1,
+        state: world.terrain.block_state(under_pig),
+        bounds: Default::default(),
+        distance: 0.,
+    };
+    inventory.slots[36] = sand;
+    world.place(on_floor, &mut inventory);
+    assert_eq!(world.terrain.block(under_pig + IVec3::Y), block::AIR);
+    assert_eq!(inventory.slots[36], sand, "nothing placed, nothing used");
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

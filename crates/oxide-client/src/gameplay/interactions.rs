@@ -155,7 +155,9 @@ impl Controller {
         let cooling = self.cooldown > 0;
         self.cooldown = self.cooldown.saturating_sub(1);
         if input.use_item && self.use_delay == 0 {
-            self.use_delay = 5;
+            // Beta clicks again every 5 ticks held; release 1.6.4's rightClickDelayTimer,
+            // which Creative mode keeps, every 4.
+            self.use_delay = if self.creative { 4 } else { 5 };
             match input.target {
                 Some(Target::Entity(id)) => out.push(Command::Entity { id, attack: false }),
                 Some(Target::Block(h)) => out.push(Command::Use(Some(h))),
@@ -249,7 +251,14 @@ impl Controller {
         // held, another breaks every time blockHitDelay's five ticks run out. Nothing cracks.
         if self.creative {
             self.mining = None;
-            if std::mem::take(&mut self.pressed) || !cooling {
+            if std::mem::take(&mut self.pressed) {
+                // clickBlock sets blockHitDelay to 5, and the same tick's
+                // onPlayerDamageBlock takes one off: the next break is 5 ticks on.
+                out.push(Command::Dig { status: 0, hit: h });
+                self.cooldown = 4;
+            } else if !cooling {
+                // Held, onPlayerDamageBlock breaks when the delay has run out and sets
+                // it to 5 again, untouched that tick: 6 ticks to the one after.
                 out.push(Command::Dig { status: 0, hit: h });
                 self.cooldown = 5;
             }
