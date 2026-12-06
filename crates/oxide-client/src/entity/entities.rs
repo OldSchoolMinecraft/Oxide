@@ -385,6 +385,13 @@ impl Entity {
             if matches!(self.kind, Kind::Mob(50)) {
                 self.mob_animation.tick_fuse(self.byte(16) as i8);
             }
+            if matches!(
+                self.kind,
+                Kind::Mob(crate::pet::ENDER_DRAGON | crate::pet::RED_DRAGON)
+            ) {
+                self.mob_animation
+                    .tick_dragon(self.yaw.to_degrees(), self.position.y, delta);
+            }
             if matches!(self.kind, Kind::Mob(95)) && !self.mirrored {
                 let wet = terrain
                     .is_some_and(|t| matches!(t.block(self.position.floor().as_ivec3()), 8 | 9));

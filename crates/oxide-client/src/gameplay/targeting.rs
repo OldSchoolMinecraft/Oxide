@@ -143,6 +143,8 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             158 => (0.45, 0.7),
             159 => (0.9, 1.3),
             160 => (0.4, 0.5),
+            // The pet dragons (`pet::ENDER_DRAGON`, `pet::RED_DRAGON`).
+            161 | 162 => (0.8, 0.6),
             _ => return None,
         },
         Kind::Object { kind: 1, .. } => (1.5, 0.6),

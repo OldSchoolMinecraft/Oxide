@@ -632,3 +632,117 @@ fn is_drawn_as_the_ocelot_model() {
         "{small} {height}"
     );
 }
+
+#[test]
+fn the_dragons_are_pets() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let mut tiles = Vec::new();
+    for (pet, mob) in [
+        (Pet::EnderDragon, ENDER_DRAGON),
+        (Pet::RedDragon, RED_DRAGON),
+    ] {
+        assert_eq!(Pet::from_key(pet.key()), pet);
+        assert!(pet.flies() && !pet.floats());
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        for _ in 0..60 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        let entity = &companion.entities.tracked[&ID];
+        assert!(matches!(entity.kind, Kind::Mob(id) if id == mob));
+        // Its ticks have left it a trail to curve its neck and tail along.
+        assert!(entity.mob_animation.dragon().is_some());
+        // It keeps beside its owner's shoulder, as the ghast does.
+        let rest = position(&companion);
+        assert!((rest.y - here.feet.y - HOVER).abs() <= BOB + 0.1, "{pet:?}");
+        let (model, top) = mesh(&companion, now);
+        // ModelDragon's 61 boxes, drawn from layers of its own.
+        assert!(model.vertices.len() > 61 * 24, "{pet:?}");
+        assert!(
+            model
+                .vertices
+                .iter()
+                .all(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+        );
+        // Mini: about two blocks from wing to wing, and its name clear of its back.
+        let reach = |axis: usize| {
+            let at = model.vertices.iter().map(|v| v.position[axis]);
+            at.clone().fold(f32::MIN, f32::max) - at.fold(f32::MAX, f32::min)
+        };
+        let widest = reach(0).max(reach(2));
+        assert!((1.2..2.8).contains(&widest), "{pet:?} is {widest} across");
+        assert!(pet.name_height(false) > top - rest.y as f32 + 1.);
+        tiles.push(model.vertices[0].tile);
+    }
+    // The red dragon is drawn from textures of its own.
+    assert_ne!(tiles[0], tiles[1]);
+    // A young one is smaller, and its name sits lower.
+    assert!(dragon::SCALE.1 < dragon::SCALE.0);
+    assert!(Pet::RedDragon.name_height(true) < Pet::RedDragon.name_height(false));
+}
+
+#[test]
+fn dragons_textures_come_out_of_a_minecraft_jar() {
+    use std::io::Write;
+    let sheet = |side: u32| {
+        let image = image::RgbaImage::from_pixel(side, side, image::Rgba([9, 9, 9, 255]));
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    };
+    let home = std::env::temp_dir().join(format!("oxide-pet-dragon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    // Release 1.6 and later keep them under assets; 1.0 to 1.5 under mob, by other names.
+    for (name, files) in [
+        (
+            "new.jar",
+            [
+                "assets/minecraft/textures/entity/enderdragon/dragon.png",
+                "assets/minecraft/textures/entity/enderdragon/dragon_eyes.png",
+            ],
+        ),
+        (
+            "old.jar",
+            [
+                "mob/enderdragon/ender.png",
+                "mob/enderdragon/ender_eyes.png",
+            ],
+        ),
+    ] {
+        let jar = home.join(name);
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+        for file in files {
+            writer
+                .start_file(file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&sheet(256)).unwrap();
+        }
+        // A texture that is not a dragon's sheet is not taken for one.
+        writer
+            .start_file(
+                "assets/minecraft/textures/entity/cat/black.png",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(&sheet(256)).unwrap();
+        writer.finish().unwrap();
+        let pets = home.join(name).with_extension("pets");
+        assert_eq!(import_into(&jar, &pets).unwrap(), 2, "{name}");
+        for file in dragon::FILES {
+            assert_eq!(
+                std::fs::read(pets.join("dragon").join(file)).unwrap(),
+                sheet(256)
+            );
+        }
+        assert!(!pets.join("cat").exists());
+    }
+    std::fs::remove_dir_all(&home).unwrap();
+}

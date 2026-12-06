@@ -12,6 +12,15 @@ fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
     bytes
 }
 
+/// A texture of the shape its kind has: a dragon's sheet is square, the others' are wide.
+fn texture(kind: &str, shade: u8) -> Vec<u8> {
+    if kind == "dragon" {
+        png(256, 256, shade)
+    } else {
+        png(64, 32, shade)
+    }
+}
+
 fn archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in files {
@@ -34,7 +43,7 @@ fn bundle(without: &[&str]) -> Vec<u8> {
     let files: Vec<_> = wanted()
         .enumerate()
         .filter(|(_, (_, file))| !without.contains(file))
-        .map(|(i, (kind, file))| (format!("{kind}/{file}"), png(64, 32, 10 + i as u8)))
+        .map(|(i, (kind, file))| (format!("{kind}/{file}"), texture(kind, 10 + i as u8)))
         .collect();
     archive(&files)
 }
@@ -145,7 +154,7 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
     // A new archive has the aerbunny, and other cats: only what was missing is taken from it.
     let ocelot = std::fs::read(folder.join("cat/ocelot.png")).unwrap();
     let mut files: Vec<_> = wanted()
-        .map(|(kind, file)| (format!("{kind}/{file}"), png(64, 32, 99)))
+        .map(|(kind, file)| (format!("{kind}/{file}"), texture(kind, 99)))
         .collect();
     files.push(("readme.txt".into(), b"hello".to_vec()));
     let newer = Server::new(archive(&files));
@@ -172,7 +181,7 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
 fn offline_without_an_archive_asks_nothing_and_adds_nothing() {
     let folder = folder("offline");
     sync(&folder, None).unwrap();
-    assert_eq!(missing(&folder).len(), 10);
+    assert_eq!(missing(&folder).len(), 12);
     assert!(!folder.exists());
 }
 
@@ -218,7 +227,9 @@ fn texture_of_the_wrong_shape_is_skipped_and_the_rest_are_added() {
             let bytes = match file {
                 "siamese.png" => png(64, 64, 5),
                 "sheepuff.png" => b"not a png".to_vec(),
-                _ => png(64, 32, 5),
+                // A dragon's sheet is square; a wide one is another animal's.
+                "dragon_eyes.png" => png(64, 32, 5),
+                _ => texture(kind, 5),
             };
             (format!("{kind}/{file}"), bytes)
         })
@@ -226,7 +237,11 @@ fn texture_of_the_wrong_shape_is_skipped_and_the_rest_are_added() {
     Server::new(archive(&files)).sync(&folder).unwrap();
     assert_eq!(
         missing(&folder),
-        [("cat", "siamese.png"), ("aether", "sheepuff.png")]
+        [
+            ("cat", "siamese.png"),
+            ("aether", "sheepuff.png"),
+            ("dragon", "dragon_eyes.png")
+        ]
     );
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -236,11 +251,12 @@ fn every_texture_has_a_name_of_its_own_in_the_archive() {
     let names: Vec<String> = wanted()
         .map(|(kind, file)| format!("{kind}/{file}"))
         .collect();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 12);
     let unique: std::collections::HashSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len());
     assert!(names.contains(&"cat/black.png".to_owned()));
     assert!(names.contains(&"aether/Mob_FlyingCowBase.png".to_owned()));
+    assert!(names.contains(&"dragon/dragon_eyes.png".to_owned()));
 }
 
 /// Installs the pair `scripts/build-pet-textures.py` wrote, as the client would after

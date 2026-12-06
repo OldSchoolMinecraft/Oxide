@@ -170,6 +170,12 @@ enum Material {
     /// A texture layer beside the players' skins holding a sheet twice as wide as it is high
     /// (64 by 32), stretched to the square layer: a pet's.
     Wide(u32),
+    /// A pet dragon's sheet, 256 pixels square, kept as layers beside the players' skins
+    /// (`pet::dragon::Tiles`). A tile without a layer is not drawn. `unlit` is its eyes' glow.
+    Tiles {
+        layers: [Option<u32>; crate::pet::dragon::TILES * crate::pet::dragon::TILES],
+        unlit: bool,
+    },
     Color,
 }
 struct Builder<'a> {
@@ -209,22 +215,52 @@ impl Builder<'_> {
         self.waist = pose.emote.waist_matrix(pose.body_y);
     }
 
-    fn add(&mut self, part: Part) {
-        let java_min = Vec3::new(part.min.x, -part.min.y - part.size.y, part.min.z);
+    /// Where a point of `part`'s box is drawn: Java box coordinates, about its pivot, to the
+    /// mesh's own.
+    fn place(&self, part: &Part) -> impl Fn(Vec3) -> Vec3 + use<> {
         let (rotation, stretch, scale, root) = (self.rotation, self.stretch, self.scale, self.root);
         let waist = self.waist.filter(|_| part.upper);
-        let place = |p: Vec3| {
-            let p = p * part.scale;
-            let local = part.pivot + part.rotation * Vec3::new(p.x, -p.y, p.z);
+        let (pivot, turn, grow) = (part.pivot, part.rotation, part.scale);
+        move |p: Vec3| {
+            let p = p * grow;
+            let local = pivot + turn * Vec3::new(p.x, -p.y, p.z);
             let local = waist.map_or(local, |waist| waist.transform_point3(local));
             let local = root.map_or(local, |root| root.transform_point3(local));
             let local = crate::model_box::living_basis(Vec3::new(local.x, -local.y, local.z));
             rotation * (local * stretch) * scale
+        }
+    }
+
+    /// Whether the root turns the model inside out, as ModelDragon's glScalef(-1, 1, 1) does
+    /// for its right side: a face's corners then run the other way round.
+    fn mirrored(&self) -> bool {
+        self.root.is_some_and(|root| root.determinant() < 0.)
+    }
+
+    /// A flat sheet in `part`'s space, as a ModelBox with no height has two of: its corners in
+    /// Java box coordinates in a TexturedQuad's order, drawn from `rect` of the texture.
+    fn sheet(&mut self, part: &Part, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4], rect: [u8; 4]) {
+        let place = self.place(part);
+        let mut face = crate::model_box::Face {
+            corners: corners.map(|corner| place(corner.into())),
+            uv,
+            rect,
         };
+        if self.mirrored() {
+            face.corners.reverse();
+            face.uv.reverse();
+        }
+        self.face(face);
+    }
+
+    fn add(&mut self, part: Part) {
+        let java_min = Vec3::new(part.min.x, -part.min.y - part.size.y, part.min.z);
+        let place = self.place(&part);
         let Some(bend) = part.bend else {
+            let mirrored = self.mirrored();
             // Transform the eight shared corners before duplicating them for face UVs and
             // lighting.
-            for face in crate::model_box::cuboid_transformed(
+            for mut face in crate::model_box::cuboid_transformed(
                 java_min,
                 part.size,
                 part.uv,
@@ -232,6 +268,10 @@ impl Builder<'_> {
                 part.mirror,
                 place,
             ) {
+                if mirrored {
+                    face.corners.reverse();
+                    face.uv.reverse();
+                }
                 self.face(face);
             }
             return;
@@ -300,29 +340,83 @@ impl Builder<'_> {
             Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
             Material::Color => (0, 2.),
             Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
+            Material::Tiles { layers, unlit } => return self.tiles(face, layers, unlit),
         };
-        let local_positions = face.corners;
-        let normal = (local_positions[1] - local_positions[0])
-            .cross(local_positions[2] - local_positions[0])
-            .normalize();
-        let shade = crate::lighting::model_light(normal);
-        let base = self.mesh.vertices.len() as u32;
-        for (local_position, mut uv) in local_positions.into_iter().zip(face.uv) {
-            if matches!(self.material, Material::Player { .. }) {
+        let material = self.material;
+        let uv = face.uv.map(|mut uv| {
+            if matches!(material, Material::Player { .. }) {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 64.];
             }
-            if let Material::Wide(_) = self.material {
+            if let Material::Wide(_) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 32.];
             }
-            if let Material::Power(scroll) = self.material {
+            if let Material::Power(scroll) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [
                     (u + uv[0] * w) / 64. + scroll,
                     (v + uv[1] * h) / 32. + scroll,
                 ];
             }
+            uv
+        });
+        self.quad(face.corners, uv, tile, mode);
+    }
+
+    /// A face of a sheet kept as tiles, each in a layer of its own: the face is cut along the
+    /// tiles' edges and every piece is drawn from its tile's layer. Mode 15 is a model's
+    /// texture lit, 44 the same unlit.
+    fn tiles(
+        &mut self,
+        face: crate::model_box::Face,
+        layers: [Option<u32>; crate::pet::dragon::TILES * crate::pet::dragon::TILES],
+        unlit: bool,
+    ) {
+        use crate::pet::dragon::{SHEET, TILES};
+        let [u, v, w, h] = face.rect.map(f32::from);
+        if w == 0. || h == 0. {
+            return;
+        }
+        // Where each corner is on the sheet. A box's face lies square on it, so of the first
+        // corner's two neighbors one is along the sheet's width and the other along its height.
+        let at = face.uv.map(|uv| [u + uv[0] * w, v + uv[1] * h]);
+        let (across, down) = if at[1][0] != at[0][0] { (1, 3) } else { (3, 1) };
+        let origin = face.corners[0];
+        let step_u = (face.corners[across] - origin) / (at[across][0] - at[0][0]);
+        let step_v = (face.corners[down] - origin) / (at[down][1] - at[0][1]);
+        let point = |p: [f32; 2]| origin + step_u * (p[0] - at[0][0]) + step_v * (p[1] - at[0][1]);
+        let side = SHEET as f32 / TILES as f32;
+        let mode = if unlit { 44. } else { 15. };
+        for (index, layer) in layers.into_iter().enumerate() {
+            let Some(layer) = layer else {
+                continue;
+            };
+            let left = (index % TILES) as f32 * side;
+            let top = (index / TILES) as f32 * side;
+            let (u0, u1) = (u.max(left), (u + w).min(left + side));
+            let (v0, v1) = (v.max(top), (v + h).min(top + side));
+            if u0 >= u1 || v0 >= v1 {
+                continue;
+            }
+            let piece = at.map(|p| [p[0].clamp(u0, u1), p[1].clamp(v0, v1)]);
+            self.quad(
+                piece.map(point),
+                piece.map(|p| [(p[0] - left) / side, (p[1] - top) / side]),
+                layer,
+                mode,
+            );
+        }
+    }
+
+    /// Four corners, in the mesh's own space about its base, drawn from `tile` in `mode`.
+    fn quad(&mut self, local_positions: [Vec3; 4], uvs: [[f32; 2]; 4], tile: u32, mode: f32) {
+        let normal = (local_positions[1] - local_positions[0])
+            .cross(local_positions[2] - local_positions[0])
+            .normalize();
+        let shade = crate::lighting::model_light(normal);
+        let base = self.mesh.vertices.len() as u32;
+        for (local_position, uv) in local_positions.into_iter().zip(uvs) {
             let position = self.base + local_position;
             self.mesh.vertices.push(Vertex {
                 #[cfg(debug_assertions)]
@@ -808,6 +902,13 @@ fn build_filtered<'a>(
             // layer this frame waits for one.
             Kind::Mob(id @ 157..=160) => {
                 if aether(&mut b, entity, swing, *id, now).is_none() {
+                    continue;
+                }
+            }
+            // The pet dragons; one whose texture has no layer this frame waits for one too.
+            Kind::Mob(id @ (crate::pet::ENDER_DRAGON | crate::pet::RED_DRAGON)) => {
+                let red = *id == crate::pet::RED_DRAGON;
+                if dragon::dragon(&mut b, entity, red, now).is_none() {
                     continue;
                 }
             }
@@ -1586,9 +1687,34 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
+    // And the dragons, the ender dragon and the red one, each grown and young.
+    for (index, (kind, young)) in [
+        (crate::pet::ENDER_DRAGON, 0),
+        (crate::pet::RED_DRAGON, 0),
+        (crate::pet::ENDER_DRAGON, 1),
+        (crate::pet::RED_DRAGON, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 30 + index as i32,
+                    kind: Kind::Mob(kind),
+                    position: glam::DVec3::new(4.5 + index as f64 * 3., 3.6, 12.),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
     (terrain, entities)
 }
 
+mod dragon;
 mod models;
 mod props;
 use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, spider, wolf};

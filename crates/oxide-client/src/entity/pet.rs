@@ -21,6 +21,10 @@
 //! aerbunny, which puff up and float down when they fall. Their textures are the mod's own and
 //! are read from `pets/aether` (`Sheet`).
 //!
+//! Two are dragons: the mini ender dragon is release 1.6.4's EntityDragon at an eighth of its
+//! size, drawn as ModelDragon and RenderDragon draw it, and the red dragon is the same in red.
+//! They fly as the ghast does (`dragon`).
+//!
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
@@ -48,6 +52,7 @@ use web_time::{Duration, Instant};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod download;
+pub mod dragon;
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::start as download_textures;
 
@@ -62,6 +67,9 @@ pub const PHYG: u8 = 157;
 pub const FLYING_COW: u8 = 158;
 pub const SHEEPUFF: u8 = 159;
 pub const AERBUNNY: u8 = 160;
+/// The mini ender dragon and the red dragon, with ids that are this client's own as well.
+pub const ENDER_DRAGON: u8 = 161;
+pub const RED_DRAGON: u8 = 162;
 /// How large the phyg and the flying cow are drawn against the pig and the cow.
 pub const MINI: f32 = 0.5;
 
@@ -184,11 +192,13 @@ pub enum Pet {
     FlyingCow,
     Sheepuff,
     Aerbunny,
+    EnderDragon,
+    RedDragon,
 }
 
 impl Pet {
     /// The Pet button's cycle.
-    const CYCLE: [Self; 14] = [
+    const CYCLE: [Self; 16] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
@@ -203,6 +213,8 @@ impl Pet {
         Self::FlyingCow,
         Self::Sheepuff,
         Self::Aerbunny,
+        Self::EnderDragon,
+        Self::RedDragon,
     ];
 
     /// The name the options file keeps.
@@ -219,6 +231,8 @@ impl Pet {
             Self::FlyingCow => "flying_cow",
             Self::Sheepuff => "sheepuff",
             Self::Aerbunny => "aerbunny",
+            Self::EnderDragon => "ender_dragon",
+            Self::RedDragon => "red_dragon",
         }
     }
 
@@ -242,6 +256,8 @@ impl Pet {
             Self::FlyingCow => "Flying Cow",
             Self::Sheepuff => "Sheepuff",
             Self::Aerbunny => "Aerbunny",
+            Self::EnderDragon => "Mini Ender Dragon",
+            Self::RedDragon => "Red Dragon",
         }
     }
 
@@ -259,12 +275,17 @@ impl Pet {
             Self::FlyingCow => FLYING_COW,
             Self::Sheepuff => SHEEPUFF,
             Self::Aerbunny => AERBUNNY,
+            Self::EnderDragon => ENDER_DRAGON,
+            Self::RedDragon => RED_DRAGON,
         })
     }
 
     /// Whether it flies beside its owner rather than walking after them.
     fn flies(self) -> bool {
-        matches!(self, Self::Ghast | Self::Phyg | Self::FlyingCow)
+        matches!(
+            self,
+            Self::Ghast | Self::Phyg | Self::FlyingCow | Self::EnderDragon | Self::RedDragon
+        )
     }
 
     /// Whether it floats down when it falls: EntityChicken's flutter, and the puffed-up
@@ -288,6 +309,8 @@ impl Pet {
             Self::FlyingCow => (0.45, 0.7),
             Self::Sheepuff => (0.9, 1.3),
             Self::Aerbunny => (0.4, 0.5),
+            // Its body and legs at `dragon::SCALE`; its wings pass through what they meet.
+            Self::EnderDragon | Self::RedDragon => (0.8, 0.6),
         };
         let scale = if young { 0.5 } else { 1. };
         (width / 2. * scale, height * scale)
@@ -309,6 +332,8 @@ impl Pet {
             Self::FlyingCow => (13., 10.),
             Self::Sheepuff => (22.6, 14.6),
             Self::Aerbunny => (14., 8.4),
+            // The scales on its back, 60 pixels up a model drawn at `dragon::SCALE`.
+            Self::EnderDragon | Self::RedDragon => (7.5, 5.1),
         };
         (if young { small } else { grown }) / 16. + 0.45
     }
@@ -408,6 +433,7 @@ fn plain([r, g, b]: [u8; 3]) -> Arc<Texture> {
 fn reload_textures() {
     *TEXTURES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SHEETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    dragon::forget();
 }
 
 fn load_textures() -> [Arc<Texture>; 4] {
@@ -551,8 +577,9 @@ fn drawn(coat: Coat) -> Arc<Texture> {
 }
 
 /// Copies the pets' textures out of an archive into the data folder, and has them read again:
-/// the cats' from a Minecraft jar (release 1.2 or later) or a resource pack, the Aether
-/// animals' from the Aether mod's ZIP or a jar it was put into. Returns how many it had.
+/// the cats' and the dragon's from a Minecraft jar (release 1.2 or later) or a resource pack,
+/// the Aether animals' from the Aether mod's ZIP or a jar it was put into. Returns how many
+/// it had.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     let count = import_into(source, &folder())?;
@@ -560,8 +587,34 @@ pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     Ok(count)
 }
 
+/// Whether a file is a texture of its kind: a dragon's sheet is square, the others' are twice
+/// as wide as they are high.
+#[cfg(not(target_arch = "wasm32"))]
+fn valid_texture(kind: &str, bytes: &[u8]) -> Result<()> {
+    if kind == "dragon" {
+        dragon::check(bytes).map(|_| ())
+    } else {
+        wide_texture(bytes).map(|_| ())
+    }
+}
+
+/// Where a jar or a resource pack keeps one of the dragon's textures: release 1.6 and later,
+/// then 1.0 to 1.5.
+#[cfg(not(target_arch = "wasm32"))]
+fn dragon_archive_names(file: &str) -> [String; 2] {
+    let old = if file == "dragon.png" {
+        "ender.png"
+    } else {
+        "ender_eyes.png"
+    };
+    [
+        format!("assets/minecraft/textures/entity/enderdragon/{file}"),
+        format!("mob/enderdragon/{old}"),
+    ]
+}
+
 /// `import_textures` into `folder`: the cats' into its `cat`, the Aether animals' into its
-/// `aether`.
+/// `aether`, the dragon's into its `dragon`.
 #[cfg(not(target_arch = "wasm32"))]
 fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usize> {
     use std::io::Read;
@@ -572,7 +625,8 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
     let wanted = Coat::ALL
         .map(|coat| ("cat", coat.file(), coat.archive_names()))
         .into_iter()
-        .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())));
+        .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())))
+        .chain(dragon::FILES.map(|file| ("dragon", file, dragon_archive_names(file))));
     let mut found = 0;
     for (kind, file, names) in wanted {
         for name in names {
@@ -581,7 +635,8 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
             };
             let mut bytes = Vec::new();
             // A sheet is a few kilobytes; nothing much larger is one.
-            if entry.take(4 << 20).read_to_end(&mut bytes).is_err() || wide_texture(&bytes).is_err()
+            if entry.take(4 << 20).read_to_end(&mut bytes).is_err()
+                || valid_texture(kind, &bytes).is_err()
             {
                 continue;
             }
@@ -594,7 +649,7 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
     }
     ensure!(
         found > 0,
-        "{} has no pet textures: the cats' are in Minecraft 1.2 and later, the Aether animals' in the Aether mod",
+        "{} has no pet textures: the cats' and the dragon's are in Minecraft 1.2 and later, the Aether animals' in the Aether mod",
         source.display()
     );
     Ok(found)

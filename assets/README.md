@@ -28,14 +28,15 @@ downloaded once (run the client, or point `OXIDE_HOME` at a data folder that has
 
 ## Pet textures
 
-The cats' and the Aether animals' textures are downloaded the same way, by
+The cats', the Aether animals' and the ender dragon's textures are downloaded the same way, by
 `crates/oxide-client/src/entity/pet/download.rs`, on a thread of its own at launch:
 
 - `<data folder>/pets/textures.zip` from https://os-mc.net/files/oxide/assets/pets.zip
 - `<data folder>/pets/textures.json` from https://os-mc.net/files/oxide/assets/pets.json
 
 The archive keeps each texture where the data folder does (`cat/black.png`,
-`aether/sheepuff.png`), and `pets.json` names its SHA-256 as `bundle_sha256`. The client
+`aether/sheepuff.png`, `dragon/dragon.png`), and `pets.json` names its SHA-256 as
+`bundle_sha256`. The client
 copies out only the textures the folder lacks, so a player's own are never replaced, and it
 asks the server only while one is missing: once the folder is complete, launches make no
 request. A texture that is missing from the archive too costs one request for `pets.json`
@@ -49,6 +50,10 @@ files:
 Upload `pets.zip` before `pets.json`, so that the manifest never names an archive that is not
 there yet. Changing a texture on the server does not change it for players who already have
 it; they delete the file from `pets` to fetch it again.
+
+A pet added later has textures no player has yet, so every client asks for the new archive on
+its next launch; the dragon's `dragon/dragon.png` and `dragon/dragon_eyes.png` are fetched
+that way. The red dragon needs no file: it is painted from the ender dragon's.
 
 ## Bundled texture packs
 

@@ -1998,3 +1998,124 @@ fn emote_review_sheets() -> Result<()> {
     }
     Ok(())
 }
+
+/// The pet dragons, grown and young, straight and turning. They are the plain ones unless
+/// `OXIDE_TEST_PETS` names a pets folder with Minecraft's textures in its `dragon`.
+#[test]
+#[ignore = "GPU: captures the pet dragons; OXIDE_TEST_PETS shows them in their textures"]
+fn pet_dragons_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::{ENDER_DRAGON, RED_DRAGON},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    let spots = [
+        (1, ENDER_DRAGON, 0, DVec3::new(5.5, 1.5, 8.)),
+        (2, RED_DRAGON, 0, DVec3::new(10.5, 1.5, 8.)),
+        (3, ENDER_DRAGON, 1, DVec3::new(6.5, 1.5, 5.)),
+        (4, RED_DRAGON, 1, DVec3::new(9.5, 1.5, 5.)),
+    ];
+    for (id, kind, young, position) in spots {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind: Kind::Mob(kind),
+                position,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let empty = {
+        camera.look_at(Vec3::new(8., 3.4, 12.5), Vec3::new(8., 1.9, 7.));
+        renderer.update_camera(&camera);
+        renderer.capture_image()?
+    };
+    // A second and a bit of hovering, then two seconds of climbing and turning about.
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..66_u32 {
+        now += Duration::from_millis(50);
+        if tick >= 26 {
+            let turned = (tick - 25) as f32 * 4_f32.to_radians();
+            for (id, _, _, position) in spots {
+                let moved = position + DVec3::new(0., f64::from(tick - 25) * 0.01, 0.);
+                entities.apply(
+                    Update::Teleport {
+                        id,
+                        position: moved,
+                        yaw: turned,
+                        pitch: 0.,
+                    },
+                    now,
+                )?;
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 25 | 31 | 45 | 65) {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        assert!(!mesh.indices.is_empty());
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        for (name, eye, target) in [
+            ("all", Vec3::new(8., 3.4, 12.5), Vec3::new(8., 1.9, 7.)),
+            ("ender", Vec3::new(6.9, 2.9, 10.4), Vec3::new(5.5, 1.95, 8.)),
+            ("red", Vec3::new(11.9, 2.9, 10.4), Vec3::new(10.5, 1.95, 8.)),
+            (
+                "ender-below",
+                Vec3::new(4.2, 1.15, 6.2),
+                Vec3::new(5.5, 1.95, 8.),
+            ),
+            (
+                "red-side",
+                Vec3::new(13.3, 2.1, 8.),
+                Vec3::new(10.5, 1.95, 8.),
+            ),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("dragons-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // They are there, the red one is red, and they move.
+    assert_ne!(shots[0], empty);
+    assert_ne!(shots[0], shots[1]);
+    let red = shots[0]
+        .pixels()
+        .filter(|p| p[0] > 90 && p[0] > p[1].saturating_mul(2) && p[0] > p[2].saturating_mul(2))
+        .count();
+    assert!(red > 200, "{red} red pixels");
+    Ok(())
+}

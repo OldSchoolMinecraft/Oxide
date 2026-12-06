@@ -1252,3 +1252,92 @@ fn picks_name_the_bone_under_each_vertex() {
         .fold(f32::MAX, f32::min);
     assert!(low.abs() < 1e-4, "{low}");
 }
+
+/// ModelDragon's boxes, all of them: 17 of the neck's (5 in the neck, 12 in the tail), the
+/// head with its lip, scales, nostrils and jaw, the body and its scales, and on each side a
+/// wing and its tip, two legs of three boxes, and the two skins' top and bottom.
+#[test]
+fn dragon_is_whole_on_both_sides_and_across_its_tiles() {
+    use crate::entities::{Entities, Kind, Metadata, Update};
+    use crate::pet::{ENDER_DRAGON, RED_DRAGON, dragon::SCALE};
+    use glam::{DVec3, Vec3};
+    // In model pixels: what the boxes' faces come to, and what the boxes hold.
+    let area = 17. * 688. + 3064. + 7944. + 2. * 23136.;
+    let volume = 17. * 1048. + 5952. + 37296. + 2. * 22784.;
+    let terrain = crate::terrain::Terrain::empty();
+    let start = std::time::Instant::now();
+    for (kind, young, scale) in [(ENDER_DRAGON, 0, SCALE.0), (RED_DRAGON, 1, SCALE.1)] {
+        let mut entities = Entities::default();
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 1,
+                    kind: Kind::Mob(kind),
+                    position: DVec3::new(3., 5., -2.),
+                    yaw: 0.7,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                start,
+            )
+            .unwrap();
+        // As it is spawned, and a second and a half into a climbing turn.
+        for ticks in [0_u32, 30] {
+            let mut now = start;
+            for tick in 0..ticks {
+                now += std::time::Duration::from_millis(50);
+                entities
+                    .apply(
+                        Update::Teleport {
+                            id: 1,
+                            position: DVec3::new(3., 5. + f64::from(tick) * 0.02, -2.),
+                            yaw: 0.7 + tick as f32 * 0.07,
+                            pitch: 0.,
+                        },
+                        now,
+                    )
+                    .unwrap();
+                entities.advance(now, &terrain);
+            }
+            let mesh = super::build_world_appearance(
+                &entities,
+                now,
+                0.,
+                None,
+                DVec3::ZERO,
+                -Vec3::Z,
+                None,
+            );
+            let unit = scale / 16.;
+            let (mut faces, mut held) = (0., 0.);
+            let mut layers = std::collections::BTreeSet::new();
+            for quad in mesh.vertices.chunks(4) {
+                let [a, b, c, d] = [0, 1, 2, 3].map(|i| Vec3::from_array(quad[i].position));
+                faces += ((b - a).cross(c - a).length() + (c - a).cross(d - a).length()) / 2.;
+                held += (a.dot(b.cross(c)) + a.dot(c.cross(d))) / 6.;
+                // A piece is drawn from one layer, and from inside it.
+                assert!(quad.iter().all(|v| v.tile == quad[0].tile && v.mode == 15.));
+                assert!(
+                    quad.iter()
+                        .all(|v| v.uv.iter().all(|c| (0. ..=1.).contains(c)))
+                );
+                layers.insert(quad[0].tile);
+            }
+            // Cut along the tiles' edges, the faces still come to all of every box.
+            let faces = faces / (unit * unit);
+            assert!((faces - area).abs() < area * 1e-3, "{faces} of {area}");
+            // And every box is the right way out: a side drawn inside out would take its boxes
+            // away from the sum rather than add them.
+            let held = held.abs() / (unit * unit * unit);
+            assert!((held - volume).abs() < volume * 0.02, "{held} of {volume}");
+            // The sheet's four tiles; two that look alike share a layer.
+            assert!((2..=4).contains(&layers.len()), "{layers:?}");
+            assert!(
+                layers
+                    .iter()
+                    .all(|l| *l >= crate::emote::model::layers::FIRST)
+            );
+            assert!(mesh.vertices.len() > 61 * 24, "some faces are cut in two");
+        }
+    }
+}

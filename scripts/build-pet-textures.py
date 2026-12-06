@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build pets.zip and pets.json, the pets' textures the client downloads on launch.
 
-Give it a folder laid out as the client's own `pets` folder is: `cat/` with the four coats
-and `aether/` with the Aether animals' six sheets. Upload the two files it writes to
+Give it a folder laid out as the client's own `pets` folder is: `cat/` with the four coats,
+`aether/` with the Aether animals' six sheets and `dragon/` with the ender dragon's two.
+Upload the two files it writes to
 https://os-mc.net/files/oxide/assets/ (see assets/README.md).
 """
 import argparse
@@ -14,7 +15,8 @@ import sys
 import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
-# The names crates/oxide-client/src/entity/pet.rs reads (Coat::file and Sheet::file).
+# The names crates/oxide-client/src/entity/pet.rs reads (Coat::file, Sheet::file and
+# dragon::FILES).
 TEXTURES = {
     "cat": ["ocelot.png", "black.png", "red.png", "siamese.png"],
     "aether": [
@@ -25,6 +27,7 @@ TEXTURES = {
         "sheepuff_fur.png",
         "aerbunny.png",
     ],
+    "dragon": ["dragon.png", "dragon_eyes.png"],
 }
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_TEXTURE = 4 * 1024 * 1024
@@ -39,7 +42,7 @@ def size(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pets", type=Path, help="A folder with cat/ and aether/ in it")
+    parser.add_argument("pets", type=Path, help="A folder with cat/, aether/ and dragon/ in it")
     parser.add_argument(
         "output",
         type=Path,
@@ -60,13 +63,16 @@ def main():
             if dimensions is None:
                 parser.error(f"{path} is not a PNG")
             width, height = dimensions
-            if width < 64 or width != height * 2:
+            if kind == "dragon":
+                if width != height or width % 256 or not 256 <= width <= 1024:
+                    parser.error(f"{path} is {width} by {height}: a dragon's texture is 256 square, or a multiple up to 1024")
+            elif width < 64 or width != height * 2:
                 parser.error(f"{path} is {width} by {height}: a pet's texture is 64 by 32, or a multiple")
             if len(data) > MAX_TEXTURE:
                 parser.error(f"{path} is larger than the client reads ({MAX_TEXTURE} bytes)")
             files.append((f"{kind}/{name}", data))
     if not files:
-        parser.error(f"{args.pets} has no pet textures in cat/ or aether/")
+        parser.error(f"{args.pets} has no pet textures in cat/, aether/ or dragon/")
     args.output.mkdir(parents=True, exist_ok=True)
     bundle = args.output / "pets.zip"
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as output:
@@ -81,7 +87,7 @@ def main():
     manifest.write_text(
         json.dumps(
             {
-                "purpose": "Pet textures: the cats' and the Aether animals'",
+                "purpose": "Pet textures: the cats', the Aether animals' and the ender dragon's",
                 "png_count": len(files),
                 "bundle_sha256": digest,
                 "files": [name for name, _ in files],

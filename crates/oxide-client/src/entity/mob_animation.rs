@@ -25,8 +25,79 @@ pub struct MobAnimation {
     shake: f32,
     wet: bool,
     shaking: bool,
+    /// A dragon's past headings and heights, kept once it has ticked.
+    dragon: Option<Box<DragonTrail>>,
 }
+
+/// EntityDragon's ringBuffer, ringBufferIndex, prevAnimTime and animTime: where it faced and
+/// how high it was on each of its last 64 ticks, which its neck and tail curve along, and how
+/// far through a beat its wings are.
+pub struct DragonTrail {
+    /// Degrees, as Minecraft turns.
+    yaw: [f32; 64],
+    /// Blocks.
+    height: [f64; 64],
+    index: usize,
+    previous_beat: f32,
+    beat: f32,
+}
+
+/// The most a pet dragon's remembered heading turns in a tick, in degrees. A pet turns to face
+/// its owner far quicker than a dragon wheels about, and its neck and tail would be thrown
+/// about by it.
+const DRAGON_TURN: f32 = 10.;
+
+impl DragonTrail {
+    /// EntityDragon.getMovementOffsets: the heading and the height `ticks` ago.
+    pub fn offsets(&self, ticks: usize, partial: f32) -> (f32, f64) {
+        let back = 1. - partial;
+        let at = self.index.wrapping_sub(ticks) & 63;
+        let before = self.index.wrapping_sub(ticks + 1) & 63;
+        let turn = (self.yaw[before] - self.yaw[at] + 180.).rem_euclid(360.) - 180.;
+        (
+            self.yaw[at] + turn * back,
+            self.height[at] + (self.height[before] - self.height[at]) * f64::from(back),
+        )
+    }
+
+    /// How far through its beats the wings are; a whole number is the start of one.
+    pub fn beat(&self, partial: f32) -> f32 {
+        self.previous_beat + (self.beat - self.previous_beat) * partial
+    }
+}
+
 impl MobAnimation {
+    /// EntityDragon.onLivingUpdate's part a pet has: the heading and height are remembered,
+    /// and the wings beat on. `yaw` is in degrees, `delta` this tick's move.
+    ///
+    /// The dragon's own wings beat 0.2 of a beat a tick over ten times its speed and one,
+    /// faster as it climbs. A pet is a fraction of the size and hardly moves, which would
+    /// have it beat four times a second: its beat at rest is slower, and it glides sooner.
+    pub fn tick_dragon(&mut self, yaw: f32, height: f64, delta: DVec3) {
+        let trail = self.dragon.get_or_insert_with(|| {
+            Box::new(DragonTrail {
+                yaw: [yaw; 64],
+                height: [height; 64],
+                index: 0,
+                previous_beat: 0.,
+                beat: 0.,
+            })
+        });
+        let last = trail.yaw[trail.index];
+        let turn = (yaw - last + 180.).rem_euclid(360.) - 180.;
+        trail.index = (trail.index + 1) & 63;
+        trail.yaw[trail.index] = last + turn.clamp(-DRAGON_TURN, DRAGON_TURN);
+        trail.height[trail.index] = height;
+        let speed = delta.x.hypot(delta.z) as f32;
+        let rate = 0.08 / (speed * 20. + 1.) * 2_f32.powf(delta.y as f32 * 8.);
+        trail.previous_beat = trail.beat;
+        trail.beat += rate;
+    }
+
+    pub fn dragon(&self) -> Option<&DragonTrail> {
+        self.dragon.as_deref()
+    }
+
     pub fn tick(&mut self, kind: u8, delta: DVec3, wet: bool, grounded: bool, seed: f32) {
         if kind == 55 {
             self.previous_squish = self.squish;
