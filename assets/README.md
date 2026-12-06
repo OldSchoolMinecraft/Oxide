@@ -26,6 +26,30 @@ have none. `--preview-colors` explicitly selects the diagnostic palette. Tests t
 compare against the real textures are skipped until the default pack has been
 downloaded once (run the client, or point `OXIDE_HOME` at a data folder that has it).
 
+## Pet textures
+
+The cats' and the Aether animals' textures are downloaded the same way, by
+`crates/oxide-client/src/entity/pet/download.rs`, on a thread of its own at launch:
+
+- `<data folder>/pets/textures.zip` from https://os-mc.net/files/oxide/assets/pets.zip
+- `<data folder>/pets/textures.json` from https://os-mc.net/files/oxide/assets/pets.json
+
+The archive keeps each texture where the data folder does (`cat/black.png`,
+`aether/sheepuff.png`), and `pets.json` names its SHA-256 as `bundle_sha256`. The client
+copies out only the textures the folder lacks, so a player's own are never replaced, and it
+asks the server only while one is missing: once the folder is complete, launches make no
+request. A texture that is missing from the archive too costs one request for `pets.json`
+per launch, and `pets.zip` is fetched again when that names a new archive.
+
+To publish the textures, build the pair from a folder laid out as `pets` is and upload both
+files:
+
+    python scripts/build-pet-textures.py <pets folder> [output folder]
+
+Upload `pets.zip` before `pets.json`, so that the manifest never names an archive that is not
+there yet. Changing a texture on the server does not change it for players who already have
+it; they delete the file from `pets` to fetch it again.
+
 ## Bundled texture packs
 
 `texturepacks/` holds packs embedded in the executable by

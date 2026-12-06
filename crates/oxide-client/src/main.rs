@@ -193,6 +193,11 @@ fn main() -> Result<()> {
     lighting::set_display_gamma(saved.gamma);
     hud::set_gui_scale(saved.gui_scale);
     settings::set_offline(options.offline);
+    // The pets' textures are fetched beside the game's own. The benchmark has no pet.
+    #[cfg(not(target_arch = "wasm32"))]
+    if benchmark.is_none() {
+        pet::download_textures();
+    }
     // The "Default" texture pack lives in the data folder, fetched on first launch.
     #[cfg(not(target_arch = "wasm32"))]
     let texture_problem = if options.preview_colors {

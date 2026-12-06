@@ -154,19 +154,22 @@ the name as it will look. Leave the name empty for none.
 A pet is drawn by your own client only. No server knows of it, it cannot be hurt and, for now,
 other players do not see it.
 
-**Textures.** Minecraft's cat textures are not part of Oxide. The first time a pet is shown,
-the client looks for them in the versions the Minecraft launcher has installed (releases 1.2 to
-1.13 first, which have the cats as 1.6.4 drew them) and copies them into `pets/cat` in its data
-folder. To choose the source yourself, start the client once with `--pet-textures <path>`, or
-drop the file on the Oxide Settings screen: a Minecraft 1.2 or later JAR or a resource pack
-ZIP. The four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
-pixels each (larger ones are scaled down), and your own drawings in their place work too.
-A coat with no file is drawn in plain colors.
+**Textures.** The cats' textures are Minecraft's and the Aether animals' are the Aether mod's;
+neither is part of Oxide. On launch the client downloads the ones it does not have into `pets`
+in its data folder (`pets/cat` and `pets/aether`), as it downloads the default textures. A
+texture already there is never replaced, so your own drawings stay, and `--offline` downloads
+nothing.
 
-The Aether animals' textures are the Aether mod's, and are not part of Oxide either. Give the
-mod's ZIP (Aether 1.02 for Beta 1.7.3) to `--pet-textures`, or drop it on the Oxide Settings
-screen, and they are copied into `pets/aether`. Without them those four pets are drawn in one
-plain color each.
+Without the download, the first time a pet is shown the client looks for the cats' in the
+versions the Minecraft launcher has installed (releases 1.2 to 1.13 first, which have the cats
+as 1.6.4 drew them). To choose the source yourself, start the client once with
+`--pet-textures <path>`, or drop the file on the Oxide Settings screen: a Minecraft 1.2 or
+later JAR or a resource pack ZIP for the cats, the Aether mod's ZIP (Aether 1.02 for Beta
+1.7.3) for its animals.
+
+The cats' four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
+pixels each (larger ones are scaled down), and your own drawings in their place work too. A
+pet with no texture is drawn in plain colors.
 
 ## Creative mode
 

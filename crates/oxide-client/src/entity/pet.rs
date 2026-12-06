@@ -19,16 +19,18 @@
 //! Four are the Aether mod's animals, drawn as its models draw them: the phyg (a flying pig)
 //! and the flying cow, which are mini and fly as the ghast does, the sheepuff and the
 //! aerbunny, which puff up and float down when they fall. Their textures are the mod's own and
-//! are read from `pets/aether` (`Sheet`), where `import_textures` copies them from its ZIP.
+//! are read from `pets/aether` (`Sheet`).
 //!
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
-//! Textures. Minecraft's own are not in the source tree. A coat is read from
+//! Textures. Neither Minecraft's nor the mod's are in the source tree. A coat is read from
 //! `pets/cat/{ocelot,black,red,siamese}.png` in the data folder: ModelOcelot's sheet, twice as
-//! wide as it is high. `import_textures` copies them out of a Minecraft jar or a resource pack,
-//! and the first time a pet is shown they are looked for in the launcher's installed versions.
-//! A coat without a file is drawn from a plain one made here.
+//! wide as it is high. Those the folder lacks are downloaded at start-up, as the default
+//! textures are (`download`). `import_textures` copies them out of a Minecraft jar, a resource
+//! pack or the Aether mod's ZIP instead, and the first time a pet is shown the cats' are looked
+//! for in the launcher's installed versions. A coat or a sheet without a file is drawn from a
+//! plain one made here.
 
 use crate::{
     emote::model::Texture,
@@ -43,6 +45,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 use web_time::{Duration, Instant};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod download;
+#[cfg(not(target_arch = "wasm32"))]
+pub use download::start as download_textures;
 
 /// EntityOcelot's entity id in the releases that have it.
 pub const CAT: u8 = 98;
