@@ -14,6 +14,9 @@
 //! `creative` in the data folder, where `lang::fetch` puts them out of 1.6.4's jar the first
 //! time the screen is opened. Until they are there (or offline) the same screen is drawn from
 //! flat colors in the same places.
+//!
+//! The Creative Menu setting chooses between that screen and release 1.0's (`Style`): one
+//! list of everything with the hotbar under it, which `classic` holds.
 use crate::{hud::Builder, inventory::ItemStack, tooltip::gradient};
 use std::{
     path::PathBuf,
@@ -41,6 +44,16 @@ const SLOT: [f32; 3] = [139. / 255.; 3];
 const SLOT_EDGE: [f32; 3] = [55. / 255.; 3];
 const BEHIND: [f32; 3] = [160. / 255.; 3];
 const TEXT: [f32; 3] = [64. / 255.; 3];
+
+/// Which release's Creative inventory the screen is: the Creative Menu setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// Release 1.6.4's, with its tabs, its search and the player's own inventory.
+    #[default]
+    Tabs,
+    /// Release 1.0's one list (`classic`).
+    List,
+}
 
 /// CreativeTabs, in the order of their indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +232,48 @@ static FIRST_LAYER: AtomicU32 = AtomicU32::new(0);
 /// They changed since the renderer last took them.
 static TEXTURES_CHANGED: AtomicBool = AtomicBool::new(false);
 
+fn classic_slot() -> &'static RwLock<Option<Arc<image::RgbaImage>>> {
+    static LOADED: RwLock<Option<Arc<image::RgbaImage>>> = RwLock::new(None);
+    &LOADED
+}
+/// Whether 1.0's texture is loaded, and the GUI texture layer it is on.
+static HAS_CLASSIC: AtomicBool = AtomicBool::new(false);
+static CLASSIC_LAYER: AtomicU32 = AtomicU32::new(0);
+
+/// Reads release 1.0's `allitems.png` from the data folder. True when it is there.
+pub fn load_classic_texture() -> bool {
+    if HAS_CLASSIC.load(Ordering::Relaxed) {
+        return true;
+    }
+    let image = crate::fs::read(folder().join(classic::TEXTURE))
+        .ok()
+        .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        .map(|image| image.into_rgba8())
+        .filter(|image| image.dimensions() == (256, 256));
+    let Some(image) = image else {
+        return false;
+    };
+    *classic_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(image));
+    HAS_CLASSIC.store(true, Ordering::Relaxed);
+    TEXTURES_CHANGED.store(true, Ordering::Relaxed);
+    true
+}
+
+/// Reads what a style is drawn from. True when it is there.
+pub fn load_textures_for(style: Style) -> bool {
+    match style {
+        Style::Tabs => load_textures(),
+        Style::List => load_classic_texture(),
+    }
+}
+
+/// The layer 1.0's texture is on, when it is loaded.
+fn classic_skin() -> Option<u32> {
+    HAS_CLASSIC
+        .load(Ordering::Relaxed)
+        .then(|| CLASSIC_LAYER.load(Ordering::Relaxed))
+}
+
 /// Reads the textures from the data folder, all four or none. True when they are there.
 pub fn load_textures() -> bool {
     if HAS_TEXTURES.load(Ordering::Relaxed) {
@@ -248,22 +303,31 @@ pub fn textures_changed() -> bool {
 }
 
 /// The GUI's texture layers with the screen's textures after them, each scaled to the
-/// layers' size. The renderer uploads these.
+/// layers' size: 1.6.4's four, then 1.0's one. The renderer uploads these.
 pub fn with_textures(mut layers: Vec<image::RgbaImage>) -> Vec<image::RgbaImage> {
+    let (width, height) = layers.first().map_or((256, 256), |l| l.dimensions());
+    let sized = |image: &image::RgbaImage| {
+        if image.dimensions() == (width, height) {
+            image.clone()
+        } else {
+            image::imageops::resize(image, width, height, image::imageops::FilterType::Nearest)
+        }
+    };
     FIRST_LAYER.store(layers.len() as u32, Ordering::Relaxed);
     let loaded = texture_slot()
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if let Some(images) = loaded {
-        let (width, height) = layers.first().map_or((256, 256), |l| l.dimensions());
-        for image in images.iter() {
-            layers.push(if image.dimensions() == (width, height) {
-                image.clone()
-            } else {
-                image::imageops::resize(image, width, height, image::imageops::FilterType::Nearest)
-            });
-        }
+        layers.extend(images.iter().map(sized));
+    }
+    CLASSIC_LAYER.store(layers.len() as u32, Ordering::Relaxed);
+    let classic = classic_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(image) = classic {
+        layers.push(sized(&image));
     }
     layers
 }
@@ -336,6 +400,8 @@ enum Over {
 
 pub struct Creative {
     pub open: bool,
+    /// Which release's screen it is.
+    style: Style,
     tab: Tab,
     /// GuiContainerCreative.currentScroll: how far down the list is, 0 to 1.
     scroll: f32,
@@ -352,6 +418,7 @@ impl Default for Creative {
     fn default() -> Self {
         Self {
             open: false,
+            style: Style::Tabs,
             tab: Tab::Building,
             scroll: 0.,
             search: String::new(),
@@ -480,6 +547,20 @@ impl Creative {
         self.tab
     }
 
+    pub fn style(&self) -> Style {
+        self.style
+    }
+
+    /// The Creative Menu setting: the other release's screen, from the top of its list.
+    pub fn set_style(&mut self, style: Style) {
+        if self.style != style {
+            self.style = style;
+            self.scroll = 0.;
+            self.dragging = false;
+            self.refresh();
+        }
+    }
+
     /// GuiContainerCreative.setCurrentCreativeTab.
     pub fn select(&mut self, tab: Tab) {
         self.tab = tab;
@@ -494,6 +575,11 @@ impl Creative {
     /// GuiContainerCreative.updateCreativeSearch: the items whose names hold the text typed,
     /// whatever the case.
     fn refresh(&mut self) {
+        if self.style == Style::List {
+            self.items = classic::items();
+            self.scroll = self.scroll.clamp(0., 1.);
+            return;
+        }
         self.items = items(self.tab);
         if self.tab == Tab::Search && !self.search.is_empty() {
             // By the name as it is shown, in the chosen language, or by its English one.
@@ -571,6 +657,9 @@ impl Creative {
     /// A mouse button down (GuiContainerCreative.mouseClicked and handleMouseClick). `button`
     /// is 0 for the left, 1 for the right and 2 for the middle.
     pub fn press(&mut self, ctx: &Context<'_>, button: u8) -> Vec<Action> {
+        if self.style == Style::List {
+            return self.list_press(ctx, button);
+        }
         let held = ctx.cursor;
         match self.over(ctx) {
             // A tab takes the press and is chosen when the button comes up.
@@ -665,6 +754,9 @@ impl Creative {
     /// and a tab under the pointer is chosen.
     pub fn release(&mut self, ctx: &Context<'_>) {
         let scrolling = std::mem::take(&mut self.dragging);
+        if self.style == Style::List {
+            return;
+        }
         if !scrolling && let Over::Tab(tab) = self.over(ctx) {
             self.select(tab);
         }
@@ -672,8 +764,12 @@ impl Creative {
 
     /// The pointer moved: a held scroll bar follows it.
     pub fn moved(&mut self, ctx: &Context<'_>) {
-        if self.dragging {
-            self.drag(ctx);
+        if !self.dragging {
+            return;
+        }
+        match self.style {
+            Style::Tabs => self.drag(ctx),
+            Style::List => self.list_drag(ctx),
         }
     }
 
@@ -685,6 +781,9 @@ impl Creative {
 
     /// GuiContainerCreative.handleMouseInput: a notch of the wheel is a row.
     pub fn wheel(&mut self, steps: i32) {
+        if self.style == Style::List {
+            return self.list_wheel(steps);
+        }
         if !self.scrolls() || steps == 0 {
             return;
         }
@@ -703,6 +802,12 @@ impl Creative {
         inventory: bool,
         chat: bool,
     ) -> (Vec<Action>, Key) {
+        // 1.0's GuiContainer.keyTyped: the inventory key shuts the screen, and nothing else
+        // is the screen's.
+        if self.style == Style::List {
+            let result = if inventory { Key::Close } else { Key::Pass };
+            return (Vec::new(), result);
+        }
         // A number key over an item puts a stack of it in that hotbar slot; over one of the
         // player's slots it trades places with the hotbar's.
         if let Some(hotbar) = number.filter(|&n| n < 9) {
@@ -762,7 +867,7 @@ impl Creative {
 
     /// Text pasted into the search.
     pub fn paste(&mut self, text: &str) {
-        if self.tab != Tab::Search {
+        if self.style == Style::List || self.tab != Tab::Search {
             return;
         }
         for c in text.chars().filter(|c| !c.is_control() && drawable(*c)) {
@@ -778,7 +883,7 @@ impl Creative {
     /// feet, the height it looks from, and its size. None on the other tabs.
     pub fn doll(&self, size: [i32; 2]) -> Option<([f32; 2], f32, f32)> {
         let [left, top] = origin(size);
-        (self.tab == Tab::Inventory).then(|| {
+        (self.style == Style::Tabs && self.tab == Tab::Inventory).then(|| {
             (
                 [(left + 43) as f32, (top + 45) as f32],
                 (top + 15) as f32,
@@ -789,7 +894,10 @@ impl Creative {
 
     /// Draws the screen and returns the tooltip, for the game to draw over the held item.
     pub fn build(&self, ctx: &Context<'_>, b: &mut Builder<'_>) -> Option<Tooltip> {
-        self.draw(ctx, b, skin())
+        match self.style {
+            Style::Tabs => self.draw(ctx, b, skin()),
+            Style::List => self.list_draw(ctx, b, classic_skin()),
+        }
     }
 
     /// `build`, from 1.6.4's textures when `skin` names the layer the first is on, otherwise
@@ -1048,5 +1156,6 @@ fn draw_tab(b: &mut Builder<'_>, tab: Tab, at: [i32; 2], current: bool, skin: Op
     b.solid([fx + fw - 1., join, 1., 5.], [0.; 3]);
 }
 
+pub mod classic;
 #[cfg(test)]
 mod tests;

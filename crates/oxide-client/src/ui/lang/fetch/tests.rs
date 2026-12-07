@@ -55,19 +55,19 @@ fn version_file_is_found_in_the_manifest() {
         { "id": "1.7.2", "url": "https://piston-meta.mojang.com/a/1.7.2.json", "sha1": HASH },
         { "id": "1.6.4", "url": "https://piston-meta.mojang.com/b/1.6.4.json", "sha1": HASH },
     ]});
-    let (url, hash) = version_entry(&manifest).unwrap();
+    let (url, hash) = version_entry(&manifest, VERSION).unwrap();
     assert_eq!(url, "https://piston-meta.mojang.com/b/1.6.4.json");
     assert_eq!(hash, HASH);
     // A manifest without it, or one that points elsewhere, is refused.
-    assert!(version_entry(&serde_json::json!({ "versions": [] })).is_err());
+    assert!(version_entry(&serde_json::json!({ "versions": [] }), VERSION).is_err());
     let elsewhere = serde_json::json!({ "versions": [
         { "id": "1.6.4", "url": "https://example.net/1.6.4.json", "sha1": HASH },
     ]});
-    assert!(version_entry(&elsewhere).is_err());
+    assert!(version_entry(&elsewhere, VERSION).is_err());
     let unhashed = serde_json::json!({ "versions": [
         { "id": "1.6.4", "url": "https://piston-meta.mojang.com/b/1.6.4.json", "sha1": "x" },
     ]});
-    assert!(version_entry(&unhashed).is_err());
+    assert!(version_entry(&unhashed, VERSION).is_err());
     let entry =
         serde_json::json!({ "url": "https://launcher.mojang.com/c/client.jar", "sha1": HASH });
     assert!(download_entry(&entry).is_ok());
@@ -189,6 +189,27 @@ fn languages_and_font_download_from_mojang() -> Result<()> {
     // A language 1.6.4 does not have is an error, and leaves nothing behind.
     assert!(ensure_files(Some("zz_ZZ")).is_err());
     assert!(!folder().join("zz_ZZ.lang").exists());
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
+/// Release 1.0's Creative inventory texture comes out of 1.0's own jar, and is the 256 pixel
+/// sheet the screen reads. It sets the data folder for the process, so it is run by itself.
+#[test]
+#[ignore = "network: downloads release 1.0's jar from Mojang"]
+fn classic_creative_texture_is_fetched_from_release_one() -> Result<()> {
+    let home = std::env::temp_dir().join(format!("oxide-classic-fetch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    assert!(classic_creative_texture_missing());
+    ensure_classic_creative_texture()?;
+    assert!(!classic_creative_texture_missing());
+    let image = image::open(classic_creative_path())?;
+    assert_eq!((image.width(), image.height()), (256, 256));
+    assert!(crate::creative_inventory::load_classic_texture());
+    // Fetched once, it is not fetched again.
+    ensure_classic_creative_texture()?;
     std::fs::remove_dir_all(&home)?;
     Ok(())
 }

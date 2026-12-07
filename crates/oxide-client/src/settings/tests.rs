@@ -633,3 +633,26 @@ fn item_tooltips_are_a_choice_that_is_kept() -> Result<()> {
     std::fs::remove_file(&path)?;
     Ok(())
 }
+
+#[test]
+fn creative_menu_is_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-creative-menu-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Release 1.6.4's until 1.0's is chosen, on Oxide Settings.
+    assert!(!options.classic_creative);
+    assert_eq!(options.label(Setting::CreativeMenu), "Creative Menu: 1.6.4");
+    assert!(Setting::OXIDE.contains(&Setting::CreativeMenu));
+    options.change(Setting::CreativeMenu);
+    assert_eq!(options.label(Setting::CreativeMenu), "Creative Menu: 1.0");
+    options.save(&path)?;
+    assert!(Settings::load(&path).classic_creative);
+    options.change(Setting::CreativeMenu);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).classic_creative);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}

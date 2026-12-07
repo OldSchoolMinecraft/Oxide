@@ -2,7 +2,7 @@
 //! for the player's own, and the middle button's pick block.
 
 use super::*;
-use creative_inventory::{Action, Key};
+use creative_inventory::{Action, Key, Style};
 
 /// What the Creative inventory reads of the session.
 fn context<'a>(
@@ -105,8 +105,16 @@ impl App {
         }
     }
 
-    /// Shuts the screen. What is held goes with it, as in 1.6.4, rather than being thrown.
+    /// Shuts the screen. What is held goes with it, as in 1.6.4, rather than being thrown;
+    /// 1.0's screen throws it, as its Container.onCraftGuiClosed does.
     pub(super) fn close_creative_screen(&mut self) {
+        if self.creative.style() == Style::List {
+            self.apply_creative(vec![Action::Click {
+                slot: -999,
+                button: 0,
+                shift: false,
+            }]);
+        }
         self.creative.close();
         if let Some(s) = &mut self.remote {
             s.inventory.cursor = None;
@@ -136,22 +144,35 @@ impl App {
         }
     }
 
-    /// Opens the screen, and the first time fetches release 1.6.4's textures for it in the
-    /// background; until they are there it is drawn from flat colors.
+    /// Opens the screen the Creative Menu setting chooses, and the first time fetches that
+    /// release's textures for it in the background; until they are there it is drawn from
+    /// flat colors.
     pub(super) fn show_creative_screen(&mut self) {
+        let style = if self.gui.options.classic_creative {
+            Style::List
+        } else {
+            Style::Tabs
+        };
+        self.creative.set_style(style);
         self.creative.show();
-        if creative_inventory::load_textures() {
+        if creative_inventory::load_textures_for(style) {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.creative_job.is_none()
             && !settings::offline()
-            && lang::fetch::creative_textures_missing()
+            && match style {
+                Style::Tabs => lang::fetch::creative_textures_missing(),
+                Style::List => lang::fetch::classic_creative_texture_missing(),
+            }
         {
             let (tx, rx) = std::sync::mpsc::channel();
             let wake = self.wake.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(lang::fetch::ensure_creative_textures());
+                let _ = tx.send(match style {
+                    Style::Tabs => lang::fetch::ensure_creative_textures(),
+                    Style::List => lang::fetch::ensure_classic_creative_texture(),
+                });
                 let _ = wake.send_event(());
             });
             self.creative_job = Some(rx);
@@ -170,6 +191,7 @@ impl App {
             match result {
                 Ok(()) => {
                     creative_inventory::load_textures();
+                    creative_inventory::load_classic_texture();
                 }
                 Err(error) => eprintln!("Creative inventory textures: {error:#}"),
             }

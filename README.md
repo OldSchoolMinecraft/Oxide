@@ -20,7 +20,7 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Singleplayer** with Beta world generation, mobs, redstone, pistons, the
   Nether and McRegion saves. Java Beta worlds can be
   imported.
-- **Creative mode** in singleplayer: release 1.6.4's, with only Beta 1.7.3's blocks and items.
+- **Creative mode** in singleplayer: release 1.6.4's, with only Beta 1.7.3's blocks and items, and a choice of 1.6.4's or 1.0's Creative inventory.
 - **Languages:** release 1.6.4's translations, chosen under Options > Language.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
 - **Texture packs**, including HD packs.
@@ -171,7 +171,9 @@ one, begun at the same moment, so the two of you keep time, and it stops when yo
 **Mini Herobrine** is the same model in Herobrine's skin. With **Pet Age** on Young either is
 the baby: its body half the size again, under a head nearly as large as before. The **Mini
 Enderman** is Minecraft 1.6.4's enderman, drawn with that release's model: long thin limbs
-that swing half as far as yours, a jaw under its head, and eyes that glow in the dark.
+that swing half as far as yours, a jaw under its head, and eyes that glow in the dark. Purple
+portal particles drift into it, two every tick, as they do into Minecraft's enderman; they
+follow the **Particles** setting.
 
 Two are dragons. The **Mini Ender Dragon** is Minecraft 1.6.4's ender dragon at an eighth of
 its size, drawn with that release's model: it beats its wings, slower the faster it flies,
@@ -252,6 +254,17 @@ The screen is laid out as 1.6.4 lays it out and drawn from 1.6.4's own textures:
 of Oxide: the first time the screen is opened the client fetches them from Mojang's servers,
 out of 1.6.4's 5 MB jar, into `creative` in its data folder. Until they are there, and with
 `--offline`, the same screen is drawn from flat colors.
+
+**Options > Oxide Settings > Creative Menu** chooses between that screen (**1.6.4**) and
+release 1.0's (**1.0**): one list of every block and item, eight across and nine down, with
+a scroll bar beside it and your hotbar under it, and nothing else. It has no tabs, no search
+and none of your other slots. The list is 1.0's own, in 1.0's order, with only what Beta
+1.7.3 has. Click an item to take one, Shift-click for a stack; click it again for one more,
+right-click for one less. It behaves as 1.0's does, quirks and all: it tells an item by its
+kind alone, so red wool held over white wool is one more red; Shift-click does nothing on
+the hotbar; and what you hold when you shut it is thrown, not kept. It is drawn from 1.0's
+own `allitems.png`, fetched from Mojang's servers out of 1.0's jar the first time it is
+opened, and from flat colors until then.
 
 What 1.6.4 keeps out of its tabs is out here too (fire, fluids, the monster spawner, and the
 like); HowManyItems and `/give` still have them. A monster spawner you place makes pigs, as

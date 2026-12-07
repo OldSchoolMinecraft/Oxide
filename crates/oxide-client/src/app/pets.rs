@@ -21,6 +21,20 @@ impl App {
             session.map(|s| &s.terrain),
             now,
         );
+        // A mini enderman's portal particles, unless particles are off.
+        let particles = self.pet.take_particles();
+        if self.gui.options.particles != 2
+            && let Some(session) = &self.remote
+        {
+            for (position, velocity) in particles {
+                self.ambient.spawned(
+                    crate::ambient_particles::Spawned::Portal,
+                    position,
+                    velocity,
+                    session.dimension,
+                );
+            }
+        }
         // The mini player wears its owner's skin and plays their emote with them.
         pet::upright::set_owner_look(self.appearances.look(&self.options.username));
         let emote = self

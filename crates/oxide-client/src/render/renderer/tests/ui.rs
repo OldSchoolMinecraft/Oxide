@@ -2336,3 +2336,120 @@ fn option_hints_and_player_list_render() -> Result<()> {
         .save(dir.join("oxide-settings-discord.png"))?;
     Ok(())
 }
+
+/// Release 1.0's Creative inventory, the Creative Menu setting's other choice: from flat
+/// colors, and then from 1.0's `allitems.png` where `OXIDE_TEST_ALLITEMS` names a copy of it
+/// (it is Mojang's, out of 1.0's jar). It sets the data folder for the process, so it is run
+/// by itself.
+#[test]
+#[ignore = "GPU: captures release 1.0's Creative inventory"]
+fn classic_creative_inventory_renders() -> Result<()> {
+    use crate::creative_inventory::{Context, Creative, Style};
+    let atlas = Atlas::load(None, false)?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/creative");
+    std::fs::create_dir_all(&dir)?;
+    let stack = |id, count| {
+        Some(crate::inventory::ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    let mut slots = [None; 45];
+    slots[36] = stack(276, 1);
+    slots[37] = stack(1, 64);
+    slots[44] = stack(50, 33);
+    let shoot = |renderer: &mut Renderer,
+                 size: (u32, u32),
+                 folder: &str|
+     -> Result<Vec<image::RgbaImage>> {
+        let (scale, (w, h)) = crate::hud::gui_size(size);
+        let gui = [w as i32, h as i32];
+        let mut screen = Creative::default();
+        screen.set_style(Style::List);
+        screen.show();
+        let mut shots = Vec::new();
+        // The panel is 176 by 208 in the middle: its first item, then its hotbar.
+        let (left, top) = ((gui[0] - 176) / 2, (gui[1] - 208) / 2);
+        for (name, mouse, scroll, held) in [
+            ("top", [left + 16, top + 26], 0_i32, None),
+            (
+                "scrolled",
+                [left + 16 + 18 * 3, top + 26 + 18 * 2],
+                -6,
+                None,
+            ),
+            ("end", [left + 16, top + 192], -99, stack(35, 7)),
+        ] {
+            for _ in 0..scroll.abs() {
+                screen.wheel(scroll);
+            }
+            let ctx = Context {
+                size: gui,
+                mouse,
+                shift: false,
+                slots: &slots,
+                cursor: held,
+            };
+            let mut b = crate::hud::Builder {
+                mesh: Mesh::default(),
+                scale,
+                glyph_widths: &atlas.ui.glyph_widths,
+            };
+            let tooltip = screen.build(&ctx, &mut b);
+            assert_eq!(screen.doll(gui), None);
+            if let Some(item) = held {
+                b.item(item, (mouse[0] - 8) as f32, (mouse[1] - 8) as f32);
+            }
+            if let Some(tooltip) = tooltip {
+                crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, gui);
+            }
+            renderer.replace_ui(&b.mesh, true);
+            let pixels = renderer.capture_image()?;
+            pixels.save(dir.join(format!("classic-{folder}-{}x{}-{name}.png", size.0, size.1)))?;
+            shots.push(pixels);
+        }
+        Ok(shots)
+    };
+    // A data folder of this test's own, with 1.0's texture in it when one is named.
+    let home = std::env::temp_dir().join(format!("oxide-classic-creative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    let texture = std::env::var_os("OXIDE_TEST_ALLITEMS");
+    for size in [(854, 480), (640, 480)] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+        let plain = shoot(&mut renderer, size, "plain")?;
+        // The list scrolls, and what is shown changes with it.
+        assert!(plain[0] != plain[1] && plain[1] != plain[2]);
+        // The panel's face is the grey of every container, and there is a lot of it.
+        let face = |pixels: &image::RgbaImage| {
+            pixels
+                .pixels()
+                .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
+                .count()
+        };
+        assert!(face(&plain[0]) > 5000);
+        let Some(texture) = &texture else {
+            continue;
+        };
+        let creative = crate::creative_inventory::folder();
+        std::fs::create_dir_all(&creative)?;
+        std::fs::copy(
+            texture,
+            creative.join(crate::creative_inventory::classic::TEXTURE),
+        )?;
+        assert!(!crate::lang::fetch::classic_creative_texture_missing());
+        assert!(crate::creative_inventory::load_classic_texture());
+        renderer.reload_assets(&atlas);
+        let textured = shoot(&mut renderer, size, "textured")?;
+        for (i, (plain, textured)) in plain.iter().zip(&textured).enumerate() {
+            assert!(face(textured) > 5000, "picture {i}");
+            // The first size's plain pictures were taken before the texture was there.
+            assert!(size != (854, 480) || plain != textured, "picture {i}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}

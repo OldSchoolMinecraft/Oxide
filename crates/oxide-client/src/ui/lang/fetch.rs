@@ -6,6 +6,9 @@
 //! languages) and each `lang/xx_XX.lang` by SHA-1, the name it is served under; the font is
 //! inside the jar. Every file is checked against the SHA-1 it was named by before it is kept.
 //! Offline mode fetches nothing.
+//!
+//! The Creative inventory's textures come the same way: release 1.6.4's out of its jar with
+//! the font, and release 1.0's one out of 1.0's jar.
 use super::{folder, valid_code};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -18,6 +21,8 @@ use std::{
 const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const OBJECTS: &str = "https://resources.download.minecraft.net";
 const VERSION: &str = "1.6.4";
+/// The release whose Creative inventory is the Creative Menu setting's other choice.
+const CLASSIC_VERSION: &str = "1.0";
 const MAX_MANIFEST: u64 = 8 * 1024 * 1024;
 const MAX_VERSION: u64 = 1024 * 1024;
 const MAX_INDEX: u64 = 4 * 1024 * 1024;
@@ -79,12 +84,12 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The URL and SHA-1 of 1.6.4's version file, from the launcher's manifest.
-fn version_entry(manifest: &serde_json::Value) -> Result<(String, String)> {
+/// The URL and SHA-1 of a release's version file, from the launcher's manifest.
+fn version_entry(manifest: &serde_json::Value, id: &str) -> Result<(String, String)> {
     let entry = manifest["versions"]
         .as_array()
-        .and_then(|versions| versions.iter().find(|v| v["id"] == VERSION))
-        .with_context(|| format!("the version manifest has no {VERSION}"))?;
+        .and_then(|versions| versions.iter().find(|v| v["id"] == id))
+        .with_context(|| format!("the version manifest has no {id}"))?;
     let url = entry["url"].as_str().context("the version has no URL")?;
     let hash = entry["sha1"].as_str().context("the version has no SHA-1")?;
     ensure!(mojang(url) && valid_hash(hash), "unexpected version entry");
@@ -101,9 +106,14 @@ fn download_entry(entry: &serde_json::Value) -> Result<(String, String)> {
 
 /// 1.6.4's version file, checked against the manifest's SHA-1.
 fn version(agent: &ureq::Agent) -> Result<serde_json::Value> {
+    version_of(agent, VERSION)
+}
+
+/// A release's version file, checked against the manifest's SHA-1.
+fn version_of(agent: &ureq::Agent, id: &str) -> Result<serde_json::Value> {
     let manifest = get(agent, MANIFEST, MAX_MANIFEST).context("version manifest")?;
     let manifest = serde_json::from_slice(&manifest).context("version manifest")?;
-    let (url, hash) = version_entry(&manifest)?;
+    let (url, hash) = version_entry(&manifest, id)?;
     let version = get(agent, &url, MAX_VERSION).context("version file")?;
     ensure!(sha1(&version) == hash, "the version file does not match");
     serde_json::from_slice(&version).context("version file")
@@ -235,6 +245,46 @@ pub fn ensure_creative_textures() -> Result<()> {
     let agent = agent();
     let version = version(&agent)?;
     save_jar_assets(&client_jar(&agent, &version)?)
+}
+
+/// Release 1.0's Creative inventory texture out of its jar, where it is `gui/allitems.png`.
+fn classic_creative_file(jar: &[u8]) -> Result<Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(jar)).context("the jar is not a ZIP")?;
+    let mut entry = archive
+        .by_name("gui/allitems.png")
+        .context("the jar has no gui/allitems.png")?;
+    let mut data = Vec::new();
+    entry.by_ref().take(MAX_PAGE + 1).read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= MAX_PAGE,
+        "gui/allitems.png is too large"
+    );
+    Ok(data)
+}
+
+fn classic_creative_path() -> std::path::PathBuf {
+    crate::creative_inventory::folder().join(crate::creative_inventory::classic::TEXTURE)
+}
+
+/// Whether `ensure_classic_creative_texture` has anything to fetch.
+pub fn classic_creative_texture_missing() -> bool {
+    !classic_creative_path().is_file()
+}
+
+/// Makes release 1.0's Creative inventory texture available in the data folder, out of its
+/// jar. If it is already there it is not fetched again.
+pub fn ensure_classic_creative_texture() -> Result<()> {
+    if !classic_creative_texture_missing() {
+        return Ok(());
+    }
+    ensure!(
+        !crate::settings::offline(),
+        "offline mode is on, so the Creative inventory's texture was not downloaded"
+    );
+    let agent = agent();
+    let version = version_of(&agent, CLASSIC_VERSION)?;
+    let jar = client_jar(&agent, &version)?;
+    write(&classic_creative_path(), &classic_creative_file(&jar)?)
 }
 
 fn have_font() -> bool {

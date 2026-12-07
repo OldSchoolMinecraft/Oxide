@@ -6,7 +6,7 @@
 //!
 //! `Layout` is where everything is, for drawing and for the pointer alike. `Showcase` keeps an
 //! entity of every pet, grown and young, standing still: they tick as the world's do, so the
-//! dragons and the chicken beat their wings and the ghast's tentacles sway.
+//! dragons beat their wings and the ghast's tentacles sway.
 
 use crate::{
     entities::{Entities, Kind, Update},
@@ -15,9 +15,11 @@ use crate::{
     pet::Pet,
     terrain::Terrain,
 };
-use glam::{DVec3, Quat, Vec3};
+use glam::{DVec3, Quat};
 use std::sync::Mutex;
 use web_time::Instant;
+
+mod order;
 
 /// Kinds of pet in a row of the grid: the seventeen and none take three rows of six.
 pub const COLUMNS: usize = 6;
@@ -249,6 +251,18 @@ impl Showcase {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = state.get_or_insert_with(|| State::new(now));
         state.entities.advance(now, &state.terrain);
+        // The screen's world is empty, so nothing in it has ground under it. A pet that walks
+        // stands all the same, as it does beside its owner: a chicken's wings stay folded.
+        for (index, pet) in Pet::choices().iter().enumerate() {
+            if pet.flies() {
+                continue;
+            }
+            for young in [false, true] {
+                if let Some(entity) = state.entities.tracked.get_mut(&id(index, young)) {
+                    entity.airborne = false;
+                }
+            }
+        }
         let open = now.saturating_duration_since(state.opened).as_secs_f32();
         draw(&state.entities, open)
     }
@@ -261,30 +275,37 @@ impl Showcase {
 
 /// A pet's model as a menu can draw it, in blocks about its feet: `view` turns it, and it
 /// faces the viewer when `view` is nothing. A menu has no depth to test against, so its faces
-/// are drawn far to near. The ones turned away are drawn too, as RenderLiving draws them:
-/// they are behind the ones that face the viewer, and seen through any of those that are
-/// clear, as a chicken's feet are seen through the top of the box its leg is. `None` for no
-/// pet, and for one whose texture has no layer to be drawn from this frame.
+/// are drawn in the order that puts the nearest last wherever two overlap (`order`). The ones
+/// turned away are drawn too, as RenderLiving draws them: they are behind the ones that face
+/// the viewer, and seen through any of those that are clear, as a chicken's feet are seen
+/// through the top of the box its leg is. `None` for no pet, and for one whose texture has
+/// no layer to be drawn from this frame.
 fn model(entities: &Entities, pet: Pet, young: bool, view: Quat, now: Instant) -> Option<Mesh> {
     let index = Pet::choices().iter().position(|choice| *choice == pet)?;
     let entity = entities.tracked.get(&id(index, young))?;
     let mesh = crate::entity_mesh::showcase(entity, now, view);
-    let point = |i: u32| Vec3::from_array(mesh.vertices[i as usize].position);
-    let mut quads: Vec<(f32, &[u32; 6])> = mesh
-        .indices
-        .as_chunks::<6>()
-        .0
-        .iter()
-        .map(|q| (q.iter().map(|&i| point(i).z).sum::<f32>() / 6., q))
-        .collect();
-    if quads.is_empty() {
+    if mesh.indices.is_empty() {
         return None;
     }
-    // A stable sort: what was added later, as a glow over what it glows on, stays in front.
-    quads.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let indices = quads.into_iter().flat_map(|(_, q)| *q).collect();
-    Some(Mesh { indices, ..mesh })
+    // Most pets stand still, and are the same from one frame to the next: the order found
+    // for one is kept while its mesh is what it was.
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut hasher, bytemuck::cast_slice(&mesh.vertices));
+    std::hash::Hasher::write(&mut hasher, bytemuck::cast_slice(&mesh.indices));
+    let hash = std::hash::Hasher::finish(&hasher);
+    let key = id(index, young);
+    let mut ordered = ORDERED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, kept)) = ordered.get(&key).filter(|(was, _)| *was == hash) {
+        return Some(kept.clone());
+    }
+    let mesh = order::paint_order(mesh);
+    ordered.insert(key, (hash, mesh.clone()));
+    Some(mesh)
 }
+
+/// The models last put in order, by their entity, with what their meshes hashed to.
+static ORDERED: Mutex<std::collections::BTreeMap<i32, (u64, Mesh)>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// The corners of what is drawn of a model, across and up, in blocks.
 fn extent(mesh: &Mesh) -> ([f32; 2], [f32; 2]) {

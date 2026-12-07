@@ -894,7 +894,7 @@ impl Gui {
                 b.center(
                     line,
                     w / 2.,
-                    h / 6. + 123. + row as f32 * 10.,
+                    h / 6. + 141. + row as f32 * 10.,
                     [1., 0.82, 0.4],
                 );
             }

@@ -421,7 +421,7 @@ impl Pet {
     }
 
     /// Whether it flies beside its owner rather than walking after them.
-    fn flies(self) -> bool {
+    pub fn flies(self) -> bool {
         matches!(
             self,
             Self::Ghast
@@ -975,7 +975,15 @@ pub struct Companion {
     body: Option<Body>,
     /// When the next tick is due.
     tick: Option<Instant>,
+    /// The portal particles an enderman has given off since the game last took them
+    /// (`take_particles`): where each ends, and how far from there it starts.
+    particles: Vec<(DVec3, DVec3)>,
+    /// What the particles' places are drawn from.
+    chance: u64,
 }
+
+/// An enderman's particles that wait to be taken: more than a few ticks' worth are not kept.
+const PARTICLES_KEPT: usize = 64;
 
 fn bounds(position: DVec3, half: f64, height: f64) -> BoundingBox {
     BoundingBox {
@@ -1339,6 +1347,49 @@ impl Companion {
             self.entities.clear();
         }
         self.tick = None;
+        self.particles.clear();
+    }
+
+    /// The portal particles the pet gave off since this was last asked, for the game to
+    /// draw: each one's end and its start from there, as World.spawnParticle takes a
+    /// "portal" particle's place and motion.
+    pub fn take_particles(&mut self) -> Vec<(DVec3, DVec3)> {
+        std::mem::take(&mut self.particles)
+    }
+
+    /// A number from 0 up to 1, as Random.nextDouble gives one.
+    fn chance(&mut self) -> f64 {
+        // SplitMix64: any state will do, and the pet's particles need no better.
+        self.chance = self.chance.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.chance;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// EntityEnderman.onLivingUpdate's two portal particles a tick: each ends somewhere in
+    /// the enderman's box, a quarter of a block lower, and starts up to a block off to the
+    /// side and up to one above. A mini enderman's are as much nearer as it is smaller.
+    fn enderman_particles(&mut self, position: DVec3, young: bool) {
+        let (half, height) = Pet::Enderman.size(young);
+        let width = half * 2.;
+        let scale = height / 2.9;
+        for _ in 0..2 {
+            let end = position
+                + DVec3::new(
+                    (self.chance() - 0.5) * width,
+                    self.chance() * height - 0.25 * scale,
+                    (self.chance() - 0.5) * width,
+                );
+            let start = DVec3::new(
+                (self.chance() - 0.5) * 2.,
+                -self.chance(),
+                (self.chance() - 0.5) * 2.,
+            ) * scale;
+            if self.particles.len() < PARTICLES_KEPT {
+                self.particles.push((end, start));
+            }
+        }
     }
 
     /// Each frame: the pet's ticks that are due, then the entity that draws it. Without a pet,
@@ -1393,6 +1444,11 @@ impl Companion {
                 true
             }
         };
+        if pet == Pet::Enderman
+            && let Some(position) = self.body.as_ref().map(|body| body.position)
+        {
+            self.enderman_particles(position, young);
+        }
         let Some(body) = &mut self.body else {
             return;
         };

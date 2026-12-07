@@ -1,5 +1,6 @@
 use super::*;
 use crate::pet::{Coat, parrot::Plumage, rabbit::Fur};
+use glam::Vec3;
 
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
@@ -170,20 +171,17 @@ fn every_pet_has_a_model_to_show_grown_and_young() {
                 .unwrap_or_else(|| panic!("{pet:?} has no model"));
             let young = model(entities, *pet, true, side, now)
                 .unwrap_or_else(|| panic!("a young {pet:?} has no model"));
-            // Every face is drawn, the ones turned away too, and nothing nearer before
-            // something further: a face turned away is behind the one that faces the viewer.
+            // Faces turned toward the viewer are drawn, and ones turned away too. The mesh's
+            // own corners come first, and after them those of the faces that were cut.
             let point = |i: u32| Vec3::from_array(grown.vertices[i as usize].position);
-            let mut last = f32::MIN;
             let (mut toward, mut away) = (0, 0);
-            for q in grown.indices.as_chunks::<6>().0 {
-                let normal = (point(q[1]) - point(q[0])).cross(point(q[2]) - point(q[0]));
+            assert_eq!(grown.indices.len() % 3, 0, "{pet:?}");
+            for triangle in grown.indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(point);
+                let normal = (b - a).cross(c - a);
                 toward += usize::from(normal.z > 0.);
                 away += usize::from(normal.z < 0.);
-                let depth = q.iter().map(|&i| point(i).z).sum::<f32>() / 6.;
-                assert!(depth >= last, "{pet:?}");
-                last = depth;
             }
-            assert_eq!(grown.indices.len(), grown.vertices.len() / 4 * 6, "{pet:?}");
             assert!(
                 toward > 0 && away > 0,
                 "{pet:?}: {toward} toward, {away} away"
@@ -306,22 +304,18 @@ fn screen_draws_the_chosen_pet_under_its_name() {
     assert_eq!(note([1., 1.]), 0);
 }
 
-/// The chicken as the screen shows it: its wings beat, as the parrots' and the dragons' do,
-/// and its feet are under it. A foot is the underside of the box a leg is, seen through the
-/// box's clear top, so it is there only if the faces turned away are drawn.
+/// The chicken as the screen shows it: it stands with its wings folded, and its feet are
+/// under it. A foot is the underside of the box a leg is, seen through the box's clear top,
+/// so it is there only if the faces turned away are drawn.
 #[test]
-fn the_chicken_beats_its_wings_and_shows_its_feet() {
+fn the_chicken_stands_with_folded_wings_and_shows_its_feet() {
     let showcase = Showcase::default();
     let start = Instant::now();
     // As the screen looks at it: from the side, and a little from above.
     let view = Quat::from_rotation_x(12_f32.to_radians()) * Quat::from_rotation_y(-0.65);
     let at = |seconds: f32| start + std::time::Duration::from_secs_f32(seconds);
-    // The screen opens, and its pets are made: their wings beat from then.
     showcase.with(start, |_, _| ());
-    // Ten beats on, and then a quarter and three quarters of a beat after that: the wings
-    // are half spread, spread wide and folded.
-    let beat = std::f32::consts::TAU / 40.;
-    let frames: Vec<Mesh> = [10. * beat, 10.25 * beat, 10.75 * beat]
+    let frames: Vec<Mesh> = [0.02, 0.61, 1.37, 2.]
         .into_iter()
         .map(|seconds| {
             let now = at(seconds);
@@ -330,66 +324,180 @@ fn the_chicken_beats_its_wings_and_shows_its_feet() {
             })
         })
         .collect();
-    // ModelChicken's eight boxes, every face of each.
+    // ModelChicken's eight boxes are the mesh's own corners, before those of the faces that
+    // were cut, and none of them moves: the wings, its last two boxes, lie against its sides.
     for frame in &frames {
-        assert_eq!(frame.vertices.len(), 8 * 24);
-        assert_eq!(frame.indices.len(), 8 * 36);
+        assert!(frame.vertices.len() >= 8 * 24);
+        for (a, b) in frame.vertices[..8 * 24].iter().zip(&frames[0].vertices) {
+            assert_eq!(a.position, b.position);
+        }
     }
-    // The wings are its last two boxes; the rest of it stands still.
-    let moved = |a: &Mesh, b: &Mesh, vertices: std::ops::Range<usize>| {
-        vertices
-            .map(|i| {
-                (Vec3::from_array(a.vertices[i].position)
-                    - Vec3::from_array(b.vertices[i].position))
-                .length()
-            })
-            .fold(0., f32::max)
-    };
-    let wings = 6 * 24..8 * 24;
-    assert!(moved(&frames[0], &frames[1], wings.clone()) > 0.1);
-    assert!(moved(&frames[0], &frames[2], wings.clone()) > 0.1);
-    assert!(moved(&frames[1], &frames[2], wings.clone()) > 0.2);
-    assert!(moved(&frames[0], &frames[2], 0..4 * 24) < 1e-4);
-
-    // Its feet: the undersides of the two legs (the fifth and sixth boxes), the lowest faces
-    // of it as it stands. They are drawn, though they are turned away from the viewer.
-    let now = at(10. * beat);
+    // Folded, a wing is a box an inch thick against the body: no wider across than that,
+    // where spread it would stand out four.
+    let now = at(0.5);
     let level = showcase.with(now, |entities, _| {
         model(entities, Pet::Chicken, false, Quat::IDENTITY, now).expect("a chicken")
     });
-    let lowest = level
-        .vertices
+    for wing in [6, 7] {
+        let across = level.vertices[wing * 24..wing * 24 + 24]
+            .iter()
+            .map(|v| v.position[0]);
+        let width = across.clone().fold(f32::MIN, f32::max) - across.fold(f32::MAX, f32::min);
+        assert!((width - 1. / 16.).abs() < 1e-4, "a wing is {width} across");
+    }
+
+    // Its feet: the undersides of the two legs (the fifth and sixth boxes), three pixels
+    // square each, the lowest of it as it stands. All of each is drawn, in however many
+    // parts, though it is turned away from the viewer.
+    let lowest = level.vertices[..8 * 24]
         .iter()
         .map(|v| v.position[1])
         .fold(f32::MAX, f32::min);
-    let mut feet: Vec<[u32; 6]> = level
-        .indices
-        .as_chunks::<6>()
-        .0
-        .iter()
-        .filter(|q| {
-            q.iter()
-                .all(|&i| (level.vertices[i as usize].position[1] - lowest).abs() < 1e-3)
-        })
-        .copied()
-        .collect();
-    assert_eq!(feet.len(), 2, "one foot under each leg");
     let frame = &frames[0];
     let point = |i: u32| Vec3::from_array(frame.vertices[i as usize].position);
-    for foot in &mut feet {
-        assert!(
-            foot.iter()
-                .all(|&i| (4 * 24..6 * 24).contains(&(i as usize)))
-        );
-        // The same face in the screen's view.
-        let drawn = frame
-            .indices
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .find(|q| *q == foot)
-            .expect("the foot is drawn");
-        let normal = (point(drawn[1]) - point(drawn[0])).cross(point(drawn[2]) - point(drawn[0]));
-        assert!(normal.z < 0., "a foot faces down, away from the viewer");
+    for leg in [4, 5] {
+        // The leg's corners that are on the ground, as the screen's view has them.
+        let ground: Vec<Vec3> = (leg * 24..leg * 24 + 24)
+            .filter(|&i| (level.vertices[i].position[1] - lowest).abs() < 1e-4)
+            .map(|i| point(i as u32))
+            .collect();
+        assert_eq!(ground.len(), 12, "four corners, each of three faces");
+        let least = ground.iter().copied().fold(Vec3::MAX, Vec3::min) - 1e-4;
+        let most = ground.iter().copied().fold(Vec3::MIN, Vec3::max) + 1e-4;
+        // The plane the foot is in: the ground, turned as the view turns it.
+        let down = view * Vec3::NEG_Y;
+        let height = down.dot(ground[0]);
+        let mut drawn = 0.;
+        for triangle in frame.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(point);
+            let on_foot = [a, b, c].iter().all(|p| {
+                (down.dot(*p) - height).abs() < 1e-4 && p.cmpge(least).all() && p.cmple(most).all()
+            });
+            let normal = (b - a).cross(c - a);
+            if on_foot {
+                assert!(normal.z < 0., "a foot faces down, away from the viewer");
+                drawn += normal.length() / 2.;
+            }
+        }
+        let foot = (3_f32 / 16.).powi(2);
+        assert!((drawn - foot).abs() < 1e-4, "{drawn} of a foot of {foot}");
     }
+}
+
+/// Of a grid of places across a model's picture, how many it covers and at how many of those
+/// the face drawn last is not the nearest there: what a depth buffer would show otherwise.
+fn wrong_places(mesh: &Mesh) -> (usize, usize) {
+    use glam::Vec2;
+    const GRID: usize = 96;
+    let point = |i: u32| Vec3::from_array(mesh.vertices[i as usize].position);
+    let triangles: Vec<[Vec3; 3]> = mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| t.map(point))
+        .collect();
+    let (least, most) = extent(mesh);
+    let (mut covered, mut wrong) = (0, 0);
+    for row in 0..GRID {
+        for column in 0..GRID {
+            let along = |axis: usize, step: usize| {
+                least[axis] + (most[axis] - least[axis]) * (step as f32 + 0.5) / GRID as f32
+            };
+            let at = Vec2::new(along(0, column), along(1, row));
+            let (mut nearest, mut last) = (f32::MIN, None);
+            for [a, b, c] in &triangles {
+                let (ab, ac) = ((*b - *a).truncate(), (*c - *a).truncate());
+                let twice = ab.perp_dot(ac);
+                if twice.abs() < 1e-9 {
+                    continue;
+                }
+                let from = at - a.truncate();
+                let (u, v) = (from.perp_dot(ac) / twice, ab.perp_dot(from) / twice);
+                // Inside it, and not on an edge it shares with its neighbor.
+                if u < 1e-3 || v < 1e-3 || u + v > 1. - 1e-3 {
+                    continue;
+                }
+                let depth = a.z + u * (b.z - a.z) + v * (c.z - a.z);
+                nearest = nearest.max(depth);
+                last = Some(depth);
+            }
+            if let Some(depth) = last {
+                covered += 1;
+                wrong += usize::from(nearest - depth > 2e-3);
+            }
+        }
+    }
+    (covered, wrong)
+}
+
+/// Every pet, grown and young, from the side the grid shows it and all the way round as the
+/// chosen one turns: at every place the face drawn last is the nearest one there, as a depth
+/// buffer would have it. Sorting the faces by their middles, as the screen once did, gets
+/// places wrong on every one of them.
+#[test]
+fn every_pet_is_drawn_nearest_face_last_from_every_side() {
+    let showcase = Showcase::default();
+    let now = Instant::now();
+    let mut views = vec![Quat::from_rotation_x(14_f32.to_radians()) * Quat::from_rotation_y(-0.65)];
+    views.extend((0..16).map(|step| {
+        Quat::from_rotation_x(12_f32.to_radians())
+            * Quat::from_rotation_y(step as f32 * std::f32::consts::TAU / 16. + 0.1)
+    }));
+    let mut most_parts = 0;
+    showcase.with(now, |entities, _| {
+        for (index, pet) in Pet::choices().iter().enumerate().skip(1) {
+            for young in [false, true] {
+                let mut by_middles = 0;
+                for view in &views {
+                    let mesh = model(entities, *pet, young, *view, now).expect("a model");
+                    let (places, wrong) = wrong_places(&mesh);
+                    assert!(places > 200, "{pet:?} covers {places} places");
+                    assert_eq!(wrong, 0, "{pet:?} (young: {young}) of {places} places");
+                    most_parts = most_parts.max(mesh.indices.len() / 3);
+                    // What sorting the faces by their middles draws.
+                    let entity = &entities.tracked[&id(index, young)];
+                    let raw = crate::entity_mesh::showcase(entity, now, *view);
+                    let depth = |i: u32| raw.vertices[i as usize].position[2];
+                    let mut quads: Vec<[u32; 6]> = raw.indices.as_chunks::<6>().0.to_vec();
+                    quads.sort_by(|a, b| {
+                        let middle = |q: &[u32; 6]| q.iter().map(|&i| depth(i)).sum::<f32>();
+                        middle(a).total_cmp(&middle(b))
+                    });
+                    let sorted = Mesh {
+                        indices: quads.into_iter().flatten().collect(),
+                        ..raw
+                    };
+                    by_middles += wrong_places(&sorted).1;
+                }
+                assert!(by_middles > 0, "{pet:?} (young: {young})");
+            }
+        }
+    });
+    // Cutting the faces where they cross leaves a model a few times its triangles, no more.
+    assert!(most_parts < 6000, "{most_parts} triangles");
+    println!("the most triangles a model is drawn in: {most_parts}");
+}
+
+/// A whole screen's models are put in order in a small part of a frame.
+#[test]
+fn ordering_every_model_is_quick() {
+    let showcase = Showcase::default();
+    let now = Instant::now();
+    let view = Quat::from_rotation_x(14_f32.to_radians()) * Quat::from_rotation_y(-0.65);
+    showcase.with(now, |entities, _| {
+        let started = Instant::now();
+        let mut triangles = 0;
+        for pet in &Pet::choices()[1..] {
+            triangles += model(entities, *pet, false, view, now)
+                .unwrap()
+                .indices
+                .len()
+                / 3;
+        }
+        let took = started.elapsed();
+        println!("{triangles} triangles of every pet in {took:?}");
+        // Every choice at once is more than the screen ever shows. A debug build is slow.
+        assert!(took.as_millis() < 250, "{took:?}");
+    });
 }

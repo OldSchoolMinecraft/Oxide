@@ -1936,7 +1936,7 @@ fn oxide_settings_says_when_discord_has_nothing_to_show() {
         .filter(|button| button.action != Action::SettingsDone)
         .map(|button| button.rect[1] + button.rect[3])
         .fold(0., f32::max);
-    let (first, last) = (240. / 6. + 123., 240. / 6. + 133. + 8.);
+    let (first, last) = (240. / 6. + 141., 240. / 6. + 151. + 8.);
     assert!(
         first >= lowest && last <= done.rect[1],
         "{lowest} {first} {last} {}",

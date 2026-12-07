@@ -603,6 +603,7 @@ fn main() -> Result<()> {
     app.start_language();
     // The Creative inventory's textures, if an earlier run fetched them.
     creative_inventory::load_textures();
+    creative_inventory::load_classic_texture();
     let ran = event_loop.run_app(&mut app);
     if let Some(renderer) = &mut app.renderer {
         renderer.cancel_startup();

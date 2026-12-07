@@ -1539,13 +1539,10 @@ pub fn portrait_with_fire(
 /// yaw and `view` are nothing. Empty when its texture has no layer to be drawn from this frame.
 pub fn showcase(entity: &Entity, now: Instant, view: Quat) -> Mesh {
     let origin = entity.transform(now).0;
-    // The seconds a chicken's wings beat by: the menu's entity has its own, from when it was
-    // made, as the world's have the game's.
-    let time = now.saturating_duration_since(entity.created).as_secs_f32();
     let mut mesh = build_filtered(
         std::iter::once(entity),
         now,
-        time,
+        0.,
         None,
         origin,
         Vec3::NEG_Z,

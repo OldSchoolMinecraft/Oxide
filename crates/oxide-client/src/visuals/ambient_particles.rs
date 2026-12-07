@@ -17,6 +17,9 @@ pub enum Spawned {
     Flame,
     /// "explode": a puff, as a mob leaves or a spawner makes one.
     Explode,
+    /// "portal": its place is where it ends and its velocity how far from there it starts,
+    /// as a portal's and an enderman's are.
+    Portal,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -343,6 +346,7 @@ impl Ambient {
             Spawned::Note => self.spawn(Kind::Note, position, velocity, false, None),
             Spawned::Flame => self.spawn(Kind::Flame, position, velocity, false, None),
             Spawned::Explode => self.puff(position, velocity),
+            Spawned::Portal => self.spawn(Kind::Portal, position, velocity, false, None),
         }
     }
 

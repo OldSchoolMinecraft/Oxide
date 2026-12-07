@@ -1266,3 +1266,65 @@ fn the_mini_player_wears_its_owners_skin_and_plays_their_emote_with_them() {
         "{young_top}"
     );
 }
+
+#[test]
+fn the_enderman_gives_off_portal_particles() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let run = |pet: Pet, young: bool, ticks: u32| {
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        // It appears, and what it gave off before it stood where it stands is put by.
+        for _ in 0..40 {
+            now += TICK;
+            companion.update(pet, young, Some(here), Some(&terrain), now);
+        }
+        companion.take_particles();
+        for _ in 0..ticks {
+            now += TICK;
+            companion.update(pet, young, Some(here), Some(&terrain), now);
+        }
+        let at = position(&companion);
+        (companion, at)
+    };
+    for young in [false, true] {
+        // EntityEnderman.onLivingUpdate: two a tick.
+        let (mut companion, at) = run(Pet::Enderman, young, 10);
+        let particles = companion.take_particles();
+        assert_eq!(particles.len(), 20);
+        // Taken, they are gone until the next tick.
+        assert!(companion.take_particles().is_empty());
+        let (half, height) = Pet::Enderman.size(young);
+        let scale = height / 2.9;
+        let (mut left, mut right, mut low, mut high) = (0, 0, 0, 0);
+        for (end, start) in &particles {
+            // Each ends in the enderman's box, a quarter of its block lower, and starts no
+            // further off than its size allows: to the side, and from above.
+            let from = *end - at;
+            assert!(
+                from.x.abs() <= half + 1e-9 && from.z.abs() <= half + 1e-9,
+                "{from}"
+            );
+            assert!((-0.25 * scale..=height).contains(&from.y), "{from}");
+            assert!(start.x.abs() <= scale && start.z.abs() <= scale, "{start}");
+            assert!((-scale..=0.).contains(&start.y), "{start}");
+            left += usize::from(from.x < 0.);
+            right += usize::from(from.x > 0.);
+            low += usize::from(from.y < height / 2.);
+            high += usize::from(from.y > height / 2.);
+        }
+        // They are all about it, not in one place.
+        assert!(left > 2 && right > 2 && low > 2 && high > 2);
+        // No more wait to be taken than a few ticks give.
+        let (mut companion, _) = run(Pet::Enderman, young, 200);
+        assert_eq!(companion.take_particles().len(), PARTICLES_KEPT);
+    }
+    // No other pet gives any off, and an enderman's go when it does.
+    for pet in [Pet::Herobrine, Pet::MiniPlayer, CAT_PET, Pet::Ghast] {
+        let (mut companion, _) = run(pet, false, 10);
+        assert!(companion.take_particles().is_empty(), "{pet:?}");
+    }
+    let (mut companion, _) = run(Pet::Enderman, false, 5);
+    companion.clear();
+    assert!(companion.take_particles().is_empty());
+}
