@@ -2,14 +2,14 @@
 //!
 //! `pets.json` names the SHA-256 of `pets.zip` (`bundle_sha256`). The archive keeps each
 //! texture where the data folder does: `cat/black.png`, `aether/sheepuff.png`,
-//! `dragon/dragon.png`. A texture the
+//! `dragon/dragon.png`, `rabbit/brown.png`. A texture the
 //! folder already has is left alone, so the player's own stay; the others are copied out of
 //! the archive, which is kept beside them as `pets/textures.zip` and `pets/textures.json`.
 //!
 //! The network is asked only when a texture is missing that the kept archive cannot supply:
 //! first for `pets.json`, and for `pets.zip` only if it names another archive than the one
 //! kept. Offline mode never asks.
-use super::{Coat, Sheet, dragon, valid_texture};
+use super::{Coat, Fur, Sheet, dragon, valid_texture};
 use crate::assets::default_textures::{agent, get, sha256, write};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -40,6 +40,7 @@ fn wanted() -> impl Iterator<Item = Wanted> {
         .into_iter()
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file())))
         .chain(dragon::FILES.map(|file| ("dragon", file)))
+        .chain(Fur::ALL.map(|fur| ("rabbit", fur.file())))
 }
 
 /// The textures `folder` does not have.

@@ -385,6 +385,9 @@ impl Entity {
             if matches!(self.kind, Kind::Mob(50)) {
                 self.mob_animation.tick_fuse(self.byte(16) as i8);
             }
+            if matches!(self.kind, Kind::Mob(crate::pet::RABBIT)) {
+                self.mob_animation.tick_rabbit(self.airborne);
+            }
             if matches!(
                 self.kind,
                 Kind::Mob(crate::pet::ENDER_DRAGON | crate::pet::RED_DRAGON)

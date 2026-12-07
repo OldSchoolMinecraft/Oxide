@@ -18,10 +18,10 @@ use glam::{DVec3, Quat, Vec3};
 use std::sync::Mutex;
 use web_time::Instant;
 
-/// Pets in a row of the grid: the fifteen and none make four rows of four.
-pub const COLUMNS: usize = 4;
+/// Pets in a row of the grid: the twenty-three and none take five rows of five, less one.
+pub const COLUMNS: usize = 5;
 /// A pet's square in the grid, and the space between two.
-const TILE: f32 = 32.;
+const TILE: f32 = 26.;
 const GAP: f32 = 2.;
 /// How wide the grid is, and how far from it the chosen pet's picture is.
 const GRID: f32 = COLUMNS as f32 * TILE + (COLUMNS as f32 - 1.) * GAP;

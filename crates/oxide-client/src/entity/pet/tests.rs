@@ -747,3 +747,179 @@ fn dragons_textures_come_out_of_a_minecraft_jar() {
     }
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn the_rabbits_are_pets() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    for (index, fur) in Fur::ALL.into_iter().enumerate() {
+        let pet = Pet::Rabbit(fur);
+        assert_eq!(Pet::from_key(pet.key()), pet);
+        assert!(pet.hops() && !pet.flies() && !pet.floats());
+        for young in [false, true] {
+            let mut companion = Companion::default();
+            let mut now = Instant::now();
+            for _ in 0..40 {
+                now += TICK;
+                companion.update(pet, young, Some(here), Some(&terrain), now);
+            }
+            let entity = &companion.entities.tracked[&ID];
+            assert!(matches!(entity.kind, Kind::Mob(RABBIT)));
+            assert_eq!(usize::from(entity.byte(18)), index);
+            assert_eq!(entity.byte(12) != 0, young);
+            // It stands on the ground beside its owner.
+            assert!((position(&companion).y - 1.).abs() < 1e-6, "{fur:?}");
+            // ModelRabbit's twelve boxes, drawn from its fur's half of a layer.
+            let (model, top) = mesh(&companion, now);
+            assert_eq!(model.vertices.len(), 12 * 24, "{fur:?}");
+            let lower = index % 2 == 1;
+            for vertex in &model.vertices {
+                assert!(vertex.mode == 15. && vertex.tile >= crate::emote::model::layers::FIRST);
+                assert_eq!(vertex.uv[1] > 0.5, lower, "{fur:?} at {:?}", vertex.uv);
+            }
+            // Its ears are 17 pixels up, less the tilt of a head that looks up at its owner;
+            // a young one's head sits five pixels lower.
+            let ears = if young { 0.6..0.8 } else { 0.9..1.1 };
+            assert!(ears.contains(&top), "{fur:?} is {top} tall");
+            assert!(pet.name_height(young) > top + 0.3);
+        }
+    }
+    assert_eq!(Pet::Rabbit(Fur::Killer).label(), "Killer Bunny");
+    assert_eq!(Pet::from_key("rabbit_salt"), Pet::Rabbit(Fur::Salt));
+}
+
+#[test]
+fn a_rabbit_goes_in_hops_and_keeps_up() {
+    let terrain = flat();
+    let pet = Pet::Rabbit(Fur::Brown);
+    // Beside an owner who walks, and one who sprints.
+    for (pace, reach) in [(0.216, 6.), (0.28, 9.)] {
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        // Well inside the world the test has: at its edge a pet appears beside its owner.
+        let mut here = owner(-10.5, 0.5);
+        for _ in 0..20 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        let (mut hops, mut aloft, mut was_up, mut furthest) = (0, 0, false, 0_f64);
+        let mut last = position(&companion);
+        for _ in 0..120 {
+            here.feet.x += pace;
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+            let at = position(&companion);
+            let up = at.y > 1.001;
+            hops += u32::from(up && !was_up);
+            aloft += u32::from(up);
+            was_up = up;
+            furthest = furthest.max((here.feet - at).length());
+            // It gets there by hopping, never by appearing there.
+            assert!(
+                (at - last).length() < 1.,
+                "{pace}: from {last} to {at}, its owner at {}",
+                here.feet
+            );
+            // A hop, not a leap: it does not rise half a block.
+            assert!(at.y < 1.6, "{pace}: {}", at.y);
+            last = at;
+        }
+        assert!(hops >= 8, "{pace}: {hops} hops");
+        assert!(aloft >= 60, "{pace}: {aloft} ticks in the air");
+        assert!(furthest < reach, "{pace}: {furthest} behind");
+        // Its entity is in the air with it, for its legs to stretch.
+        let entity = &companion.entities.tracked[&ID];
+        assert!(entity.mob_animation.hop(1.) >= 0.);
+    }
+    // Its owner stopped, it comes up to them and then keeps to the ground.
+    let mut companion = Companion::default();
+    let here = owner(0.5, 0.5);
+    let mut now = Instant::now();
+    for _ in 0..100 {
+        now += TICK;
+        companion.update(pet, false, Some(here), Some(&terrain), now);
+    }
+    let rest = position(&companion);
+    for _ in 0..40 {
+        now += TICK;
+        companion.update(pet, false, Some(here), Some(&terrain), now);
+        assert_eq!(position(&companion), rest);
+    }
+    assert!((rest.y - 1.).abs() < 1e-6);
+}
+
+#[test]
+fn a_rabbit_leaps_up_a_block() {
+    let mut terrain = flat();
+    // A wall a block high across its way, and its owner on the far side of it, up on it.
+    for z in -4..=4 {
+        for x in 4..=12 {
+            set(&mut terrain, IVec3::new(x, 1, z), block::STONE);
+        }
+    }
+    let pet = Pet::Rabbit(Fur::White);
+    let mut companion = Companion::default();
+    let mut now = Instant::now();
+    let start = owner(0.5, 0.5);
+    for _ in 0..20 {
+        now += TICK;
+        companion.update(pet, false, Some(start), Some(&terrain), now);
+    }
+    let above = Owner {
+        feet: DVec3::new(8.5, 2., 0.5),
+        sneaking: false,
+    };
+    let mut hopped = false;
+    for _ in 0..80 {
+        now += TICK;
+        companion.update(pet, false, Some(above), Some(&terrain), now);
+        let at = position(&companion);
+        hopped |= at.y > 1.1 && at.x < 4.5;
+    }
+    let at = position(&companion);
+    assert!(hopped, "it left the ground on its way");
+    assert!((at.y - 2.).abs() < 1e-6 && at.x > 4., "it is at {at}");
+}
+
+#[test]
+fn rabbits_textures_come_out_of_a_minecraft_jar() {
+    use std::io::Write;
+    let sheet = |width: u32, height: u32| {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([9, 9, 9, 255]));
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    };
+    let home = std::env::temp_dir().join(format!("oxide-pet-rabbit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let jar = home.join("1.8.9.jar");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+    for fur in Fur::ALL {
+        let name = format!("assets/minecraft/textures/entity/rabbit/{}", fur.file());
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        // One is not a rabbit's sheet, and is left where it is.
+        let bytes = if fur == Fur::Gold {
+            sheet(64, 64)
+        } else {
+            sheet(64, 32)
+        };
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.finish().unwrap();
+    let pets = home.join("pets");
+    assert_eq!(import_into(&jar, &pets).unwrap(), 7);
+    for fur in Fur::ALL {
+        let copied = pets.join("rabbit").join(fur.file());
+        assert_eq!(copied.is_file(), fur != Fur::Gold, "{fur:?}");
+    }
+    assert!(!pets.join("cat").exists() && !pets.join("dragon").exists());
+    std::fs::remove_dir_all(&home).unwrap();
+}

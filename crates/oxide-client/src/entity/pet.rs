@@ -25,6 +25,9 @@
 //! size, drawn as ModelDragon and RenderDragon draw it, and the red dragon is the same in red.
 //! They fly as the ghast does (`dragon`).
 //!
+//! Eight are rabbits, release 1.8.9's: one for each of its furs, drawn as ModelRabbit draws
+//! it and going in hops (`rabbit`).
+//!
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
@@ -53,11 +56,15 @@ use web_time::{Duration, Instant};
 #[cfg(not(target_arch = "wasm32"))]
 mod download;
 pub mod dragon;
+pub mod rabbit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::start as download_textures;
+use rabbit::Fur;
 
 /// EntityOcelot's entity id in the releases that have it.
 pub const CAT: u8 = 98;
+/// EntityRabbit's, likewise.
+pub const RABBIT: u8 = 101;
 /// The mini ghast's id: this client's own, which no Minecraft entity has. It is drawn as
 /// Beta's ghast is, a fraction of the size.
 pub const MINI_GHAST: u8 = 156;
@@ -187,6 +194,7 @@ pub enum Pet {
     Sheep,
     Cow,
     Chicken,
+    Rabbit(Fur),
     Ghast,
     Phyg,
     FlyingCow,
@@ -198,7 +206,7 @@ pub enum Pet {
 
 impl Pet {
     /// Every choice, none first: the order of the Pets screen's grid.
-    const CYCLE: [Self; 16] = [
+    const CYCLE: [Self; 24] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
@@ -208,6 +216,14 @@ impl Pet {
         Self::Sheep,
         Self::Cow,
         Self::Chicken,
+        Self::Rabbit(Fur::Brown),
+        Self::Rabbit(Fur::White),
+        Self::Rabbit(Fur::Black),
+        Self::Rabbit(Fur::Splotched),
+        Self::Rabbit(Fur::Gold),
+        Self::Rabbit(Fur::Salt),
+        Self::Rabbit(Fur::Toast),
+        Self::Rabbit(Fur::Killer),
         Self::Ghast,
         Self::Phyg,
         Self::FlyingCow,
@@ -226,6 +242,7 @@ impl Pet {
             Self::Sheep => "sheep",
             Self::Cow => "cow",
             Self::Chicken => "chicken",
+            Self::Rabbit(fur) => fur.key(),
             Self::Ghast => "ghast",
             Self::Phyg => "phyg",
             Self::FlyingCow => "flying_cow",
@@ -251,6 +268,7 @@ impl Pet {
             Self::Sheep => "Sheep",
             Self::Cow => "Cow",
             Self::Chicken => "Chicken",
+            Self::Rabbit(fur) => fur.label(),
             Self::Ghast => "Mini Ghast",
             Self::Phyg => "Flying Pig",
             Self::FlyingCow => "Flying Cow",
@@ -275,8 +293,13 @@ impl Pet {
     /// holds the sneaking (2) and sprinting (8) flags, its 16 sitting (1) and tamed (4), its
     /// 18 the coat. The others' 16 is Beta's own: a sheep's is its wool, white and unshorn.
     fn metadata(self, young: bool, gait: u8, sitting: bool) -> Metadata {
-        let Self::Cat(coat) = self else {
-            return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]);
+        // A rabbit's 18 is its fur, as EntityRabbit's is its type.
+        let coat = match self {
+            Self::Cat(coat) => coat,
+            Self::Rabbit(fur) => {
+                return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, fur as u8)]);
+            }
+            _ => return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]),
         };
         Metadata::from([
             (0, gait),
@@ -295,6 +318,7 @@ impl Pet {
             Self::Sheep => 91,
             Self::Cow => 92,
             Self::Chicken => 93,
+            Self::Rabbit(_) => RABBIT,
             Self::Ghast => MINI_GHAST,
             Self::Phyg => PHYG,
             Self::FlyingCow => FLYING_COW,
@@ -313,6 +337,11 @@ impl Pet {
         )
     }
 
+    /// Whether it goes in hops rather than walking: a rabbit.
+    fn hops(self) -> bool {
+        matches!(self, Self::Rabbit(_))
+    }
+
     /// Whether it floats down when it falls: EntityChicken's flutter, and the puffed-up
     /// sheepuff's and aerbunny's.
     fn floats(self) -> bool {
@@ -327,6 +356,8 @@ impl Pet {
             Self::Pig => (0.9, 0.9),
             Self::Sheep | Self::Cow => (0.9, 1.3),
             Self::Chicken => (0.3, 0.7),
+            // EntityRabbit.setSize in release 1.8.9.
+            Self::Rabbit(_) => (0.6, 0.7),
             // Its body and what hangs under it, at `GHAST_SCALE`.
             Self::Ghast => (0.6, 0.9),
             // A pig and a cow at `MINI`.
@@ -351,6 +382,8 @@ impl Pet {
             Self::Sheep => (22.6, 14.6),
             Self::Cow => (26., 18.),
             Self::Chicken => (15., 10.),
+            // The tips of its ears; a young one's head is as large, on half the body.
+            Self::Rabbit(_) => (17., 12.),
             // 24 pixels of a model drawn at `GHAST_SCALE`.
             Self::Ghast => (14.4, 9.6),
             Self::Phyg => (10., 9.),
@@ -454,6 +487,7 @@ fn reload_textures() {
     *TEXTURES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SHEETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     dragon::forget();
+    rabbit::forget();
 }
 
 fn load_textures() -> [Arc<Texture>; 4] {
@@ -597,9 +631,9 @@ fn drawn(coat: Coat) -> Arc<Texture> {
 }
 
 /// Copies the pets' textures out of an archive into the data folder, and has them read again:
-/// the cats' and the dragon's from a Minecraft jar (release 1.2 or later) or a resource pack,
-/// the Aether animals' from the Aether mod's ZIP or a jar it was put into. Returns how many
-/// it had.
+/// the cats', the rabbits' and the dragon's from a Minecraft jar (release 1.2 or later; the
+/// rabbits are in 1.8 and later) or a resource pack, the Aether animals' from the Aether mod's
+/// ZIP or a jar it was put into. Returns how many it had.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     let count = import_into(source, &folder())?;
@@ -633,8 +667,16 @@ fn dragon_archive_names(file: &str) -> [String; 2] {
     ]
 }
 
+/// Where a jar or a resource pack keeps a rabbit's texture; there has only ever been the one
+/// place.
+#[cfg(not(target_arch = "wasm32"))]
+fn rabbit_archive_names(file: &str) -> [String; 2] {
+    let name = format!("assets/minecraft/textures/entity/rabbit/{file}");
+    [name.clone(), name]
+}
+
 /// `import_textures` into `folder`: the cats' into its `cat`, the Aether animals' into its
-/// `aether`, the dragon's into its `dragon`.
+/// `aether`, the dragon's into its `dragon`, the rabbits' into its `rabbit`.
 #[cfg(not(target_arch = "wasm32"))]
 fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usize> {
     use std::io::Read;
@@ -646,7 +688,8 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
         .map(|coat| ("cat", coat.file(), coat.archive_names()))
         .into_iter()
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())))
-        .chain(dragon::FILES.map(|file| ("dragon", file, dragon_archive_names(file))));
+        .chain(dragon::FILES.map(|file| ("dragon", file, dragon_archive_names(file))))
+        .chain(Fur::ALL.map(|fur| ("rabbit", fur.file(), rabbit_archive_names(fur.file()))));
     let mut found = 0;
     for (kind, file, names) in wanted {
         for name in names {
@@ -669,7 +712,7 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
     }
     ensure!(
         found > 0,
-        "{} has no pet textures: the cats' and the dragon's are in Minecraft 1.2 and later, the Aether animals' in the Aether mod",
+        "{} has no pet textures: the cats' and the dragon's are in Minecraft 1.2 and later, the rabbits' in 1.8 and later, the Aether animals' in the Aether mod",
         source.display()
     );
     Ok(found)
@@ -734,6 +777,10 @@ const RUN_FROM: f64 = 7.;
 const RUN_TO: f64 = 4.5;
 /// EntityAIFollowOwner: 12 blocks behind, it appears beside the owner.
 const TELEPORT: f64 = 12.;
+/// A rabbit's hop and its bound: how fast it leaves the ground, along and up, in blocks a
+/// tick, and the ticks it then stays on the ground before the next.
+const HOP: (f64, f64, u8) = (0.5, 0.2, 1);
+const HOP_FAR: (f64, f64, u8) = (0.8, 0.3, 0);
 /// Ticks without getting anywhere before it appears beside the owner, and ticks at rest
 /// before it sits.
 const STUCK: u32 = 60;
@@ -778,6 +825,8 @@ struct Body {
     sitting: bool,
     resting: u32,
     stuck: u32,
+    /// Ticks on the ground before a rabbit's next hop.
+    pause: u8,
     /// Where the entity that draws it was last sent.
     sent: DVec3,
 }
@@ -879,6 +928,7 @@ impl Body {
             sitting: false,
             resting: 0,
             stuck: 0,
+            pause: 0,
             sent: position,
         }
     }
@@ -1031,7 +1081,28 @@ impl Body {
 
         // EntityLiving.moveEntityWithHeading, with the block under it as slippery as most.
         let friction = if self.grounded { 0.6 * 0.91 } else { 0.91 };
-        if follow {
+        let along = DVec3::new(to_owner.x, 0., to_owner.z).normalize_or_zero();
+        if pet.hops() && !wet {
+            // EntityRabbit does not walk: from the ground it leaps the way it is going, and
+            // what carries it there is that leap. A hop is EnumMoveType's HOP, a fifth of a
+            // block a tick upward; left behind, it bounds further and at once, and with its
+            // way barred it leaps half a block a tick, as getJumpUpwardsMotion has it leap
+            // at what is above it.
+            if follow && self.grounded {
+                if self.pause > 0 {
+                    self.pause -= 1;
+                } else {
+                    let (out, up, pause) = if self.gait == Gait::Sprint {
+                        HOP_FAR
+                    } else {
+                        HOP
+                    };
+                    self.velocity = along * out;
+                    self.velocity.y = if self.blocked { 0.5 } else { up };
+                    self.pause = pause;
+                }
+            }
+        } else if follow {
             let speed = SPEED
                 * match self.gait {
                     Gait::Sneak => SNEAK,
@@ -1040,14 +1111,13 @@ impl Body {
                 };
             // moveFlying: its own speed on the ground, jumpMovementFactor in the air and in water.
             let push = if self.grounded && !wet { speed } else { 0.02 };
-            let along = DVec3::new(to_owner.x, 0., to_owner.z).normalize_or_zero();
             self.velocity += along * speed * push;
         }
         if wet {
             // EntityAISwimming keeps its head up.
             self.velocity.y += 0.04;
-        } else if self.grounded && follow && self.blocked {
-            // EntityLiving.jump.
+        } else if !pet.hops() && self.grounded && follow && self.blocked {
+            // EntityLiving.jump; a rabbit's hops are its jumps.
             self.velocity.y = 0.42;
         }
         let delta = self.velocity;

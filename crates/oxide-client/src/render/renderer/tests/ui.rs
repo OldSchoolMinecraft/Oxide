@@ -2081,7 +2081,8 @@ fn menus_render_in_other_languages() -> Result<()> {
 
 /// The Pets screen at three window sizes, with the pointer on a pet and on a color, and with
 /// no pet chosen. The cats and the Aether animals are the plain ones tests draw; the dragons
-/// are in their textures when `OXIDE_TEST_PETS` names a pets folder.
+/// and the rabbits are in their textures when `OXIDE_TEST_PETS` names a pets folder. It is run
+/// by itself: the models' texture layers are handed to one renderer, the first that asks.
 #[test]
 #[ignore = "GPU: captures the Pets screen"]
 fn pets_screen_renders() -> Result<()> {
@@ -2109,7 +2110,7 @@ fn pets_screen_renders() -> Result<()> {
                 Pet::RedDragon,
                 false,
                 "&6Sir &cSmaug",
-                middle(layout.tile(15)),
+                middle(layout.tile(23)),
             ),
             (
                 "young-cow",

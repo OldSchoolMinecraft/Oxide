@@ -109,3 +109,40 @@ fn dragon_beats_its_wings_slower_the_faster_it_flies() {
     assert!(beats(DVec3::Y * 0.05) > hovering);
     assert!(beats(DVec3::NEG_Y * 0.05) < hovering);
 }
+
+#[test]
+fn rabbit_stretches_through_a_jump_from_leaving_the_ground() {
+    let mut animation = MobAnimation::default();
+    // On the ground there is no jump to be part-way through.
+    for _ in 0..5 {
+        animation.tick_rabbit(false);
+        assert_eq!(animation.hop(1.), 0.);
+    }
+    // It leaves the ground: the jump runs its eight ticks, whether or not it has landed.
+    let mut last = 0.;
+    for tick in 1..=8 {
+        animation.tick_rabbit(tick < 6);
+        let now = animation.hop(1.);
+        assert!(
+            (now - tick as f32 / 8.).abs() < 1e-6,
+            "{now} at tick {tick}"
+        );
+        // Between ticks it is drawn between the two.
+        assert!((animation.hop(0.5) - (last + now) / 2.).abs() < 1e-6);
+        last = now;
+    }
+    // Then it is over, until it leaves the ground again.
+    animation.tick_rabbit(false);
+    assert_eq!((animation.hop(0.), animation.hop(1.)), (0., 0.));
+    animation.tick_rabbit(false);
+    assert_eq!(animation.hop(1.), 0.);
+    animation.tick_rabbit(true);
+    assert!(animation.hop(1.) > 0.);
+    // Staying in the air, as in a long fall, does not begin another.
+    for _ in 0..8 {
+        animation.tick_rabbit(true);
+    }
+    assert_eq!(animation.hop(1.), 0.);
+    animation.tick_rabbit(true);
+    assert_eq!(animation.hop(1.), 0.);
+}

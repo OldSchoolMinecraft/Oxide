@@ -181,7 +181,7 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
 fn offline_without_an_archive_asks_nothing_and_adds_nothing() {
     let folder = folder("offline");
     sync(&folder, None).unwrap();
-    assert_eq!(missing(&folder).len(), 12);
+    assert_eq!(missing(&folder).len(), 20);
     assert!(!folder.exists());
 }
 
@@ -251,12 +251,13 @@ fn every_texture_has_a_name_of_its_own_in_the_archive() {
     let names: Vec<String> = wanted()
         .map(|(kind, file)| format!("{kind}/{file}"))
         .collect();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 20);
     let unique: std::collections::HashSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len());
     assert!(names.contains(&"cat/black.png".to_owned()));
     assert!(names.contains(&"aether/Mob_FlyingCowBase.png".to_owned()));
     assert!(names.contains(&"dragon/dragon_eyes.png".to_owned()));
+    assert!(names.contains(&"rabbit/caerbannog.png".to_owned()));
 }
 
 /// Installs the pair `scripts/build-pet-textures.py` wrote, as the client would after

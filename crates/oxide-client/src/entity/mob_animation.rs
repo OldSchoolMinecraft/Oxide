@@ -27,7 +27,15 @@ pub struct MobAnimation {
     shaking: bool,
     /// A dragon's past headings and heights, kept once it has ticked.
     dragon: Option<Box<DragonTrail>>,
+    /// EntityRabbit's jump: how far through it the rabbit was a tick ago and is now
+    /// (field_175540_bm of field_175538_bq ticks), and whether it was in the air.
+    previous_hop: f32,
+    hop: f32,
+    hop_airborne: bool,
 }
+
+/// The ticks a rabbit's jump lasts: EnumMoveType's SPRINT has 8 and its HOP 10.
+const HOP_TICKS: f32 = 8.;
 
 /// EntityDragon's ringBuffer, ringBufferIndex, prevAnimTime and animTime: where it faced and
 /// how high it was on each of its last 64 ticks, which its neck and tail curve along, and how
@@ -96,6 +104,25 @@ impl MobAnimation {
 
     pub fn dragon(&self) -> Option<&DragonTrail> {
         self.dragon.as_deref()
+    }
+
+    /// EntityRabbit.onLivingUpdate: a jump begins as the rabbit leaves the ground, and runs
+    /// its ticks whether or not it has come down.
+    pub fn tick_rabbit(&mut self, airborne: bool) {
+        let leaving = airborne && !self.hop_airborne;
+        self.hop_airborne = airborne;
+        self.previous_hop = self.hop;
+        if self.hop > 0. || leaving {
+            self.hop += 1. / HOP_TICKS;
+            if self.hop > 1. {
+                (self.previous_hop, self.hop) = (0., 0.);
+            }
+        }
+    }
+
+    /// EntityRabbit.func_175521_o: how far through its jump a rabbit is, from 0 to 1.
+    pub fn hop(&self, partial: f32) -> f32 {
+        self.previous_hop + (self.hop - self.previous_hop) * partial
     }
 
     pub fn tick(&mut self, kind: u8, delta: DVec3, wet: bool, grounded: bool, seed: f32) {

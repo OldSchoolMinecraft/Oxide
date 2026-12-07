@@ -2000,7 +2000,8 @@ fn emote_review_sheets() -> Result<()> {
 }
 
 /// The pet dragons, grown and young, straight and turning. They are the plain ones unless
-/// `OXIDE_TEST_PETS` names a pets folder with Minecraft's textures in its `dragon`.
+/// `OXIDE_TEST_PETS` names a pets folder with Minecraft's textures in its `dragon`. It is run
+/// by itself: the models' texture layers are handed to one renderer, the first that asks.
 #[test]
 #[ignore = "GPU: captures the pet dragons; OXIDE_TEST_PETS shows them in their textures"]
 fn pet_dragons_render() -> Result<()> {
@@ -2117,5 +2118,113 @@ fn pet_dragons_render() -> Result<()> {
         .filter(|p| p[0] > 90 && p[0] > p[1].saturating_mul(2) && p[0] > p[2].saturating_mul(2))
         .count();
     assert!(red > 200, "{red} red pixels");
+    Ok(())
+}
+
+/// The pet rabbits: one of each fur and a young one, standing and part-way through a hop. They
+/// are the plain ones unless `OXIDE_TEST_PETS` names a pets folder with Minecraft's textures in
+/// its `rabbit`. It is run by itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the pet rabbits; OXIDE_TEST_PETS shows them in their textures"]
+fn pet_rabbits_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::RABBIT,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // Eight furs in two rows, facing the camera, and a young one before them.
+    let spot = |index: u8| {
+        if index == 8 {
+            DVec3::new(8., 1., 10.2)
+        } else {
+            DVec3::new(
+                5.6 + f64::from(index % 4) * 1.6,
+                1.,
+                8.6 - f64::from(index / 4) * 1.8,
+            )
+        }
+    };
+    for index in 0..9_u8 {
+        entities.apply(
+            Update::Spawn {
+                id: i32::from(index) + 1,
+                kind: Kind::Mob(RABBIT),
+                position: spot(index),
+                yaw: 0.5,
+                pitch: 0.,
+                metadata: Metadata::from([(12, u8::from(index == 8)), (18, index % 8)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..14_u32 {
+        now += Duration::from_millis(50);
+        // From the tenth tick they are off the ground, four ticks into a jump by the last.
+        if tick >= 10 {
+            for index in 0..9_u8 {
+                let lift = [0.2, 0.32, 0.36, 0.31][tick as usize - 10];
+                entities.apply(
+                    Update::Teleport {
+                        id: i32::from(index) + 1,
+                        position: spot(index) + DVec3::Y * lift,
+                        yaw: 0.5,
+                        pitch: 0.,
+                    },
+                    now,
+                )?;
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 9 | 13) {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        // Nine rabbits of twelve boxes each, and their shadows.
+        assert!(mesh.vertices.len() >= 9 * 12 * 24);
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        for (name, eye, target) in [
+            ("all", Vec3::new(8., 3.2, 13.2), Vec3::new(8., 1.3, 8.)),
+            ("front", Vec3::new(6.9, 1.9, 10.9), Vec3::new(6.4, 1.3, 8.6)),
+            ("side", Vec3::new(11.6, 1.6, 8.9), Vec3::new(8., 1.4, 8.6)),
+            ("young", Vec3::new(9.2, 1.7, 11.6), Vec3::new(8., 1.3, 10.2)),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("rabbits-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // Part-way through a hop they are drawn otherwise than standing.
+    assert_ne!(shots[0], shots[1]);
     Ok(())
 }

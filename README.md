@@ -25,7 +25,7 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
 - **Texture packs**, including HD packs.
 - **Skins and cloaks**, including slim (Alex) skins.
-- **Emotes and pets:** an emote wheel, and a cat, a farm animal, a mini ghast or a mini dragon that follows you about.
+- **Emotes and pets:** an emote wheel, and a cat, a rabbit, a farm animal, a mini ghast or a mini dragon that follows you about.
 - **Performance options**, zoom, FOV and brightness sliders, and an F3
   performance panel.
 - **Discord Rich Presence**, which can be turned off.
@@ -53,7 +53,7 @@ This opens the main menu. Useful options:
 | `--server host:port` | Joins a server directly |
 | `--graphics-backend vulkan` | Picks `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
-| `--pet-textures path` | Copies pet textures: the cats' and the dragon's from a Minecraft 1.2 or later JAR or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
+| `--pet-textures path` | Copies pet textures: the cats', the rabbits' and the dragon's from a Minecraft JAR (1.2 or later; 1.8 or later for the rabbits) or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
 | `--offline` | Never downloads textures, sounds or languages |
@@ -151,6 +151,12 @@ Pig** (the phyg) and the **Flying Cow**, which are mini and fly as the mini ghas
 their wings, and the **Sheepuff** and the **Aerbunny**, which walk, and puff up and float down
 when they fall.
 
+Eight are rabbits, as Minecraft 1.8.9 has them, drawn with that release's model: brown, white,
+black, black and white, gold, and salt and pepper, and with them **Toast** and the **Killer
+Bunny**, which is as gentle a pet as the rest. A rabbit does not walk: it follows you in hops,
+low ones beside you and long bounds when you get ahead, and leaps up a block that is in its
+way. A young one keeps its full-sized head on a body half the size.
+
 Two are dragons. The **Mini Ender Dragon** is Minecraft 1.6.4's ender dragon at an eighth of
 its size, drawn with that release's model: it beats its wings, slower the faster it flies,
 works its jaw, banks into its turns, and its neck and tail curve along the way it has come.
@@ -167,22 +173,26 @@ picture shows the name as it will look over the pet while you type. Leave it emp
 A pet is drawn by your own client only. No server knows of it, it cannot be hurt and, for now,
 other players do not see it.
 
-**Textures.** The cats' and the dragon's textures are Minecraft's and the Aether animals' are
-the Aether mod's; none is part of Oxide. On launch the client downloads the ones it does not
-have into `pets` in its data folder (`pets/cat`, `pets/aether` and `pets/dragon`), as it
-downloads the default textures. A texture already there is never replaced, so your own
+**Textures.** The cats', the rabbits' and the dragon's textures are Minecraft's and the Aether
+animals' are the Aether mod's; none is part of Oxide. On launch the client downloads the ones
+it does not have into `pets` in its data folder (`pets/cat`, `pets/rabbit`, `pets/aether` and
+`pets/dragon`), as it downloads the default textures. A texture already there is never replaced, so your own
 drawings stay, and `--offline` downloads nothing.
 
 Without the download, the first time a pet is shown the client looks for the cats' in the
 versions the Minecraft launcher has installed (releases 1.2 to 1.13 first, which have the cats
 as 1.6.4 drew them). To choose the source yourself, start the client once with
 `--pet-textures <path>`, or drop the file on the Pets screen: a Minecraft 1.2 or
-later JAR or a resource pack ZIP for the cats and the dragon, the Aether mod's ZIP (Aether
-1.02 for Beta 1.7.3) for its animals.
+later JAR or a resource pack ZIP for the cats and the dragon (1.8 or later has the rabbits
+too), the Aether mod's ZIP (Aether 1.02 for Beta 1.7.3) for its animals.
 
 The cats' four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
 pixels each (larger ones are scaled down), and your own drawings in their place work too. A
 pet with no texture is drawn in plain colors.
+
+The rabbits' eight files are `brown.png`, `white.png`, `black.png`, `white_splotched.png`,
+`gold.png`, `salt.png`, `toast.png` and `caerbannog.png`, 64 by 32 pixels each as the cats'
+are.
 
 The dragon's two files are `dragon.png` and `dragon_eyes.png` (what of it glows), 256 pixels
 square. The red dragon has no file of Minecraft's: it is the ender dragon's texture painted

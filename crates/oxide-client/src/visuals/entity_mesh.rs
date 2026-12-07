@@ -170,6 +170,12 @@ enum Material {
     /// A texture layer beside the players' skins holding a sheet twice as wide as it is high
     /// (64 by 32), stretched to the square layer: a pet's.
     Wide(u32),
+    /// A sheet twice as wide as it is high in one half of such a layer, as it is: a pet
+    /// rabbit's, two furs to a layer (`pet::rabbit`).
+    Half {
+        layer: u32,
+        lower: bool,
+    },
     /// A pet dragon's sheet, 256 pixels square, kept as layers beside the players' skins
     /// (`pet::dragon::Tiles`). A tile without a layer is not drawn. `unlit` is its eyes' glow.
     Tiles {
@@ -339,7 +345,9 @@ impl Builder<'_> {
             Material::Power(_) => (Skin::Power as u32, 45.),
             Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
             Material::Color => (0, 2.),
-            Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
+            Material::Player { layer, .. }
+            | Material::Wide(layer)
+            | Material::Half { layer, .. } => (layer, 15.),
             Material::Tiles { layers, unlit } => return self.tiles(face, layers, unlit),
         };
         let material = self.material;
@@ -351,6 +359,11 @@ impl Builder<'_> {
             if let Material::Wide(_) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 32.];
+            }
+            if let Material::Half { lower, .. } = material {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                let top = if lower { 32. } else { 0. };
+                uv = [(u + uv[0] * w) / 64., (top + v + uv[1] * h) / 64.];
             }
             if let Material::Power(scroll) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
@@ -944,6 +957,16 @@ fn build_filtered<'a>(
                 };
                 b.material = Material::Wide(layer);
                 cat(&mut b, entity, now);
+            }
+            Kind::Mob(crate::pet::RABBIT) => {
+                // A rabbit waits for a layer as the cat does.
+                let fur = crate::pet::rabbit::Fur::from_index(entity.byte(18));
+                let (texture, lower) = crate::pet::rabbit::texture(fur);
+                let Some(layer) = crate::emote::model::layers::layer(&texture) else {
+                    continue;
+                };
+                b.material = Material::Half { layer, lower };
+                rabbit(&mut b, entity, now);
             }
             Kind::Mob(55) => {
                 let size = f32::from(entity.byte(16).max(1));
@@ -1708,6 +1731,22 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
+    // The rabbits, one of each fur, and a young one.
+    for index in 0..9_u8 {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 40 + i32::from(index),
+                    kind: Kind::Mob(crate::pet::RABBIT),
+                    position: glam::DVec3::new(2.5 + f64::from(index) * 1.4, 1., 12.),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, u8::from(index == 8)), (18, index % 8)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
     // And the dragons, the ender dragon and the red one, each grown and young.
     for (index, (kind, young)) in [
         (crate::pet::ENDER_DRAGON, 0),
@@ -1738,7 +1777,7 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
 mod dragon;
 mod models;
 mod props;
-use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, spider, wolf};
+use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};
 #[cfg(test)]
 use models::{classic_idle, classic_pose};
 
