@@ -709,21 +709,16 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
     } else {
         (walk, swing(FRAC_PI_4))
     };
-    // Mr Chonks (`pet::Coat::Chonks`) is ModelOcelot grown round: his body half as wide
-    // again and a fifth deeper, his belly three pixels off the ground where a cat's is
-    // four; his legs set out under it; a thicker tail; and a head a little larger to go
-    // with them. Each box keeps its place on the sheet, so any cat's coat fits him.
+    // Mr Chonks (`pet::Coat::Chonks`) is ModelOcelot grown broad: his body half as wide
+    // again, six pixels across and six deep; his legs set out under it; a thicker tail;
+    // and a head a little larger to go with them. Each box keeps its place on the sheet,
+    // so any cat's coat fits him.
     let chonk = crate::pet::Coat::from_index(entity.byte(18)) == crate::pet::Coat::Chonks;
     let (head_size, body_size, tail_size, apart) = if chonk {
-        ([1.08; 3], [1.5, 1., 1.2], [1.3, 1., 1.3], 1.9)
+        ([1.08; 3], [1.5, 1., 1.], [1.3, 1., 1.3], 1.9)
     } else {
         ([1.; 3], [1.; 3], [1.; 3], 0.)
     };
-    if chonk {
-        // The body grows about its pivot, which is over its back: raised, the back stays
-        // nearly where it was and the belly comes down.
-        body[0] -= 0.6;
-    }
     // ModelOcelot.render: a kitten's head is three quarters the size, set lower and forward,
     // and the rest of it half the size.
     let kitten = entity.byte(12) != 0;
