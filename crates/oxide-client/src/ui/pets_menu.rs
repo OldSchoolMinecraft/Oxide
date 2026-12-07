@@ -1,0 +1,422 @@
+//! The Pets screen, under Options > Oxide Settings: every pet in a grid to pick from, each
+//! drawn as its own model; beside them the chosen one, turning under its name as it will show
+//! in the world; and under those its name to type, the sixteen colors a name can have to
+//! click, and its age.
+//!
+//! `Layout` is where everything is, for drawing and for the pointer alike. `Showcase` keeps an
+//! entity of every pet, grown and young, standing still: they tick as the world's do, so the
+//! dragons beat their wings and the ghast's tentacles sway.
+
+use crate::{
+    entities::{Entities, Kind, Update},
+    hud::Builder,
+    mesh::Mesh,
+    pet::Pet,
+    terrain::Terrain,
+};
+use glam::{DVec3, Quat, Vec3};
+use std::sync::Mutex;
+use web_time::Instant;
+
+/// Pets in a row of the grid: the fifteen and none make four rows of four.
+pub const COLUMNS: usize = 4;
+/// A pet's square in the grid, and the space between two.
+const TILE: f32 = 32.;
+const GAP: f32 = 2.;
+/// How wide the grid is, and how far from it the chosen pet's picture is.
+const GRID: f32 = COLUMNS as f32 * TILE + (COLUMNS as f32 - 1.) * GAP;
+const BESIDE: f32 = 8.;
+/// How wide the screen's two columns are together, as the settings' are.
+const WIDTH: f32 = 310.;
+/// A color's square under the name.
+const SWATCH: f32 = 11.;
+/// GUI pixels to a block in the chosen pet's picture: one size for all, so that a young one is
+/// seen to be smaller and a cow larger than a cat.
+const PREVIEW_SIZE: f32 = 56.;
+/// How fast the chosen pet turns, in radians a second.
+const TURN: f32 = 0.7;
+
+/// The colors `&` and a digit give a name, as FontRenderer has them, with their names.
+pub const COLORS: [(char, [u8; 3], &str); 16] = [
+    ('0', [0, 0, 0], "Black"),
+    ('1', [0, 0, 170], "Dark Blue"),
+    ('2', [0, 170, 0], "Dark Green"),
+    ('3', [0, 170, 170], "Dark Aqua"),
+    ('4', [170, 0, 0], "Dark Red"),
+    ('5', [170, 0, 170], "Purple"),
+    ('6', [255, 170, 0], "Gold"),
+    ('7', [170, 170, 170], "Gray"),
+    ('8', [85, 85, 85], "Dark Gray"),
+    ('9', [85, 85, 255], "Blue"),
+    ('a', [85, 255, 85], "Green"),
+    ('b', [85, 255, 255], "Aqua"),
+    ('c', [255, 85, 85], "Red"),
+    ('d', [255, 85, 255], "Light Purple"),
+    ('e', [255, 255, 85], "Yellow"),
+    ('f', [255, 255, 255], "White"),
+];
+
+fn inside(p: [f32; 2], [x, y, w, h]: [f32; 4]) -> bool {
+    p[0] >= x && p[0] < x + w && p[1] >= y && p[1] < y + h
+}
+
+/// Where the screen's parts are, in GUI pixels, on a screen `w` by `h`.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    left: f32,
+    top: f32,
+    /// The grid's height.
+    grid: f32,
+}
+
+impl Layout {
+    pub fn new(w: f32, h: f32) -> Self {
+        let rows = Pet::choices().len().div_ceil(COLUMNS) as f32;
+        let grid = rows * TILE + (rows - 1.) * GAP;
+        // The title, the grid, the name and its colors, and Done.
+        let height = 14. + grid + 80.;
+        Self {
+            left: (w / 2.).floor() - WIDTH / 2.,
+            top: ((h - height) / 2.).floor().max(2.),
+            grid,
+        }
+    }
+
+    /// The middle of the screen's width, and the title's line.
+    pub fn title(&self) -> [f32; 2] {
+        [self.left + WIDTH / 2., self.top]
+    }
+
+    /// The square of the `index`th choice.
+    pub fn tile(&self, index: usize) -> [f32; 4] {
+        let (column, row) = ((index % COLUMNS) as f32, (index / COLUMNS) as f32);
+        [
+            self.left + column * (TILE + GAP),
+            self.top + 14. + row * (TILE + GAP),
+            TILE,
+            TILE,
+        ]
+    }
+
+    /// The chosen pet's picture, beside the grid and as tall.
+    pub fn preview(&self) -> [f32; 4] {
+        [
+            self.left + GRID + BESIDE,
+            self.top + 14.,
+            WIDTH - GRID - BESIDE,
+            self.grid,
+        ]
+    }
+
+    /// The line the name's caption is on.
+    fn caption(&self) -> f32 {
+        self.top + 14. + self.grid + 5.
+    }
+
+    /// The name's text field, 200 by 20 as every field is.
+    pub fn field(&self) -> [f32; 2] {
+        [self.left + 1., self.caption() + 12.]
+    }
+
+    /// The Pet Age button, beside the name.
+    pub fn age(&self) -> [f32; 4] {
+        [self.left + 206., self.field()[1], 104., 20.]
+    }
+
+    /// The square of the `index`th color, under the name.
+    pub fn swatch(&self, index: usize) -> [f32; 4] {
+        [
+            self.left + index as f32 * (SWATCH + 1.),
+            self.field()[1] + 25.,
+            SWATCH,
+            SWATCH,
+        ]
+    }
+
+    pub fn done(&self) -> [f32; 4] {
+        [
+            self.left + WIDTH / 2. - 100.,
+            self.field()[1] + 43.,
+            200.,
+            20.,
+        ]
+    }
+
+    /// The pet whose square the pointer is in.
+    pub fn pet_at(&self, p: [f32; 2]) -> Option<Pet> {
+        let choices = Pet::choices();
+        (0..choices.len())
+            .find(|&index| inside(p, self.tile(index)))
+            .map(|index| choices[index])
+    }
+
+    /// The color whose square the pointer is in: the digit that follows its `&`.
+    pub fn color_at(&self, p: [f32; 2]) -> Option<char> {
+        (0..COLORS.len())
+            .find(|&index| inside(p, self.swatch(index)))
+            .map(|index| COLORS[index].0)
+    }
+}
+
+/// An entity of every pet, grown and young, for the screen to draw.
+#[derive(Default)]
+pub struct Showcase {
+    state: Mutex<Option<State>>,
+}
+
+struct State {
+    entities: Entities,
+    terrain: Terrain,
+    opened: Instant,
+}
+
+impl State {
+    fn new(now: Instant) -> Self {
+        let mut entities = Entities::default();
+        for (index, pet) in Pet::choices().iter().enumerate() {
+            for young in [false, true] {
+                let Some((mob, metadata)) = pet.standing(young) else {
+                    continue;
+                };
+                let id = id(index, young);
+                // Apart from one another, so that none is taken to stand in another.
+                let spawn = Update::Spawn {
+                    id,
+                    kind: Kind::Mob(mob),
+                    position: DVec3::new(f64::from(id) * 8., 0., 0.),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata,
+                };
+                entities.apply(spawn, now).expect("a pet is one entity");
+            }
+        }
+        Self {
+            entities,
+            terrain: Terrain::empty(),
+            opened: now,
+        }
+    }
+}
+
+/// The entity of the `index`th choice.
+fn id(index: usize, young: bool) -> i32 {
+    index as i32 * 2 + i32::from(young)
+}
+
+impl Showcase {
+    /// The pets' ticks that are due by `now`, and then what `draw` makes of them. Its second
+    /// argument is how long the screen has been open, in seconds.
+    fn with<R>(&self, now: Instant, draw: impl FnOnce(&Entities, f32) -> R) -> R {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = state.get_or_insert_with(|| State::new(now));
+        state.entities.advance(now, &state.terrain);
+        let open = now.saturating_duration_since(state.opened).as_secs_f32();
+        draw(&state.entities, open)
+    }
+
+    /// Forgets the entities, so that the screen opens on them anew.
+    pub fn reset(&self) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// A pet's model as a menu can draw it, in blocks about its feet: `view` turns it, and it
+/// faces the viewer when `view` is nothing. A menu has no depth to test against, so the faces
+/// turned away are left out and the rest are drawn far to near. `None` for no pet, and for
+/// one whose texture has no layer to be drawn from this frame.
+fn model(entities: &Entities, pet: Pet, young: bool, view: Quat, now: Instant) -> Option<Mesh> {
+    let index = Pet::choices().iter().position(|choice| *choice == pet)?;
+    let entity = entities.tracked.get(&id(index, young))?;
+    let mesh = crate::entity_mesh::showcase(entity, now, view);
+    let point = |i: u32| Vec3::from_array(mesh.vertices[i as usize].position);
+    let mut quads: Vec<(f32, &[u32; 6])> = mesh
+        .indices
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .filter(|q| {
+            (point(q[1]) - point(q[0]))
+                .cross(point(q[2]) - point(q[0]))
+                .z
+                > 0.
+        })
+        .map(|q| (q.iter().map(|&i| point(i).z).sum::<f32>() / 6., q))
+        .collect();
+    if quads.is_empty() {
+        return None;
+    }
+    // A stable sort: what was added later, as a glow over what it glows on, stays in front.
+    quads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let indices = quads.into_iter().flat_map(|(_, q)| *q).collect();
+    Some(Mesh { indices, ..mesh })
+}
+
+/// The corners of what is drawn of a model, across and up, in blocks.
+fn extent(mesh: &Mesh) -> ([f32; 2], [f32; 2]) {
+    let mut least = [f32::MAX; 2];
+    let mut most = [f32::MIN; 2];
+    for &index in &mesh.indices {
+        let p = mesh.vertices[index as usize].position;
+        for axis in 0..2 {
+            least[axis] = least[axis].min(p[axis]);
+            most[axis] = most[axis].max(p[axis]);
+        }
+    }
+    (least, most)
+}
+
+/// Adds a model to the screen: its feet at `feet`, in GUI pixels, `size` of them to a block.
+fn add(b: &mut Builder<'_>, mut mesh: Mesh, feet: [f32; 2], size: f32) {
+    for vertex in &mut mesh.vertices {
+        let [x, y, _] = vertex.position;
+        vertex.position = [
+            (feet[0] + x * size) * b.scale,
+            (feet[1] - y * size) * b.scale,
+            0.,
+        ];
+    }
+    b.mesh.append(mesh);
+}
+
+/// Adds a model as large as fits in `rect`, in the middle of it.
+fn fit(b: &mut Builder<'_>, mesh: Mesh, [x, y, w, h]: [f32; 4]) {
+    let (least, most) = extent(&mesh);
+    let (across, up) = (most[0] - least[0], most[1] - least[1]);
+    if across <= 0. || up <= 0. {
+        return;
+    }
+    let size = (w / across).min(h / up);
+    let feet = [
+        x + w / 2. - (least[0] + most[0]) / 2. * size,
+        y + h / 2. + (least[1] + most[1]) / 2. * size,
+    ];
+    add(b, mesh, feet, size);
+}
+
+/// A rectangle's edge, a pixel wide, inside it.
+fn edge(b: &mut Builder<'_>, [x, y, w, h]: [f32; 4], color: [f32; 3]) {
+    b.solid([x, y, w, 1.], color);
+    b.solid([x, y + h - 1., w, 1.], color);
+    b.solid([x, y + 1., 1., h - 2.], color);
+    b.solid([x + w - 1., y + 1., 1., h - 2.], color);
+}
+
+/// What the screen draws under its buttons and its text field: the title, the grid, the
+/// chosen pet and the colors. `name` is the name as it will be drawn, its color codes read.
+pub fn draw(
+    b: &mut Builder<'_>,
+    layout: &Layout,
+    showcase: &Showcase,
+    (pet, young): (Pet, bool),
+    name: &str,
+    mouse: [f32; 2],
+) {
+    let now = Instant::now();
+    let [middle, top] = layout.title();
+    b.center("Pets", middle, top, [1.; 3]);
+    let pointed = layout.pet_at(mouse);
+    // Every pet is seen from the same side: turned a little away, and from a little above.
+    let side = Quat::from_rotation_x(14_f32.to_radians()) * Quat::from_rotation_y(-0.65);
+    showcase.with(now, |entities, open| {
+        for (index, choice) in Pet::choices().iter().enumerate() {
+            let rect = layout.tile(index);
+            let chosen = *choice == pet;
+            b.alpha(rect, [0.; 3], if chosen { 0.7 } else { 0.45 });
+            let [x, y, w, h] = rect;
+            match model(entities, *choice, false, side, now) {
+                Some(mesh) => fit(b, mesh, [x + 3., y + 3., w - 6., h - 6.]),
+                None if *choice == Pet::None => {
+                    b.center("OFF", x + w / 2., y + h / 2. - 4., [0.63; 3]);
+                }
+                // Its texture waits for a layer: its name's first letter holds its place.
+                None => b.center(&choice.label()[..1], x + w / 2., y + h / 2. - 4., [0.5; 3]),
+            }
+            let color = if chosen {
+                [1.; 3]
+            } else if pointed == Some(*choice) {
+                [0.75; 3]
+            } else {
+                [0.25; 3]
+            };
+            edge(b, rect, color);
+        }
+        // The chosen pet, turning, under its name.
+        let rect = layout.preview();
+        let [x, y, w, h] = rect;
+        b.alpha(rect, [0.; 3], 0.45);
+        edge(b, rect, [0.25; 3]);
+        let feet = [x + w / 2., y + h - 26.];
+        if pet == Pet::None {
+            b.center("No pet", x + w / 2., y + h / 2. - 4., [0.63; 3]);
+        } else {
+            let turn = Quat::from_rotation_x(12_f32.to_radians())
+                * Quat::from_rotation_y(-0.65 + open * TURN);
+            if let Some(mesh) = model(entities, pet, young, turn, now) {
+                add(b, mesh, feet, PREVIEW_SIZE);
+            }
+            let label = if young {
+                format!("Young {}", pet.label())
+            } else {
+                pet.label().to_owned()
+            };
+            b.center(&label, x + w / 2., y + h - 12., [0.88; 3]);
+        }
+        if !name.is_empty() && pet != Pet::None {
+            // Over its back, as far as it is in the world; never off the top of the picture.
+            let lift = (pet.name_height(young) - 0.3) * PREVIEW_SIZE;
+            let line = (feet[1] - lift - 9.).max(y + 4.);
+            let width = b.width(name);
+            b.alpha(
+                [x + w / 2. - width / 2. - 2., line - 1., width + 3., 10.],
+                [0.; 3],
+                0.25,
+            );
+            b.center(name, x + w / 2., line, [1.; 3]);
+        }
+    });
+    let [x, y] = layout.field();
+    b.text("Name", x, y - 12., [0.63; 3]);
+    let [x, y, ..] = layout.age();
+    b.text("Click a color", x, y + 26., [0.5; 3]);
+    for (index, (code, color, _)) in COLORS.iter().enumerate() {
+        let rect = layout.swatch(index);
+        let [x, y, w, h] = rect;
+        let lit = layout.color_at(mouse) == Some(*code);
+        b.solid(rect, if lit { [1.; 3] } else { [0.; 3] });
+        b.solid(
+            [x + 1., y + 1., w - 2., h - 2.],
+            color.map(|c| f32::from(c) / 255.),
+        );
+    }
+}
+
+/// The note beside the pointer, over everything else: the pet or the color it is on.
+pub fn draw_note(b: &mut Builder<'_>, layout: &Layout, mouse: [f32; 2], size: [f32; 2]) {
+    let line = if let Some(pet) = layout.pet_at(mouse) {
+        if pet == Pet::None {
+            "No pet".to_owned()
+        } else {
+            pet.label().to_owned()
+        }
+    } else if let Some(code) = layout.color_at(mouse) {
+        let name = COLORS
+            .iter()
+            .find(|color| color.0 == code)
+            .map_or("", |c| c.2);
+        format!("{name} (&{code})")
+    } else {
+        return;
+    };
+    crate::creative_inventory::draw_tooltip(
+        b,
+        &crate::creative_inventory::Tooltip {
+            lines: vec![line],
+            mouse: mouse.map(|v| v as i32),
+        },
+        size.map(|v| v as i32),
+    );
+}
+
+#[cfg(test)]
+mod tests;

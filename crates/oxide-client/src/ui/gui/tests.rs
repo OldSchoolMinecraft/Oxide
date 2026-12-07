@@ -88,36 +88,85 @@ fn minimap_controls_rebind_and_fit() {
 }
 
 #[test]
-fn pet_name_is_typed_with_its_color_codes() {
+fn pets_screen_picks_a_pet_and_names_it() {
     use super::*;
+    use crate::pet::{Coat, Pet};
+    let size = (320, 240);
     let mut gui = Gui::new(true);
     gui.screen = Screen::OxideSettings;
-    let name = buttons(&gui, 320., 240.)
-        .into_iter()
-        .find(|button| button.label == "Pet Name...")
-        .expect("Oxide Settings names the pet");
-    assert_eq!(name.action, Action::EditPetName);
-    gui.edit_pet_name();
-    assert_eq!(gui.screen, Screen::PetName);
-    gui.text("&6Sir &bTom");
+    let all = buttons(&gui, 320., 240.);
+    let open = all
+        .iter()
+        .find(|button| button.label == "Pets...")
+        .expect("Oxide Settings opens the pets");
+    assert_eq!(open.action, Action::Pets);
+    // The pet, its age and its name are set there, not by buttons of their own here.
+    assert!(!all.iter().any(|button| button.label.starts_with("Pet ")));
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            let apart = a.rect[0] + a.rect[2] <= b.rect[0]
+                || b.rect[0] + b.rect[2] <= a.rect[0]
+                || a.rect[1] + a.rect[3] <= b.rect[1]
+                || b.rect[1] + b.rect[3] <= a.rect[1];
+            assert!(apart, "{} and {} overlap", a.label, b.label);
+        }
+    }
+
+    gui.options.pet_name = "&6Sir".into();
+    gui.open_pets();
+    assert_eq!((gui.screen, gui.input.as_str()), (Screen::Pets, "&6Sir"));
+    assert!(gui.screen.accepts_text());
+    let layout = crate::pets_menu::Layout::new(320., 240.);
+    let middle = |[x, y, w, h]: [f32; 4]| [x + w / 2., y + h / 2.];
+    // Its buttons are the age, which waits for a pet, and Done.
+    let rows = buttons(&gui, 320., 240.);
+    let actions: Vec<_> = rows.iter().map(|button| button.action).collect();
+    assert_eq!(actions, [Action::Change(Setting::PetAge), Action::PetsDone]);
+    assert_eq!((rows[0].rect, rows[1].rect), (layout.age(), layout.done()));
+    assert!(!rows[0].enabled && rows[1].enabled);
+    assert_eq!(gui.click(middle(layout.age()), size), None);
+
+    // A click on a pet's square picks it.
+    let tabby = Pet::Cat(Coat::Tabby);
+    let index = Pet::choices().iter().position(|pet| *pet == tabby).unwrap();
+    assert_eq!(
+        gui.click(middle(layout.tile(index)), size),
+        Some(Action::PickPet(tabby))
+    );
+    gui.options.pet = tabby;
+    assert_eq!(
+        gui.click(middle(layout.age()), size),
+        Some(Action::Change(Setting::PetAge))
+    );
+    assert_eq!(
+        gui.click(middle(layout.tile(0)), size),
+        Some(Action::PickPet(Pet::None))
+    );
+
+    // A click on a color is that color's code, which is typed where the cursor is.
+    assert_eq!(
+        gui.click(middle(layout.swatch(11)), size),
+        Some(Action::PetColor('b'))
+    );
+    gui.text(" ");
+    gui.text("&b");
+    gui.text("Tom");
+    assert_eq!(gui.input, "&6Sir &bTom");
     gui.text(&"!".repeat(60));
     assert_eq!(gui.input.chars().count(), crate::pet::NAME_LENGTH);
-    let labels: Vec<_> = buttons(&gui, 320., 240.)
-        .into_iter()
-        .map(|button| button.action)
-        .collect();
-    assert_eq!(labels, [Action::SavePetName, Action::CancelPetName]);
-    // Cancel keeps the old name, Save the new one as typed.
-    gui.finish_pet_name(false);
+
+    // The screen draws at the smallest size a GUI has, with the pointer on a pet.
+    let mesh = gui.build(size, middle(layout.tile(3)), &[8; 256], None);
+    assert!(!mesh.indices.is_empty());
+
+    // Leaving keeps the name as typed, color codes and all.
+    gui.input = "&6Sir &bTom  ".into();
+    gui.close_pets();
     assert_eq!(
         (gui.screen, gui.options.pet_name.as_str()),
-        (Screen::OxideSettings, "")
+        (Screen::OxideSettings, "&6Sir &bTom")
     );
-    gui.edit_pet_name();
-    gui.text("&6Sir &bTom");
-    gui.finish_pet_name(true);
-    assert_eq!(gui.options.pet_name, "&6Sir &bTom");
-    gui.edit_pet_name();
+    gui.open_pets();
     assert_eq!(gui.input, "&6Sir &bTom");
 }
 

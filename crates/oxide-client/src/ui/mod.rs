@@ -13,4 +13,5 @@ pub mod key_names;
 pub mod lang;
 pub mod menus;
 pub mod minimap;
+pub mod pets_menu;
 pub mod recipe_viewer;

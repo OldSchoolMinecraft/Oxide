@@ -1475,6 +1475,27 @@ pub fn portrait_with_fire(
     mesh
 }
 
+/// One entity's model by itself, for a menu to show: about its own feet, turned by `view` and
+/// lit as GuiInventory lights its player. It faces the viewer, who looks along -Z, when its
+/// yaw and `view` are nothing. Empty when its texture has no layer to be drawn from this frame.
+pub fn showcase(entity: &Entity, now: Instant, view: Quat) -> Mesh {
+    let origin = entity.transform(now).0;
+    let mut mesh = build_filtered(
+        std::iter::once(entity),
+        now,
+        0.,
+        None,
+        origin,
+        Vec3::NEG_Z,
+        None,
+    );
+    for vertex in &mut mesh.vertices {
+        vertex.position = (view * Vec3::from_array(vertex.position)).to_array();
+    }
+    gui_relight(&mut mesh);
+    mesh
+}
+
 /// GuiInventory sets RenderHelper's lights turned 135° about Y, then turns back to draw, so
 /// the player there is lit from another side than in the world. Each quad's normal comes
 /// from its first triangle, as the builders found it.

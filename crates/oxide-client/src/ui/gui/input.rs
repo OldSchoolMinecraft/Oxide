@@ -146,7 +146,7 @@ impl Gui {
             24
         } else if self.screen == Screen::LogoText {
             20
-        } else if self.screen == Screen::PetName {
+        } else if self.screen == Screen::Pets {
             crate::pet::NAME_LENGTH
         } else if self.screen == Screen::LoginSettings {
             93
@@ -228,7 +228,7 @@ impl Gui {
                 | Screen::Sleep
                 | Screen::LoginSettings
                 | Screen::LogoText
-                | Screen::PetName
+                | Screen::Pets
                 | Screen::AddWaypoint
         ) {
             &mut self.input
@@ -374,6 +374,15 @@ impl Gui {
         }
         if self.screen == Screen::DirectConnect {
             self.focus(false);
+        }
+        if self.screen == Screen::Pets {
+            let layout = crate::pets_menu::Layout::new(w, h);
+            if let Some(pet) = layout.pet_at(p) {
+                return Some(Action::PickPet(pet));
+            }
+            if let Some(code) = layout.color_at(p) {
+                return Some(Action::PetColor(code));
+            }
         }
         let (button, mouse) = buttons(self, w, h).into_iter().find_map(|button| {
             let mouse = if button.action == Action::Change(Setting::Sensitivity) {

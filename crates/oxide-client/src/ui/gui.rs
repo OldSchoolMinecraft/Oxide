@@ -36,7 +36,9 @@ pub enum Screen {
     Waypoints,
     AddWaypoint,
     LogoText,
-    PetName,
+    /// Oxide's Pets screen: the pets to pick from, and the chosen one's name and age
+    /// (`pets_menu`).
+    Pets,
     LoginSettings,
     SaveLogin,
     Performance,
@@ -104,7 +106,7 @@ impl Screen {
                 | Self::RenameWorld
                 | Self::LoginSettings
                 | Self::LogoText
-                | Self::PetName
+                | Self::Pets
                 | Self::AddWaypoint
         )
     }
@@ -180,9 +182,12 @@ pub enum Action {
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
-    EditPetName,
-    SavePetName,
-    CancelPetName,
+    /// Opens the Pets screen, and leaves it, keeping the name typed there.
+    Pets,
+    PetsDone,
+    PickPet(crate::pet::Pet),
+    /// A click on a color under the pet's name: the digit that follows its `&`.
+    PetColor(char),
     SettingsDone,
     ClearAppearanceCache,
     LoginSettings(usize),
@@ -251,6 +256,8 @@ pub struct Gui {
     #[cfg(debug_assertions)]
     pub debug_shaders: crate::debug_shaders::Menu,
     pub pending_link: Option<String>,
+    /// The pets the Pets screen draws.
+    pub pet_showcase: crate::pets_menu::Showcase,
     /// File names of the screenshots chat has announced: only these lines link to the folder,
     /// so a server's look-alike message stays plain text.
     pub screenshots: Vec<String>,
@@ -384,7 +391,7 @@ impl Gui {
             | Screen::OxideSettings
             | Screen::Credits
             | Screen::LogoText
-            | Screen::PetName
+            | Screen::Pets
             | Screen::Performance
             | Screen::Language
             | Screen::Controls => self.options_parent != Screen::Main,
@@ -425,16 +432,18 @@ impl Gui {
         self.input = self.options.classic_logo_text.clone();
         self.focus(false);
     }
-    /// Opens the pet's name for typing, as it was typed: its color codes too.
-    pub fn edit_pet_name(&mut self) {
-        self.screen = Screen::PetName;
+    /// Opens the Pets screen, with the pet's name for typing as it was typed: its color
+    /// codes too.
+    pub fn open_pets(&mut self) {
+        self.screen = Screen::Pets;
         self.input = self.options.pet_name.clone();
+        self.pet_showcase.reset();
         self.focus(false);
     }
-    pub fn finish_pet_name(&mut self, save: bool) {
-        if save {
-            self.options.pet_name = crate::pet::clean_name(&self.input);
-        }
+    /// Leaves the Pets screen for Oxide Settings, keeping the name typed there. The pet and
+    /// its age were set as they were chosen.
+    pub fn close_pets(&mut self) {
+        self.options.pet_name = crate::pet::clean_name(&self.input);
         self.input.clear();
         self.screen = Screen::OxideSettings;
         self.focus(false);
@@ -452,6 +461,7 @@ impl Gui {
             #[cfg(debug_assertions)]
             debug_shaders: Default::default(),
             pending_link: None,
+            pet_showcase: Default::default(),
             screenshots: Vec::new(),
             chat_link_hits: Default::default(),
             chat_max_scroll: Default::default(),

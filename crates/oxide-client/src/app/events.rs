@@ -97,9 +97,14 @@ impl ApplicationHandler for App {
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::EmoteEditor => {
                 self.import_emote_file(&path);
             }
-            // A jar dropped on Oxide Settings has the pets' textures.
+            // A jar dropped on Oxide Settings or on the Pets screen has the pets' textures.
             #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::OxideSettings => {
+            WindowEvent::DroppedFile(path)
+                if matches!(
+                    self.gui.screen,
+                    gui::Screen::OxideSettings | gui::Screen::Pets
+                ) =>
+            {
                 self.import_pet_textures(&path);
             }
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::Singleplayer => {

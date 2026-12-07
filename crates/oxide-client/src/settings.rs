@@ -122,7 +122,6 @@ pub enum Setting {
     DisableOsmCosmetics,
     ClassicWalk,
     MenuLogo,
-    Pet,
     PetAge,
     DiscordPresence,
     Renderer,
@@ -228,11 +227,10 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 6] = [
+    /// The pet and its age are set on the Pets screen (`pets_menu`).
+    pub const OXIDE: [Self; 4] = [
         Self::MenuLogo,
         Self::DebugWatermark,
-        Self::Pet,
-        Self::PetAge,
         Self::DiscordPresence,
         Self::ClassicWalk,
     ];
@@ -849,7 +847,6 @@ impl Settings {
             }
             ClassicWalk => format!("Classic Walk: {}", on(self.classic_walk)),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
-            Pet => format!("Pet: {}", self.pet.label()),
             PetAge => format!(
                 "Pet Age: {}",
                 if self.pet_kitten { "Young" } else { "Adult" }
@@ -1072,7 +1069,6 @@ impl Settings {
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
             ClassicWalk => self.classic_walk = !self.classic_walk,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
-            Pet => self.pet = self.pet.next(),
             PetAge => self.pet_kitten = !self.pet_kitten,
             DiscordPresence => self.discord_presence = (self.discord_presence + 1) % 3,
             DebugPerformance => self.debug_performance = !self.debug_performance,

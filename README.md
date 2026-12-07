@@ -130,10 +130,15 @@ limbs. Textures are drawn at up to 64 by 64 pixels; larger ones are scaled down.
 
 ## Pets
 
-**Options > Oxide Settings > Pet** gives you a pet: the tuxedo, tabby and siamese cats and the
-ocelot of Minecraft 1.6.4, backported with that release's model, a pig, a sheep, a cow, a
-chicken, or a mini ghast. **Pet Age** makes it a young one, drawn as 1.6.4 draws young animals
-(a young mini ghast is simply smaller). The pet follows you: it walks after you, runs when you
+**Options > Oxide Settings > Pets...** opens the Pets screen. Every pet is there in a grid,
+drawn as it looks in the world: click one to have it, or **OFF** for none. Beside the grid the
+one you chose turns about under its name, at its true size against the others. Under them are
+its name and **Pet Age**.
+
+The pets are the tuxedo, tabby and siamese cats and the ocelot of Minecraft 1.6.4, backported
+with that release's model, a pig, a sheep, a cow, a chicken, and a mini ghast. **Pet Age**
+makes yours a young one, drawn as 1.6.4 draws young animals (a young mini ghast is simply
+smaller). The pet follows you: it walks after you, runs when you
 get ahead, swims, jumps up blocks, and appears beside you again when it is left far behind. A
 cat also creeps beside you while you sneak, and sits down when you stand still for a few
 seconds; a chicken flutters down from a height. The mini ghast does not walk at all: it flies
@@ -153,10 +158,11 @@ Its eyes glow in the dark. The **Red Dragon** is the dragon Minecraft never got:
 model in red, with horn-colored bones and amber eyes. Both fly beside you as the mini ghast
 does, and a young one is smaller.
 
-**Pet Name** puts a name over the pet, as players have. Color it with `&` and a color's digit,
-as chat colors are written: `&6Sir &bTom` shows a gold "Sir" and an aqua "Tom", and `&r` goes
-back to white. The digits are `0` to `9` and `a` to `f`; the screen shows each in its color and
-the name as it will look. Leave the name empty for none.
+**Name** puts a name over the pet, as players have. Type it on the Pets screen, and click one
+of the sixteen colors under it to color what you type next: that puts `&` and the color's
+digit where the cursor is, as chat colors are written, so `&6Sir &bTom` shows a gold "Sir" and
+an aqua "Tom", and `&r` goes back to white. The digits are `0` to `9` and `a` to `f`. The
+picture shows the name as it will look over the pet while you type. Leave it empty for none.
 
 A pet is drawn by your own client only. No server knows of it, it cannot be hurt and, for now,
 other players do not see it.
@@ -170,7 +176,7 @@ drawings stay, and `--offline` downloads nothing.
 Without the download, the first time a pet is shown the client looks for the cats' in the
 versions the Minecraft launcher has installed (releases 1.2 to 1.13 first, which have the cats
 as 1.6.4 drew them). To choose the source yourself, start the client once with
-`--pet-textures <path>`, or drop the file on the Oxide Settings screen: a Minecraft 1.2 or
+`--pet-textures <path>`, or drop the file on the Pets screen: a Minecraft 1.2 or
 later JAR or a resource pack ZIP for the cats and the dragon, the Aether mod's ZIP (Aether
 1.02 for Beta 1.7.3) for its animals.
 

@@ -94,14 +94,17 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
                 Action::CancelLogoText,
             );
         }
-        Screen::PetName => {
-            add([x, h - 52., 98., 20.], "Save", true, Action::SavePetName);
+        Screen::Pets => {
+            let layout = crate::pets_menu::Layout::new(w, h);
+            let age = Setting::PetAge;
+            // Nothing has an age to set while there is no pet.
             add(
-                [x + 102., h - 52., 98., 20.],
-                "Cancel",
-                true,
-                Action::CancelPetName,
+                layout.age(),
+                &gui.options.label(age),
+                gui.options.pet != crate::pet::Pet::None,
+                Action::Change(age),
             );
+            add(layout.done(), "Done", true, Action::PetsDone);
         }
         Screen::Controls => controls_buttons(gui, &mut add, w, h),
         Screen::ItemsOptions => item_options_buttons(gui, &mut add, w, h),
@@ -466,11 +469,9 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
-            // beside Credits, the pet beside its age, its name beside Discord, then
-            // Classic Walk.
-            Screen::OxideSettings if i >= 4 => i + 5,
+            // beside Credits, the pets beside Discord, then Classic Walk.
+            Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
-            Screen::OxideSettings if i >= 2 => i + 4,
             _ => i,
         };
         let label = gui.options.label(*setting);
@@ -601,10 +602,10 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Action::Credits,
         );
         add(
-            [w / 2. - 155., h / 6. + 96., 150., 20.],
-            "Pet Name...",
+            [w / 2. - 155., h / 6. + 72., 150., 20.],
+            "Pets...",
             true,
-            Action::EditPetName,
+            Action::Pets,
         );
     }
     add(

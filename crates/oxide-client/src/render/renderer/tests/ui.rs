@@ -2078,3 +2078,76 @@ fn menus_render_in_other_languages() -> Result<()> {
     std::fs::remove_dir_all(&home)?;
     Ok(())
 }
+
+/// The Pets screen at three window sizes, with the pointer on a pet and on a color, and with
+/// no pet chosen. The cats and the Aether animals are the plain ones tests draw; the dragons
+/// are in their textures when `OXIDE_TEST_PETS` names a pets folder.
+#[test]
+#[ignore = "GPU: captures the Pets screen"]
+fn pets_screen_renders() -> Result<()> {
+    use crate::{
+        gui::{Gui, Screen},
+        pet::{Coat, Pet},
+        pets_menu::Layout,
+    };
+    let atlas = vanilla_test_atlas()?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    for size in [(854, 480), (1920, 1080), (640, 480)] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+        crate::emote::model::layers::renderer_replaced();
+        let (scale, (w, h)) = crate::hud::gui_size(size);
+        let layout = Layout::new(w, h);
+        let middle = |[x, y, w, h]: [f32; 4]| [(x + w / 2.) * scale, (y + h / 2.) * scale];
+        let mut gui = Gui::new(true);
+        let mut shots = Vec::new();
+        for (name, pet, young, typed, mouse) in [
+            ("none", Pet::None, false, "", [0.; 2]),
+            (
+                "red-dragon",
+                Pet::RedDragon,
+                false,
+                "&6Sir &cSmaug",
+                middle(layout.tile(15)),
+            ),
+            (
+                "young-cow",
+                Pet::Cow,
+                true,
+                "&aDaisy",
+                middle(layout.swatch(10)),
+            ),
+            (
+                "tabby",
+                Pet::Cat(Coat::Tabby),
+                false,
+                "&eTom &7the &fCat",
+                [0.; 2],
+            ),
+            ("ender-dragon", Pet::EnderDragon, false, "&5Ender", [0.; 2]),
+        ] {
+            gui.options.pet = pet;
+            gui.options.pet_kitten = young;
+            gui.options.pet_name = typed.into();
+            gui.open_pets();
+            assert_eq!(gui.screen, Screen::Pets);
+            // Twice: the first asks for the models' texture layers, which are then uploaded.
+            for _ in 0..2 {
+                let mesh = gui.build(size, mouse, &atlas.ui.glyph_widths, None);
+                for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                    renderer.upload_player_texture(layer, &pixels);
+                }
+                renderer.replace_ui(&mesh, true);
+            }
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("screen-{}x{}-{name}.png", size.0, size.1)))?;
+            shots.push(image);
+        }
+        // Choosing a pet changes what is drawn.
+        for pair in shots.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+    }
+    Ok(())
+}

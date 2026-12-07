@@ -197,7 +197,7 @@ pub enum Pet {
 }
 
 impl Pet {
-    /// The Pet button's cycle.
+    /// Every choice, none first: the order of the Pets screen's grid.
     const CYCLE: [Self; 16] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
@@ -259,6 +259,31 @@ impl Pet {
             Self::EnderDragon => "Mini Ender Dragon",
             Self::RedDragon => "Red Dragon",
         }
+    }
+
+    /// Every choice, in the order the Pets screen shows them: none first.
+    pub fn choices() -> &'static [Self] {
+        &Self::CYCLE
+    }
+
+    /// The entity that draws it standing still, for a menu to show: the mob and its data.
+    pub fn standing(self, young: bool) -> Option<(u8, Metadata)> {
+        Some((self.mob()?, self.metadata(young, 0, false)))
+    }
+
+    /// The data its entity carries: 12 is a young animal's age (anything but 0). A cat's 0
+    /// holds the sneaking (2) and sprinting (8) flags, its 16 sitting (1) and tamed (4), its
+    /// 18 the coat. The others' 16 is Beta's own: a sheep's is its wool, white and unshorn.
+    fn metadata(self, young: bool, gait: u8, sitting: bool) -> Metadata {
+        let Self::Cat(coat) = self else {
+            return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]);
+        };
+        Metadata::from([
+            (0, gait),
+            (12, u8::from(young)),
+            (16, 4 | u8::from(sitting)),
+            (18, coat as u8),
+        ])
     }
 
     /// The mob that draws it: EntityOcelot's id for a cat, Beta's own for the others.
@@ -336,11 +361,6 @@ impl Pet {
             Self::EnderDragon | Self::RedDragon => (7.5, 5.1),
         };
         (if young { small } else { grown }) / 16. + 0.45
-    }
-
-    pub fn next(self) -> Self {
-        let at = Self::CYCLE.iter().position(|pet| *pet == self).unwrap_or(0);
-        Self::CYCLE[(at + 1) % Self::CYCLE.len()]
     }
 }
 
@@ -1078,20 +1098,12 @@ impl Body {
     /// sitting (1) and tamed (4), its 18 the coat. The others' 16 is Beta's own: a sheep's is
     /// its wool, white and unshorn.
     fn metadata(&self, pet: Pet, young: bool) -> Metadata {
-        let Pet::Cat(coat) = pet else {
-            return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]);
-        };
         let gait = match self.gait {
             Gait::Sneak => 2,
             Gait::Sprint => 8,
             _ => 0,
         };
-        Metadata::from([
-            (0, gait),
-            (12, u8::from(young)),
-            (16, 4 | u8::from(self.sitting)),
-            (18, coat as u8),
-        ])
+        pet.metadata(young, gait, self.sitting)
     }
 }
 

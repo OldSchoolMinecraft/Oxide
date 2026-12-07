@@ -62,14 +62,15 @@ fn position(companion: &Companion) -> DVec3 {
 
 #[test]
 fn options_keep_the_pet_by_name() {
-    let mut pet = Pet::None;
-    let mut seen = Vec::new();
-    for _ in 0..Pet::CYCLE.len() {
-        assert_eq!(Pet::from_key(pet.key()), pet);
-        seen.push(pet);
-        pet = pet.next();
+    let seen = Pet::choices();
+    assert_eq!(seen[0], Pet::None, "no pet is the first choice");
+    for (index, pet) in seen.iter().enumerate() {
+        assert_eq!(Pet::from_key(pet.key()), *pet);
+        assert!(!seen[..index].contains(pet), "{pet:?} is there once");
+        // Every pet but none has an entity to stand in a menu, young or grown.
+        assert_eq!(pet.standing(false).is_some(), *pet != Pet::None);
+        assert_eq!(pet.standing(true).is_some(), *pet != Pet::None);
     }
-    assert_eq!(pet, Pet::None, "the button comes back round to OFF");
     for coat in Coat::ALL {
         assert!(seen.contains(&Pet::Cat(coat)), "{coat:?} can be chosen");
         assert_eq!(Coat::from_index(coat as u8), coat);

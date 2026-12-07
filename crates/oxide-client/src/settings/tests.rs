@@ -100,13 +100,12 @@ pet_kitten:maybe
     )?;
     let mut options = Settings::load(&path);
     assert_eq!((options.pet, options.pet_kitten), (Pet::None, false));
-    assert_eq!(options.label(Setting::Pet), "Pet: OFF");
     assert_eq!(options.label(Setting::PetAge), "Pet Age: Adult");
-    options.change(Setting::Pet);
+    // The Pets screen sets the pet itself; its age is a setting's button there.
+    options.pet = Pet::Cat(Coat::Tuxedo);
     options.change(Setting::PetAge);
-    assert_eq!(options.pet, Pet::Cat(Coat::Tuxedo));
-    assert_eq!(options.label(Setting::Pet), "Pet: Tuxedo Cat");
     assert_eq!(options.label(Setting::PetAge), "Pet Age: Young");
+    assert!(!Setting::OXIDE.contains(&Setting::PetAge));
     options.save(&path)?;
     assert_eq!(Settings::load(&path), options);
     let text = std::fs::read_to_string(&path)?;

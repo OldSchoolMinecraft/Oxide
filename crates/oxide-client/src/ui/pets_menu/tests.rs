@@ -1,0 +1,240 @@
+use super::*;
+use crate::pet::Coat;
+
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// Every part of the screen that is drawn or clicked, by name.
+fn parts(layout: &Layout) -> Vec<(String, [f32; 4])> {
+    let [x, y] = layout.field();
+    let mut parts = vec![
+        ("the picture".to_owned(), layout.preview()),
+        // A text field is 200 by 20 with an edge a pixel wide about it.
+        ("the name".to_owned(), [x - 1., y - 1., 202., 22.]),
+        ("the age".to_owned(), layout.age()),
+        ("Done".to_owned(), layout.done()),
+    ];
+    for index in 0..Pet::choices().len() {
+        parts.push((format!("pet {index}"), layout.tile(index)));
+    }
+    for index in 0..COLORS.len() {
+        parts.push((format!("color {index}"), layout.swatch(index)));
+    }
+    parts
+}
+
+#[test]
+fn everything_fits_the_smallest_screen_and_nothing_overlaps() {
+    // The smallest a GUI is, and a few it is at other scales and windows.
+    for (w, h) in [
+        (320., 240.),
+        (427., 240.),
+        (640., 360.),
+        (854., 480.),
+        (341., 256.),
+    ] {
+        let layout = Layout::new(w, h);
+        let parts = parts(&layout);
+        let [middle, title] = layout.title();
+        assert!(title >= 2. && (middle - w / 2.).abs() < 1., "{w} by {h}");
+        for (i, (name, rect)) in parts.iter().enumerate() {
+            let [x, y, width, height] = *rect;
+            assert!(
+                x >= 0. && y >= title + 10. && x + width <= w && y + height <= h,
+                "{name} is off a screen {w} by {h}: {rect:?}"
+            );
+            for (other, second) in &parts[i + 1..] {
+                assert!(!overlap(*rect, *second), "{name} and {other} on {w} by {h}");
+            }
+        }
+        // The grid and the picture are side by side and as tall as one another.
+        let last = layout.tile(Pet::choices().len() - 1);
+        let picture = layout.preview();
+        assert_eq!(layout.tile(0)[1], picture[1]);
+        assert_eq!(last[1] + last[3], picture[1] + picture[3]);
+    }
+}
+
+#[test]
+fn pointer_finds_the_pet_and_the_color_under_it() {
+    let layout = Layout::new(427., 240.);
+    for (index, pet) in Pet::choices().iter().enumerate() {
+        let [x, y, w, h] = layout.tile(index);
+        assert_eq!(layout.pet_at([x + w / 2., y + h / 2.]), Some(*pet));
+        assert_eq!(layout.pet_at([x, y]), Some(*pet));
+        // Between two squares there is none.
+        assert_eq!(layout.pet_at([x + w + 0.5, y + h + 0.5]), None);
+        assert_eq!(layout.color_at([x + w / 2., y + h / 2.]), None);
+    }
+    for (index, (code, ..)) in COLORS.iter().enumerate() {
+        let [x, y, w, h] = layout.swatch(index);
+        assert_eq!(layout.color_at([x + w / 2., y + h / 2.]), Some(*code));
+        assert_eq!(layout.pet_at([x + w / 2., y + h / 2.]), None);
+    }
+    let [x, y, w, h] = layout.preview();
+    assert_eq!(layout.pet_at([x + w / 2., y + h / 2.]), None);
+    assert_eq!(layout.color_at([0., 0.]), None);
+}
+
+#[test]
+fn colors_are_the_ones_a_name_is_drawn_in() {
+    // FontRenderer's sixteen, in its order, and each is a code `name_text` reads.
+    let codes: String = COLORS.iter().map(|color| color.0).collect();
+    assert_eq!(codes, "0123456789abcdef");
+    for (code, [r, g, b], name) in COLORS {
+        assert_eq!(
+            crate::pet::name_text(&format!("&{code}Tom")),
+            format!("\u{a7}{code}Tom")
+        );
+        // Each channel is off, two thirds on or full, and a bright color a third brighter.
+        let digit = code.to_digit(16).unwrap();
+        let bright = if digit >= 8 { 85 } else { 0 };
+        let channel = |bit: u32| (if digit & bit != 0 { 170 } else { 0 }) + bright;
+        let expected = if digit == 6 {
+            [255, 170, 0]
+        } else {
+            [channel(4), channel(2), channel(1)]
+        };
+        assert_eq!([r, g, b].map(u32::from), expected, "{name}");
+        assert!(!name.is_empty());
+    }
+}
+
+#[test]
+fn every_pet_has_a_model_to_show_grown_and_young() {
+    let showcase = Showcase::default();
+    let now = Instant::now();
+    let side = Quat::from_rotation_y(-0.65);
+    showcase.with(now, |entities, open| {
+        assert_eq!(open, 0.);
+        assert!(model(entities, Pet::None, false, side, now).is_none());
+        for pet in &Pet::choices()[1..] {
+            let grown = model(entities, *pet, false, side, now)
+                .unwrap_or_else(|| panic!("{pet:?} has no model"));
+            let young = model(entities, *pet, true, side, now)
+                .unwrap_or_else(|| panic!("a young {pet:?} has no model"));
+            // Only what faces the viewer is drawn, and nothing nearer before something further.
+            let point = |i: u32| Vec3::from_array(grown.vertices[i as usize].position);
+            let mut last = f32::MIN;
+            for q in grown.indices.as_chunks::<6>().0 {
+                let normal = (point(q[1]) - point(q[0])).cross(point(q[2]) - point(q[0]));
+                assert!(normal.z > 0., "{pet:?}");
+                let depth = q.iter().map(|&i| point(i).z).sum::<f32>() / 6.;
+                assert!(depth >= last, "{pet:?}");
+                last = depth;
+            }
+            // A young one is the smaller: none is taller than its elder.
+            let height = |mesh: &Mesh| {
+                let (least, most) = extent(mesh);
+                most[1] - least[1]
+            };
+            assert!(height(&young) < height(&grown), "{pet:?}");
+        }
+    });
+    // It turns as the screen stays open, and opens anew when it is opened again.
+    let later = now + std::time::Duration::from_secs(2);
+    showcase.with(later, |_, open| assert!((open - 2.).abs() < 1e-3));
+    showcase.reset();
+    showcase.with(later, |_, open| assert_eq!(open, 0.));
+}
+
+#[test]
+fn model_fills_its_square_and_stands_on_its_feet() {
+    let widths = [8; 256];
+    let showcase = Showcase::default();
+    let now = Instant::now();
+    for scale in [1., 3.] {
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale,
+            glyph_widths: &widths,
+        };
+        let rect = [40., 60., 22., 22.];
+        showcase.with(now, |entities, _| {
+            for pet in [Pet::Cat(Coat::Tuxedo), Pet::Cow, Pet::Ghast, Pet::RedDragon] {
+                let start = b.mesh.vertices.len();
+                let mesh = model(entities, pet, false, Quat::IDENTITY, now).unwrap();
+                fit(&mut b, mesh, rect);
+                let drawn = &b.mesh.vertices[start..];
+                let reach = |axis: usize| {
+                    let at = drawn.iter().map(|v| v.position[axis] / scale);
+                    (
+                        at.clone().fold(f32::MAX, f32::min),
+                        at.fold(f32::MIN, f32::max),
+                    )
+                };
+                let ((left, right), (top, bottom)) = (reach(0), reach(1));
+                // Inside the square, and touching two of its sides.
+                assert!(
+                    left >= 39.9 && right <= 62.1 && top >= 59.9 && bottom <= 82.1,
+                    "{pet:?}"
+                );
+                let filled = (right - left).max(bottom - top);
+                assert!((filled - 22.).abs() < 0.5, "{pet:?} fills {filled}");
+                assert!(drawn.iter().all(|v| v.position[2] == 0.));
+            }
+            // At a set size, a block is that many pixels and its feet are where they are put.
+            let start = b.mesh.vertices.len();
+            let mesh = model(entities, Pet::Pig, false, Quat::IDENTITY, now).unwrap();
+            let (least, most) = extent(&mesh);
+            add(&mut b, mesh, [100., 200.], 40.);
+            let lowest = b.mesh.vertices[start..]
+                .iter()
+                .map(|v| v.position[1] / scale)
+                .fold(f32::MIN, f32::max);
+            assert!((lowest - (200. - least[1] * 40.)).abs() < 0.01);
+            let across = b.mesh.vertices[start..]
+                .iter()
+                .map(|v| v.position[0] / scale)
+                .fold(f32::MIN, f32::max);
+            assert!((across - (100. + most[0] * 40.)).abs() < 0.01);
+        });
+    }
+}
+
+#[test]
+fn screen_draws_the_chosen_pet_under_its_name() {
+    let widths = [8; 256];
+    let showcase = Showcase::default();
+    let layout = Layout::new(427., 240.);
+    let models = |pet, name: &str| {
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale: 2.,
+            glyph_widths: &widths,
+        };
+        draw(&mut b, &layout, &showcase, (pet, false), name, [0.; 2]);
+        // A model's faces are a mob's skin (mode 3) or a texture layer of its own (15).
+        let [x, y, w, h] = layout.preview().map(|v| v * 2.);
+        b.mesh
+            .vertices
+            .iter()
+            .filter(|v| matches!(v.mode, 3. | 15.))
+            .filter(|v| {
+                let [px, py, _] = v.position;
+                px >= x && px <= x + w && py >= y && py <= y + h
+            })
+            .count()
+    };
+    // With no pet the picture is empty; with one, it is in it.
+    assert_eq!(models(Pet::None, "Tom"), 0);
+    for pet in [Pet::Cat(Coat::Siamese), Pet::Sheep, Pet::EnderDragon] {
+        assert!(models(pet, "") > 20, "{pet:?}");
+    }
+    // The note names what the pointer is on, and says nothing elsewhere.
+    let note = |mouse: [f32; 2]| {
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale: 2.,
+            glyph_widths: &widths,
+        };
+        draw_note(&mut b, &layout, mouse, [427., 240.]);
+        b.mesh.vertices.len()
+    };
+    let [x, y, ..] = layout.tile(3);
+    assert!(note([x + 5., y + 5.]) > 0);
+    let [x, y, ..] = layout.swatch(6);
+    assert!(note([x + 5., y + 5.]) > 0);
+    assert_eq!(note([1., 1.]), 0);
+}
