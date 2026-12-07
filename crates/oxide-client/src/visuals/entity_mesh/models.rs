@@ -710,12 +710,15 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         (walk, swing(FRAC_PI_4))
     };
     // Mr Chonks (`pet::Coat::Chonks`) is ModelOcelot grown broad: his body half as wide
-    // again, six pixels across and six deep; his legs set out under it; a thicker tail;
-    // and a head a little larger to go with them. Each box keeps its place on the sheet,
-    // so any cat's coat fits him.
+    // again, six pixels across and six deep; a thicker tail; and a head a little larger to
+    // go with them. His legs are as far out from his sides as a cat's are from its own: a
+    // pixel further apart on each side, as his body is a pixel wider there, so that they
+    // stand a tenth of a pixel proud of his flanks behind and a fifth before, and his front
+    // legs a fifth over his back. Each box keeps its place on the sheet, so any cat's coat
+    // fits him.
     let chonk = crate::pet::Coat::from_index(entity.byte(18)) == crate::pet::Coat::Chonks;
     let (head_size, body_size, tail_size, apart) = if chonk {
-        ([1.08; 3], [1.5, 1., 1.], [1.3, 1., 1.3], 1.9)
+        ([1.08; 3], [1.5, 1., 1.], [1.3, 1., 1.3], 1.)
     } else {
         ([1.; 3], [1.; 3], [1.; 3], 0.)
     };
@@ -763,14 +766,14 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         let side = if i % 2 == 0 { 1. } else { -1. };
         let part = if i < 2 {
             Part::java(
-                [side * f32::max(1.1, apart), back[0], back[1]],
+                [side * (1.1 + apart), back[0], back[1]],
                 [-1., 0., 1.],
                 [2., 6., 2.],
                 [8, 13],
             )
         } else {
             Part::java(
-                [side * f32::max(1.2, apart), front[0], front[1]],
+                [side * (1.2 + apart), front[0], front[1]],
                 [-1., 0., 0.],
                 [2., 10., 2.],
                 [40, 0],

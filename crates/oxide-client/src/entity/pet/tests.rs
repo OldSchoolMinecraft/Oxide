@@ -1435,15 +1435,31 @@ fn mr_chonks_is_a_cat_of_his_own() {
     // His back is where theirs is.
     let highest = |corners: &[glam::Vec3]| corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
     assert!((highest(&body(&chonks)) - highest(&body(&tabby))).abs() < 0.03);
-    // His legs stand further apart: his back legs are the eighth and ninth boxes, 5.8 pixels
-    // from outside to outside where a cat's are 4.2.
-    let spread = |model: &crate::mesh::Mesh| {
-        let legs: Vec<glam::Vec3> = model.vertices[7 * 24..9 * 24]
+    // His legs sit just outside his body, as a cat's do outside its own. The back legs are
+    // the eighth and ninth boxes, two pixels wide each and a tenth of one proud of the body
+    // on either side: 4.2 pixels from outside to outside on a cat, 6.2 on him. The front
+    // legs, the last two boxes, are a fifth proud: 4.4 and 6.4.
+    let spread = |model: &crate::mesh::Mesh, boxes: std::ops::Range<usize>| {
+        let legs: Vec<glam::Vec3> = model.vertices[boxes.start * 24..boxes.end * 24]
             .iter()
             .map(|v| glam::Vec3::from_array(v.position))
             .collect();
         across(&legs)
     };
-    assert!((spread(&tabby) - pixels(4.2, 6., 2.)).abs() < 1e-3);
-    assert!((spread(&chonks) - pixels(5.8, 6., 2.)).abs() < 1e-3);
+    assert!((spread(&tabby, 7..9) - pixels(4.2, 6., 2.)).abs() < 1e-3);
+    assert!((spread(&chonks, 7..9) - pixels(6.2, 6., 2.)).abs() < 1e-3);
+    assert!((spread(&tabby, 9..11) - pixels(4.4, 10., 2.)).abs() < 1e-3);
+    assert!((spread(&chonks, 9..11) - pixels(6.4, 10., 2.)).abs() < 1e-3);
+    // And his front legs come a fifth of a pixel over his back, as a cat's do: the highest
+    // of them is that much above the highest of his body.
+    let top = |model: &crate::mesh::Mesh, boxes: std::ops::Range<usize>| {
+        model.vertices[boxes.start * 24..boxes.end * 24]
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max)
+    };
+    let over = |model: &crate::mesh::Mesh| top(model, 9..11) - top(model, 4..5);
+    let fifth = 0.2 / 16. * 0.8;
+    assert!((over(&tabby) - fifth).abs() < 1e-3, "{}", over(&tabby));
+    assert!((over(&chonks) - fifth).abs() < 1e-3, "{}", over(&chonks));
 }
