@@ -150,8 +150,8 @@ walk at it.
 A fifth cat is Oxide's own: **Mr Chonks**. He is white with a few blobs of ginger on his
 back, ginger over the top of his head and down to his green eyes with a white blaze between,
 ginger ears, and a tail ringed ginger and white. His model is his own too: the cat's, with a
-body half as wide again, legs set wider under it and a thicker tail. He does everything the other cats do. His coat is drawn by the
-client and needs no download.
+body half as wide again, legs set wider under it and a thicker tail. He does everything the other cats do. His coat is part of the
+client (`assets/pets/mr_chonks.png`) and needs no download.
 
 Four more are animals of the Aether mod, drawn as the mod's models draw them: the **Flying
 Pig** (the phyg) and the **Flying Cow**, which are mini and fly as the mini ghast does, beating

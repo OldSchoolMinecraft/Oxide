@@ -164,7 +164,7 @@ pub enum Coat {
     Tabby,
     Siamese,
     /// Mr Chonks: white with blobs of ginger, a ginger and white striped tail and green
-    /// eyes, drawn here (`chonks`), on a rounder body than any other cat's.
+    /// eyes, in a coat of Oxide's own (`chonks`), on a broader body than any other cat's.
     Chonks,
 }
 
@@ -773,109 +773,13 @@ fn drawn(coat: Coat) -> Arc<Texture> {
     Texture::from_png(&png).expect("a coat made here can be read")
 }
 
-/// Mr Chonks's coat, on ModelOcelot's sheet: white, with blobs of ginger on his back that
-/// run down his flanks; a white head, ginger over the top of it and down to his green eyes,
-/// with a white blaze between; ginger ears; and a tail in rings of ginger and white. It is
-/// Oxide's own, drawn here pixel by pixel.
+/// Mr Chonks's coat, on ModelOcelot's sheet: white, with a few blobs of ginger on his back
+/// and flanks; a white head, ginger over the top of it and down to his green eyes, with a
+/// white blaze between; and a tail in rings of ginger and white. It is Oxide's own, painted
+/// by hand, and is part of the client (`assets/pets/mr_chonks.png`).
 fn chonks() -> Arc<Texture> {
-    use image::{Rgba, RgbaImage};
-    const WHITE: [u8; 3] = [247, 245, 240];
-    const CREAM: [u8; 3] = [234, 230, 222];
-    const GINGER: [u8; 3] = [224, 136, 50];
-    const RUST: [u8; 3] = [193, 106, 36];
-    const GREEN: [u8; 3] = [88, 198, 76];
-    const PINK: [u8; 3] = [236, 150, 160];
-    let mut image = RgbaImage::new(64, 32);
-    // White fur has a little cream in it and ginger a little rust, in a scatter.
-    let shade = |x: u32, y: u32, ginger: bool| {
-        let darker = (x * 5 + y * 11).is_multiple_of(7);
-        match (ginger, darker) {
-            (false, false) => WHITE,
-            (false, true) => CREAM,
-            (true, false) => GINGER,
-            (true, true) => RUST,
-        }
-    };
-    let mut put = |x: u32, y: u32, [r, g, b]: [u8; 3]| image.put_pixel(x, y, Rgba([r, g, b, 255]));
-    // Every box white first: head, nose, ears, body, both halves of the tail, a back and a
-    // front leg. Unfolded, a box is twice its width and depth across, its depth and height
-    // down.
-    for [u, v, w, h, d] in [
-        [0, 0, 5, 4, 5],
-        [0, 24, 3, 2, 2],
-        [0, 10, 1, 1, 2],
-        [6, 10, 1, 1, 2],
-        [20, 0, 4, 16, 6],
-        [0, 15, 1, 8, 1],
-        [4, 15, 1, 8, 1],
-        [8, 13, 2, 6, 2],
-        [40, 0, 2, 10, 2],
-    ] {
-        for y in v..v + d + h {
-            for x in u..u + 2 * (w + d) {
-                put(x, y, shade(x, y, false));
-            }
-        }
-    }
-    // Ginger, as `[left, top, width, height]` on the sheet.
-    let ginger: &[[u32; 4]] = &[
-        // The top of his head, five square at (5, 0), its last row over his brow: two blobs
-        // with the blaze between them.
-        [5, 1, 2, 4],
-        [8, 0, 2, 5],
-        [7, 0, 1, 2],
-        // His face, five by four at (5, 5): the blobs come down beside the blaze to his
-        // eyes, which are the outermost of the second row.
-        [5, 5, 2, 1],
-        [8, 5, 2, 1],
-        [6, 6, 1, 1],
-        [8, 6, 1, 1],
-        // The sides of his head, at (0, 5) and (10, 5): the blobs wrap a little way round.
-        [2, 5, 3, 1],
-        [4, 6, 1, 1],
-        [10, 5, 3, 1],
-        [10, 6, 1, 1],
-        // The back of his head, at (15, 5).
-        [16, 5, 3, 2],
-        // His ears, whole.
-        [0, 10, 6, 3],
-        [6, 10, 6, 3],
-        // His back is the body's far face, four by sixteen at (36, 6), from his shoulders
-        // down to his tail: a small blob at one shoulder and another behind his middle on
-        // the other side.
-        [36, 8, 2, 3],
-        [38, 15, 2, 4],
-        [37, 16, 1, 2],
-        // The flanks at (20, 6) and (30, 6), six by sixteen: the back is their outer edge,
-        // and each blob runs a little way down from it.
-        [34, 8, 2, 2],
-        [20, 15, 2, 3],
-        // His rump, four by six at (30, 0), round the root of his tail.
-        [31, 2, 2, 3],
-        // The tail's two halves, at (0, 15) and (4, 15): rings two long, ginger first, and
-        // a ginger tip.
-        [0, 16, 4, 2],
-        [0, 20, 4, 2],
-        [4, 16, 4, 2],
-        [4, 20, 4, 2],
-        [4, 15, 4, 1],
-    ];
-    for &[left, top, width, height] in ginger {
-        for y in top..top + height {
-            for x in left..left + width {
-                put(x, y, shade(x, y, true));
-            }
-        }
-    }
-    // His eyes, and his nose on the muzzle's front, three by two at (2, 26).
-    put(5, 6, GREEN);
-    put(9, 6, GREEN);
-    put(3, 26, PINK);
-    let mut png = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .expect("a coat made here can be written");
-    Texture::from_png(&png).expect("a coat made here can be read")
+    wide_texture(include_bytes!("../../../../assets/pets/mr_chonks.png"))
+        .expect("Mr Chonks's coat is a cat's sheet")
 }
 
 /// Copies the pets' textures out of an archive into the data folder, and has them read again:

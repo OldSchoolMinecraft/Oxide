@@ -1341,49 +1341,53 @@ fn mr_chonks_is_a_cat_of_his_own() {
     // His coat is Oxide's own: no jar has it, and nothing fetches it.
     assert!(!Coat::MOJANG.contains(&Coat::Chonks));
 
-    // The sheet's 32 rows are doubled onto its square layer.
+    // His coat is the painted sheet in the client's assets, 64 by 32, its rows doubled onto
+    // a square layer.
     let texture = texture(Coat::Chonks);
+    assert_eq!(texture.pixels.dimensions(), (64, 64));
     let at = |x: u32, y: u32| texture.pixels.get_pixel(x, y * 2).0;
-    let white = |[r, g, b, a]: [u8; 4]| a == 255 && r > 225 && g > 220 && b > 210;
-    let ginger = |[r, g, b, a]: [u8; 4]| a == 255 && r > 180 && (90..150).contains(&g) && b < 70;
-    let green = |[r, g, b, a]: [u8; 4]| a == 255 && g > 180 && r < 120 && b < 120;
-    // His eyes are green, at the outside of his face's second row, with ginger come down
-    // beside them from the top of his head and a white blaze between.
-    assert!(green(at(5, 6)) && green(at(9, 6)));
-    assert!(ginger(at(6, 6)) && ginger(at(8, 6)) && white(at(7, 6)));
-    assert!(ginger(at(5, 5)) && ginger(at(9, 5)) && white(at(7, 5)));
-    assert!(ginger(at(6, 3)) && ginger(at(8, 3)) && white(at(7, 3)));
-    // Under his eyes his face is white.
-    for x in 5..10 {
-        assert!(white(at(x, 7)) && white(at(x, 8)), "{x}");
-    }
-    // His tail is ringed: ginger, white, ginger, white, down both halves.
-    for u in [0, 4] {
-        for (row, is_ginger) in [(16, true), (18, false), (20, true), (22, false)] {
-            for x in u..u + 4 {
-                assert_eq!(ginger(at(x, row)), is_ginger, "{x} {row}");
-                assert_eq!(white(at(x, row)), !is_ginger, "{x} {row}");
-            }
-        }
-    }
+    let white = |[r, g, b, a]: [u8; 4]| a == 255 && r > 215 && g > 210 && b > 195;
+    let ginger = |p: [u8; 4]| {
+        let [r, g, b, a] = p.map(i32::from);
+        a == 255 && r > 190 && r > g + 30 && g > b + 25
+    };
+    let green = |p: [u8; 4]| {
+        let [r, g, b, a] = p.map(i32::from);
+        a == 255 && g > r && g > b + 40
+    };
+    let count =
+        |x: std::ops::Range<u32>, y: std::ops::Range<u32>, wanted: &dyn Fn([u8; 4]) -> bool| {
+            y.flat_map(|y| x.clone().map(move |x| (x, y)))
+                .filter(|&(x, y)| wanted(at(x, y)))
+                .count()
+        };
+    let painted = |p: [u8; 4]| p[3] == 255;
+    // His head, at (0, 0) and twenty by nine unfolded: green eyes in the row under his
+    // brow, ginger over the top of it, and white the rest.
+    assert!(count(0..20, 6..7, &green) >= 2);
+    assert_eq!(count(0..20, 0..6, &green) + count(0..20, 7..9, &green), 0);
+    let (head_ginger, head_white) = (count(0..20, 0..9, &ginger), count(0..20, 0..9, &white));
+    assert!(
+        head_ginger >= 8 && head_white > head_ginger * 3,
+        "{head_ginger} {head_white}"
+    );
+    // Under his eyes his face, five by four at (5, 5), is white.
+    assert_eq!(count(5..10, 7..9, &white), 10);
+    // His tail's two halves, at (0, 15) and eight by nine: ginger and white both, in rings.
+    let (tail_ginger, tail_white) = (count(0..8, 15..24, &ginger), count(0..8, 15..24, &white));
+    assert!(
+        tail_ginger >= 12 && tail_white >= 12,
+        "{tail_ginger} {tail_white}"
+    );
     // His body, at (20, 0) and forty by twenty-two unfolded, is mainly white, with ginger
     // in a few blobs; his belly, four by sixteen at (26, 6), is white all over.
-    let body: Vec<[u8; 4]> = (0..22)
-        .flat_map(|y| (20..40).map(move |x| (x, y)))
-        .map(|(x, y)| at(x, y))
-        .filter(|p| p[3] == 255)
-        .collect();
-    let gingers = body.iter().filter(|p| ginger(**p)).count();
-    let whites = body.iter().filter(|p| white(**p)).count();
-    assert_eq!(gingers + whites, body.len());
-    assert!(gingers > 25 && whites > gingers * 6, "{gingers} {whites}");
-    for y in 6..22 {
-        for x in 26..30 {
-            assert!(white(at(x, y)), "{x} {y}");
-        }
-    }
+    let body = count(20..40, 0..22, &painted);
+    let (gingers, whites) = (count(20..40, 0..22, &ginger), count(20..40, 0..22, &white));
+    assert!(body > 400, "{body}");
+    assert!(gingers >= 10 && whites > gingers * 8, "{gingers} {whites}");
+    assert_eq!(count(26..30, 6..22, &white), 64);
     // His legs are white.
-    assert!((40..48).all(|x| (2..12).all(|y| white(at(x, y)))));
+    assert_eq!(count(40..48, 2..12, &white), 80);
 
     // The model: ModelOcelot's eleven boxes, the body the fifth of them.
     let terrain = flat();
