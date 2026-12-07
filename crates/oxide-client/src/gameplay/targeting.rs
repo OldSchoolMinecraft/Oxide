@@ -138,6 +138,8 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             98 => (0.6, 0.8),
             // EntityRabbit, a pet too (`pet::RABBIT`).
             101 => (0.6, 0.7),
+            // EntityParrot, another (`pet::PARROT`).
+            105 => (0.5, 0.6),
             // The mini ghast, a pet too (`pet::MINI_GHAST`).
             156 => (0.6, 0.9),
             // The Aether's pets: the mini phyg and flying cow, the sheepuff and the aerbunny.

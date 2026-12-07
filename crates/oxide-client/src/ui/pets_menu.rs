@@ -1,7 +1,8 @@
-//! The Pets screen, under Options > Oxide Settings: every pet in a grid to pick from, each
-//! drawn as its own model; beside them the chosen one, turning under its name as it will show
-//! in the world; and under those its name to type, the sixteen colors a name can have to
-//! click, and its age.
+//! The Pets screen, under Options > Oxide Settings: every kind of pet in a grid to pick from,
+//! each drawn as its own model, and under the grid the chosen kind's coats, furs or plumages
+//! where it has them; beside them the chosen one, turning under its name as it will show in
+//! the world; and under those its name to type, the sixteen colors a name can have to click,
+//! and its age.
 //!
 //! `Layout` is where everything is, for drawing and for the pointer alike. `Showcase` keeps an
 //! entity of every pet, grown and young, standing still: they tick as the world's do, so the
@@ -18,11 +19,15 @@ use glam::{DVec3, Quat, Vec3};
 use std::sync::Mutex;
 use web_time::Instant;
 
-/// Pets in a row of the grid: the twenty-five and none take five rows of six, less four.
+/// Kinds of pet in a row of the grid: the sixteen and none take three rows of six, less one.
 pub const COLUMNS: usize = 6;
-/// A pet's square in the grid, and the space between two.
-const TILE: f32 = 26.;
+/// A kind's square in the grid, and the space between two.
+const TILE: f32 = 28.;
 const GAP: f32 = 2.;
+/// A variant's square in the row under the grid, where a rabbit's eight furs fit.
+const VARIANT: f32 = 20.;
+/// How far under the grid the variants' row is.
+const UNDER: f32 = 4.;
 /// How wide the grid is, and how far from it the chosen pet's picture is.
 const GRID: f32 = COLUMNS as f32 * TILE + (COLUMNS as f32 - 1.) * GAP;
 const BESIDE: f32 = 8.;
@@ -71,10 +76,10 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(w: f32, h: f32) -> Self {
-        let rows = Pet::choices().len().div_ceil(COLUMNS) as f32;
+        let rows = Pet::kinds().len().div_ceil(COLUMNS) as f32;
         let grid = rows * TILE + (rows - 1.) * GAP;
-        // The title, the grid, the name and its colors, and Done.
-        let height = 14. + grid + 80.;
+        // The title, the grid and the variants under it, the name and its colors, and Done.
+        let height = 14. + grid + UNDER + VARIANT + 80.;
         Self {
             left: (w / 2.).floor() - WIDTH / 2.,
             top: ((h - height) / 2.).floor().max(2.),
@@ -87,7 +92,17 @@ impl Layout {
         [self.left + WIDTH / 2., self.top]
     }
 
-    /// The square of the `index`th choice.
+    /// The square of the `index`th of the chosen kind's variants, in the row under the grid.
+    pub fn variant(&self, index: usize) -> [f32; 4] {
+        [
+            self.left + index as f32 * (VARIANT + GAP),
+            self.top + 14. + self.grid + UNDER,
+            VARIANT,
+            VARIANT,
+        ]
+    }
+
+    /// The square of the `index`th kind.
     pub fn tile(&self, index: usize) -> [f32; 4] {
         let (column, row) = ((index % COLUMNS) as f32, (index / COLUMNS) as f32);
         [
@@ -98,19 +113,19 @@ impl Layout {
         ]
     }
 
-    /// The chosen pet's picture, beside the grid and as tall.
+    /// The chosen pet's picture, beside the grid and as tall as it and the variants' row.
     pub fn preview(&self) -> [f32; 4] {
         [
             self.left + GRID + BESIDE,
             self.top + 14.,
             WIDTH - GRID - BESIDE,
-            self.grid,
+            self.grid + UNDER + VARIANT,
         ]
     }
 
     /// The line the name's caption is on.
     fn caption(&self) -> f32 {
-        self.top + 14. + self.grid + 5.
+        self.top + 14. + self.grid + UNDER + VARIANT + 5.
     }
 
     /// The name's text field, 200 by 20 as every field is.
@@ -142,12 +157,35 @@ impl Layout {
         ]
     }
 
-    /// The pet whose square the pointer is in.
-    pub fn pet_at(&self, p: [f32; 2]) -> Option<Pet> {
-        let choices = Pet::choices();
-        (0..choices.len())
-            .find(|&index| inside(p, self.tile(index)))
-            .map(|index| choices[index])
+    /// The pet a click at `p` picks, with `chosen` the one there is now: a kind's square
+    /// picks that kind, keeping the variant of it there already is, and a square of the row
+    /// under the grid picks that variant of the chosen kind.
+    pub fn pet_at(&self, p: [f32; 2], chosen: Pet) -> Option<Pet> {
+        let kinds = Pet::kinds();
+        if let Some(index) = (0..kinds.len()).find(|&index| inside(p, self.tile(index))) {
+            let kind = kinds[index];
+            return Some(if kind.same_kind(chosen) { chosen } else { kind });
+        }
+        let variants = Self::variants(chosen);
+        (0..variants.len())
+            .find(|&index| inside(p, self.variant(index)))
+            .map(|index| variants[index])
+    }
+
+    /// The variants the row under the grid shows for the chosen pet: none for a kind that has
+    /// only itself.
+    pub fn variants(chosen: Pet) -> Vec<Pet> {
+        let variants = chosen.variants();
+        if variants.len() > 1 {
+            variants
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether the pointer is on a kind's square, rather than on a variant's or on nothing.
+    fn on_kind(&self, p: [f32; 2]) -> bool {
+        (0..Pet::kinds().len()).any(|index| inside(p, self.tile(index)))
     }
 
     /// The color whose square the pointer is in: the digit that follows its `&`.
@@ -315,31 +353,45 @@ pub fn draw(
     let now = Instant::now();
     let [middle, top] = layout.title();
     b.center("Pets", middle, top, [1.; 3]);
-    let pointed = layout.pet_at(mouse);
     // Every pet is seen from the same side: turned a little away, and from a little above.
     let side = Quat::from_rotation_x(14_f32.to_radians()) * Quat::from_rotation_y(-0.65);
     showcase.with(now, |entities, open| {
-        for (index, choice) in Pet::choices().iter().enumerate() {
-            let rect = layout.tile(index);
-            let chosen = *choice == pet;
+        // A square with a pet in it: the chosen one's is edged in white, and the pointer's
+        // in grey.
+        let square = |b: &mut Builder<'_>, rect: [f32; 4], shown: Pet, chosen: bool| {
             b.alpha(rect, [0.; 3], if chosen { 0.7 } else { 0.45 });
             let [x, y, w, h] = rect;
-            match model(entities, *choice, false, side, now) {
-                Some(mesh) => fit(b, mesh, [x + 3., y + 3., w - 6., h - 6.]),
-                None if *choice == Pet::None => {
+            let inset = if w > VARIANT { 3. } else { 2. };
+            match model(entities, shown, false, side, now) {
+                Some(mesh) => fit(
+                    b,
+                    mesh,
+                    [x + inset, y + inset, w - inset * 2., h - inset * 2.],
+                ),
+                None if shown == Pet::None => {
                     b.center("OFF", x + w / 2., y + h / 2. - 4., [0.63; 3]);
                 }
                 // Its texture waits for a layer: its name's first letter holds its place.
-                None => b.center(&choice.label()[..1], x + w / 2., y + h / 2. - 4., [0.5; 3]),
+                None => b.center(&shown.label()[..1], x + w / 2., y + h / 2. - 4., [0.5; 3]),
             }
             let color = if chosen {
                 [1.; 3]
-            } else if pointed == Some(*choice) {
+            } else if inside(mouse, rect) {
                 [0.75; 3]
             } else {
                 [0.25; 3]
             };
             edge(b, rect, color);
+        };
+        // The kinds: a kind with variants shows the chosen one of them, or its first.
+        for (index, kind) in Pet::kinds().into_iter().enumerate() {
+            let chosen = kind.same_kind(pet);
+            let shown = if chosen { pet } else { kind };
+            square(b, layout.tile(index), shown, chosen);
+        }
+        // The chosen kind's variants, where it has them.
+        for (index, variant) in Layout::variants(pet).into_iter().enumerate() {
+            square(b, layout.variant(index), variant, variant == pet);
         }
         // The chosen pet, turning, under its name.
         let rect = layout.preview();
@@ -397,11 +449,19 @@ pub fn draw(
     }
 }
 
-/// The note beside the pointer, over everything else: the pet or the color it is on.
-pub fn draw_note(b: &mut Builder<'_>, layout: &Layout, mouse: [f32; 2], size: [f32; 2]) {
-    let line = if let Some(pet) = layout.pet_at(mouse) {
-        if pet == Pet::None {
-            "No pet".to_owned()
+/// The note beside the pointer, over everything else: the kind of pet, the variant or the
+/// color it is on. `chosen` is the pet there is now.
+pub fn draw_note(
+    b: &mut Builder<'_>,
+    layout: &Layout,
+    chosen: Pet,
+    mouse: [f32; 2],
+    size: [f32; 2],
+) {
+    let line = if let Some(pet) = layout.pet_at(mouse, chosen) {
+        // A kind's square names the kind; a variant's names the variant.
+        if layout.on_kind(mouse) {
+            pet.kind_label().to_owned()
         } else {
             pet.label().to_owned()
         }

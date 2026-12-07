@@ -174,6 +174,20 @@ impl Effects {
             Some(self.next_music)
         }
     }
+    /// Whether there is music to hear at `listener`: a record playing in a jukebox within
+    /// earshot, or the game's own music at a volume above nothing. A pet parrot dances to it.
+    pub fn music_audible(&self, listener: DVec3) -> bool {
+        // A record fades to nothing over 64 blocks; at half of that it is plainly music.
+        const EARSHOT: f64 = 32.;
+        let playing = |sink: &Sink| !sink.empty() && !sink.is_paused();
+        self.record_sink
+            .as_ref()
+            .is_some_and(|(sink, position, _)| {
+                playing(sink) && position.distance(listener) <= EARSHOT
+            })
+            || (self.music_volume > 0. && self.music_sink.as_ref().is_some_and(playing))
+    }
+
     pub fn update_music(&mut self, paused: bool) {
         if let Some(sink) = &self.music_sink {
             if paused {

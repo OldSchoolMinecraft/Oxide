@@ -3,8 +3,8 @@
 
 Give it a folder laid out as the client's own `pets` folder is: `cat/` with the four coats,
 `aether/` with the Aether animals' six sheets, `dragon/` with the ender dragon's two,
-`rabbit/` with the rabbits' eight, `enderman/` with the enderman's two and `herobrine/` with
-Herobrine's skin.
+`rabbit/` with the rabbits' eight, `enderman/` with the enderman's two, `herobrine/` with
+Herobrine's skin and `parrot/` with the parrots' five.
 Upload the two files it writes to
 https://os-mc.net/files/oxide/assets/ (see assets/README.md).
 """
@@ -18,7 +18,8 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 # The names crates/oxide-client/src/entity/pet.rs reads (Coat::file, Sheet::file,
-# dragon::FILES, rabbit::Fur::file, and upright's ENDERMAN_FILES and HEROBRINE_FILE).
+# dragon::FILES, rabbit::Fur::file, upright's ENDERMAN_FILES and HEROBRINE_FILE, and
+# parrot::Plumage::file).
 TEXTURES = {
     "cat": ["ocelot.png", "black.png", "red.png", "siamese.png"],
     "aether": [
@@ -42,6 +43,13 @@ TEXTURES = {
     ],
     "enderman": ["enderman.png", "enderman_eyes.png"],
     "herobrine": ["herobrine.png"],
+    "parrot": [
+        "parrot_red_blue.png",
+        "parrot_blue.png",
+        "parrot_green.png",
+        "parrot_yellow_blue.png",
+        "parrot_grey.png",
+    ],
 }
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_TEXTURE = 4 * 1024 * 1024
@@ -80,6 +88,9 @@ def main():
             if kind == "dragon":
                 if width != height or width % 256 or not 256 <= width <= 1024:
                     parser.error(f"{path} is {width} by {height}: a dragon's texture is 256 square, or a multiple up to 1024")
+            elif kind == "parrot":
+                if width != height or width % 32 or not 32 <= width <= 1024:
+                    parser.error(f"{path} is {width} by {height}: a parrot's texture is 32 square, or a multiple")
             elif kind == "herobrine":
                 if width % 64 or not 64 <= width <= 1024 or height not in (width, width // 2):
                     parser.error(f"{path} is {width} by {height}: a skin is 64 square or 64 by 32, or a multiple")
@@ -104,7 +115,7 @@ def main():
     manifest.write_text(
         json.dumps(
             {
-                "purpose": "Pet textures: the cats', the Aether animals', the ender dragon's, the rabbits', the enderman's and Herobrine's skin",
+                "purpose": "Pet textures: the cats', the Aether animals', the ender dragon's, the rabbits', the enderman's, the parrots' and Herobrine's skin",
                 "png_count": len(files),
                 "bundle_sha256": digest,
                 "files": [name for name, _ in files],

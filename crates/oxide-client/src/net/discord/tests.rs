@@ -213,5 +213,29 @@ fn presence_without_an_application_stays_quiet() {
     let mut presence = Presence::new();
     presence.set(None);
     assert!(presence.thread.is_none());
-    assert!(!presence.unavailable);
+    assert!(!presence.needs_application());
+}
+
+#[test]
+fn presence_says_when_it_has_no_application_and_looks_again() {
+    // This test's process has no application: the variable is not set, and tests do not
+    // build with one. Skip quietly where a developer's environment has.
+    if application_id().is_some() {
+        return;
+    }
+    let mut presence = Presence::new();
+    assert!(!presence.needs_application());
+    let activity = Activity::of(Place::Menus, false, 0);
+    // Something to show and nothing to show it as: no thread, and it says so.
+    presence.set(Some(activity.clone()));
+    assert!(presence.thread.is_none());
+    assert!(presence.needs_application());
+    // Asked again at once, it does not look again yet, and still says so.
+    let looked = presence.unavailable;
+    presence.set(Some(activity));
+    assert_eq!(presence.unavailable, looked);
+    assert!(presence.needs_application());
+    // With nothing to show any more, nothing is missing.
+    presence.set(None);
+    assert!(!presence.needs_application());
 }

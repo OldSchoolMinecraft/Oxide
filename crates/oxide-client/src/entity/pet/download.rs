@@ -9,7 +9,7 @@
 //! The network is asked only when a texture is missing that the kept archive cannot supply:
 //! first for `pets.json`, and for `pets.zip` only if it names another archive than the one
 //! kept. Offline mode never asks.
-use super::{Coat, Fur, Sheet, dragon, upright, valid_texture};
+use super::{Coat, Fur, Plumage, Sheet, dragon, upright, valid_texture};
 use crate::assets::default_textures::{agent, get, sha256, write};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -43,6 +43,7 @@ fn wanted() -> impl Iterator<Item = Wanted> {
         .chain(Fur::ALL.map(|fur| ("rabbit", fur.file())))
         .chain(upright::ENDERMAN_FILES.map(|file| ("enderman", file)))
         .chain([("herobrine", upright::HEROBRINE_FILE)])
+        .chain(Plumage::ALL.map(|plumage| ("parrot", plumage.file())))
 }
 
 /// The textures `folder` does not have.

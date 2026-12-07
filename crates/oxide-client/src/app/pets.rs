@@ -11,6 +11,7 @@ impl App {
         let owner = pet::Owner {
             feet: self.player.feet,
             sneaking: self.sneaking(),
+            music: self.effects.music_audible(self.player.feet),
         };
         let session = self.remote.as_ref().filter(|s| shown && s.health > 0);
         self.pet.update(

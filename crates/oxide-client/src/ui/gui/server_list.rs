@@ -11,12 +11,17 @@ impl Gui {
                 0.
             }
     }
+    /// The slots in view: each server's index, where its slot's content begins and how
+    /// high the slot is. GuiSlot begins the first four pixels under the list's top and draws
+    /// all but the last four of each; only slots that are whole are shown here.
     pub(super) fn server_layout(&self, h: f32) -> Vec<(usize, f32, f32)> {
-        let mut y = SERVER_LIST_TOP;
+        let mut y = SERVER_LIST_TOP + 4.;
         let mut rows = Vec::new();
         for index in self.server_scroll..self.servers.len() {
             let height = self.server_height(index);
-            if y + height > h - 46. || rows.len() >= crate::servers::SERVER_ICON_SLOTS {
+            if y + height - 4. > server_list_bottom(h)
+                || rows.len() >= crate::servers::SERVER_ICON_SLOTS
+            {
                 break;
             }
             rows.push((index, y, height));
@@ -28,7 +33,7 @@ impl Gui {
         let mut height = 0.;
         let mut first = self.servers.len();
         while first > 0
-            && height + self.server_height(first - 1) <= h - 46. - SERVER_LIST_TOP
+            && height + self.server_height(first - 1) <= server_list_bottom(h) - SERVER_LIST_TOP
             && self.servers.len() - first < crate::servers::SERVER_ICON_SLOTS
         {
             first -= 1;
@@ -37,7 +42,8 @@ impl Gui {
         first.min(self.servers.len().saturating_sub(1))
     }
     pub(super) fn server_bar(&self, h: f32) -> (f32, f32, f32) {
-        let track = server_rows(h) as f32 * SERVER_ROW_HEIGHT;
+        // GuiSlot's bar runs the list's whole height.
+        let track = server_list_bottom(h) - SERVER_LIST_TOP;
         let max = self.server_max_scroll(h);
         let visible = self.servers.len().saturating_sub(max).max(1);
         let thumb = (track * visible as f32 / self.servers.len().max(1) as f32).clamp(10., track);
@@ -106,8 +112,10 @@ impl Gui {
         self.server_layout(h).into_iter().find_map(|(i, top, _)| {
             let status = self.servers.statuses.get(i)?;
             if let crate::servers::Status::Profile(profile) = status {
+                // The count ends 215 pixels into the slot, on its second line.
                 let width = b.width(&player_count(profile));
-                inside(mouse, [w / 2. + 136. - width, top + 3., width, 10.]).then_some(i)
+                let right = w / 2. - SERVER_HALF_WIDTH + 2. + 215.;
+                inside(mouse, [right - width, top + 11., width, 10.]).then_some(i)
             } else {
                 None
             }
@@ -132,9 +140,9 @@ impl Gui {
                 && inside(
                     p,
                     [
-                        w / 2. - 150.,
-                        top + SERVER_ROW_HEIGHT,
-                        292.,
+                        w / 2. - SERVER_HALF_WIDTH,
+                        top + SERVER_ROW_HEIGHT - 2.,
+                        SERVER_HALF_WIDTH * 2.,
                         height - SERVER_ROW_HEIGHT,
                     ],
                 )
@@ -181,7 +189,25 @@ impl Gui {
             Some(crate::servers::Status::Pending) => "Loading description...",
             _ => "No description available.",
         };
-        wrap_words(description, b, 278.)
+        wrap_words(description, b, SERVER_HALF_WIDTH * 2. - 14.)
+    }
+
+    /// How many of a server's five connection bars are lit, and whether they are crossed out:
+    /// all of them for one the Legacy Tracker lists, three for its last answer kept from
+    /// before, a run up and down them while it is asked (GuiSlotServer's "Polling.."), none
+    /// for one it does not list, and crossed out when the tracker cannot be reached.
+    pub(super) fn server_signal(&self, index: usize) -> (usize, bool) {
+        match self.servers.statuses.get(index) {
+            Some(crate::servers::Status::Profile(profile)) => {
+                (if profile.cached { 3 } else { 5 }, false)
+            }
+            Some(crate::servers::Status::Pending) => {
+                let step = (self.opened.elapsed().as_millis() / 100 + index as u128 * 2) & 7;
+                (1 + if step > 4 { 8 - step } else { step } as usize, false)
+            }
+            Some(crate::servers::Status::NotListed) => (0, false),
+            _ => (0, true),
+        }
     }
 
     pub fn open_servers(&mut self) -> anyhow::Result<()> {

@@ -17,6 +17,7 @@ fn texture(kind: &str, shade: u8) -> Vec<u8> {
     match kind {
         "dragon" => png(256, 256, shade),
         "herobrine" => png(64, 64, shade),
+        "parrot" => png(32, 32, shade),
         _ => png(64, 32, shade),
     }
 }
@@ -181,7 +182,7 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
 fn offline_without_an_archive_asks_nothing_and_adds_nothing() {
     let folder = folder("offline");
     sync(&folder, None).unwrap();
-    assert_eq!(missing(&folder).len(), 23);
+    assert_eq!(missing(&folder).len(), 28);
     assert!(!folder.exists());
 }
 
@@ -251,7 +252,7 @@ fn every_texture_has_a_name_of_its_own_in_the_archive() {
     let names: Vec<String> = wanted()
         .map(|(kind, file)| format!("{kind}/{file}"))
         .collect();
-    assert_eq!(names.len(), 23);
+    assert_eq!(names.len(), 28);
     let unique: std::collections::HashSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len());
     assert!(names.contains(&"cat/black.png".to_owned()));
@@ -260,6 +261,7 @@ fn every_texture_has_a_name_of_its_own_in_the_archive() {
     assert!(names.contains(&"rabbit/caerbannog.png".to_owned()));
     assert!(names.contains(&"enderman/enderman_eyes.png".to_owned()));
     assert!(names.contains(&"herobrine/herobrine.png".to_owned()));
+    assert!(names.contains(&"parrot/parrot_yellow_blue.png".to_owned()));
 }
 
 /// Installs the pair `scripts/build-pet-textures.py` wrote, as the client would after

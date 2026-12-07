@@ -32,6 +32,12 @@ pub struct MobAnimation {
     previous_hop: f32,
     hop: f32,
     hop_airborne: bool,
+    /// EntityParrot's flap and flapSpeed, a tick ago and now, and its flapping.
+    previous_flap: f32,
+    flap: f32,
+    previous_flap_speed: f32,
+    flap_speed: f32,
+    flapping: f32,
 }
 
 /// The ticks a rabbit's jump lasts: EnumMoveType's SPRINT has 8 and its HOP 10.
@@ -118,6 +124,28 @@ impl MobAnimation {
                 (self.previous_hop, self.hop) = (0., 0.);
             }
         }
+    }
+
+    /// EntityParrot.calculateFlapping, which is EntityChicken's: its wings come to full
+    /// speed over a tick or so in the air and fold as quickly on the ground.
+    pub fn tick_parrot(&mut self, airborne: bool) {
+        self.previous_flap = self.flap;
+        self.previous_flap_speed = self.flap_speed;
+        self.flap_speed = (self.flap_speed + if airborne { 4. } else { -1. } * 0.3).clamp(0., 1.);
+        if airborne && self.flapping < 1. {
+            self.flapping = 1.;
+        }
+        self.flapping *= 0.9;
+        self.flap += self.flapping * 2.;
+    }
+
+    /// RenderParrot.handleRotationFloat: the sine of the flap and one, by the flap's speed.
+    /// The wings open by it, and the bird rides three tenths of it lower.
+    pub fn parrot_beat(&self, partial: f32) -> f32 {
+        let flap = self.previous_flap + (self.flap - self.previous_flap) * partial;
+        let speed =
+            self.previous_flap_speed + (self.flap_speed - self.previous_flap_speed) * partial;
+        (crate::lighting::java_sin(flap) + 1.) * speed
     }
 
     /// EntityRabbit.func_175521_o: how far through its jump a rabbit is, from 0 to 1.

@@ -362,7 +362,7 @@ impl Gui {
         }
         if self.screen == Screen::Multiplayer && self.server_max_scroll(h) > 0 {
             let (track, top, thumb) = self.server_bar(h);
-            if inside(p, [w / 2. + 144., SERVER_LIST_TOP, 7., track]) {
+            if inside(p, [w / 2. + SERVER_BAR_X, SERVER_LIST_TOP, 6., track]) {
                 self.server_scroll_grab = Some(if p[1] >= top && p[1] < top + thumb {
                     p[1] - top
                 } else {
@@ -377,7 +377,7 @@ impl Gui {
         }
         if self.screen == Screen::Pets {
             let layout = crate::pets_menu::Layout::new(w, h);
-            if let Some(pet) = layout.pet_at(p) {
+            if let Some(pet) = layout.pet_at(p, self.options.pet) {
                 return Some(Action::PickPet(pet));
             }
             if let Some(code) = layout.color_at(p) {

@@ -2343,3 +2343,95 @@ fn pet_herobrine_and_enderman_render() -> Result<()> {
     assert!(shots[0] != shots[1], "walking looks like standing");
     Ok(())
 }
+
+/// The pet parrots: one of each plumage in the air, and one of each on the ground at a party,
+/// a tick apart so that its dance shows. They are the plain ones unless `OXIDE_TEST_PETS`
+/// names a pets folder with Minecraft's textures in its `parrot`. It is run by itself, as
+/// `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the pet parrots; OXIDE_TEST_PETS shows them in their textures"]
+fn pet_parrots_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::PARROT,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // Five in the air in a row, and five dancing on the ground before them.
+    for index in 0..10_u8 {
+        let dancing = index >= 5;
+        entities.apply(
+            Update::Spawn {
+                id: i32::from(index) + 1,
+                kind: Kind::Mob(PARROT),
+                position: DVec3::new(
+                    5.6 + f64::from(index % 5) * 1.2,
+                    if dancing { 1. } else { 2.1 },
+                    if dancing { 9.4 } else { 8. },
+                ),
+                yaw: 0.4,
+                pitch: 0.,
+                metadata: Metadata::from([(16, u8::from(dancing)), (18, index % 5)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..14_u32 {
+        now += Duration::from_millis(50);
+        entities.advance(now, &terrain);
+        if tick < 10 {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        // Ten parrots of ten boxes and a crest each.
+        assert!(mesh.vertices.len() >= 10 * (10 * 24 + 8));
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        for (name, eye, target) in [
+            ("all", Vec3::new(8., 2.6, 12.6), Vec3::new(8., 1.6, 8.6)),
+            ("flying", Vec3::new(6.9, 2.6, 9.3), Vec3::new(6.2, 2.4, 8.)),
+            (
+                "dancing",
+                Vec3::new(6.9, 1.6, 10.8),
+                Vec3::new(6.2, 1.3, 9.4),
+            ),
+            ("side", Vec3::new(4.6, 2., 8.7), Vec3::new(8., 1.8, 8.7)),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("parrots-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // From tick to tick they move: the ones in the air beat their wings and the others dance.
+    assert!(shots[0] != shots[1], "a tick on, nothing has moved");
+    Ok(())
+}

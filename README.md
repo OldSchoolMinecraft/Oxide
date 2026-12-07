@@ -25,7 +25,7 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
 - **Texture packs**, including HD packs.
 - **Skins and cloaks**, including slim (Alex) skins.
-- **Emotes and pets:** an emote wheel, and a cat, a rabbit, a farm animal, a mini ghast, enderman, Herobrine or dragon that follows you about.
+- **Emotes and pets:** an emote wheel, and a cat, a rabbit, a parrot that dances to music, a farm animal, a mini ghast, enderman, Herobrine or dragon that follows you about.
 - **Performance options**, zoom, FOV and brightness sliders, and an F3
   performance panel.
 - **Discord Rich Presence**, which can be turned off.
@@ -53,7 +53,7 @@ This opens the main menu. Useful options:
 | `--server host:port` | Joins a server directly |
 | `--graphics-backend vulkan` | Picks `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
-| `--pet-textures path` | Copies pet textures: the cats', the rabbits', the enderman's and the dragon's from a Minecraft JAR (1.2 or later; 1.8 or later for the rabbits) or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
+| `--pet-textures path` | Copies pet textures: the cats', the rabbits', the parrots', the enderman's and the dragon's from a Minecraft JAR (1.2 or later; 1.8 or later for the rabbits, 1.12 for the parrots) or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
 | `--offline` | Never downloads textures, sounds or languages |
@@ -130,10 +130,11 @@ limbs. Textures are drawn at up to 64 by 64 pixels; larger ones are scaled down.
 
 ## Pets
 
-**Options > Oxide Settings > Pets...** opens the Pets screen. Every pet is there in a grid,
-drawn as it looks in the world: click one to have it, or **OFF** for none. Beside the grid the
-one you chose turns about under its name, at its true size against the others. Under them are
-its name and **Pet Age**.
+**Options > Oxide Settings > Pets...** opens the Pets screen. Every kind of pet is there in a
+grid, drawn as it looks in the world: click one to have it, or **OFF** for none. A kind that
+comes in several coats (the cats, the rabbits, the parrots) shows them in a row under the
+grid, to click the one you want. Beside the grid the one you chose turns about under its
+name, at its true size against the others. Under them are its name and **Pet Age**.
 
 The pets are the tuxedo, tabby and siamese cats and the ocelot of Minecraft 1.6.4, backported
 with that release's model, a pig, a sheep, a cow, a chicken, and a mini ghast. **Pet Age**
@@ -156,6 +157,13 @@ black, black and white, gold, and salt and pepper, and with them **Toast** and t
 Bunny**, which is as gentle a pet as the rest. A rabbit does not walk: it follows you in hops,
 low ones beside you and long bounds when you get ahead, and leaps up a block that is in its
 way. A young one keeps its full-sized head on a body half the size.
+
+Five are parrots, as Minecraft 1.12 has them, drawn with that release's model: red, blue,
+green, cyan and grey. A parrot flies beside your shoulder, beating its wings. While there is
+music to hear, it comes down to the ground beside you and dances, as Minecraft's parrots do
+by a jukebox: its head rocking and the whole bird circling. Music is a record playing in a
+jukebox within 32 blocks, or the game's own music, at a volume above nothing. It flies up
+again to follow you when you move off, and when the music ends.
 
 Two walk upright, both at half their size. The **Mini Herobrine** is the player's own model
 in Herobrine's skin, just under a block tall. With **Pet Age** on Young it is the
@@ -182,7 +190,7 @@ other players do not see it.
 **Textures.** The cats', the rabbits', the enderman's and the dragon's textures are Minecraft's
 and the Aether animals' are the Aether mod's; none is part of Oxide, and nor is Herobrine's
 skin. On launch the client downloads the ones it does not have into `pets` in its data folder
-(`pets/cat`, `pets/rabbit`, `pets/aether`, `pets/dragon`, `pets/enderman` and
+(`pets/cat`, `pets/rabbit`, `pets/parrot`, `pets/aether`, `pets/dragon`, `pets/enderman` and
 `pets/herobrine`), as it downloads the default textures. A texture already there is never replaced, so your own
 drawings stay, and `--offline` downloads nothing.
 
@@ -191,7 +199,8 @@ versions the Minecraft launcher has installed (releases 1.2 to 1.13 first, which
 as 1.6.4 drew them). To choose the source yourself, start the client once with
 `--pet-textures <path>`, or drop the file on the Pets screen: a Minecraft 1.2 or
 later JAR or a resource pack ZIP for the cats, the enderman and the dragon (1.8 or later has
-the rabbits too), the Aether mod's ZIP (Aether 1.02 for Beta 1.7.3) for its animals.
+the rabbits too, and 1.12 or later the parrots), the Aether mod's ZIP (Aether 1.02 for Beta
+1.7.3) for its animals.
 
 The cats' four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
 pixels each (larger ones are scaled down), and your own drawings in their place work too. A
@@ -200,6 +209,9 @@ pet with no texture is drawn in plain colors.
 The rabbits' eight files are `brown.png`, `white.png`, `black.png`, `white_splotched.png`,
 `gold.png`, `salt.png`, `toast.png` and `caerbannog.png`, 64 by 32 pixels each as the cats'
 are.
+
+The parrots' five files are `parrot_red_blue.png`, `parrot_blue.png`, `parrot_green.png`,
+`parrot_yellow_blue.png` and `parrot_grey.png`, 32 pixels square each.
 
 The enderman's two files are `enderman.png` and `enderman_eyes.png` (what of it glows), 64 by
 32 each. Herobrine's is `herobrine.png`, a player's skin: 64 pixels square as skins have been
@@ -242,6 +254,21 @@ out of 1.6.4's 5 MB jar, into `creative` in its data folder. Until they are ther
 What 1.6.4 keeps out of its tabs is out here too (fire, fluids, the monster spawner, and the
 like); HowManyItems and `/give` still have them. A monster spawner you place makes pigs, as
 in Beta, where pigs can spawn: on grass in the light.
+
+## Server list
+
+**Multiplayer** is laid out as Minecraft 1.6.4's server list is: its title, slots 36 pixels
+high in a list 220 wide, the one you chose in a grey box, and under the list its two rows of
+buttons where 1.6.4 has them. Each slot has the server's name, a line of what it says of
+itself with the players at its right, and its address under that.
+
+What the Legacy Tracker knows of a server is kept in that shape. Its icon is at the slot's
+left, and a featured server has a gold star and name. Point at the player count for the list
+of players (scroll it with the wheel). The bars at the slot's top right are how the tracker
+fares for that server, which a note says when you point at them: all five for a server it
+lists, three for its last answer kept from before, none for one it does not list, and crossed
+out when it cannot be reached. The arrow beside a slot opens the server's full description
+under it, with **Auto Login...** for that server.
 
 ## Item tooltips
 
@@ -287,7 +314,12 @@ Detailed names the world or the server's address.
 A build shows a presence only when it has a Discord application ID: make an application at
 <https://discord.com/developers/applications> (its name is the "Playing" title and its icon
 the picture), then build with `OXIDE_DISCORD_APP_ID` set to its ID. The same variable at run
-time, or a `discord-app-id.txt` in the data folder holding the ID, overrides it.
+time, or a `discord-app-id.txt` in the data folder holding the ID, overrides it. The file is
+looked for again every fifteen seconds, so putting it there while the game runs is enough.
+
+A build with no ID has nothing to show, whatever Discord Status says: Oxide Settings then says
+so under its buttons. Discord itself must be running on the same computer, with sharing your
+activity turned on in its Activity Privacy settings.
 
 ## Development checks
 

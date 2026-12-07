@@ -13,7 +13,9 @@
 //! <https://discord.com/developers/applications>; its name is the "Playing ..." title and its
 //! icon the picture. Its ID is read from, in order, the `OXIDE_DISCORD_APP_ID` environment
 //! variable, `discord-app-id.txt` in the data folder, and `APPLICATION_ID` below (which a
-//! build can set with the same variable). With none there is no presence.
+//! build can set with the same variable). With none there is no presence: the game says so
+//! on Oxide Settings (`Presence::needs_application`), and looks for an ID again every
+//! `RETRY`, so one put in the data folder while the game runs is taken up.
 use std::{
     io::{Read, Write},
     sync::mpsc,
@@ -366,8 +368,10 @@ fn run(id: String, wanted: mpsc::Receiver<Option<Activity>>) {
 pub struct Presence {
     /// The thread's inbox, once the first activity started it.
     thread: Option<mpsc::Sender<Option<Activity>>>,
-    /// No application is configured: nothing is ever started.
-    unavailable: bool,
+    /// No application was configured when one was last looked for, and when that was.
+    unavailable: Option<std::time::Instant>,
+    /// The thread could not be started at all: nothing is tried again.
+    broken: bool,
     last: Option<Activity>,
 }
 
@@ -375,35 +379,50 @@ impl Presence {
     pub fn new() -> Self {
         Self {
             thread: None,
-            unavailable: false,
+            unavailable: None,
+            broken: false,
             last: None,
         }
     }
 
+    /// Whether there is something to show and no Discord application to show it as: the one
+    /// thing a presence needs that the game cannot supply itself.
+    pub fn needs_application(&self) -> bool {
+        self.unavailable.is_some()
+    }
+
     /// Shows `activity` (none clears it). Cheap to call with what is already shown.
     pub fn set(&mut self, activity: Option<Activity>) {
-        if self.unavailable || activity == self.last {
+        if self.broken || (self.thread.is_some() && activity == self.last) {
             return;
         }
         if self.thread.is_none() {
-            // Nothing was ever shown, so there is nothing to clear.
+            // Nothing was ever shown, so there is nothing to clear, and nothing is missing.
             if activity.is_none() {
+                self.unavailable = None;
+                return;
+            }
+            // An application that was not there is looked for again now and then.
+            if self.unavailable.is_some_and(|at| at.elapsed() < RETRY) {
                 return;
             }
             let Some(id) = application_id() else {
-                self.unavailable = true;
-                println!(
-                    "Discord presence is off: no application ID (set OXIDE_DISCORD_APP_ID, or \
-                     put it in discord-app-id.txt in the data folder)"
-                );
+                if self.unavailable.is_none() {
+                    println!(
+                        "Discord presence is off: no application ID (set OXIDE_DISCORD_APP_ID, \
+                         or put it in discord-app-id.txt in the data folder)"
+                    );
+                }
+                self.unavailable = Some(std::time::Instant::now());
                 return;
             };
+            self.unavailable = None;
             let (sender, receiver) = mpsc::channel();
             let spawned = std::thread::Builder::new()
                 .name("discord-presence".into())
                 .spawn(move || run(id, receiver));
             if spawned.is_err() {
-                self.unavailable = true;
+                self.broken = true;
                 return;
             }
             self.thread = Some(sender);

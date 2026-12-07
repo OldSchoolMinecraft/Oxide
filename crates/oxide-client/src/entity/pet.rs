@@ -32,6 +32,9 @@
 //! young one is a baby with a small body under a large head, and release 1.6.4's enderman
 //! (`upright`).
 //!
+//! Five are parrots, release 1.12's, which fly beside their owner and come down to dance
+//! while there is music to hear (`parrot`).
+//!
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
@@ -60,16 +63,20 @@ use web_time::{Duration, Instant};
 #[cfg(not(target_arch = "wasm32"))]
 mod download;
 pub mod dragon;
+pub mod parrot;
 pub mod rabbit;
 pub mod upright;
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::start as download_textures;
+use parrot::Plumage;
 use rabbit::Fur;
 
 /// EntityOcelot's entity id in the releases that have it.
 pub const CAT: u8 = 98;
 /// EntityRabbit's, likewise.
 pub const RABBIT: u8 = 101;
+/// And EntityParrot's.
+pub const PARROT: u8 = 105;
 /// The mini ghast's id: this client's own, which no Minecraft entity has. It is drawn as
 /// Beta's ghast is, a fraction of the size.
 pub const MINI_GHAST: u8 = 156;
@@ -203,6 +210,7 @@ pub enum Pet {
     Cow,
     Chicken,
     Rabbit(Fur),
+    Parrot(Plumage),
     Herobrine,
     Enderman,
     Ghast,
@@ -215,8 +223,8 @@ pub enum Pet {
 }
 
 impl Pet {
-    /// Every choice, none first: the order of the Pets screen's grid.
-    const CYCLE: [Self; 26] = [
+    /// Every choice, none first, each kind's together.
+    const CYCLE: [Self; 31] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
@@ -234,6 +242,11 @@ impl Pet {
         Self::Rabbit(Fur::Salt),
         Self::Rabbit(Fur::Toast),
         Self::Rabbit(Fur::Killer),
+        Self::Parrot(Plumage::Red),
+        Self::Parrot(Plumage::Blue),
+        Self::Parrot(Plumage::Green),
+        Self::Parrot(Plumage::Cyan),
+        Self::Parrot(Plumage::Grey),
         Self::Herobrine,
         Self::Enderman,
         Self::Ghast,
@@ -255,6 +268,7 @@ impl Pet {
             Self::Cow => "cow",
             Self::Chicken => "chicken",
             Self::Rabbit(fur) => fur.key(),
+            Self::Parrot(plumage) => plumage.key(),
             Self::Herobrine => "herobrine",
             Self::Enderman => "enderman",
             Self::Ghast => "ghast",
@@ -283,6 +297,7 @@ impl Pet {
             Self::Cow => "Cow",
             Self::Chicken => "Chicken",
             Self::Rabbit(fur) => fur.label(),
+            Self::Parrot(plumage) => plumage.label(),
             Self::Herobrine => "Mini Herobrine",
             Self::Enderman => "Mini Enderman",
             Self::Ghast => "Mini Ghast",
@@ -300,6 +315,44 @@ impl Pet {
         &Self::CYCLE
     }
 
+    /// Whether two are the one kind of pet: the same animal, whatever its coat, fur or
+    /// plumage.
+    pub fn same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
+    /// One of each kind, none first: the Pets screen's grid. A cat, a rabbit and a parrot
+    /// stand for all of theirs.
+    pub fn kinds() -> Vec<Self> {
+        let mut kinds: Vec<Self> = Vec::new();
+        for pet in Self::CYCLE {
+            if !kinds.iter().any(|kind| kind.same_kind(pet)) {
+                kinds.push(pet);
+            }
+        }
+        kinds
+    }
+
+    /// Every choice of this one's kind: a cat's coats, a rabbit's furs, a parrot's plumages,
+    /// and of the others itself alone.
+    pub fn variants(self) -> Vec<Self> {
+        Self::CYCLE
+            .into_iter()
+            .filter(|pet| pet.same_kind(self))
+            .collect()
+    }
+
+    /// What its kind is called, where one stands for all of its kind.
+    pub fn kind_label(self) -> &'static str {
+        match self {
+            Self::None => "No pet",
+            Self::Cat(_) => "Cat",
+            Self::Rabbit(_) => "Rabbit",
+            Self::Parrot(_) => "Parrot",
+            _ => self.label(),
+        }
+    }
+
     /// The entity that draws it standing still, for a menu to show: the mob and its data.
     pub fn standing(self, young: bool) -> Option<(u8, Metadata)> {
         Some((self.mob()?, self.metadata(young, 0, false)))
@@ -314,6 +367,16 @@ impl Pet {
             Self::Cat(coat) => coat,
             Self::Rabbit(fur) => {
                 return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, fur as u8)]);
+            }
+            // A parrot's 18 is its plumage, as EntityParrot's is its variant, and its 16 is 1
+            // while it dances.
+            Self::Parrot(plumage) => {
+                return Metadata::from([
+                    (0, 0),
+                    (12, u8::from(young)),
+                    (16, u8::from(sitting)),
+                    (18, plumage as u8),
+                ]);
             }
             _ => return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]),
         };
@@ -335,6 +398,7 @@ impl Pet {
             Self::Cow => 92,
             Self::Chicken => 93,
             Self::Rabbit(_) => RABBIT,
+            Self::Parrot(_) => PARROT,
             Self::Herobrine => HEROBRINE,
             Self::Enderman => ENDERMAN,
             Self::Ghast => MINI_GHAST,
@@ -351,8 +415,18 @@ impl Pet {
     fn flies(self) -> bool {
         matches!(
             self,
-            Self::Ghast | Self::Phyg | Self::FlyingCow | Self::EnderDragon | Self::RedDragon
+            Self::Ghast
+                | Self::Phyg
+                | Self::FlyingCow
+                | Self::EnderDragon
+                | Self::RedDragon
+                | Self::Parrot(_)
         )
+    }
+
+    /// Whether it dances while there is music to hear: a parrot.
+    fn dances(self) -> bool {
+        matches!(self, Self::Parrot(_))
     }
 
     /// Whether it goes in hops rather than walking: a rabbit.
@@ -376,6 +450,8 @@ impl Pet {
             Self::Chicken => (0.3, 0.7),
             // EntityRabbit.setSize in release 1.8.9.
             Self::Rabbit(_) => (0.6, 0.7),
+            // EntityParrot's 0.5 across; its model is 9 pixels high.
+            Self::Parrot(_) => (0.5, 0.6),
             // A player's 0.6 by 1.8 and an enderman's 0.6 by 2.9, at half the size.
             Self::Herobrine => (0.3, 0.9),
             Self::Enderman => (0.3, 1.45),
@@ -405,6 +481,8 @@ impl Pet {
             Self::Chicken => (15., 10.),
             // The tips of its ears; a young one's head is as large, on half the body.
             Self::Rabbit(_) => (17., 12.),
+            // The top of its crest.
+            Self::Parrot(_) => (12., 7.2),
             // A player's 30 pixels at half the size; the baby's 12 of body and 8 of head, at
             // `upright::BABY`.
             Self::Herobrine => (15., 9.),
@@ -514,6 +592,7 @@ fn reload_textures() {
     *SHEETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     dragon::forget();
     rabbit::forget();
+    parrot::forget();
     upright::forget();
 }
 
@@ -668,12 +747,13 @@ pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     Ok(count)
 }
 
-/// Whether a file is a texture of its kind: a dragon's sheet is square, Herobrine's is a
-/// player's skin, and the others' are twice as wide as they are high.
+/// Whether a file is a texture of its kind: a dragon's sheet and a parrot's are square,
+/// Herobrine's is a player's skin, and the others' are twice as wide as they are high.
 #[cfg(not(target_arch = "wasm32"))]
 fn valid_texture(kind: &str, bytes: &[u8]) -> Result<()> {
     match kind {
         "dragon" => dragon::check(bytes).map(|_| ()),
+        "parrot" => parrot::check(bytes).map(|_| ()),
         "herobrine" => upright::check_skin(bytes).map(|_| ()),
         _ => wide_texture(bytes).map(|_| ()),
     }
@@ -728,9 +808,12 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())))
         .chain(dragon::FILES.map(|file| ("dragon", file, dragon_archive_names(file))))
         .chain(Fur::ALL.map(|fur| ("rabbit", fur.file(), rabbit_archive_names(fur.file()))))
-        .chain(
-            upright::ENDERMAN_FILES.map(|file| ("enderman", file, enderman_archive_names(file))),
-        );
+        .chain(upright::ENDERMAN_FILES.map(|file| ("enderman", file, enderman_archive_names(file))))
+        .chain(Plumage::ALL.map(|plumage| {
+            // There has only ever been the one place for a parrot's.
+            let name = format!("assets/minecraft/textures/entity/parrot/{}", plumage.file());
+            ("parrot", plumage.file(), [name.clone(), name])
+        }));
     let mut found = 0;
     for (kind, file, names) in wanted {
         for name in names {
@@ -841,6 +924,8 @@ const KEEP: f64 = 1.75;
 pub struct Owner {
     pub feet: DVec3,
     pub sneaking: bool,
+    /// There is music for them to hear: a record in a jukebox nearby, or the game's own.
+    pub music: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -864,6 +949,8 @@ struct Body {
     blocked: bool,
     gait: Gait,
     sitting: bool,
+    /// A parrot's: it has come down beside its owner to dance to the music.
+    dancing: bool,
     resting: u32,
     stuck: u32,
     /// Ticks on the ground before a rabbit's next hop.
@@ -967,6 +1054,7 @@ impl Body {
             blocked: false,
             gait: Gait::Rest,
             sitting: false,
+            dancing: false,
             resting: 0,
             stuck: 0,
             pause: 0,
@@ -983,7 +1071,11 @@ impl Body {
         let (half, height) = pet.size(young);
         let bb = bounds(self.position, half, height);
         let loaded = terrain.area_loaded(bb.min - DVec3::ONE, bb.max + DVec3::ONE);
-        let hover = owner.feet + DVec3::Y * HOVER;
+        // A parrot at rest beside an owner who hears music comes down to their feet, where it
+        // dances, as EntityParrot does by a jukebox; it flies up again to follow them, or when
+        // the music stops.
+        self.dancing = pet.dances() && owner.music && self.gait == Gait::Rest;
+        let hover = owner.feet + DVec3::Y * if self.dancing { 0. } else { HOVER };
         let to_owner = hover - self.position;
         let distance = to_owner.length();
         if !loaded || distance > TELEPORT || self.stuck > STUCK {
@@ -1039,7 +1131,11 @@ impl Body {
         };
         self.velocity += inward * pull.clamp(-0.08, limit);
         // It is drawn toward its height the same way, and over what stops it.
-        let bob = (f64::from(self.resting) * 0.1).sin() * BOB;
+        let bob = if self.dancing {
+            0.
+        } else {
+            (f64::from(self.resting) * 0.1).sin() * BOB
+        };
         self.velocity.y += ((to_owner.y + bob) * 0.02).clamp(-0.03, 0.03);
         if follow && self.blocked {
             self.velocity.y += 0.03;
@@ -1214,7 +1310,7 @@ impl Body {
             Gait::Sprint => 8,
             _ => 0,
         };
-        pet.metadata(young, gait, self.sitting)
+        pet.metadata(young, gait, self.sitting || self.dancing)
     }
 }
 

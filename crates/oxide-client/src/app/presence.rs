@@ -15,6 +15,7 @@ impl App {
         // A benchmark run is not play.
         if level == 0 || self.benchmark.is_some() {
             self.presence.set(None);
+            self.gui.discord_unconfigured = false;
             return;
         }
         let server = self.options.server.as_deref().unwrap_or_default();
@@ -40,6 +41,8 @@ impl App {
         }
         activity.start = self.presence_since.1;
         self.presence.set(Some(activity));
+        // Oxide Settings says why nothing shows when there is no application to show it as.
+        self.gui.discord_unconfigured = self.presence.needs_application();
     }
 
     #[cfg(target_arch = "wasm32")]

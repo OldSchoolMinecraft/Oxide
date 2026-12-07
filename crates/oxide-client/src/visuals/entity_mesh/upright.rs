@@ -66,9 +66,9 @@ pub(super) fn enderman(
     b.scale *= if entity.byte(12) != 0 { young } else { grown };
     let pose = biped_pose(b.angles, entity, swing, false, now, false);
     let limb = |angle: f32| (angle * 0.5).clamp(-0.4, 0.4);
-    let skin = Material::Half {
+    let skin = Material::Region {
         layer,
-        lower: false,
+        origin: [0, 0],
         glow: false,
     };
     b.material = skin;
@@ -116,9 +116,9 @@ pub(super) fn enderman(
     // The eyes glow: the head once more, a hair larger, unlit.
     let lit = b.tint;
     b.tint = [1.; 3];
-    b.material = Material::Half {
+    b.material = Material::Region {
         layer,
-        lower: true,
+        origin: [0, 32],
         glow: true,
     };
     b.add(head(0.02, [0, 0]));

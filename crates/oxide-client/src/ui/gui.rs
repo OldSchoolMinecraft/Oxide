@@ -6,10 +6,18 @@ use crate::{
 };
 use std::collections::VecDeque;
 use web_time::Instant;
-const SERVER_LIST_TOP: f32 = 28.;
-const SERVER_ROW_HEIGHT: f32 = 33.;
-const SERVER_DETAILS_HEIGHT: f32 = 90.;
-const SERVER_DETAIL_LINES: usize = 6;
+/// GuiMultiplayer's list, as release 1.6.4's GuiSlotServer has it: from 32 pixels down to 64
+/// from the foot, slots 36 high of which 32 are drawn, in a list 220 wide with its scroll bar
+/// 124 right of the middle.
+const SERVER_LIST_TOP: f32 = 32.;
+const SERVER_LIST_FOOT: f32 = 64.;
+const SERVER_ROW_HEIGHT: f32 = 36.;
+const SERVER_HALF_WIDTH: f32 = 110.;
+const SERVER_BAR_X: f32 = 124.;
+/// A server's description, opened under its slot: four lines of it, so that at the smallest
+/// size the slot above or below stays in view.
+const SERVER_DETAILS_HEIGHT: f32 = 72.;
+const SERVER_DETAIL_LINES: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Game,
@@ -329,6 +337,9 @@ pub struct Gui {
     /// The world behind the pause menu is this client's own, not a server's.
     pub own_world: bool,
     pub settings_error: String,
+    /// Discord Status is on but this build has no Discord application to show it as
+    /// (`discord::Presence::needs_application`): Oxide Settings says so.
+    pub discord_unconfigured: bool,
     /// Why the default textures are missing, for the missing-textures screen.
     pub textures_problem: String,
     pub login_server: String,
@@ -522,6 +533,7 @@ impl Gui {
             map: crate::menus::Map::new([false; 16]),
             own_world: false,
             settings_error: String::new(),
+            discord_unconfigured: false,
             textures_problem: String::new(),
             login_server: String::new(),
             login_username: String::new(),
@@ -979,11 +991,32 @@ fn wrap_words(text: &str, b: &Builder<'_>, width: f32) -> Vec<String> {
     }
     lines
 }
-fn server_rows(h: f32) -> usize {
-    (((h - 46. - SERVER_LIST_TOP) / SERVER_ROW_HEIGHT)
-        .floor()
-        .max(1.) as usize)
-        .min(crate::servers::SERVER_ICON_SLOTS)
+/// Where the list ends: GuiSlotServer's bottom.
+fn server_list_bottom(h: f32) -> f32 {
+    h - SERVER_LIST_FOOT
+}
+/// GuiSlotServer's connection icon, drawn here: Beta's icons.png has no place for it. Five
+/// bars rising to the right, ten pixels by eight, `lit` of them green, and crossed out in red
+/// where there is no connection.
+fn signal_bars(b: &mut Builder<'_>, x: f32, y: f32, lit: usize, crossed: bool) {
+    for bar in 0..5 {
+        let height = 3. + bar as f32;
+        let (color, shade) = if bar < lit {
+            ([0., 1., 0.13], [0., 0.35, 0.05])
+        } else {
+            ([0.33; 3], [0.13; 3])
+        };
+        let (left, top) = (x + bar as f32 * 2., y + 8. - height);
+        b.solid([left + 1., top, 1., height], shade);
+        b.solid([left, top, 1., height], color);
+    }
+    if crossed {
+        for step in 0..5 {
+            let step = step as f32;
+            b.solid([x + 2. + step, y + 1. + step, 1., 1.], [1., 0.2, 0.2]);
+            b.solid([x + 6. - step, y + 1. + step, 1., 1.], [1., 0.2, 0.2]);
+        }
+    }
 }
 fn player_count(profile: &crate::server_directory::Profile) -> String {
     format!("{}/{}", profile.online, profile.max)

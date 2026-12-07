@@ -1,8 +1,17 @@
 use super::*;
-use crate::pet::Coat;
+use crate::pet::{Coat, parrot::Plumage, rabbit::Fur};
 
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// The most variants a kind has: a rabbit's furs.
+fn most_variants() -> usize {
+    Pet::kinds()
+        .into_iter()
+        .map(|kind| Layout::variants(kind).len())
+        .max()
+        .unwrap()
 }
 
 /// Every part of the screen that is drawn or clicked, by name.
@@ -15,8 +24,11 @@ fn parts(layout: &Layout) -> Vec<(String, [f32; 4])> {
         ("the age".to_owned(), layout.age()),
         ("Done".to_owned(), layout.done()),
     ];
-    for index in 0..Pet::choices().len() {
-        parts.push((format!("pet {index}"), layout.tile(index)));
+    for index in 0..Pet::kinds().len() {
+        parts.push((format!("kind {index}"), layout.tile(index)));
+    }
+    for index in 0..most_variants() {
+        parts.push((format!("variant {index}"), layout.variant(index)));
     }
     for index in 0..COLORS.len() {
         parts.push((format!("color {index}"), layout.swatch(index)));
@@ -48,32 +60,76 @@ fn everything_fits_the_smallest_screen_and_nothing_overlaps() {
                 assert!(!overlap(*rect, *second), "{name} and {other} on {w} by {h}");
             }
         }
-        // The grid and the picture are side by side and as tall as one another.
-        let last = layout.tile(Pet::choices().len() - 1);
+        // The grid with its variants and the picture are side by side and as tall as one
+        // another.
+        let row = layout.variant(0);
         let picture = layout.preview();
         assert_eq!(layout.tile(0)[1], picture[1]);
-        assert_eq!(last[1] + last[3], picture[1] + picture[3]);
+        assert_eq!(row[1] + row[3], picture[1] + picture[3]);
     }
+}
+
+#[test]
+fn kinds_are_one_of_each_animal_and_variants_its_coats() {
+    let kinds = Pet::kinds();
+    assert_eq!(kinds[0], Pet::None);
+    // No kind twice, and every choice is a variant of one of them.
+    for (index, kind) in kinds.iter().enumerate() {
+        assert!(!kinds[..index].iter().any(|other| other.same_kind(*kind)));
+        assert!(kind.variants().contains(kind));
+        assert!(!kind.kind_label().is_empty());
+    }
+    let all: usize = kinds.iter().map(|kind| kind.variants().len()).sum();
+    assert_eq!(all, Pet::choices().len());
+    assert_eq!(Pet::Cat(Coat::Siamese).variants().len(), 4);
+    assert_eq!(Pet::Rabbit(Fur::Toast).variants().len(), 8);
+    assert_eq!(Pet::Parrot(Plumage::Grey).variants().len(), 5);
+    assert_eq!(Pet::Parrot(Plumage::Grey).kind_label(), "Parrot");
+    assert_eq!(Pet::Pig.kind_label(), "Pig");
+    // The row under the grid is for a kind that has more than itself.
+    assert!(Layout::variants(Pet::Pig).is_empty());
+    assert!(Layout::variants(Pet::None).is_empty());
+    assert_eq!(Layout::variants(Pet::Cat(Coat::Tabby)).len(), 4);
 }
 
 #[test]
 fn pointer_finds_the_pet_and_the_color_under_it() {
     let layout = Layout::new(427., 240.);
-    for (index, pet) in Pet::choices().iter().enumerate() {
+    let middle = |[x, y, w, h]: [f32; 4]| [x + w / 2., y + h / 2.];
+    let gold = Pet::Rabbit(Fur::Gold);
+    for (index, kind) in Pet::kinds().into_iter().enumerate() {
         let [x, y, w, h] = layout.tile(index);
-        assert_eq!(layout.pet_at([x + w / 2., y + h / 2.]), Some(*pet));
-        assert_eq!(layout.pet_at([x, y]), Some(*pet));
+        // A kind's square picks the kind, and keeps the variant of it there already is.
+        assert_eq!(
+            layout.pet_at(middle(layout.tile(index)), Pet::None),
+            Some(kind)
+        );
+        assert_eq!(layout.pet_at([x, y], Pet::Pig), Some(kind));
+        let kept = if kind.same_kind(gold) { gold } else { kind };
+        assert_eq!(layout.pet_at(middle(layout.tile(index)), gold), Some(kept));
         // Between two squares there is none.
-        assert_eq!(layout.pet_at([x + w + 0.5, y + h + 0.5]), None);
-        assert_eq!(layout.color_at([x + w / 2., y + h / 2.]), None);
+        assert_eq!(layout.pet_at([x + w + 0.5, y + h + 0.5], Pet::None), None);
+        assert_eq!(layout.color_at(middle(layout.tile(index))), None);
     }
+    // The row under the grid picks among the chosen kind's variants, and is empty for a
+    // kind that has none.
+    for (index, fur) in Fur::ALL.into_iter().enumerate() {
+        let at = middle(layout.variant(index));
+        assert_eq!(layout.pet_at(at, gold), Some(Pet::Rabbit(fur)));
+        assert_eq!(layout.pet_at(at, Pet::Cow), None);
+        assert_eq!(layout.pet_at(at, Pet::None), None);
+    }
+    let fifth = middle(layout.variant(4));
+    assert_eq!(layout.pet_at(fifth, Pet::Cat(Coat::Tabby)), None);
+    assert_eq!(
+        layout.pet_at(fifth, Pet::Parrot(Plumage::Red)),
+        Some(Pet::Parrot(Plumage::Grey))
+    );
     for (index, (code, ..)) in COLORS.iter().enumerate() {
-        let [x, y, w, h] = layout.swatch(index);
-        assert_eq!(layout.color_at([x + w / 2., y + h / 2.]), Some(*code));
-        assert_eq!(layout.pet_at([x + w / 2., y + h / 2.]), None);
+        assert_eq!(layout.color_at(middle(layout.swatch(index))), Some(*code));
+        assert_eq!(layout.pet_at(middle(layout.swatch(index)), gold), None);
     }
-    let [x, y, w, h] = layout.preview();
-    assert_eq!(layout.pet_at([x + w / 2., y + h / 2.]), None);
+    assert_eq!(layout.pet_at(middle(layout.preview()), gold), None);
     assert_eq!(layout.color_at([0., 0.]), None);
 }
 
@@ -229,12 +285,15 @@ fn screen_draws_the_chosen_pet_under_its_name() {
             scale: 2.,
             glyph_widths: &widths,
         };
-        draw_note(&mut b, &layout, mouse, [427., 240.]);
+        draw_note(&mut b, &layout, Pet::Rabbit(Fur::Gold), mouse, [427., 240.]);
         b.mesh.vertices.len()
     };
     let [x, y, ..] = layout.tile(3);
     assert!(note([x + 5., y + 5.]) > 0);
     let [x, y, ..] = layout.swatch(6);
+    assert!(note([x + 5., y + 5.]) > 0);
+    // A variant of the chosen kind has a note of its own.
+    let [x, y, ..] = layout.variant(2);
     assert!(note([x + 5., y + 5.]) > 0);
     assert_eq!(note([1., 1.]), 0);
 }

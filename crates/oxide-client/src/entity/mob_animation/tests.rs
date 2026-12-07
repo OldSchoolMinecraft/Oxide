@@ -146,3 +146,34 @@ fn rabbit_stretches_through_a_jump_from_leaving_the_ground() {
     animation.tick_rabbit(true);
     assert_eq!(animation.hop(1.), 0.);
 }
+
+#[test]
+fn parrot_opens_its_wings_in_the_air_and_folds_them_on_the_ground() {
+    let mut animation = MobAnimation::default();
+    // On the ground they are folded: there is no beat.
+    for _ in 0..5 {
+        animation.tick_parrot(false);
+        assert_eq!(animation.parrot_beat(1.), 0.);
+    }
+    // In the air they are at full speed within a tick, and beat between nothing and two.
+    animation.tick_parrot(true);
+    let mut beats = Vec::new();
+    for _ in 0..20 {
+        animation.tick_parrot(true);
+        let beat = animation.parrot_beat(1.);
+        assert!((0. ..=2.).contains(&beat), "{beat}");
+        // Between ticks it is drawn between the two.
+        let (before, half) = (animation.parrot_beat(0.), animation.parrot_beat(0.5));
+        assert!(half >= before.min(beat) - 0.6 && half <= before.max(beat) + 0.6);
+        beats.push(beat);
+    }
+    let (least, most) = beats
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
+    assert!(least < 0.5 && most > 1.5, "{least} to {most}");
+    // Down again, they fold over a few ticks and stay folded.
+    for _ in 0..5 {
+        animation.tick_parrot(false);
+    }
+    assert_eq!(animation.parrot_beat(1.), 0.);
+}

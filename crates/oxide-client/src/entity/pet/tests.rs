@@ -31,6 +31,7 @@ fn owner(x: f64, z: f64) -> Owner {
     Owner {
         feet: DVec3::new(x, 1., z),
         sneaking: false,
+        music: false,
     }
 }
 
@@ -294,6 +295,7 @@ fn a_mini_ghast_flies_beside_its_owner() {
     let above = Owner {
         feet: DVec3::new(-10.5, 40., 0.5),
         sneaking: false,
+        music: false,
     };
     fly(&mut companion, above, &terrain, now, 3);
     assert!(position(&companion).distance(above.feet) < 4.);
@@ -444,6 +446,7 @@ fn creeps_beside_a_sneaking_owner() {
     let now = run(&mut companion, owner(0.5, 0.5), &terrain, Instant::now(), 1);
     let sneaking = Owner {
         sneaking: true,
+        music: false,
         ..owner(5.5, 0.5)
     };
     run(&mut companion, sneaking, &terrain, now, 3);
@@ -487,6 +490,7 @@ fn appears_beside_an_owner_who_left_it_behind() {
     let above = Owner {
         feet: DVec3::new(-10.5, 30., 0.5),
         sneaking: false,
+        music: false,
     };
     let before = position(&companion);
     run(&mut companion, above, &terrain, now, 20);
@@ -510,6 +514,7 @@ fn jumps_a_block_and_walks_up_a_slab() {
         let beyond = Owner {
             feet: DVec3::new(8.5, top, 0.5),
             sneaking: false,
+            music: false,
         };
         run(&mut companion, beyond, &terrain, now, 80);
         let reached = position(&companion);
@@ -868,6 +873,7 @@ fn a_rabbit_leaps_up_a_block() {
     let above = Owner {
         feet: DVec3::new(8.5, 2., 0.5),
         sneaking: false,
+        music: false,
     };
     let mut hopped = false;
     for _ in 0..80 {
@@ -1013,4 +1019,117 @@ fn herobrine_and_the_enderman_are_pets() {
     assert!(pet.name_height(false) > top);
     let (_, _, young_top) = stand(pet, true);
     assert!((young_top / top - 0.6).abs() < 0.05, "{young_top}");
+}
+
+#[test]
+fn the_parrots_are_pets_that_fly() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    for (index, plumage) in Plumage::ALL.into_iter().enumerate() {
+        let pet = Pet::Parrot(plumage);
+        assert_eq!(Pet::from_key(pet.key()), pet);
+        assert!(pet.flies() && pet.dances() && !pet.hops());
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        for _ in 0..80 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        let entity = &companion.entities.tracked[&ID];
+        assert!(matches!(entity.kind, Kind::Mob(PARROT)));
+        assert_eq!(usize::from(entity.byte(18)), index);
+        // With no music it keeps beside its owner's shoulder, in the air, and does not dance.
+        assert_eq!(entity.byte(16), 0);
+        let rest = position(&companion);
+        assert!(
+            (rest.y - here.feet.y - HOVER).abs() <= BOB + 0.1,
+            "{plumage:?}"
+        );
+        // ModelParrot's eleven boxes, its crest two flat sides, from its corner of a layer.
+        let (model, _) = mesh(&companion, now);
+        assert_eq!(model.vertices.len(), 10 * 24 + 2 * 4, "{plumage:?}");
+        let (_, corner) = parrot::texture(plumage);
+        let [left, top] = corner.map(|c| f32::from(c) / 64.);
+        for vertex in &model.vertices {
+            assert!(vertex.mode == 15. && vertex.tile >= crate::emote::model::layers::FIRST);
+            let [u, v] = vertex.uv;
+            assert!(
+                u >= left && u <= left + 0.5 && v >= top && v <= top + 0.5,
+                "{plumage:?} at {:?}",
+                vertex.uv
+            );
+        }
+    }
+}
+
+#[test]
+fn a_parrot_comes_down_and_dances_while_there_is_music() {
+    let terrain = flat();
+    let pet = Pet::Parrot(Plumage::Red);
+    let quiet = owner(0.5, 0.5);
+    let music = Owner {
+        music: true,
+        ..quiet
+    };
+    let mut companion = Companion::default();
+    let mut now = Instant::now();
+    let mut run = |companion: &mut Companion, owner: Owner, ticks: u32| {
+        for _ in 0..ticks {
+            now += TICK;
+            companion.update(pet, false, Some(owner), Some(&terrain), now);
+        }
+        now
+    };
+    let dancing = |companion: &Companion| companion.entities.tracked[&ID].byte(16) == 1;
+    // In the quiet it hovers by its owner's shoulder.
+    run(&mut companion, quiet, 100);
+    assert!(!dancing(&companion));
+    assert!(position(&companion).y > quiet.feet.y + 1.);
+    // The music starts: it comes down to the ground beside them and dances there.
+    run(&mut companion, music, 160);
+    assert!(dancing(&companion));
+    let down = position(&companion);
+    assert!((down.y - quiet.feet.y).abs() < 0.05, "it is at {down}");
+    let beside = (down.x - quiet.feet.x).hypot(down.z - quiet.feet.z);
+    assert!((1. ..3.5).contains(&beside), "it is {beside} away");
+    // Dancing, its head, body, wings and tail are moved about, as they are not at rest.
+    let at = run(&mut companion, music, 1);
+    let (first, _) = mesh(&companion, at);
+    let at = run(&mut companion, music, 1);
+    let (second, _) = mesh(&companion, at);
+    assert_eq!(first.vertices.len(), second.vertices.len());
+    assert!(
+        first
+            .vertices
+            .iter()
+            .zip(&second.vertices)
+            .any(|(a, b)| a.position != b.position)
+    );
+    // Its owner walks off: it stops dancing and flies after them, up at their shoulder again.
+    let mut away = music;
+    for _ in 0..60 {
+        away.feet.x += 0.2;
+        run(&mut companion, away, 1);
+    }
+    assert!(!dancing(&companion));
+    assert!(position(&companion).y > away.feet.y + 0.6);
+    // They stop and the music is still playing: it comes down and dances again; when the
+    // music ends it goes back up.
+    run(&mut companion, away, 200);
+    assert!(dancing(&companion));
+    let quiet_again = Owner {
+        music: false,
+        ..away
+    };
+    run(&mut companion, quiet_again, 120);
+    assert!(!dancing(&companion));
+    assert!(position(&companion).y > away.feet.y + 1.);
+    // The others do not dance, whatever plays.
+    let mut ghast = Companion::default();
+    for _ in 0..100 {
+        now += TICK;
+        ghast.update(Pet::Ghast, false, Some(music), Some(&terrain), now);
+    }
+    assert_eq!(ghast.entities.tracked[&ID].byte(16), 0);
+    assert!(position(&ghast).y > music.feet.y + 1.);
 }

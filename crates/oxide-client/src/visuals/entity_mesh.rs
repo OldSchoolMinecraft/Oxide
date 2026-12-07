@@ -170,12 +170,13 @@ enum Material {
     /// A texture layer beside the players' skins holding a sheet twice as wide as it is high
     /// (64 by 32), stretched to the square layer: a pet's.
     Wide(u32),
-    /// A sheet twice as wide as it is high in one half of such a layer, as it is: a pet
-    /// rabbit's, two furs to a layer (`pet::rabbit`), and the enderman's over its eyes, which
-    /// `glow` draws unlit.
-    Half {
+    /// A sheet smaller than such a layer, as it is, with its corner at `origin` of the
+    /// layer's pixels: a pet rabbit's, two furs to a layer one over the other (`pet::rabbit`),
+    /// the enderman's over its eyes, which `glow` draws unlit, and a parrot's, four to a
+    /// layer.
+    Region {
         layer: u32,
-        lower: bool,
+        origin: [u8; 2],
         glow: bool,
     },
     /// A pet dragon's sheet, 256 pixels square, kept as layers beside the players' skins
@@ -349,7 +350,7 @@ impl Builder<'_> {
             Material::Color => (0, 2.),
             Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
             // Mode 15 is a model's texture lit, 44 the same unlit.
-            Material::Half { layer, glow, .. } => (layer, if glow { 44. } else { 15. }),
+            Material::Region { layer, glow, .. } => (layer, if glow { 44. } else { 15. }),
             Material::Tiles { layers, unlit } => return self.tiles(face, layers, unlit),
         };
         let material = self.material;
@@ -362,10 +363,10 @@ impl Builder<'_> {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 32.];
             }
-            if let Material::Half { lower, .. } = material {
+            if let Material::Region { origin, .. } = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
-                let top = if lower { 32. } else { 0. };
-                uv = [(u + uv[0] * w) / 64., (top + v + uv[1] * h) / 64.];
+                let [left, top] = origin.map(f32::from);
+                uv = [(left + u + uv[0] * w) / 64., (top + v + uv[1] * h) / 64.];
             }
             if let Material::Power(scroll) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
@@ -967,12 +968,26 @@ fn build_filtered<'a>(
                 let Some(layer) = crate::emote::model::layers::layer(&texture) else {
                     continue;
                 };
-                b.material = Material::Half {
+                b.material = Material::Region {
                     layer,
-                    lower,
+                    origin: [0, if lower { 32 } else { 0 }],
                     glow: false,
                 };
                 rabbit(&mut b, entity, now);
+            }
+            Kind::Mob(crate::pet::PARROT) => {
+                // A parrot waits for a layer too.
+                let plumage = crate::pet::parrot::Plumage::from_index(entity.byte(18));
+                let (texture, origin) = crate::pet::parrot::texture(plumage);
+                let Some(layer) = crate::emote::model::layers::layer(&texture) else {
+                    continue;
+                };
+                b.material = Material::Region {
+                    layer,
+                    origin,
+                    glow: false,
+                };
+                parrot::parrot(&mut b, entity, swing, now);
             }
             // The mini Herobrine and the mini enderman wait for a layer too.
             Kind::Mob(crate::pet::HEROBRINE) => {
@@ -1750,6 +1765,27 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
+    // The parrots, one of each plumage in the air, and one of them dancing on the ground.
+    for index in 0..6_u8 {
+        let dancing = index == 5;
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 60 + i32::from(index),
+                    kind: Kind::Mob(crate::pet::PARROT),
+                    position: glam::DVec3::new(
+                        2.5 + f64::from(index) * 1.4,
+                        if dancing { 1. } else { 2.2 },
+                        3.,
+                    ),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(16, u8::from(dancing)), (18, index % 5)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
     // Herobrine and the enderman, each grown and young.
     for (index, (kind, young)) in [
         (crate::pet::HEROBRINE, 0),
@@ -1819,6 +1855,7 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
 
 mod dragon;
 mod models;
+mod parrot;
 mod props;
 mod upright;
 use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};

@@ -2110,7 +2110,7 @@ fn pets_screen_renders() -> Result<()> {
                 Pet::RedDragon,
                 false,
                 "&6Sir &cSmaug",
-                middle(layout.tile(25)),
+                middle(layout.tile(16)),
             ),
             (
                 "young-cow",
@@ -2237,8 +2237,8 @@ fn option_hints_and_player_list_render() -> Result<()> {
     let mut gui = Gui::new(true);
     gui.options.language = if british { "en_GB" } else { "en_US" }.into();
     gui.servers.saved = vec![crate::servers::Server::new(
-        "Old School Minecraft",
-        "os-mc.net",
+        "My Survival Server",
+        "play.example.net:25565",
     )];
     gui.servers.statuses = vec![crate::servers::Status::Profile(std::sync::Arc::new(
         crate::server_directory::Profile {
@@ -2284,7 +2284,10 @@ fn option_hints_and_player_list_render() -> Result<()> {
                 Screen::Performance,
                 [w / 2. - 80., performance_top + 10.],
             ),
-            ("players", Screen::Multiplayer, [w / 2. + 128., 36.]),
+            // The player count ends 107 right of the middle, on the first slot's second line.
+            ("players", Screen::Multiplayer, [w / 2. + 100., 52.]),
+            // The connection bars, at the first slot's top right.
+            ("servers-bars", Screen::Multiplayer, [w / 2. + 101., 40.]),
         ] {
             gui.screen = screen;
             let mesh = gui.build(size, mouse.map(|v| v * scale), &atlas.ui.glyph_widths, None);
@@ -2297,11 +2300,28 @@ fn option_hints_and_player_list_render() -> Result<()> {
     crate::tooltip::set_modern(false);
     crate::lang::apply("en_US");
     // Each note is drawn in another box in the other style.
-    for i in 0..4 {
+    for i in 0..5 {
         assert!(
-            shots[i] != shots[i + 4],
+            shots[i] != shots[i + 5],
             "shot {i} is the same in both styles"
         );
     }
+    // The list with a server chosen and another's description open.
+    gui.screen = Screen::Multiplayer;
+    gui.server_selected = Some(0);
+    gui.server_action(crate::gui::Action::ServerDetails(0))?;
+    let mesh = gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None);
+    renderer.replace_ui(&mesh, true);
+    renderer
+        .capture_image()?
+        .save(dir.join("servers-selected-and-open.png"))?;
+    // Oxide Settings, saying that Discord has nothing to show.
+    gui.screen = Screen::OxideSettings;
+    gui.discord_unconfigured = true;
+    let mesh = gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None);
+    renderer.replace_ui(&mesh, true);
+    renderer
+        .capture_image()?
+        .save(dir.join("oxide-settings-discord.png"))?;
     Ok(())
 }

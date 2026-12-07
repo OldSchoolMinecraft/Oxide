@@ -209,42 +209,56 @@ fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 
 fn server_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     for (i, top, _) in gui.server_layout(h) {
+        // The slot's box, as GuiSlot selects by it; the arrow that opens its description is
+        // between the box and the scroll bar.
         add(
-            [w / 2. - 150., top, 270., SERVER_ROW_HEIGHT - 1.],
+            [
+                w / 2. - SERVER_HALF_WIDTH,
+                top - 2.,
+                SERVER_HALF_WIDTH * 2.,
+                SERVER_ROW_HEIGHT,
+            ],
             "",
             true,
             Action::ServerSelect(i),
         );
         add(
-            [w / 2. + 122., top + 13., 18., 18.],
+            [w / 2. + SERVER_HALF_WIDTH + 1., top + 7., 12., 18.],
             "",
             true,
             Action::ServerDetails(i),
         );
         if gui.server_expanded == Some(i) {
             add(
-                [w / 2. + 38., top + gui.server_height(i) - 23., 100., 20.],
+                [
+                    w / 2. + SERVER_HALF_WIDTH - 104.,
+                    top + gui.server_height(i) - 26.,
+                    100.,
+                    20.,
+                ],
                 "Auto Login...",
                 true,
                 Action::LoginSettings(i),
             );
         }
     }
+    // GuiMultiplayer.initGuiControls: Join, Direct Connect and Add in a row 52 from the foot,
+    // then Edit, Delete, Refresh and Cancel 28 from it.
     add(
-        [w / 2. - 150., h - 46., 98., 20.],
+        [w / 2. - 154., h - 52., 100., 20.],
         "Join Server",
         gui.server_selected.is_some(),
         Action::ServerJoin,
     );
     add(
-        [w / 2. - 49., h - 46., 98., 20.],
+        [w / 2. - 50., h - 52., 100., 20.],
         "Direct Connect",
         true,
         Action::DirectConnect,
     );
     add(
-        [w / 2. + 52., h - 46., 98., 20.],
-        "Add Server",
+        [w / 2. + 54., h - 52., 100., 20.],
+        "Add server",
         true,
         Action::ServerAdd,
     );
@@ -253,25 +267,25 @@ fn server_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         .and_then(|i| gui.servers.saved_index(i))
         .is_some();
     add(
-        [w / 2. - 150., h - 22., 72., 20.],
+        [w / 2. - 154., h - 28., 70., 20.],
         "Edit",
         editable,
         Action::ServerEdit,
     );
     add(
-        [w / 2. - 74., h - 22., 72., 20.],
+        [w / 2. - 74., h - 28., 70., 20.],
         "Delete",
         editable,
         Action::ServerDelete,
     );
     add(
-        [w / 2. + 78., h - 22., 72., 20.],
+        [w / 2. + 80., h - 28., 75., 20.],
         "Cancel",
         true,
         Action::Main,
     );
     add(
-        [w / 2. + 2., h - 22., 72., 20.],
+        [w / 2. + 4., h - 28., 70., 20.],
         "Refresh",
         true,
         Action::ServerRefresh,
