@@ -235,7 +235,10 @@ in Beta, where pigs can spawn: on grass in the light.
 
 **Options > Oxide Settings > Item Tooltips** chooses how the name of the item under the pointer
 is drawn, on every screen that names one: your inventory, chests and the other containers,
-the Creative inventory, HowManyItems and its recipes, and the Pets screen's notes.
+the Creative inventory, HowManyItems and its recipes, and the Pets screen's notes. The other
+notes that appear under the pointer are drawn in the same box: the list of players when you
+point at a server's player count, and the hints of the Video Settings and Performance
+screens, where every option says what it does while the pointer is on it.
 
 - **Classic** is Beta 1.7.3's: the name in white on a plain dark box.
 - **Modern** is release 1.6.4's: a dark box with a purple edge, turned to the pointer's other

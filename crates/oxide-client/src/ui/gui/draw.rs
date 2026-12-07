@@ -130,10 +130,9 @@ impl Gui {
             };
             player_tooltip(&mut b, profile, scroll, mouse, w, h);
         }
-        if let Some(([x, y, width, height], lines)) = performance_hint_plate(self, &b, w, h, mouse)
-        {
-            b.solid([x - 1., y - 1., width + 2., height + 2.], [0.35, 0.3, 0.45]);
-            b.solid([x, y, width, height], [0.08, 0.04, 0.12]);
+        if let Some(([x, y, width, height], lines)) = hint_plate(self, &b, w, h, mouse) {
+            // The box every tooltip has, about the lines four pixels inside the plate.
+            crate::tooltip::frame(&mut b, [x + 4., y + 4., width - 8., height - 8.]);
             for (row, line) in lines.iter().enumerate() {
                 b.text(line, x + 4., y + 4. + row as f32 * 10., [1.; 3]);
             }

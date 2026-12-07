@@ -109,6 +109,16 @@ fn every_indexed_string_names_a_key() {
     }
     assert_eq!(german().translate("Texture Packs"), None);
     assert_eq!(german().translate("Texture Packs..."), None);
+    // Oxide's Performance screen is not 1.6.4's frame rate limit, which American English calls
+    // "Performance" and British English "Max Framerate": it keeps its own name.
+    assert_eq!(index.get("Performance"), None);
+    assert!(
+        index
+            .iter()
+            .all(|(_, key)| *key != "options.framerateLimit")
+    );
+    assert_eq!(german().translate("Performance..."), None);
+    assert_eq!(german().translate("Performance"), None);
     assert_eq!(index.get("Done"), Some(&"gui.done"));
     assert_eq!(index.get("Stone"), Some(&"tile.stone.name"));
     // Beta's own wording finds the same item's 1.6.4 key.

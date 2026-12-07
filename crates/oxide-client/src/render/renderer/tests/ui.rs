@@ -2213,3 +2213,95 @@ fn item_tooltips_render_in_both_styles() -> Result<()> {
     assert_ne!(shots[1], shots[3]);
     Ok(())
 }
+
+/// The notes that are not an item's name, in Beta's tooltip box and in release 1.6.4's: an
+/// option's hint in Video Settings and on the Performance screen, and a server's players. In
+/// British English, where 1.6.4 calls its frame rate limit "Max Framerate", the Performance
+/// button still says Performance. It changes the language, so it is run by itself.
+#[test]
+#[ignore = "GPU: captures option hints and a server's player list in both tooltip styles"]
+fn option_hints_and_player_list_render() -> Result<()> {
+    use crate::gui::{Gui, Screen};
+    let atlas = vanilla_test_atlas()?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/tooltips");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    // British English, if the data folder has it: the language the slip showed in.
+    let british = crate::lang::apply("en_GB");
+    if british {
+        renderer.reload_assets(&atlas);
+    }
+    let mut gui = Gui::new(true);
+    gui.options.language = if british { "en_GB" } else { "en_US" }.into();
+    gui.servers.saved = vec![crate::servers::Server::new(
+        "Old School Minecraft",
+        "os-mc.net",
+    )];
+    gui.servers.statuses = vec![crate::servers::Status::Profile(std::sync::Arc::new(
+        crate::server_directory::Profile {
+            description: "The oldest Beta 1.7.3 server".into(),
+            version: "Beta 1.7.3".into(),
+            online: 7,
+            max: 100,
+            cached: false,
+            icon: None,
+            players: [
+                "Notch",
+                "jeb_",
+                "Dinnerbone",
+                "Grumm",
+                "C418",
+                "Bopogamel",
+                "kappische",
+            ]
+            .map(String::from)
+            .to_vec(),
+        },
+    ))];
+    // Video Settings' grid starts at a sixth of the height less 14, its Performance button in
+    // the second row's right cell; the Performance screen's own grid starts a row lower.
+    let video_top = h / 6. - 14.;
+    let performance_top = (h / 6.).min(h - 213.);
+    let mut shots = Vec::new();
+    for (style, modern) in [("classic", false), ("modern", true)] {
+        crate::tooltip::set_modern(modern);
+        for (name, screen, mouse) in [
+            (
+                "video-performance",
+                Screen::VideoSettings,
+                [w / 2. + 60., video_top + 24. + 10.],
+            ),
+            (
+                "video-vsync",
+                Screen::VideoSettings,
+                [w / 2. + 80., video_top + 6. * 24. + 10.],
+            ),
+            (
+                "performance-resolution",
+                Screen::Performance,
+                [w / 2. - 80., performance_top + 10.],
+            ),
+            ("players", Screen::Multiplayer, [w / 2. + 128., 36.]),
+        ] {
+            gui.screen = screen;
+            let mesh = gui.build(size, mouse.map(|v| v * scale), &atlas.ui.glyph_widths, None);
+            renderer.replace_ui(&mesh, true);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("{name}-{style}.png")))?;
+            shots.push(image);
+        }
+    }
+    crate::tooltip::set_modern(false);
+    crate::lang::apply("en_US");
+    // Each note is drawn in another box in the other style.
+    for i in 0..4 {
+        assert!(
+            shots[i] != shots[i + 4],
+            "shot {i} is the same in both styles"
+        );
+    }
+    Ok(())
+}

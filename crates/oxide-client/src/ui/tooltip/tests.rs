@@ -130,3 +130,25 @@ fn gradient_runs_from_its_top_color_to_its_bottom_one() {
         assert_eq!(vertex.shade, if top { 0.25 } else { 0.75 });
     }
 }
+
+#[test]
+fn frame_is_the_box_alone_for_text_laid_out_elsewhere() {
+    // Three pixels about the text in either style: Beta's one quad, release 1.6.4's nine.
+    set_modern(false);
+    let mut b = builder();
+    frame(&mut b, [50., 60., 100., 28.]);
+    assert_eq!(b.mesh.vertices.len(), 4);
+    assert_eq!(boxed(&b), [47, 57, 106, 34]);
+    set_modern(true);
+    let mut b = builder();
+    frame(&mut b, [50., 60., 100., 28.]);
+    assert_eq!(b.mesh.vertices.len(), 9 * 4);
+    assert_eq!(boxed(&b), [47, 57, 106, 34]);
+    // It is the box `draw` puts about lines that take up as much.
+    let mut drawn = builder();
+    draw(&mut drawn, &["Stone"], [100, 100], SIZE);
+    let mut framed = builder();
+    frame(&mut framed, [112., 88., 30., 8.]);
+    assert_eq!(boxed(&drawn), boxed(&framed));
+    set_modern(false);
+}

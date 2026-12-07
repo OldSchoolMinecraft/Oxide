@@ -77,8 +77,11 @@ for item in inventory["items"]:
 SKIP = ("mco.", "translation.test", "enchantment.", "item.fireworksCharge.", "item.skull.",
         "item.fireworks.", "potion.", "commands.", "demo.", "book.", "entity.generic",
         "resourcePack.", "options.resourcepack")
+# The frame rate limit's name is "Performance" in 1.6.4's American English and "Max Framerate"
+# in other languages. Oxide's Performance screen is not that option, and keeps its own name.
+SKIP_KEYS = {"options.framerateLimit"}
 for value in list(by_value):
-    kept = [k for k in by_value[value] if not k.startswith(SKIP)]
+    kept = [k for k in by_value[value] if not k.startswith(SKIP) and k not in SKIP_KEYS]
     if kept and "%" not in value:
         by_value[value] = kept
     else:

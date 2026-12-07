@@ -280,7 +280,6 @@ Painting	item.painting.name
 Paper	item.paper.name
 Particles	options.particles
 Peaceful	options.difficulty.peaceful
-Performance	options.framerateLimit
 Pig	entity.Pig.name
 Pink Dye	item.dyePowder.pink.name
 Pink Wool	tile.cloth.pink.name

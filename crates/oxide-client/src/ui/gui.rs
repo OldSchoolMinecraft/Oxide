@@ -1023,7 +1023,8 @@ fn player_tooltip(
     let height = body_rows as f32 * 10. + 8.;
     let left = (mouse[0] + 8.).min(w - width - 4.).max(4.);
     let top = (mouse[1] + 12.).min(h - height - 4.).max(4.);
-    b.solid([left, top, width, height], [0.08, 0.04, 0.12]);
+    // The box every tooltip has, about the names four pixels inside this one.
+    crate::tooltip::frame(b, [left + 4., top + 4., width - 8., height - 8.]);
     if shown.is_empty() {
         b.text(empty, left + 4., top + 4., [0.8; 3]);
     }
@@ -1277,26 +1278,92 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
     })
 }
 
-/// Where the hovered Performance button's hint goes: under the button, or over
-/// it when the screen ends first. Returns the plate and its lines.
-fn performance_hint_plate(
+/// What each Video Settings option does, for the button under the pointer.
+fn video_hint(setting: Setting) -> Option<&'static str> {
+    use Setting::*;
+    Some(match setting {
+        CloudHeight => {
+            "How high the clouds are drawn. 108 is where Beta has them; higher keeps \
+             them clear of tall builds."
+        }
+        HandFov => {
+            "Field of view of your own hand and the item in it, apart from the world's. \
+             Higher makes them look smaller and further away."
+        }
+        Brightness => {
+            "Lightens what is dark. Moody is Beta's own lighting; Bright makes caves and \
+             night easier to see."
+        }
+        SmoothZoom => {
+            "While you hold the zoom key, the view glides after the mouse rather than \
+             following it exactly."
+        }
+        Renderer => {
+            "The graphics API the game draws with. Auto picks the best your system has; \
+             try another if you see glitches. Restart to apply."
+        }
+        Graphics => {
+            "Fancy has see-through leaves, thick clouds and darkened screen edges. Fast \
+             is plainer and quicker."
+        }
+        RenderDistance => return performance_hint(RenderDistance),
+        SmoothLighting => {
+            "Shades blocks softly where they meet. OFF lights each block evenly, and is \
+             a little quicker while terrain loads."
+        }
+        Anaglyph => "Draws the world for red and cyan 3D glasses. Leave it OFF without them.",
+        ViewBobbing => "Sways the view and your hand as you walk. OFF keeps them still.",
+        GuiScale => {
+            "The size of menus, the HUD and text. Auto is the largest that fits the \
+             window."
+        }
+        Fullscreen => "Fills the whole screen with the game. F11 switches it too.",
+        VSync => {
+            "Draws each frame in step with your monitor. It stops tearing, but holds FPS \
+             to the monitor's rate and can delay input a little."
+        }
+        _ => return None,
+    })
+}
+
+/// What a button of the Performance screen or of Video Settings says of itself while the
+/// pointer is on it.
+fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
+    match (screen, action) {
+        (Screen::Performance, Action::Change(setting)) => performance_hint(setting),
+        (Screen::VideoSettings, Action::Change(setting)) => video_hint(setting),
+        (Screen::VideoSettings, Action::ToggleSmoothLighting) => {
+            video_hint(Setting::SmoothLighting)
+        }
+        (Screen::VideoSettings, Action::Performance) => Some(
+            "Options that trade looks for speed: world resolution, chunk loading, \
+             particles and more, with a note on each.",
+        ),
+        _ => None,
+    }
+}
+
+/// Where the hint of the button under the pointer goes, on the Performance screen and in
+/// Video Settings: under the button, or over it when the screen ends first. Returns the
+/// plate and its lines; `tooltip::frame` draws its box.
+fn hint_plate(
     gui: &Gui,
     b: &Builder<'_>,
     w: f32,
     h: f32,
     mouse: [f32; 2],
 ) -> Option<([f32; 4], Vec<String>)> {
-    if gui.screen != Screen::Performance || gui.active_slider.is_some() {
+    if !matches!(gui.screen, Screen::Performance | Screen::VideoSettings)
+        || gui.active_slider.is_some()
+    {
         return None;
     }
-    let (rect, hint) = buttons(gui, w, h)
-        .into_iter()
-        .find_map(|button| match button.action {
-            Action::Change(setting) if inside(mouse, button.rect) => {
-                performance_hint(setting).map(|hint| (button.rect, hint))
-            }
-            _ => None,
-        })?;
+    let (rect, hint) = buttons(gui, w, h).into_iter().find_map(|button| {
+        if !inside(mouse, button.rect) {
+            return None;
+        }
+        button_hint(gui.screen, button.action).map(|hint| (button.rect, hint))
+    })?;
     let lines = wrap_words(hint, b, 192.);
     let width = lines.iter().map(|line| b.width(line)).fold(0., f32::max) + 8.;
     let height = lines.len() as f32 * 10. + 6.;

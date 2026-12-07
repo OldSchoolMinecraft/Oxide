@@ -12,6 +12,8 @@
 //! `name` is an item's name in a container Beta has, where the classic one is where Beta
 //! draws it, off the screen's edge or not. `draw` is for the screens that are not Beta's, the
 //! Creative inventory among them: more lines than one, and kept on the screen either way.
+//! `frame` is the box alone, for a note that lays its own lines out: the players of a server
+//! in columns, or an option's hint under its button.
 
 use crate::hud::Builder;
 
@@ -83,6 +85,23 @@ pub fn draw<S: AsRef<str>>(b: &mut Builder<'_>, lines: &[S], mouse: [i32; 2], si
     }
 }
 
+/// The box of the style chosen, about text that takes up `[x, y, width, height]` in GUI
+/// pixels: the text is the caller's to draw.
+pub fn frame(b: &mut Builder<'_>, [x, y, width, height]: [f32; 4]) {
+    match style() {
+        Style::Classic => classic_box(b, [x, y, width, height]),
+        Style::Modern => modern_box(
+            b,
+            [
+                x.floor() as i32,
+                y.floor() as i32,
+                width.ceil() as i32,
+                height.ceil() as i32,
+            ],
+        ),
+    }
+}
+
 /// How wide the widest line is, and how high the lines are together: eight pixels for one,
 /// and ten more for each one after it.
 fn extent<S: AsRef<str>>(b: &Builder<'_>, lines: &[S]) -> (f32, i32) {
@@ -97,19 +116,36 @@ fn extent<S: AsRef<str>>(b: &Builder<'_>, lines: &[S]) -> (f32, i32) {
 /// round (0xC0000000).
 fn classic<S: AsRef<str>>(b: &mut Builder<'_>, lines: &[S], [x, y]: [i32; 2]) {
     let (width, height) = extent(b, lines);
-    b.alpha(
-        [
-            (x - 3) as f32,
-            (y - 3) as f32,
-            width + 6.,
-            (height + 6) as f32,
-        ],
-        [0.; 3],
-        192. / 255.,
-    );
+    classic_box(b, [x as f32, y as f32, width, height as f32]);
     for (i, line) in lines.iter().enumerate() {
         b.text(line.as_ref(), x as f32, (y + i as i32 * 10) as f32, [1.; 3]);
     }
+}
+
+/// Beta's box about text at `[x, y]` that is `width` by `height`.
+fn classic_box(b: &mut Builder<'_>, [x, y, width, height]: [f32; 4]) {
+    b.alpha(
+        [x - 3., y - 3., width + 6., height + 6.],
+        [0.; 3],
+        192. / 255.,
+    );
+}
+
+/// Release 1.6.4's box about text at `[x, y]` that is `width` by `height`: 0xF0100010 with its
+/// corners cut, and inside it an edge from 0x505000FF down to 0x5028007F.
+fn modern_box(b: &mut Builder<'_>, [x, y, width, height]: [i32; 4]) {
+    let fill = ([16. / 255., 0., 16. / 255.], 240. / 255.);
+    let light = ([80. / 255., 0., 1.], 80. / 255.);
+    let dark = ([40. / 255., 0., 127. / 255.], 80. / 255.);
+    gradient(b, [x - 3, y - 4, width + 6, 1], fill, fill);
+    gradient(b, [x - 3, y + height + 3, width + 6, 1], fill, fill);
+    gradient(b, [x - 3, y - 3, width + 6, height + 6], fill, fill);
+    gradient(b, [x - 4, y - 3, 1, height + 6], fill, fill);
+    gradient(b, [x + width + 3, y - 3, 1, height + 6], fill, fill);
+    gradient(b, [x - 3, y - 2, 1, height + 4], light, dark);
+    gradient(b, [x + width + 2, y - 2, 1, height + 4], light, dark);
+    gradient(b, [x - 3, y - 3, width + 6, 1], light, light);
+    gradient(b, [x - 3, y + height + 2, width + 6, 1], dark, dark);
 }
 
 /// Release 1.6.4's GuiContainer.drawHoveringText: a dark box with a purple edge beside the
@@ -134,19 +170,7 @@ fn modern<S: AsRef<str>>(b: &mut Builder<'_>, lines: &[S], mouse: [i32; 2], size
     if y + height + 6 > size[1] {
         y = size[1] - height - 6;
     }
-    // 0xF0100010, and an edge from 0x505000FF down to 0x5028007F.
-    let fill = ([16. / 255., 0., 16. / 255.], 240. / 255.);
-    let light = ([80. / 255., 0., 1.], 80. / 255.);
-    let dark = ([40. / 255., 0., 127. / 255.], 80. / 255.);
-    gradient(b, [x - 3, y - 4, width + 6, 1], fill, fill);
-    gradient(b, [x - 3, y + height + 3, width + 6, 1], fill, fill);
-    gradient(b, [x - 3, y - 3, width + 6, height + 6], fill, fill);
-    gradient(b, [x - 4, y - 3, 1, height + 6], fill, fill);
-    gradient(b, [x + width + 3, y - 3, 1, height + 6], fill, fill);
-    gradient(b, [x - 3, y - 2, 1, height + 4], light, dark);
-    gradient(b, [x + width + 2, y - 2, 1, height + 4], light, dark);
-    gradient(b, [x - 3, y - 3, width + 6, 1], light, light);
-    gradient(b, [x - 3, y + height + 2, width + 6, 1], dark, dark);
+    modern_box(b, [x, y, width, height]);
     for (i, line) in lines.iter().enumerate() {
         b.text(line.as_ref(), x as f32, y as f32, [1.; 3]);
         y += if i == 0 { 12 } else { 10 };

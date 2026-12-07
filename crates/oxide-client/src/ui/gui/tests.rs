@@ -1309,56 +1309,143 @@ fn performance_controls_fit() {
 }
 
 #[test]
-fn performance_hover_hints() {
+fn performance_and_video_hover_hints() {
     use crate::settings::Setting;
     let mut gui = Gui::new(true);
-    gui.screen = Screen::Performance;
     let widths = [6; 256];
     let b = Builder {
         mesh: Mesh::default(),
         scale: 1.,
         glyph_widths: &widths,
     };
-    let over = |gui: &Gui, setting, w, h| {
+    let over = |gui: &Gui, action: Action, w, h| {
         let [x, y, _, _] = buttons(gui, w, h)
             .iter()
-            .find(|entry| entry.action == Action::Change(setting))
-            .unwrap()
+            .find(|entry| entry.action == action)
+            .unwrap_or_else(|| panic!("{action:?} has no button"))
             .rect;
         [x + 3., y + 3.]
     };
-    for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
-        for setting in Setting::PERFORMANCE
-            .into_iter()
-            .chain([Setting::GraphicsQuality])
-        {
-            let mouse = over(&gui, setting, w, h);
-            let ([x, y, width, height], lines) =
-                performance_hint_plate(&gui, &b, w, h, mouse).unwrap();
-            assert!(!lines.is_empty() && lines.iter().all(|line| b.width(line) <= 192.));
-            assert!(x >= 0. && y >= 0. && x + width <= w && y + height <= h);
-            // The plate leaves the button it describes readable.
-            assert!(y > mouse[1] + 17. || y + height < mouse[1] - 3.);
+    // Every option of the Performance screen and of Video Settings says what it does, and the
+    // Performance button says where it leads. Smooth Lighting is a button of its own kind.
+    let performance = Setting::PERFORMANCE
+        .into_iter()
+        .chain([Setting::GraphicsQuality])
+        .map(Action::Change);
+    let video = Setting::VIDEO
+        .into_iter()
+        .map(|setting| match setting {
+            Setting::SmoothLighting => Action::ToggleSmoothLighting,
+            setting => Action::Change(setting),
+        })
+        .chain([Action::Performance]);
+    let screens = [
+        (Screen::Performance, performance.collect::<Vec<_>>()),
+        (Screen::VideoSettings, video.collect()),
+    ];
+    for (screen, actions) in &screens {
+        gui.screen = *screen;
+        for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
+            for action in actions {
+                let mouse = over(&gui, *action, w, h);
+                let ([x, y, width, height], lines) = hint_plate(&gui, &b, w, h, mouse)
+                    .unwrap_or_else(|| panic!("{action:?} has no hint"));
+                assert!(!lines.is_empty() && lines.iter().all(|line| b.width(line) <= 192.));
+                assert!(x >= 0. && y >= 0. && x + width <= w && y + height <= h);
+                // The plate leaves the button it describes readable.
+                assert!(y > mouse[1] + 17. || y + height < mouse[1] - 3.);
+            }
         }
     }
+    // The two screens that share Render Distance say the same of it.
+    assert_eq!(
+        button_hint(
+            Screen::VideoSettings,
+            Action::Change(Setting::RenderDistance)
+        ),
+        button_hint(Screen::Performance, Action::Change(Setting::RenderDistance))
+    );
+    gui.screen = Screen::Performance;
     let size = (320, 240);
-    let hovered = over(&gui, Setting::RenderScale, 320., 240.);
+    let hovered = over(&gui, Action::Change(Setting::RenderScale), 320., 240.);
     let plain = gui.build(size, [1., 1.], &widths, None).vertices.len();
     assert!(gui.build(size, hovered, &widths, None).vertices.len() > plain);
-    assert!(performance_hint_plate(&gui, &b, 320., 240., [1., 1.]).is_none());
-    let done = buttons(&gui, 320., 240.)
-        .iter()
-        .find(|entry| entry.action == Action::SettingsDone)
-        .unwrap()
-        .rect;
-    assert!(performance_hint_plate(&gui, &b, 320., 240., [done[0] + 3., done[1] + 3.]).is_none());
+    assert!(hint_plate(&gui, &b, 320., 240., [1., 1.]).is_none());
+    let done = over(&gui, Action::SettingsDone, 320., 240.);
+    assert!(hint_plate(&gui, &b, 320., 240., done).is_none());
+    // The hint is drawn in the box every tooltip has: release 1.6.4's has a purple edge.
+    let purple = |gui: &Gui| {
+        gui.build(size, hovered, &widths, None)
+            .vertices
+            .iter()
+            .filter(|v| v.tint == [80. / 255., 0., 1.])
+            .count()
+    };
+    assert_eq!(purple(&gui), 0);
+    crate::tooltip::set_modern(true);
+    assert!(purple(&gui) > 0);
+    crate::tooltip::set_modern(false);
     // Dragging the quality slider across the grid shows no hints.
-    gui.click(over(&gui, Setting::GraphicsQuality, 320., 240.), size);
-    assert!(performance_hint_plate(&gui, &b, 320., 240., hovered).is_none());
+    gui.click(
+        over(&gui, Action::Change(Setting::GraphicsQuality), 320., 240.),
+        size,
+    );
+    assert!(hint_plate(&gui, &b, 320., 240., hovered).is_none());
     gui.release_slider();
-    gui.screen = Screen::VideoSettings;
-    let distance = over(&gui, Setting::RenderDistance, 320., 240.);
-    assert!(performance_hint_plate(&gui, &b, 320., 240., distance).is_none());
+    // The other screens' buttons have none: the same option on Options says nothing.
+    gui.screen = Screen::Options;
+    for button in buttons(&gui, 320., 240.) {
+        let [x, y, ..] = button.rect;
+        assert!(hint_plate(&gui, &b, 320., 240., [x + 3., y + 3.]).is_none());
+        assert_eq!(button_hint(Screen::Options, button.action), None);
+    }
+}
+
+#[test]
+fn player_list_is_drawn_in_the_tooltips_box() {
+    let widths = [6; 256];
+    let profile = crate::server_directory::Profile {
+        description: String::new(),
+        version: String::new(),
+        online: 3,
+        max: 20,
+        cached: false,
+        players: vec!["Notch".into(), "jeb_".into(), "Dinnerbone".into()],
+        icon: None,
+    };
+    let draw = |modern: bool| {
+        crate::tooltip::set_modern(modern);
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale: 1.,
+            glyph_widths: &widths,
+        };
+        player_tooltip(&mut b, &profile, 0, [100., 100.], 427., 240.);
+        crate::tooltip::set_modern(false);
+        b.mesh
+    };
+    let (classic, modern) = (draw(false), draw(true));
+    // Beta's box is one quad, black and three quarters opaque, about the names.
+    let quad = &classic.vertices[0..4];
+    assert!(quad.iter().all(|v| v.tint == [0.; 3]));
+    assert!(quad.iter().all(|v| (v.shade - 192. / 255.).abs() < 1e-6));
+    let (left, top) = (quad[3].position[0], quad[3].position[1]);
+    let (right, bottom) = (quad[1].position[0], quad[1].position[1]);
+    // The names begin four pixels inside the list's own box, eight right of the pointer and
+    // twelve under it: the tooltip's box is three pixels about them.
+    assert_eq!((left, top), (100. + 8. + 4. - 3., 100. + 12. + 4. - 3.));
+    // The list is 76 by 38: "Dinnerbone", the widest name at 60, with eight about its column and
+    // eight about the list, and three lines of ten with eight about them. The tooltip's box
+    // is a pixel inside that all round.
+    assert_eq!((right - left, bottom - top), (76. - 2., 38. - 2.));
+    // Release 1.6.4's is nine quads with a purple edge, about the same names.
+    assert_eq!(modern.vertices.len(), classic.vertices.len() + 8 * 4);
+    assert!(
+        modern
+            .vertices
+            .iter()
+            .any(|v| v.tint == [80. / 255., 0., 1.])
+    );
 }
 
 #[test]
