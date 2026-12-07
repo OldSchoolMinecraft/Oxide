@@ -147,6 +147,9 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             160 => (0.4, 0.5),
             // The pet dragons (`pet::ENDER_DRAGON`, `pet::RED_DRAGON`).
             161 | 162 => (0.8, 0.6),
+            // The mini Herobrine and the mini enderman (`pet::HEROBRINE`, `pet::ENDERMAN`).
+            163 => (0.3, 0.9),
+            164 => (0.3, 1.45),
             _ => return None,
         },
         Kind::Object { kind: 1, .. } => (1.5, 0.6),

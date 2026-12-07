@@ -18,8 +18,8 @@ use glam::{DVec3, Quat, Vec3};
 use std::sync::Mutex;
 use web_time::Instant;
 
-/// Pets in a row of the grid: the twenty-three and none take five rows of five, less one.
-pub const COLUMNS: usize = 5;
+/// Pets in a row of the grid: the twenty-five and none take five rows of six, less four.
+pub const COLUMNS: usize = 6;
 /// A pet's square in the grid, and the space between two.
 const TILE: f32 = 26.;
 const GAP: f32 = 2.;
@@ -355,12 +355,18 @@ pub fn draw(
             if let Some(mesh) = model(entities, pet, young, turn, now) {
                 add(b, mesh, feet, PREVIEW_SIZE);
             }
-            let label = if young {
-                format!("Young {}", pet.label())
+            // Its name under it, and that it is young: before the name where the two fit the
+            // picture, on a line over it where they do not.
+            let label = format!("Young {}", pet.label());
+            let middle = x + w / 2.;
+            if !young {
+                b.center(pet.label(), middle, y + h - 12., [0.88; 3]);
+            } else if b.width(&label) <= w - 6. {
+                b.center(&label, middle, y + h - 12., [0.88; 3]);
             } else {
-                pet.label().to_owned()
-            };
-            b.center(&label, x + w / 2., y + h - 12., [0.88; 3]);
+                b.center("Young", middle, y + h - 22., [0.88; 3]);
+                b.center(pet.label(), middle, y + h - 12., [0.88; 3]);
+            }
         }
         if !name.is_empty() && pet != Pet::None {
             // Over its back, as far as it is in the world; never off the top of the picture.

@@ -171,10 +171,12 @@ enum Material {
     /// (64 by 32), stretched to the square layer: a pet's.
     Wide(u32),
     /// A sheet twice as wide as it is high in one half of such a layer, as it is: a pet
-    /// rabbit's, two furs to a layer (`pet::rabbit`).
+    /// rabbit's, two furs to a layer (`pet::rabbit`), and the enderman's over its eyes, which
+    /// `glow` draws unlit.
     Half {
         layer: u32,
         lower: bool,
+        glow: bool,
     },
     /// A pet dragon's sheet, 256 pixels square, kept as layers beside the players' skins
     /// (`pet::dragon::Tiles`). A tile without a layer is not drawn. `unlit` is its eyes' glow.
@@ -345,9 +347,9 @@ impl Builder<'_> {
             Material::Power(_) => (Skin::Power as u32, 45.),
             Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
             Material::Color => (0, 2.),
-            Material::Player { layer, .. }
-            | Material::Wide(layer)
-            | Material::Half { layer, .. } => (layer, 15.),
+            Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
+            // Mode 15 is a model's texture lit, 44 the same unlit.
+            Material::Half { layer, glow, .. } => (layer, if glow { 44. } else { 15. }),
             Material::Tiles { layers, unlit } => return self.tiles(face, layers, unlit),
         };
         let material = self.material;
@@ -965,8 +967,25 @@ fn build_filtered<'a>(
                 let Some(layer) = crate::emote::model::layers::layer(&texture) else {
                     continue;
                 };
-                b.material = Material::Half { layer, lower };
+                b.material = Material::Half {
+                    layer,
+                    lower,
+                    glow: false,
+                };
                 rabbit(&mut b, entity, now);
+            }
+            // The mini Herobrine and the mini enderman wait for a layer too.
+            Kind::Mob(crate::pet::HEROBRINE) => {
+                if upright::herobrine(&mut b, entity, swing, now).is_none() {
+                    continue;
+                }
+            }
+            Kind::Mob(crate::pet::ENDERMAN) => {
+                let texture = crate::pet::upright::enderman();
+                let Some(layer) = crate::emote::model::layers::layer(&texture) else {
+                    continue;
+                };
+                upright::enderman(&mut b, entity, swing, layer, now);
             }
             Kind::Mob(55) => {
                 let size = f32::from(entity.byte(16).max(1));
@@ -1731,6 +1750,30 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
+    // Herobrine and the enderman, each grown and young.
+    for (index, (kind, young)) in [
+        (crate::pet::HEROBRINE, 0),
+        (crate::pet::HEROBRINE, 1),
+        (crate::pet::ENDERMAN, 0),
+        (crate::pet::ENDERMAN, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 50 + index as i32,
+                    kind: Kind::Mob(kind),
+                    position: glam::DVec3::new(3.5 + index as f64 * 1.5, 1., 6.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
     // The rabbits, one of each fur, and a young one.
     for index in 0..9_u8 {
         entities
@@ -1777,6 +1820,7 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
 mod dragon;
 mod models;
 mod props;
+mod upright;
 use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};
 #[cfg(test)]
 use models::{classic_idle, classic_pose};

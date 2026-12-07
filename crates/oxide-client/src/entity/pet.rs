@@ -28,6 +28,10 @@
 //! Eight are rabbits, release 1.8.9's: one for each of its furs, drawn as ModelRabbit draws
 //! it and going in hops (`rabbit`).
 //!
+//! Two walk upright, both mini: Herobrine, the player's own model in a skin of its own, whose
+//! young one is a baby with a small body under a large head, and release 1.6.4's enderman
+//! (`upright`).
+//!
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
@@ -57,6 +61,7 @@ use web_time::{Duration, Instant};
 mod download;
 pub mod dragon;
 pub mod rabbit;
+pub mod upright;
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::start as download_textures;
 use rabbit::Fur;
@@ -77,6 +82,9 @@ pub const AERBUNNY: u8 = 160;
 /// The mini ender dragon and the red dragon, with ids that are this client's own as well.
 pub const ENDER_DRAGON: u8 = 161;
 pub const RED_DRAGON: u8 = 162;
+/// The mini Herobrine and the mini enderman, likewise.
+pub const HEROBRINE: u8 = 163;
+pub const ENDERMAN: u8 = 164;
 /// How large the phyg and the flying cow are drawn against the pig and the cow.
 pub const MINI: f32 = 0.5;
 
@@ -195,6 +203,8 @@ pub enum Pet {
     Cow,
     Chicken,
     Rabbit(Fur),
+    Herobrine,
+    Enderman,
     Ghast,
     Phyg,
     FlyingCow,
@@ -206,7 +216,7 @@ pub enum Pet {
 
 impl Pet {
     /// Every choice, none first: the order of the Pets screen's grid.
-    const CYCLE: [Self; 24] = [
+    const CYCLE: [Self; 26] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
@@ -224,6 +234,8 @@ impl Pet {
         Self::Rabbit(Fur::Salt),
         Self::Rabbit(Fur::Toast),
         Self::Rabbit(Fur::Killer),
+        Self::Herobrine,
+        Self::Enderman,
         Self::Ghast,
         Self::Phyg,
         Self::FlyingCow,
@@ -243,6 +255,8 @@ impl Pet {
             Self::Cow => "cow",
             Self::Chicken => "chicken",
             Self::Rabbit(fur) => fur.key(),
+            Self::Herobrine => "herobrine",
+            Self::Enderman => "enderman",
             Self::Ghast => "ghast",
             Self::Phyg => "phyg",
             Self::FlyingCow => "flying_cow",
@@ -269,6 +283,8 @@ impl Pet {
             Self::Cow => "Cow",
             Self::Chicken => "Chicken",
             Self::Rabbit(fur) => fur.label(),
+            Self::Herobrine => "Mini Herobrine",
+            Self::Enderman => "Mini Enderman",
             Self::Ghast => "Mini Ghast",
             Self::Phyg => "Flying Pig",
             Self::FlyingCow => "Flying Cow",
@@ -319,6 +335,8 @@ impl Pet {
             Self::Cow => 92,
             Self::Chicken => 93,
             Self::Rabbit(_) => RABBIT,
+            Self::Herobrine => HEROBRINE,
+            Self::Enderman => ENDERMAN,
             Self::Ghast => MINI_GHAST,
             Self::Phyg => PHYG,
             Self::FlyingCow => FLYING_COW,
@@ -358,6 +376,9 @@ impl Pet {
             Self::Chicken => (0.3, 0.7),
             // EntityRabbit.setSize in release 1.8.9.
             Self::Rabbit(_) => (0.6, 0.7),
+            // A player's 0.6 by 1.8 and an enderman's 0.6 by 2.9, at half the size.
+            Self::Herobrine => (0.3, 0.9),
+            Self::Enderman => (0.3, 1.45),
             // Its body and what hangs under it, at `GHAST_SCALE`.
             Self::Ghast => (0.6, 0.9),
             // A pig and a cow at `MINI`.
@@ -384,6 +405,11 @@ impl Pet {
             Self::Chicken => (15., 10.),
             // The tips of its ears; a young one's head is as large, on half the body.
             Self::Rabbit(_) => (17., 12.),
+            // A player's 30 pixels at half the size; the baby's 12 of body and 8 of head, at
+            // `upright::BABY`.
+            Self::Herobrine => (15., 9.),
+            // ModelEnderman's 45 pixels at `upright::ENDERMAN_SCALE`.
+            Self::Enderman => (22.5, 13.5),
             // 24 pixels of a model drawn at `GHAST_SCALE`.
             Self::Ghast => (14.4, 9.6),
             Self::Phyg => (10., 9.),
@@ -488,6 +514,7 @@ fn reload_textures() {
     *SHEETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     dragon::forget();
     rabbit::forget();
+    upright::forget();
 }
 
 fn load_textures() -> [Arc<Texture>; 4] {
@@ -641,15 +668,25 @@ pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     Ok(count)
 }
 
-/// Whether a file is a texture of its kind: a dragon's sheet is square, the others' are twice
-/// as wide as they are high.
+/// Whether a file is a texture of its kind: a dragon's sheet is square, Herobrine's is a
+/// player's skin, and the others' are twice as wide as they are high.
 #[cfg(not(target_arch = "wasm32"))]
 fn valid_texture(kind: &str, bytes: &[u8]) -> Result<()> {
-    if kind == "dragon" {
-        dragon::check(bytes).map(|_| ())
-    } else {
-        wide_texture(bytes).map(|_| ())
+    match kind {
+        "dragon" => dragon::check(bytes).map(|_| ()),
+        "herobrine" => upright::check_skin(bytes).map(|_| ()),
+        _ => wide_texture(bytes).map(|_| ()),
     }
+}
+
+/// Where a jar or a resource pack keeps one of the enderman's textures: release 1.6 and later,
+/// then 1.0 to 1.5.
+#[cfg(not(target_arch = "wasm32"))]
+fn enderman_archive_names(file: &str) -> [String; 2] {
+    [
+        format!("assets/minecraft/textures/entity/enderman/{file}"),
+        format!("mob/{file}"),
+    ]
 }
 
 /// Where a jar or a resource pack keeps one of the dragon's textures: release 1.6 and later,
@@ -676,7 +713,8 @@ fn rabbit_archive_names(file: &str) -> [String; 2] {
 }
 
 /// `import_textures` into `folder`: the cats' into its `cat`, the Aether animals' into its
-/// `aether`, the dragon's into its `dragon`, the rabbits' into its `rabbit`.
+/// `aether`, the dragon's into its `dragon`, the rabbits' into its `rabbit`, the enderman's
+/// into its `enderman`. Herobrine's skin is in no jar.
 #[cfg(not(target_arch = "wasm32"))]
 fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usize> {
     use std::io::Read;
@@ -689,7 +727,10 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
         .into_iter()
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())))
         .chain(dragon::FILES.map(|file| ("dragon", file, dragon_archive_names(file))))
-        .chain(Fur::ALL.map(|fur| ("rabbit", fur.file(), rabbit_archive_names(fur.file()))));
+        .chain(Fur::ALL.map(|fur| ("rabbit", fur.file(), rabbit_archive_names(fur.file()))))
+        .chain(
+            upright::ENDERMAN_FILES.map(|file| ("enderman", file, enderman_archive_names(file))),
+        );
     let mut found = 0;
     for (kind, file, names) in wanted {
         for name in names {

@@ -149,9 +149,9 @@ pub(super) fn forget() {
     *TEXTURES.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// A rabbit's sheet from a PNG, as half a layer: a sheet 64 by 32 or a multiple of it, as
-/// ModelRabbit's is, scaled down to that.
-fn sheet(bytes: &[u8]) -> Result<RgbaImage> {
+/// A sheet from a PNG, as half a layer: one 64 by 32 or a multiple of it, as ModelRabbit's
+/// and ModelEnderman's are, scaled down to that.
+pub(super) fn sheet(bytes: &[u8]) -> Result<RgbaImage> {
     super::wide_texture(bytes)?;
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .context("not a PNG this client can read")?
@@ -166,7 +166,7 @@ fn sheet(bytes: &[u8]) -> Result<RgbaImage> {
 }
 
 /// A sheet of one color, a little darker in a scatter of its pixels.
-fn plain([r, g, b]: [u8; 3]) -> RgbaImage {
+pub(super) fn plain([r, g, b]: [u8; 3]) -> RgbaImage {
     RgbaImage::from_fn(TEXTURE_SIDE, TEXTURE_SIDE / 2, |x, y| {
         let shade = if (x * 7 + y * 13) % 5 == 0 { 9 } else { 10 };
         let dim = |c: u8| (u16::from(c) * shade / 10) as u8;
@@ -175,7 +175,7 @@ fn plain([r, g, b]: [u8; 3]) -> RgbaImage {
 }
 
 /// Two sheets as one layer's texture: `upper` in its top half, `lower` in its bottom half.
-fn stack(upper: &RgbaImage, lower: &RgbaImage) -> Arc<Texture> {
+pub(super) fn stack(upper: &RgbaImage, lower: &RgbaImage) -> Arc<Texture> {
     let mut layer = RgbaImage::new(TEXTURE_SIDE, TEXTURE_SIDE);
     image::imageops::replace(&mut layer, upper, 0, 0);
     image::imageops::replace(&mut layer, lower, 0, i64::from(TEXTURE_SIDE / 2));

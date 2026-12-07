@@ -2110,7 +2110,7 @@ fn pets_screen_renders() -> Result<()> {
                 Pet::RedDragon,
                 false,
                 "&6Sir &cSmaug",
-                middle(layout.tile(23)),
+                middle(layout.tile(25)),
             ),
             (
                 "young-cow",

@@ -42,6 +42,9 @@ fn properties(entity: &Entity) -> Option<(f32, f32, f32)> {
             95 => (0.5, 1., 0.4),
             // RenderOcelot's 0.4, under a tamed cat's 0.8 scale; a kitten's is half of it.
             98 => (if entity.byte(12) != 0 { 0.16 } else { 0.32 }, 1., 0.4),
+            // A player's and an enderman's 0.5, at half the size: the mini Herobrine and the
+            // mini enderman.
+            163 | 164 => (if entity.byte(12) != 0 { 0.15 } else { 0.25 }, 1., 0.3),
             // RenderRabbit's 0.3; a young one's is half of it.
             101 => (if entity.byte(12) != 0 { 0.15 } else { 0.3 }, 1., 0.3),
             // A pet's mini ghast.

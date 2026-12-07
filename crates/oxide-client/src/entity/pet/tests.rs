@@ -923,3 +923,94 @@ fn rabbits_textures_come_out_of_a_minecraft_jar() {
     assert!(!pets.join("cat").exists() && !pets.join("dragon").exists());
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn herobrine_and_the_enderman_are_pets() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let extent = |model: &crate::mesh::Mesh, vertices: std::ops::Range<usize>, axis: usize| {
+        let at = model.vertices[vertices].iter().map(|v| v.position[axis]);
+        (
+            at.clone().fold(f32::MAX, f32::min),
+            at.fold(f32::MIN, f32::max),
+        )
+    };
+    let stand = |pet: Pet, young: bool| {
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += TICK;
+            companion.update(pet, young, Some(here), Some(&terrain), now);
+        }
+        // It walks, and stands on the ground beside its owner.
+        assert!((position(&companion).y - 1.).abs() < 1e-6, "{pet:?}");
+        let (model, top) = mesh(&companion, now);
+        (companion, model, top)
+    };
+
+    // The mini Herobrine: the player's model, head and headwear, torso, and two arms and two
+    // legs, half a player's 1.8 blocks high. Without its skin it wears the default one.
+    let pet = Pet::Herobrine;
+    assert_eq!(Pet::from_key(pet.key()), pet);
+    assert!(!pet.flies() && !pet.hops() && !pet.floats());
+    let (companion, grown, top) = stand(pet, false);
+    assert!(matches!(
+        companion.entities.tracked[&ID].kind,
+        Kind::Mob(HEROBRINE)
+    ));
+    assert_eq!(grown.vertices.len(), 7 * 24);
+    assert!(grown.vertices.iter().all(|v| v.mode == 3.));
+    // 0.9375 of a block, and a little more for a head tilted up at its owner.
+    assert!((0.93..1.).contains(&top), "{top}");
+    assert!(pet.name_height(false) > top);
+
+    // The baby: the same boxes, its body half the size and its head nearly as large as before,
+    // sitting on the body.
+    let (_, baby, baby_top) = stand(pet, true);
+    assert_eq!(baby.vertices.len(), grown.vertices.len());
+    let (body, head) = upright::BABY;
+    // An edge of a box is as long as the box is large, however it is turned.
+    let edge = |model: &crate::mesh::Mesh, first: usize| {
+        let at = |i: usize| glam::Vec3::from_array(model.vertices[i].position);
+        (at(first) - at(first + 2)).length()
+    };
+    let (head_part, body_part) = (0..24, 48..72);
+    let head_ratio = edge(&baby, head_part.start) / edge(&grown, head_part.start);
+    let body_ratio = edge(&baby, body_part.start) / edge(&grown, body_part.start);
+    assert!((head_ratio - head).abs() < 1e-3, "head {head_ratio}");
+    assert!((body_ratio - body).abs() < 1e-3, "body {body_ratio}");
+    // The head turns about the middle of its underside, which is its fourth face: that is at
+    // the top of the torso, neither sunk into it nor afloat, however the head is tilted.
+    let underside = &baby.vertices[head_part.start + 12..head_part.start + 16];
+    let neck = underside.iter().map(|v| v.position[1]).sum::<f32>() / 4. - 1.;
+    let shoulders = extent(&baby, body_part, 1).1 - 1.;
+    assert!((neck - shoulders).abs() < 0.01, "{neck} over {shoulders}");
+    assert!(baby_top < top * 0.75 && baby_top > top * 0.5, "{baby_top}");
+    assert!(pet.name_height(true) > baby_top);
+
+    // The mini enderman: its head, its jaw, its body and four long limbs, and its eyes again
+    // over the head, unlit. Half an enderman's 2.9 blocks.
+    let pet = Pet::Enderman;
+    assert_eq!(Pet::from_key(pet.key()), pet);
+    let (companion, grown, top) = stand(pet, false);
+    assert!(matches!(
+        companion.entities.tracked[&ID].kind,
+        Kind::Mob(ENDERMAN)
+    ));
+    assert_eq!(grown.vertices.len(), 8 * 24);
+    let glowing: Vec<_> = grown.vertices.iter().filter(|v| v.mode == 44.).collect();
+    assert_eq!(glowing.len(), 24);
+    // Its skin is the upper half of its layer and its eyes the lower.
+    assert!(glowing.iter().all(|v| v.uv[1] >= 0.5 && v.tint == [1.; 3]));
+    assert!(
+        grown
+            .vertices
+            .iter()
+            .filter(|v| v.mode == 15.)
+            .all(|v| v.uv[1] <= 0.5 && v.tile >= crate::emote::model::layers::FIRST)
+    );
+    assert!((top - 1.4).abs() < 0.06, "{top}");
+    assert!(pet.name_height(false) > top);
+    let (_, _, young_top) = stand(pet, true);
+    assert!((young_top / top - 0.6).abs() < 0.05, "{young_top}");
+}

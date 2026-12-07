@@ -2228,3 +2228,118 @@ fn pet_rabbits_render() -> Result<()> {
     assert_ne!(shots[0], shots[1]);
     Ok(())
 }
+
+/// The pets that walk upright: the mini Herobrine and its baby, and the mini enderman grown
+/// and young, beside a zombie for their size. Herobrine wears the default skin and the
+/// enderman is plain unless `OXIDE_TEST_PETS` names a pets folder with their textures. It is
+/// run by itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the mini Herobrine and enderman; OXIDE_TEST_PETS shows their textures"]
+fn pet_herobrine_and_enderman_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::{ENDERMAN, HEROBRINE},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // A zombie, then Herobrine and its baby, then the enderman and a young one.
+    let spots = [
+        (1, 54, 0, DVec3::new(4.6, 1., 8.)),
+        (2, HEROBRINE, 0, DVec3::new(6., 1., 8.)),
+        (3, HEROBRINE, 1, DVec3::new(7.1, 1., 8.)),
+        (4, ENDERMAN, 0, DVec3::new(8.4, 1., 8.)),
+        (5, ENDERMAN, 1, DVec3::new(9.6, 1., 8.)),
+    ];
+    for (id, kind, young, position) in spots {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind: Kind::Mob(kind),
+                position,
+                yaw: 0.35,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..30_u32 {
+        now += Duration::from_millis(50);
+        // From the tenth tick they walk, so that their limbs swing.
+        if tick >= 10 {
+            for (id, _, _, position) in spots {
+                entities.apply(
+                    Update::Teleport {
+                        id,
+                        position: position + DVec3::new(0., 0., f64::from(tick - 9) * 0.06),
+                        yaw: 0.,
+                        pitch: 0.,
+                    },
+                    now,
+                )?;
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 9 | 29) {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        let z = if tick == 9 { 8. } else { 9.2 };
+        for (name, eye, target) in [
+            ("all", Vec3::new(7.2, 2.2, z + 4.6), Vec3::new(7.2, 1.5, z)),
+            (
+                "herobrine",
+                Vec3::new(7.2, 1.7, z + 2.2),
+                Vec3::new(6.5, 1.4, z),
+            ),
+            (
+                "enderman",
+                Vec3::new(10.8, 2., z + 2.6),
+                Vec3::new(8.9, 1.6, z),
+            ),
+            (
+                "behind",
+                Vec3::new(7.6, 2., z - 3.4),
+                Vec3::new(7.2, 1.4, z),
+            ),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("upright-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // Walking, they are drawn otherwise than standing.
+    assert!(shots[0] != shots[1], "walking looks like standing");
+    Ok(())
+}
