@@ -1406,7 +1406,7 @@ fn mr_chonks_is_a_cat_of_his_own() {
             .map(|v| glam::Vec3::from_array(v.position))
             .collect()
     };
-    // From corner to far corner his body is 8 by 16 by 8.4 pixels, where a cat's is 4 by 16
+    // From corner to far corner his body is 6 by 16 by 7.2 pixels, where a cat's is 4 by 16
     // by 6, both drawn at four fifths.
     let across = |corners: &[glam::Vec3]| {
         corners
@@ -1416,11 +1416,11 @@ fn mr_chonks_is_a_cat_of_his_own() {
     };
     let pixels = |w: f32, h: f32, d: f32| (w * w + h * h + d * d).sqrt() / 16. * 0.8;
     assert!((across(&body(&tabby)) - pixels(4., 16., 6.)).abs() < 1e-3);
-    assert!((across(&body(&chonks)) - pixels(8., 16., 8.4)).abs() < 1e-3);
+    assert!((across(&body(&chonks)) - pixels(6., 16., 7.2)).abs() < 1e-3);
     // His belly hangs lower than a cat's, and clear of the ground his paws stand on.
     let lowest = |corners: &[glam::Vec3]| corners.iter().map(|p| p.y).fold(f32::MAX, f32::min);
     let (his, theirs) = (lowest(&body(&chonks)), lowest(&body(&tabby)));
-    assert!(his < theirs - 0.08, "{his} {theirs}");
+    assert!(his < theirs - 0.04, "{his} {theirs}");
     assert!(his > 1.05, "{his}");
     let paws = chonks
         .vertices
@@ -1431,7 +1431,7 @@ fn mr_chonks_is_a_cat_of_his_own() {
     // His back is no lower than theirs by more than half a pixel.
     let highest = |corners: &[glam::Vec3]| corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
     assert!((highest(&body(&chonks)) - highest(&body(&tabby))).abs() < 0.03);
-    // His legs stand further apart: his back legs are the eighth and ninth boxes, 7.8 pixels
+    // His legs stand further apart: his back legs are the eighth and ninth boxes, 5.8 pixels
     // from outside to outside where a cat's are 4.2.
     let spread = |model: &crate::mesh::Mesh| {
         let legs: Vec<glam::Vec3> = model.vertices[7 * 24..9 * 24]
@@ -1441,5 +1441,5 @@ fn mr_chonks_is_a_cat_of_his_own() {
         across(&legs)
     };
     assert!((spread(&tabby) - pixels(4.2, 6., 2.)).abs() < 1e-3);
-    assert!((spread(&chonks) - pixels(7.8, 6., 2.)).abs() < 1e-3);
+    assert!((spread(&chonks) - pixels(5.8, 6., 2.)).abs() < 1e-3);
 }

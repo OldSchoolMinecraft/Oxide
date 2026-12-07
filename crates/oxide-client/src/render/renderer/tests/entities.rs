@@ -2650,7 +2650,7 @@ fn pet_mr_chonks_renders() -> Result<()> {
         p[0] > 150 && p[1] > 70 && p[1] < 150 && p[2] < 80
     });
     assert!(
-        white > 2000 && ginger > 500,
+        white > 1200 && ginger > 400,
         "{white} white, {ginger} ginger"
     );
     Ok(())

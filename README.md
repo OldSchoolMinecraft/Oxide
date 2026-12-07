@@ -150,8 +150,8 @@ walk at it.
 A fifth cat is Oxide's own: **Mr Chonks**. He is white with a few blobs of ginger on his
 back, ginger over the top of his head and down to his green eyes with a white blaze between,
 ginger ears, and a tail ringed ginger and white. His model is his own too: the cat's, with a
-body twice as wide and half as deep again, a belly just clear of the ground, legs set wide
-under it and a thicker tail. He does everything the other cats do. His coat is drawn by the
+body half as wide again and a little deeper, a belly that hangs lower, legs set wider under
+it and a thicker tail. He does everything the other cats do. His coat is drawn by the
 client and needs no download.
 
 Four more are animals of the Aether mod, drawn as the mod's models draw them: the **Flying
