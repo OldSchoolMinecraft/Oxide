@@ -1328,3 +1328,118 @@ fn the_enderman_gives_off_portal_particles() {
     companion.clear();
     assert!(companion.take_particles().is_empty());
 }
+
+#[test]
+fn mr_chonks_is_a_cat_of_his_own() {
+    let pet = Pet::Cat(Coat::Chonks);
+    assert_eq!(pet.label(), "Mr Chonks");
+    assert_eq!(Pet::from_key(pet.key()), pet);
+    // He is one of the cats, the last of them, and DataWatcher 18 says which.
+    assert!(pet.same_kind(CAT_PET));
+    assert_eq!(pet.variants().last(), Some(&pet));
+    assert_eq!(Coat::from_index(Coat::Chonks as u8), Coat::Chonks);
+    // His coat is Oxide's own: no jar has it, and nothing fetches it.
+    assert!(!Coat::MOJANG.contains(&Coat::Chonks));
+
+    // The sheet's 32 rows are doubled onto its square layer.
+    let texture = texture(Coat::Chonks);
+    let at = |x: u32, y: u32| texture.pixels.get_pixel(x, y * 2).0;
+    let white = |[r, g, b, a]: [u8; 4]| a == 255 && r > 225 && g > 220 && b > 210;
+    let ginger = |[r, g, b, a]: [u8; 4]| a == 255 && r > 180 && (90..150).contains(&g) && b < 70;
+    let green = |[r, g, b, a]: [u8; 4]| a == 255 && g > 180 && r < 120 && b < 120;
+    // His eyes are green, at the outside of his face's second row, with ginger come down
+    // beside them from the top of his head and a white blaze between.
+    assert!(green(at(5, 6)) && green(at(9, 6)));
+    assert!(ginger(at(6, 6)) && ginger(at(8, 6)) && white(at(7, 6)));
+    assert!(ginger(at(5, 5)) && ginger(at(9, 5)) && white(at(7, 5)));
+    assert!(ginger(at(6, 3)) && ginger(at(8, 3)) && white(at(7, 3)));
+    // Under his eyes his face is white.
+    for x in 5..10 {
+        assert!(white(at(x, 7)) && white(at(x, 8)), "{x}");
+    }
+    // His tail is ringed: ginger, white, ginger, white, down both halves.
+    for u in [0, 4] {
+        for (row, is_ginger) in [(16, true), (18, false), (20, true), (22, false)] {
+            for x in u..u + 4 {
+                assert_eq!(ginger(at(x, row)), is_ginger, "{x} {row}");
+                assert_eq!(white(at(x, row)), !is_ginger, "{x} {row}");
+            }
+        }
+    }
+    // His body, at (20, 0) and forty by twenty-two unfolded, is mainly white, with ginger
+    // in a few blobs; his belly, four by sixteen at (26, 6), is white all over.
+    let body: Vec<[u8; 4]> = (0..22)
+        .flat_map(|y| (20..40).map(move |x| (x, y)))
+        .map(|(x, y)| at(x, y))
+        .filter(|p| p[3] == 255)
+        .collect();
+    let gingers = body.iter().filter(|p| ginger(**p)).count();
+    let whites = body.iter().filter(|p| white(**p)).count();
+    assert_eq!(gingers + whites, body.len());
+    assert!(gingers > 25 && whites > gingers * 6, "{gingers} {whites}");
+    for y in 6..22 {
+        for x in 26..30 {
+            assert!(white(at(x, y)), "{x} {y}");
+        }
+    }
+    // His legs are white.
+    assert!((40..48).all(|x| (2..12).all(|y| white(at(x, y)))));
+
+    // The model: ModelOcelot's eleven boxes, the body the fifth of them.
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let stand = |pet: Pet| {
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        for _ in 0..2 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        mesh(&companion, now).0
+    };
+    let (chonks, tabby) = (stand(pet), stand(CAT_PET));
+    assert_eq!(chonks.vertices.len(), 11 * 24);
+    assert_eq!(tabby.vertices.len(), 11 * 24);
+    let body = |model: &crate::mesh::Mesh| -> Vec<glam::Vec3> {
+        model.vertices[4 * 24..5 * 24]
+            .iter()
+            .map(|v| glam::Vec3::from_array(v.position))
+            .collect()
+    };
+    // From corner to far corner his body is 8 by 16 by 8.4 pixels, where a cat's is 4 by 16
+    // by 6, both drawn at four fifths.
+    let across = |corners: &[glam::Vec3]| {
+        corners
+            .iter()
+            .flat_map(|a| corners.iter().map(move |b| a.distance(*b)))
+            .fold(0., f32::max)
+    };
+    let pixels = |w: f32, h: f32, d: f32| (w * w + h * h + d * d).sqrt() / 16. * 0.8;
+    assert!((across(&body(&tabby)) - pixels(4., 16., 6.)).abs() < 1e-3);
+    assert!((across(&body(&chonks)) - pixels(8., 16., 8.4)).abs() < 1e-3);
+    // His belly hangs lower than a cat's, and clear of the ground his paws stand on.
+    let lowest = |corners: &[glam::Vec3]| corners.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+    let (his, theirs) = (lowest(&body(&chonks)), lowest(&body(&tabby)));
+    assert!(his < theirs - 0.08, "{his} {theirs}");
+    assert!(his > 1.05, "{his}");
+    let paws = chonks
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::MAX, f32::min);
+    assert!((paws - 1.).abs() < 0.02, "{paws}");
+    // His back is no lower than theirs by more than half a pixel.
+    let highest = |corners: &[glam::Vec3]| corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    assert!((highest(&body(&chonks)) - highest(&body(&tabby))).abs() < 0.03);
+    // His legs stand further apart: his back legs are the eighth and ninth boxes, 7.8 pixels
+    // from outside to outside where a cat's are 4.2.
+    let spread = |model: &crate::mesh::Mesh| {
+        let legs: Vec<glam::Vec3> = model.vertices[7 * 24..9 * 24]
+            .iter()
+            .map(|v| glam::Vec3::from_array(v.position))
+            .collect();
+        across(&legs)
+    };
+    assert!((spread(&tabby) - pixels(4.2, 6., 2.)).abs() < 1e-3);
+    assert!((spread(&chonks) - pixels(7.8, 6., 2.)).abs() < 1e-3);
+}

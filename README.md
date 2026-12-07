@@ -147,6 +147,13 @@ after you and hovers beside your shoulder, bobbing, and rises over what is in it
 out to your side: it does not fly into you or settle over your head, and it backs away when you
 walk at it.
 
+A fifth cat is Oxide's own: **Mr Chonks**. He is white with a few blobs of ginger on his
+back, ginger over the top of his head and down to his green eyes with a white blaze between,
+ginger ears, and a tail ringed ginger and white. His model is his own too: the cat's, with a
+body twice as wide and half as deep again, a belly just clear of the ground, legs set wide
+under it and a thicker tail. He does everything the other cats do. His coat is drawn by the
+client and needs no download.
+
 Four more are animals of the Aether mod, drawn as the mod's models draw them: the **Flying
 Pig** (the phyg) and the **Flying Cow**, which are mini and fly as the mini ghast does, beating
 their wings, and the **Sheepuff** and the **Aerbunny**, which walk, and puff up and float down
@@ -208,7 +215,8 @@ the rabbits too, and 1.12 or later the parrots), the Aether mod's ZIP (Aether 1.
 
 The cats' four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
 pixels each (larger ones are scaled down), and your own drawings in their place work too. A
-pet with no texture is drawn in plain colors.
+pet with no texture is drawn in plain colors. Mr Chonks's coat is laid out the same way: a
+`mr_chonks.png` in `pets/cat` repaints him.
 
 The rabbits' eight files are `brown.png`, `white.png`, `black.png`, `white_splotched.png`,
 `gold.png`, `salt.png`, `toast.png` and `caerbannog.png`, 64 by 32 pixels each as the cats'

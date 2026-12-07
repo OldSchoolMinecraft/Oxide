@@ -1696,7 +1696,7 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             .unwrap();
     }
     // The pets (`pet`): a cat of each coat, one of them sitting and one young.
-    for (index, coat) in crate::pet::Coat::ALL.into_iter().enumerate() {
+    for (index, coat) in crate::pet::Coat::MOJANG.into_iter().enumerate() {
         let metadata = Metadata::from([
             (12, u8::from(index == 2)),
             (16, 4 | u8::from(index == 1)),

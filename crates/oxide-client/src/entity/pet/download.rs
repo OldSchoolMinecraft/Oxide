@@ -35,7 +35,7 @@ enum File {
 type Wanted = (&'static str, &'static str);
 
 fn wanted() -> impl Iterator<Item = Wanted> {
-    Coat::ALL
+    Coat::MOJANG
         .map(|coat| ("cat", coat.file()))
         .into_iter()
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file())))

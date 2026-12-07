@@ -2136,6 +2136,14 @@ fn pets_screen_renders() -> Result<()> {
             ("ender-dragon", Pet::EnderDragon, false, "&5Ender", [0.; 2]),
             // Its feet show under it, and its wings beat.
             ("chicken", Pet::Chicken, false, "", [0.; 2]),
+            (
+                "mr-chonks",
+                Pet::Cat(Coat::Chonks),
+                false,
+                "&6Mr Chonks",
+                [0.; 2],
+            ),
+            ("young-chonks", Pet::Cat(Coat::Chonks), true, "", [0.; 2]),
             ("mini-me", Pet::MiniPlayer, false, "&bMini Me", [0.; 2]),
             ("baby-me", Pet::MiniPlayer, true, "", [0.; 2]),
         ] {

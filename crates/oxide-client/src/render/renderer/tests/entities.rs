@@ -2526,3 +2526,132 @@ fn pet_mini_player_emotes_with_its_owner() -> Result<()> {
     }
     Ok(())
 }
+
+/// Mr Chonks beside a tabby, standing, walking and sitting, from the front, the side, behind
+/// and above. The tabby is the plain one unless `OXIDE_TEST_PETS` names a pets folder with
+/// Minecraft's textures in its `cat`; Mr Chonks's coat is Oxide's own. It is run by itself, as
+/// `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures Mr Chonks beside a tabby cat"]
+fn pet_mr_chonks_renders() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::{CAT, Coat},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // A tabby, Mr Chonks, Mr Chonks sitting, and a young Mr Chonks. All are tame.
+    let spots = [
+        (1, Coat::Tabby, 0, 0, DVec3::new(6.2, 1., 8.)),
+        (2, Coat::Chonks, 0, 0, DVec3::new(7.4, 1., 8.)),
+        (3, Coat::Chonks, 1, 0, DVec3::new(8.7, 1., 8.)),
+        (4, Coat::Chonks, 0, 1, DVec3::new(9.8, 1., 8.)),
+    ];
+    for (id, coat, sitting, young, position) in spots {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind: Kind::Mob(CAT),
+                position,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young), (16, 4 | sitting), (18, coat as u8)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..30_u32 {
+        now += Duration::from_millis(50);
+        // From the tenth tick the ones on their feet walk, so that their legs swing.
+        if tick >= 10 {
+            for (id, _, sitting, _, position) in spots {
+                if sitting == 0 {
+                    entities.apply(
+                        Update::Teleport {
+                            id,
+                            position: position + DVec3::new(0., 0., f64::from(tick - 9) * 0.05),
+                            yaw: 0.,
+                            pitch: 0.,
+                        },
+                        now,
+                    )?;
+                }
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 9 | 29) {
+            continue;
+        }
+        // Twice: the first asks for the coats' texture layers, which are then uploaded.
+        for _ in 0..2 {
+            let mesh =
+                crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+            renderer.replace_entities(&mesh);
+            for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
+        }
+        let z = if tick == 9 { 8. } else { 9. };
+        for (name, eye, target) in [
+            ("front", Vec3::new(8., 1.9, z + 3.4), Vec3::new(8., 1.35, z)),
+            ("side", Vec3::new(4.2, 1.7, z + 0.6), Vec3::new(7.4, 1.3, z)),
+            ("behind", Vec3::new(8.3, 2., z - 3.2), Vec3::new(8., 1.3, z)),
+            (
+                "above",
+                Vec3::new(7.6, 4.2, z + 1.2),
+                Vec3::new(7.6, 1.2, z),
+            ),
+            (
+                "close",
+                Vec3::new(7.9, 1.6, z + 1.5),
+                Vec3::new(7.4, 1.3, z),
+            ),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("chonks-{name}-{tick}.png")))?;
+            if name == "front" {
+                shots.push(image);
+            }
+        }
+    }
+    // Walking, they are drawn otherwise than standing.
+    assert!(shots[0] != shots[1], "walking looks like standing");
+    // Ginger and white are both in the picture, and a good deal of each.
+    let count = |image: &image::RgbaImage, wanted: fn(&image::Rgba<u8>) -> bool| {
+        image.pixels().filter(|p| wanted(p)).count()
+    };
+    let white = count(&shots[0], |p| p[0] > 200 && p[1] > 200 && p[2] > 190);
+    let ginger = count(&shots[0], |p| {
+        p[0] > 150 && p[1] > 70 && p[1] < 150 && p[2] < 80
+    });
+    assert!(
+        white > 2000 && ginger > 500,
+        "{white} white, {ginger} ginger"
+    );
+    Ok(())
+}

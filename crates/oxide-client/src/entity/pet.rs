@@ -154,7 +154,8 @@ impl Sheet {
     }
 }
 
-/// A cat's coat, in EntityOcelot.getTameSkin's order: its number is DataWatcher 18.
+/// A cat's coat, in EntityOcelot.getTameSkin's order: its number is DataWatcher 18. After
+/// Minecraft's four comes Oxide's own cat, Mr Chonks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Coat {
     Ocelot,
@@ -162,26 +163,50 @@ pub enum Coat {
     Tuxedo,
     Tabby,
     Siamese,
+    /// Mr Chonks: white with blobs of ginger, a ginger and white striped tail and green
+    /// eyes, drawn here (`chonks`), on a rounder body than any other cat's.
+    Chonks,
 }
 
 impl Coat {
-    pub const ALL: [Self; 4] = [Self::Ocelot, Self::Tuxedo, Self::Tabby, Self::Siamese];
+    pub const ALL: [Self; 5] = [
+        Self::Ocelot,
+        Self::Tuxedo,
+        Self::Tabby,
+        Self::Siamese,
+        Self::Chonks,
+    ];
+    /// The coats that are Minecraft's, whose textures are its own and come from its jar.
+    pub const MOJANG: [Self; 4] = [Self::Ocelot, Self::Tuxedo, Self::Tabby, Self::Siamese];
 
     pub fn from_index(index: u8) -> Self {
         Self::ALL[usize::from(index) % Self::ALL.len()]
     }
 
     fn key(self) -> &'static str {
-        ["ocelot", "tuxedo", "tabby", "siamese"][self as usize]
+        ["ocelot", "tuxedo", "tabby", "siamese", "chonks"][self as usize]
     }
 
     fn label(self) -> &'static str {
-        ["Ocelot", "Tuxedo Cat", "Tabby Cat", "Siamese Cat"][self as usize]
+        [
+            "Ocelot",
+            "Tuxedo Cat",
+            "Tabby Cat",
+            "Siamese Cat",
+            "Mr Chonks",
+        ][self as usize]
     }
 
-    /// The texture's file name, as RenderOcelot names it.
+    /// The texture's file name, as RenderOcelot names it. Mr Chonks's is in no jar: a file of
+    /// this name in `pets/cat` is a coat of your own painting for him.
     fn file(self) -> &'static str {
-        ["ocelot.png", "black.png", "red.png", "siamese.png"][self as usize]
+        [
+            "ocelot.png",
+            "black.png",
+            "red.png",
+            "siamese.png",
+            "mr_chonks.png",
+        ][self as usize]
     }
 
     /// Where a jar or a resource pack keeps the texture: release 1.6 and later, then 1.2 to 1.5.
@@ -195,7 +220,8 @@ impl Coat {
                     "ozelot.png",
                     "cat_black.png",
                     "cat_red.png",
-                    "cat_siamese.png"
+                    "cat_siamese.png",
+                    "mr_chonks.png",
                 ][self as usize]
             ),
         ]
@@ -229,12 +255,13 @@ pub enum Pet {
 
 impl Pet {
     /// Every choice, none first, each kind's together.
-    const CYCLE: [Self; 32] = [
+    const CYCLE: [Self; 33] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
         Self::Cat(Coat::Siamese),
         Self::Cat(Coat::Ocelot),
+        Self::Cat(Coat::Chonks),
         Self::Pig,
         Self::Sheep,
         Self::Cow,
@@ -548,7 +575,7 @@ pub fn folder() -> PathBuf {
     crate::settings::root().join("pets")
 }
 
-static TEXTURES: Mutex<Option<[Arc<Texture>; 4]>> = Mutex::new(None);
+static TEXTURES: Mutex<Option<[Arc<Texture>; 5]>> = Mutex::new(None);
 
 /// A coat's texture, read the first time one is asked for.
 pub fn texture(coat: Coat) -> Arc<Texture> {
@@ -605,14 +632,14 @@ fn reload_textures() {
     upright::forget();
 }
 
-fn load_textures() -> [Arc<Texture>; 4] {
+fn load_textures() -> [Arc<Texture>; 5] {
     // Tests draw the coats made here: they neither read nor fill the player's data folder.
     if cfg!(test) {
         return Coat::ALL.map(drawn);
     }
     let folder = folder().join("cat");
     #[cfg(not(target_arch = "wasm32"))]
-    if Coat::ALL
+    if Coat::MOJANG
         .iter()
         .any(|coat| !folder.join(coat.file()).is_file())
     {
@@ -649,6 +676,7 @@ fn wide_texture(bytes: &[u8]) -> Result<Arc<Texture>> {
 fn drawn(coat: Coat) -> Arc<Texture> {
     use image::{Rgba, RgbaImage};
     let [fur, marking, muzzle, socks, tail, eyes] = match coat {
+        Coat::Chonks => return chonks(),
         Coat::Ocelot => [
             [226, 186, 84],
             [98, 66, 30],
@@ -745,6 +773,111 @@ fn drawn(coat: Coat) -> Arc<Texture> {
     Texture::from_png(&png).expect("a coat made here can be read")
 }
 
+/// Mr Chonks's coat, on ModelOcelot's sheet: white, with blobs of ginger on his back that
+/// run down his flanks; a white head, ginger over the top of it and down to his green eyes,
+/// with a white blaze between; ginger ears; and a tail in rings of ginger and white. It is
+/// Oxide's own, drawn here pixel by pixel.
+fn chonks() -> Arc<Texture> {
+    use image::{Rgba, RgbaImage};
+    const WHITE: [u8; 3] = [247, 245, 240];
+    const CREAM: [u8; 3] = [234, 230, 222];
+    const GINGER: [u8; 3] = [224, 136, 50];
+    const RUST: [u8; 3] = [193, 106, 36];
+    const GREEN: [u8; 3] = [88, 198, 76];
+    const PINK: [u8; 3] = [236, 150, 160];
+    let mut image = RgbaImage::new(64, 32);
+    // White fur has a little cream in it and ginger a little rust, in a scatter.
+    let shade = |x: u32, y: u32, ginger: bool| {
+        let darker = (x * 5 + y * 11).is_multiple_of(7);
+        match (ginger, darker) {
+            (false, false) => WHITE,
+            (false, true) => CREAM,
+            (true, false) => GINGER,
+            (true, true) => RUST,
+        }
+    };
+    let mut put = |x: u32, y: u32, [r, g, b]: [u8; 3]| image.put_pixel(x, y, Rgba([r, g, b, 255]));
+    // Every box white first: head, nose, ears, body, both halves of the tail, a back and a
+    // front leg. Unfolded, a box is twice its width and depth across, its depth and height
+    // down.
+    for [u, v, w, h, d] in [
+        [0, 0, 5, 4, 5],
+        [0, 24, 3, 2, 2],
+        [0, 10, 1, 1, 2],
+        [6, 10, 1, 1, 2],
+        [20, 0, 4, 16, 6],
+        [0, 15, 1, 8, 1],
+        [4, 15, 1, 8, 1],
+        [8, 13, 2, 6, 2],
+        [40, 0, 2, 10, 2],
+    ] {
+        for y in v..v + d + h {
+            for x in u..u + 2 * (w + d) {
+                put(x, y, shade(x, y, false));
+            }
+        }
+    }
+    // Ginger, as `[left, top, width, height]` on the sheet.
+    let ginger: &[[u32; 4]] = &[
+        // The top of his head, five square at (5, 0), its last row over his brow: two blobs
+        // with the blaze between them.
+        [5, 1, 2, 4],
+        [8, 0, 2, 5],
+        [7, 0, 1, 2],
+        // His face, five by four at (5, 5): the blobs come down beside the blaze to his
+        // eyes, which are the outermost of the second row.
+        [5, 5, 2, 1],
+        [8, 5, 2, 1],
+        [6, 6, 1, 1],
+        [8, 6, 1, 1],
+        // The sides of his head, at (0, 5) and (10, 5): the blobs wrap a little way round.
+        [2, 5, 3, 1],
+        [4, 6, 1, 1],
+        [10, 5, 3, 1],
+        [10, 6, 1, 1],
+        // The back of his head, at (15, 5).
+        [16, 5, 3, 2],
+        // His ears, whole.
+        [0, 10, 6, 3],
+        [6, 10, 6, 3],
+        // His back is the body's far face, four by sixteen at (36, 6), from his shoulders
+        // down to his tail: a small blob at one shoulder and another behind his middle on
+        // the other side.
+        [36, 8, 2, 3],
+        [38, 15, 2, 4],
+        [37, 16, 1, 2],
+        // The flanks at (20, 6) and (30, 6), six by sixteen: the back is their outer edge,
+        // and each blob runs a little way down from it.
+        [34, 8, 2, 2],
+        [20, 15, 2, 3],
+        // His rump, four by six at (30, 0), round the root of his tail.
+        [31, 2, 2, 3],
+        // The tail's two halves, at (0, 15) and (4, 15): rings two long, ginger first, and
+        // a ginger tip.
+        [0, 16, 4, 2],
+        [0, 20, 4, 2],
+        [4, 16, 4, 2],
+        [4, 20, 4, 2],
+        [4, 15, 4, 1],
+    ];
+    for &[left, top, width, height] in ginger {
+        for y in top..top + height {
+            for x in left..left + width {
+                put(x, y, shade(x, y, true));
+            }
+        }
+    }
+    // His eyes, and his nose on the muzzle's front, three by two at (2, 26).
+    put(5, 6, GREEN);
+    put(9, 6, GREEN);
+    put(3, 26, PINK);
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("a coat made here can be written");
+    Texture::from_png(&png).expect("a coat made here can be read")
+}
+
 /// Copies the pets' textures out of an archive into the data folder, and has them read again:
 /// the cats', the rabbits' and the dragon's from a Minecraft jar (release 1.2 or later; the
 /// rabbits are in 1.8 and later) or a resource pack, the Aether animals' from the Aether mod's
@@ -811,7 +944,7 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
         .with_context(|| format!("Could not open {}", source.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("{} is not a jar or a ZIP", source.display()))?;
-    let wanted = Coat::ALL
+    let wanted = Coat::MOJANG
         .map(|coat| ("cat", coat.file(), coat.archive_names()))
         .into_iter()
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())))
@@ -884,7 +1017,7 @@ fn discover(pets: &std::path::Path) {
         .collect();
     jars.sort();
     for (_, jar) in jars {
-        if import_into(&jar, pets).is_ok_and(|count| count >= Coat::ALL.len()) {
+        if import_into(&jar, pets).is_ok_and(|count| count >= Coat::MOJANG.len()) {
             println!("Pet textures: copied from {}", jar.display());
             return;
         }

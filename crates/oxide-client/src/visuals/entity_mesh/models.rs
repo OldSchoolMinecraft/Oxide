@@ -709,6 +709,21 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
     } else {
         (walk, swing(FRAC_PI_4))
     };
+    // Mr Chonks (`pet::Coat::Chonks`) is ModelOcelot grown round: his body twice as wide
+    // and nearly half as deep again, his belly two pixels off the ground; his legs set out
+    // under it; a thicker tail; and a head a little larger to go with them. Each box keeps
+    // its place on the sheet, so any cat's coat fits him.
+    let chonk = crate::pet::Coat::from_index(entity.byte(18)) == crate::pet::Coat::Chonks;
+    let (head_size, body_size, tail_size, apart) = if chonk {
+        ([1.15; 3], [2., 1., 1.4], [1.6, 1., 1.6], 2.9)
+    } else {
+        ([1.; 3], [1.; 3], [1.; 3], 0.)
+    };
+    if chonk {
+        // The body grows about its pivot, which is over its back: raised, the back stays
+        // nearly where it was and the belly comes down.
+        body[0] -= 1.3;
+    }
     // ModelOcelot.render: a kitten's head is three quarters the size, set lower and forward,
     // and the rest of it half the size.
     let kitten = entity.byte(12) != 0;
@@ -724,11 +739,9 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         ([1., -3., 0.], [1., 1., 2.], [6, 10]),
     ] {
         b.add(
-            Part::java([0., head[0], head[1]], min, size, uv).java_rotate(
-                b.angles.pitch,
-                b.angles.head_turn,
-                0.,
-            ),
+            Part::java([0., head[0], head[1]], min, size, uv)
+                .java_rotate(b.angles.pitch, b.angles.head_turn, 0.)
+                .scaled(head_size),
         );
     }
     if kitten {
@@ -741,26 +754,28 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
             [4., 16., 6.],
             [20, 0],
         )
-        .java_rotate(body_turn, 0., 0.),
+        .java_rotate(body_turn, 0., 0.)
+        .scaled(body_size),
     );
     for (pivot, turn, uv) in [(tail, tail_turn, [0, 15]), (tip, tip_turn, [4, 15])] {
         b.add(
             Part::java([0., pivot[0], pivot[1]], [-0.5, 0., 0.], [1., 8., 1.], uv)
-                .java_rotate(turn, 0., 0.),
+                .java_rotate(turn, 0., 0.)
+                .scaled(tail_size),
         );
     }
     for (i, turn) in legs.into_iter().enumerate() {
         let side = if i % 2 == 0 { 1. } else { -1. };
         let part = if i < 2 {
             Part::java(
-                [side * 1.1, back[0], back[1]],
+                [side * f32::max(1.1, apart), back[0], back[1]],
                 [-1., 0., 1.],
                 [2., 6., 2.],
                 [8, 13],
             )
         } else {
             Part::java(
-                [side * 1.2, front[0], front[1]],
+                [side * f32::max(1.2, apart), front[0], front[1]],
                 [-1., 0., 0.],
                 [2., 10., 2.],
                 [40, 0],

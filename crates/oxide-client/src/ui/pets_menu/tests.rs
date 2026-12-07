@@ -82,7 +82,7 @@ fn kinds_are_one_of_each_animal_and_variants_its_coats() {
     }
     let all: usize = kinds.iter().map(|kind| kind.variants().len()).sum();
     assert_eq!(all, Pet::choices().len());
-    assert_eq!(Pet::Cat(Coat::Siamese).variants().len(), 4);
+    assert_eq!(Pet::Cat(Coat::Siamese).variants().len(), 5);
     assert_eq!(Pet::Rabbit(Fur::Toast).variants().len(), 8);
     assert_eq!(Pet::Parrot(Plumage::Grey).variants().len(), 5);
     assert_eq!(Pet::Parrot(Plumage::Grey).kind_label(), "Parrot");
@@ -90,7 +90,7 @@ fn kinds_are_one_of_each_animal_and_variants_its_coats() {
     // The row under the grid is for a kind that has more than itself.
     assert!(Layout::variants(Pet::Pig).is_empty());
     assert!(Layout::variants(Pet::None).is_empty());
-    assert_eq!(Layout::variants(Pet::Cat(Coat::Tabby)).len(), 4);
+    assert_eq!(Layout::variants(Pet::Cat(Coat::Tabby)).len(), 5);
 }
 
 #[test]
@@ -120,8 +120,16 @@ fn pointer_finds_the_pet_and_the_color_under_it() {
         assert_eq!(layout.pet_at(at, Pet::Cow), None);
         assert_eq!(layout.pet_at(at, Pet::None), None);
     }
+    // The cats' fifth is Mr Chonks; they have no sixth.
     let fifth = middle(layout.variant(4));
-    assert_eq!(layout.pet_at(fifth, Pet::Cat(Coat::Tabby)), None);
+    assert_eq!(
+        layout.pet_at(fifth, Pet::Cat(Coat::Tabby)),
+        Some(Pet::Cat(Coat::Chonks))
+    );
+    assert_eq!(
+        layout.pet_at(middle(layout.variant(5)), Pet::Cat(Coat::Tabby)),
+        None
+    );
     assert_eq!(
         layout.pet_at(fifth, Pet::Parrot(Plumage::Red)),
         Some(Pet::Parrot(Plumage::Grey))
