@@ -1,6 +1,10 @@
-//! The pets that walk upright: Herobrine and the enderman, both mini.
+//! The pets that walk upright: the mini player, Herobrine and the enderman, all mini.
 //!
-//! Herobrine is the player's own model (ModelBiped) half the size, in a skin of its own:
+//! The mini player is the player's own model (ModelBiped) half the size, in its owner's skin,
+//! which the game hands over each frame (`set_owner_look`): the layer their own skin is drawn
+//! from. Until it has one it is drawn in the default skin.
+//!
+//! Herobrine is the same model in a skin of its own:
 //! `pets/herobrine/herobrine.png` in the data folder, a player's skin 64 pixels square or 64
 //! by 32. A young one is the baby: its body half the size again under a head nearly as large
 //! as before, as ModelBiped draws a child but more so. Without the skin it is drawn in the
@@ -24,7 +28,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// How large a mini Herobrine is against a player.
+/// How large a mini player and a mini Herobrine are against a player.
 pub const HEROBRINE_SCALE: f32 = 0.5;
 /// The baby's body against the mini's, and its head against the mini's: a child's are a half
 /// and three quarters in ModelBiped.
@@ -50,6 +54,36 @@ struct Textures {
 }
 
 static TEXTURES: Mutex<Option<Textures>> = Mutex::new(None);
+
+/// The look of the pet's owner: the layer their skin is drawn from, and how it is laid out.
+/// The game has one owner; each test has its own, on its own thread.
+#[cfg(not(test))]
+static OWNER: Mutex<Option<crate::player_appearance::Look>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static OWNER: std::cell::Cell<Option<crate::player_appearance::Look>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Tells the mini player whose skin to wear: its owner's, as the game has it this frame.
+pub fn set_owner_look(look: Option<crate::player_appearance::Look>) {
+    #[cfg(not(test))]
+    {
+        *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = look;
+    }
+    #[cfg(test)]
+    OWNER.with(|owner| owner.set(look));
+}
+
+/// The owner's look, for the mini player to be drawn in; `None` before the game has one.
+pub fn owner_look() -> Option<crate::player_appearance::Look> {
+    #[cfg(not(test))]
+    {
+        *OWNER.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    #[cfg(test)]
+    OWNER.with(|owner| owner.get())
+}
 
 fn with<R>(read: impl FnOnce(&Textures) -> R) -> R {
     let mut textures = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());

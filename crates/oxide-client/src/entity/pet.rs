@@ -28,9 +28,10 @@
 //! Eight are rabbits, release 1.8.9's: one for each of its furs, drawn as ModelRabbit draws
 //! it and going in hops (`rabbit`).
 //!
-//! Two walk upright, both mini: Herobrine, the player's own model in a skin of its own, whose
-//! young one is a baby with a small body under a large head, and release 1.6.4's enderman
-//! (`upright`).
+//! Three walk upright, all mini: the mini player, which is its owner over again in their own
+//! skin and plays whatever emote they play, in time with them (`Companion::mirror_emote`);
+//! Herobrine, the same model in a skin of its own; and release 1.6.4's enderman (`upright`).
+//! A young mini player or Herobrine is a baby, with a small body under a large head.
 //!
 //! Five are parrots, release 1.12's, which fly beside their owner and come down to dance
 //! while there is music to hear (`parrot`).
@@ -92,6 +93,8 @@ pub const RED_DRAGON: u8 = 162;
 /// The mini Herobrine and the mini enderman, likewise.
 pub const HEROBRINE: u8 = 163;
 pub const ENDERMAN: u8 = 164;
+/// And the mini player.
+pub const MINI_PLAYER: u8 = 165;
 /// How large the phyg and the flying cow are drawn against the pig and the cow.
 pub const MINI: f32 = 0.5;
 
@@ -211,6 +214,8 @@ pub enum Pet {
     Chicken,
     Rabbit(Fur),
     Parrot(Plumage),
+    /// Its owner, mini.
+    MiniPlayer,
     Herobrine,
     Enderman,
     Ghast,
@@ -224,7 +229,7 @@ pub enum Pet {
 
 impl Pet {
     /// Every choice, none first, each kind's together.
-    const CYCLE: [Self; 31] = [
+    const CYCLE: [Self; 32] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
@@ -247,6 +252,7 @@ impl Pet {
         Self::Parrot(Plumage::Green),
         Self::Parrot(Plumage::Cyan),
         Self::Parrot(Plumage::Grey),
+        Self::MiniPlayer,
         Self::Herobrine,
         Self::Enderman,
         Self::Ghast,
@@ -269,6 +275,7 @@ impl Pet {
             Self::Chicken => "chicken",
             Self::Rabbit(fur) => fur.key(),
             Self::Parrot(plumage) => plumage.key(),
+            Self::MiniPlayer => "mini_player",
             Self::Herobrine => "herobrine",
             Self::Enderman => "enderman",
             Self::Ghast => "ghast",
@@ -298,6 +305,7 @@ impl Pet {
             Self::Chicken => "Chicken",
             Self::Rabbit(fur) => fur.label(),
             Self::Parrot(plumage) => plumage.label(),
+            Self::MiniPlayer => "Mini Me",
             Self::Herobrine => "Mini Herobrine",
             Self::Enderman => "Mini Enderman",
             Self::Ghast => "Mini Ghast",
@@ -399,6 +407,7 @@ impl Pet {
             Self::Chicken => 93,
             Self::Rabbit(_) => RABBIT,
             Self::Parrot(_) => PARROT,
+            Self::MiniPlayer => MINI_PLAYER,
             Self::Herobrine => HEROBRINE,
             Self::Enderman => ENDERMAN,
             Self::Ghast => MINI_GHAST,
@@ -453,7 +462,7 @@ impl Pet {
             // EntityParrot's 0.5 across; its model is 9 pixels high.
             Self::Parrot(_) => (0.5, 0.6),
             // A player's 0.6 by 1.8 and an enderman's 0.6 by 2.9, at half the size.
-            Self::Herobrine => (0.3, 0.9),
+            Self::MiniPlayer | Self::Herobrine => (0.3, 0.9),
             Self::Enderman => (0.3, 1.45),
             // Its body and what hangs under it, at `GHAST_SCALE`.
             Self::Ghast => (0.6, 0.9),
@@ -485,7 +494,7 @@ impl Pet {
             Self::Parrot(_) => (12., 7.2),
             // A player's 30 pixels at half the size; the baby's 12 of body and 8 of head, at
             // `upright::BABY`.
-            Self::Herobrine => (15., 9.),
+            Self::MiniPlayer | Self::Herobrine => (15., 9.),
             // ModelEnderman's 45 pixels at `upright::ENDERMAN_SCALE`.
             Self::Enderman => (22.5, 13.5),
             // 24 pixels of a model drawn at `GHAST_SCALE`.
@@ -1315,6 +1324,15 @@ impl Body {
 }
 
 impl Companion {
+    /// A mini player does as its owner does: it plays the emote they are playing, begun when
+    /// theirs began, so that the two keep time, and stops when they stop. No other pet plays
+    /// one.
+    pub fn mirror_emote(&mut self, pet: Pet, emote: Option<&crate::emote::Playing>) {
+        if let Some(entity) = self.entities.tracked.get_mut(&ID) {
+            entity.emote = emote.filter(|_| pet == Pet::MiniPlayer).cloned();
+        }
+    }
+
     /// Takes the pet out of the world, as when the player leaves it or arrives in another.
     pub fn clear(&mut self) {
         if self.body.take().is_some() {

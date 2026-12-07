@@ -989,6 +989,8 @@ fn build_filtered<'a>(
                 };
                 parrot::parrot(&mut b, entity, swing, now);
             }
+            // The mini player is drawn from its owner's own layer.
+            Kind::Mob(crate::pet::MINI_PLAYER) => upright::mini_player(&mut b, entity, swing, now),
             // The mini Herobrine and the mini enderman wait for a layer too.
             Kind::Mob(crate::pet::HEROBRINE) => {
                 if upright::herobrine(&mut b, entity, swing, now).is_none() {
@@ -1537,10 +1539,13 @@ pub fn portrait_with_fire(
 /// yaw and `view` are nothing. Empty when its texture has no layer to be drawn from this frame.
 pub fn showcase(entity: &Entity, now: Instant, view: Quat) -> Mesh {
     let origin = entity.transform(now).0;
+    // The seconds a chicken's wings beat by: the menu's entity has its own, from when it was
+    // made, as the world's have the game's.
+    let time = now.saturating_duration_since(entity.created).as_secs_f32();
     let mut mesh = build_filtered(
         std::iter::once(entity),
         now,
-        0.,
+        time,
         None,
         origin,
         Vec3::NEG_Z,
@@ -1786,8 +1791,10 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
-    // Herobrine and the enderman, each grown and young.
+    // The mini player, Herobrine and the enderman, each grown and young.
     for (index, (kind, young)) in [
+        (crate::pet::MINI_PLAYER, 0),
+        (crate::pet::MINI_PLAYER, 1),
         (crate::pet::HEROBRINE, 0),
         (crate::pet::HEROBRINE, 1),
         (crate::pet::ENDERMAN, 0),

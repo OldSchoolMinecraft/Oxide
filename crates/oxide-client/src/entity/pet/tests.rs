@@ -1133,3 +1133,136 @@ fn a_parrot_comes_down_and_dances_while_there_is_music() {
     assert_eq!(ghast.entities.tracked[&ID].byte(16), 0);
     assert!(position(&ghast).y > music.feet.y + 1.);
 }
+
+#[test]
+fn the_mini_player_wears_its_owners_skin_and_plays_their_emote_with_them() {
+    use crate::emote::{Clip, Playing};
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let pet = Pet::MiniPlayer;
+    assert_eq!(Pet::from_key(pet.key()), pet);
+    assert_eq!(pet.label(), "Mini Me");
+    assert!(!pet.flies() && !pet.hops() && !pet.floats() && !pet.dances());
+    let mut companion = Companion::default();
+    let mut now = Instant::now();
+    for _ in 0..40 {
+        now += TICK;
+        companion.update(pet, false, Some(here), Some(&terrain), now);
+    }
+    assert!(matches!(
+        companion.entities.tracked[&ID].kind,
+        Kind::Mob(MINI_PLAYER)
+    ));
+    // The player's model, half a player's height, standing on the ground by its owner.
+    assert!((position(&companion).y - 1.).abs() < 1e-6);
+    let (plain, top) = mesh(&companion, now);
+    assert_eq!(plain.vertices.len(), 7 * 24);
+    assert!((0.93..1.).contains(&top), "{top}");
+    assert!(pet.name_height(false) > top);
+    // Before the game has its owner's skin it wears the default one.
+    assert!(upright::owner_look().is_none());
+    assert!(plain.vertices.iter().all(|v| v.mode == 3.));
+    // With it, every face is drawn from the layer its owner's own skin is drawn from.
+    upright::set_owner_look(Some(crate::player_appearance::Look {
+        layer: 6,
+        cape: false,
+        modern: true,
+        slim: false,
+    }));
+    let (skinned, _) = mesh(&companion, now);
+    assert!(skinned.vertices.len() >= plain.vertices.len());
+    assert!(
+        skinned
+            .vertices
+            .iter()
+            .all(|v| v.mode == 15. && v.tile == 6)
+    );
+
+    // Its owner plays an emote: it plays the same one, begun at the same moment.
+    let clip = Arc::new(
+        Clip::parse(
+            "wave",
+            r#"{"format": 1, "length": 40, "fade_in": 4, "bones": {
+                "right_arm": {"rot": [{"t": 0, "v": [-170, 0, 0]}, {"t": 20, "v": [-170, 0, 40]}]},
+                "root": {"pos": [{"t": 0, "v": [0, 3, 0]}]}
+            }}"#,
+        )
+        .unwrap(),
+    );
+    let started = now;
+    let playing = Playing::new(clip.clone(), started);
+    companion.mirror_emote(pet, Some(&playing));
+    let mirrored = companion.entities.tracked[&ID]
+        .emote
+        .clone()
+        .expect("the mini player plays it");
+    assert!(Arc::ptr_eq(&mirrored.clip, &clip));
+    // In time with them: at any moment the two are at the same place in it, to the bit.
+    for ticks in [0, 3, 10, 25] {
+        let at = started + TICK * ticks;
+        let (ours, theirs) = (mirrored.pose(at), playing.pose(at));
+        assert_eq!(ours.weight, theirs.weight, "{ticks}");
+        for bone in [
+            crate::emote::Bone::RightArm,
+            crate::emote::Bone::Head,
+            crate::emote::Bone::Torso,
+        ] {
+            assert_eq!(ours.bone(bone).rot, theirs.bone(bone).rot, "{ticks}");
+        }
+    }
+    // And it is drawn playing it: its arm is up, where at rest it hangs.
+    let at = started + TICK * 10;
+    let (waving, _) = mesh(&companion, at);
+    assert_eq!(waving.vertices.len(), skinned.vertices.len());
+    assert!(
+        waving
+            .vertices
+            .iter()
+            .zip(&skinned.vertices)
+            .any(|(a, b)| (a.position[1] - b.position[1]).abs() > 0.1)
+    );
+    // The frames after carry it on: the game hands the emote over each frame.
+    now = at;
+    companion.update(pet, false, Some(here), Some(&terrain), now);
+    companion.mirror_emote(pet, Some(&playing));
+    assert!(companion.entities.tracked[&ID].emote.is_some());
+    // Its owner stops: it fades out with them, and is done when they are.
+    let mut stopping = playing.clone();
+    stopping.stop(now);
+    companion.mirror_emote(pet, Some(&stopping));
+    let ours = companion.entities.tracked[&ID].emote.clone().unwrap();
+    assert!(ours.stopping());
+    assert_eq!(
+        ours.finished(now + TICK * 40),
+        stopping.finished(now + TICK * 40)
+    );
+    companion.mirror_emote(pet, None);
+    assert!(companion.entities.tracked[&ID].emote.is_none());
+    let (rest, _) = mesh(&companion, now);
+    assert_eq!(rest.vertices.len(), skinned.vertices.len());
+
+    // No other pet plays its owner's emote.
+    let mut cat = Companion::default();
+    for _ in 0..10 {
+        now += TICK;
+        cat.update(CAT_PET, false, Some(here), Some(&terrain), now);
+    }
+    cat.mirror_emote(CAT_PET, Some(&playing));
+    assert!(cat.entities.tracked[&ID].emote.is_none());
+    // Nor is there anything to hand it to when there is no pet.
+    Companion::default().mirror_emote(pet, Some(&playing));
+    upright::set_owner_look(None);
+
+    // The baby: the same boxes, with the small body and the large head.
+    let mut baby = Companion::default();
+    for _ in 0..40 {
+        now += TICK;
+        baby.update(pet, true, Some(here), Some(&terrain), now);
+    }
+    let (young, young_top) = mesh(&baby, now);
+    assert_eq!(young.vertices.len(), plain.vertices.len());
+    assert!(
+        young_top < top * 0.75 && young_top > top * 0.5,
+        "{young_top}"
+    );
+}

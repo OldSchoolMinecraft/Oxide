@@ -550,11 +550,16 @@ impl Renderer {
         }
     }
 
-    /// Uses the same shader and mesh as the interactive window.
+    /// Uses the same shader and mesh as the interactive window. The picture is of the screen,
+    /// which is opaque: whatever the passes left in the target's alpha (the sunrise's glow
+    /// blends into it) is not kept, as ScreenShotHelper keeps none.
     pub fn snapshot(&mut self, camera: &Camera, path: &Path) -> Result<()> {
         self.update_water(camera);
         self.update_camera(camera);
-        let image = self.capture_image()?;
+        let mut image = self.capture_image()?;
+        for pixel in image.pixels_mut() {
+            pixel[3] = 255;
+        }
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }

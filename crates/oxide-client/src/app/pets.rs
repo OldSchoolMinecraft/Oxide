@@ -21,6 +21,14 @@ impl App {
             session.map(|s| &s.terrain),
             now,
         );
+        // The mini player wears its owner's skin and plays their emote with them.
+        pet::upright::set_owner_look(self.appearances.look(&self.options.username));
+        let emote = self
+            .local_entities
+            .tracked
+            .get(&0)
+            .and_then(|local| local.emote.as_ref());
+        self.pet.mirror_emote(self.gui.options.pet, emote);
     }
 
     /// A file dropped on Oxide Settings: a Minecraft jar or a resource pack with the cats'

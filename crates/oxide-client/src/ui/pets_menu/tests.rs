@@ -170,16 +170,24 @@ fn every_pet_has_a_model_to_show_grown_and_young() {
                 .unwrap_or_else(|| panic!("{pet:?} has no model"));
             let young = model(entities, *pet, true, side, now)
                 .unwrap_or_else(|| panic!("a young {pet:?} has no model"));
-            // Only what faces the viewer is drawn, and nothing nearer before something further.
+            // Every face is drawn, the ones turned away too, and nothing nearer before
+            // something further: a face turned away is behind the one that faces the viewer.
             let point = |i: u32| Vec3::from_array(grown.vertices[i as usize].position);
             let mut last = f32::MIN;
+            let (mut toward, mut away) = (0, 0);
             for q in grown.indices.as_chunks::<6>().0 {
                 let normal = (point(q[1]) - point(q[0])).cross(point(q[2]) - point(q[0]));
-                assert!(normal.z > 0., "{pet:?}");
+                toward += usize::from(normal.z > 0.);
+                away += usize::from(normal.z < 0.);
                 let depth = q.iter().map(|&i| point(i).z).sum::<f32>() / 6.;
                 assert!(depth >= last, "{pet:?}");
                 last = depth;
             }
+            assert_eq!(grown.indices.len(), grown.vertices.len() / 4 * 6, "{pet:?}");
+            assert!(
+                toward > 0 && away > 0,
+                "{pet:?}: {toward} toward, {away} away"
+            );
             // A young one is the smaller: none is taller than its elder.
             let height = |mesh: &Mesh| {
                 let (least, most) = extent(mesh);
@@ -296,4 +304,92 @@ fn screen_draws_the_chosen_pet_under_its_name() {
     let [x, y, ..] = layout.variant(2);
     assert!(note([x + 5., y + 5.]) > 0);
     assert_eq!(note([1., 1.]), 0);
+}
+
+/// The chicken as the screen shows it: its wings beat, as the parrots' and the dragons' do,
+/// and its feet are under it. A foot is the underside of the box a leg is, seen through the
+/// box's clear top, so it is there only if the faces turned away are drawn.
+#[test]
+fn the_chicken_beats_its_wings_and_shows_its_feet() {
+    let showcase = Showcase::default();
+    let start = Instant::now();
+    // As the screen looks at it: from the side, and a little from above.
+    let view = Quat::from_rotation_x(12_f32.to_radians()) * Quat::from_rotation_y(-0.65);
+    let at = |seconds: f32| start + std::time::Duration::from_secs_f32(seconds);
+    // The screen opens, and its pets are made: their wings beat from then.
+    showcase.with(start, |_, _| ());
+    // Ten beats on, and then a quarter and three quarters of a beat after that: the wings
+    // are half spread, spread wide and folded.
+    let beat = std::f32::consts::TAU / 40.;
+    let frames: Vec<Mesh> = [10. * beat, 10.25 * beat, 10.75 * beat]
+        .into_iter()
+        .map(|seconds| {
+            let now = at(seconds);
+            showcase.with(now, |entities, _| {
+                model(entities, Pet::Chicken, false, view, now).expect("a chicken")
+            })
+        })
+        .collect();
+    // ModelChicken's eight boxes, every face of each.
+    for frame in &frames {
+        assert_eq!(frame.vertices.len(), 8 * 24);
+        assert_eq!(frame.indices.len(), 8 * 36);
+    }
+    // The wings are its last two boxes; the rest of it stands still.
+    let moved = |a: &Mesh, b: &Mesh, vertices: std::ops::Range<usize>| {
+        vertices
+            .map(|i| {
+                (Vec3::from_array(a.vertices[i].position)
+                    - Vec3::from_array(b.vertices[i].position))
+                .length()
+            })
+            .fold(0., f32::max)
+    };
+    let wings = 6 * 24..8 * 24;
+    assert!(moved(&frames[0], &frames[1], wings.clone()) > 0.1);
+    assert!(moved(&frames[0], &frames[2], wings.clone()) > 0.1);
+    assert!(moved(&frames[1], &frames[2], wings.clone()) > 0.2);
+    assert!(moved(&frames[0], &frames[2], 0..4 * 24) < 1e-4);
+
+    // Its feet: the undersides of the two legs (the fifth and sixth boxes), the lowest faces
+    // of it as it stands. They are drawn, though they are turned away from the viewer.
+    let now = at(10. * beat);
+    let level = showcase.with(now, |entities, _| {
+        model(entities, Pet::Chicken, false, Quat::IDENTITY, now).expect("a chicken")
+    });
+    let lowest = level
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::MAX, f32::min);
+    let mut feet: Vec<[u32; 6]> = level
+        .indices
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .filter(|q| {
+            q.iter()
+                .all(|&i| (level.vertices[i as usize].position[1] - lowest).abs() < 1e-3)
+        })
+        .copied()
+        .collect();
+    assert_eq!(feet.len(), 2, "one foot under each leg");
+    let frame = &frames[0];
+    let point = |i: u32| Vec3::from_array(frame.vertices[i as usize].position);
+    for foot in &mut feet {
+        assert!(
+            foot.iter()
+                .all(|&i| (4 * 24..6 * 24).contains(&(i as usize)))
+        );
+        // The same face in the screen's view.
+        let drawn = frame
+            .indices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .find(|q| *q == foot)
+            .expect("the foot is drawn");
+        let normal = (point(drawn[1]) - point(drawn[0])).cross(point(drawn[2]) - point(drawn[0]));
+        assert!(normal.z < 0., "a foot faces down, away from the viewer");
+    }
 }

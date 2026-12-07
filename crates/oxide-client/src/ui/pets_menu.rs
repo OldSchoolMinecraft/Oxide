@@ -6,7 +6,7 @@
 //!
 //! `Layout` is where everything is, for drawing and for the pointer alike. `Showcase` keeps an
 //! entity of every pet, grown and young, standing still: they tick as the world's do, so the
-//! dragons beat their wings and the ghast's tentacles sway.
+//! dragons and the chicken beat their wings and the ghast's tentacles sway.
 
 use crate::{
     entities::{Entities, Kind, Update},
@@ -19,7 +19,7 @@ use glam::{DVec3, Quat, Vec3};
 use std::sync::Mutex;
 use web_time::Instant;
 
-/// Kinds of pet in a row of the grid: the sixteen and none take three rows of six, less one.
+/// Kinds of pet in a row of the grid: the seventeen and none take three rows of six.
 pub const COLUMNS: usize = 6;
 /// A kind's square in the grid, and the space between two.
 const TILE: f32 = 28.;
@@ -260,9 +260,11 @@ impl Showcase {
 }
 
 /// A pet's model as a menu can draw it, in blocks about its feet: `view` turns it, and it
-/// faces the viewer when `view` is nothing. A menu has no depth to test against, so the faces
-/// turned away are left out and the rest are drawn far to near. `None` for no pet, and for
-/// one whose texture has no layer to be drawn from this frame.
+/// faces the viewer when `view` is nothing. A menu has no depth to test against, so its faces
+/// are drawn far to near. The ones turned away are drawn too, as RenderLiving draws them:
+/// they are behind the ones that face the viewer, and seen through any of those that are
+/// clear, as a chicken's feet are seen through the top of the box its leg is. `None` for no
+/// pet, and for one whose texture has no layer to be drawn from this frame.
 fn model(entities: &Entities, pet: Pet, young: bool, view: Quat, now: Instant) -> Option<Mesh> {
     let index = Pet::choices().iter().position(|choice| *choice == pet)?;
     let entity = entities.tracked.get(&id(index, young))?;
@@ -273,12 +275,6 @@ fn model(entities: &Entities, pet: Pet, young: bool, view: Quat, now: Instant) -
         .as_chunks::<6>()
         .0
         .iter()
-        .filter(|q| {
-            (point(q[1]) - point(q[0]))
-                .cross(point(q[2]) - point(q[0]))
-                .z
-                > 0.
-        })
         .map(|q| (q.iter().map(|&i| point(i).z).sum::<f32>() / 6., q))
         .collect();
     if quads.is_empty() {

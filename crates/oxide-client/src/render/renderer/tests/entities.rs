@@ -2435,3 +2435,94 @@ fn pet_parrots_render() -> Result<()> {
     assert!(shots[0] != shots[1], "a tick on, nothing has moved");
     Ok(())
 }
+
+/// A player and their mini player playing the same emote, begun at the same moment: wave,
+/// dance and sit, each caught part way through. Both are in the default skin. It is run by
+/// itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures a mini player playing its owner's emote beside them"]
+fn pet_mini_player_emotes_with_its_owner() -> Result<()> {
+    use crate::{
+        emote::{Library, Playing},
+        entities::{Entities, Kind, Metadata, Update},
+        pet::MINI_PLAYER,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // The player, their mini player, and a baby one.
+    for (id, kind, young, x) in [
+        (1, Kind::Player("Owner".into()), 0, 6.6),
+        (2, Kind::Mob(MINI_PLAYER), 0, 8.),
+        (3, Kind::Mob(MINI_PLAYER), 1, 9.),
+    ] {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind,
+                position: DVec3::new(x, 1., 8.),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(7.8, 2., 4.2), Vec3::new(7.8, 1.6, 8.));
+    renderer.update_camera(&camera);
+    let library = Library::built_in();
+    let mut shots = Vec::new();
+    let mut shoot = |entities: &mut Entities, name: &str, at: Instant| -> Result<()> {
+        entities.advance(at, &terrain);
+        let mesh = crate::entity_mesh::build_world(entities, at, 0., Some(&terrain), DVec3::ZERO);
+        renderer.replace_entities(&mesh);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("mini-me-{name}.png")))?;
+        shots.push(image);
+        Ok(())
+    };
+    shoot(
+        &mut entities,
+        "standing",
+        start + Duration::from_millis(100),
+    )?;
+    for id in ["wave", "dance", "sit"] {
+        let clip = library
+            .clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .expect("a built-in emote")
+            .clone();
+        // The one emote, handed to all three as `Companion::mirror_emote` hands it over.
+        let playing = Playing::new(clip.clone(), start);
+        for entity in entities.tracked.values_mut() {
+            entity.emote = Some(playing.clone());
+        }
+        let at = start + Duration::from_secs_f32(clip.length.min(24.) / 20. * 0.6);
+        shoot(&mut entities, id, at)?;
+    }
+    // Each emote is drawn otherwise than standing, and than the one before.
+    for pair in shots.windows(2) {
+        assert!(pair[0] != pair[1], "an emote changed nothing");
+    }
+    Ok(())
+}

@@ -44,7 +44,7 @@ fn properties(entity: &Entity) -> Option<(f32, f32, f32)> {
             98 => (if entity.byte(12) != 0 { 0.16 } else { 0.32 }, 1., 0.4),
             // A player's and an enderman's 0.5, at half the size: the mini Herobrine and the
             // mini enderman.
-            163 | 164 => (if entity.byte(12) != 0 { 0.15 } else { 0.25 }, 1., 0.3),
+            163..=165 => (if entity.byte(12) != 0 { 0.15 } else { 0.25 }, 1., 0.3),
             // RenderParrot's 0.3.
             105 => (0.3, 1., 0.25),
             // RenderRabbit's 0.3; a young one's is half of it.

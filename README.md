@@ -25,7 +25,7 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
 - **Texture packs**, including HD packs.
 - **Skins and cloaks**, including slim (Alex) skins.
-- **Emotes and pets:** an emote wheel, and a cat, a rabbit, a parrot that dances to music, a farm animal, a mini ghast, enderman, Herobrine or dragon that follows you about.
+- **Emotes and pets:** an emote wheel, and a cat, a rabbit, a parrot that dances to music, a farm animal, a mini ghast, enderman, Herobrine or dragon, or a mini you that plays your emotes with you, that follows you about.
 - **Performance options**, zoom, FOV and brightness sliders, and an F3
   performance panel.
 - **Discord Rich Presence**, which can be turned off.
@@ -165,9 +165,11 @@ by a jukebox: its head rocking and the whole bird circling. Music is a record pl
 jukebox within 32 blocks, or the game's own music, at a volume above nothing. It flies up
 again to follow you when you move off, and when the music ends.
 
-Two walk upright, both at half their size. The **Mini Herobrine** is the player's own model
-in Herobrine's skin, just under a block tall. With **Pet Age** on Young it is the
-baby: its body half the size again, under a head nearly as large as before. The **Mini
+Three walk upright, all at half their size. **Mini Me** is you over again: the player's own
+model in your own skin, just under a block tall. When you play an emote it plays the same
+one, begun at the same moment, so the two of you keep time, and it stops when you stop. The
+**Mini Herobrine** is the same model in Herobrine's skin. With **Pet Age** on Young either is
+the baby: its body half the size again, under a head nearly as large as before. The **Mini
 Enderman** is Minecraft 1.6.4's enderman, drawn with that release's model: long thin limbs
 that swing half as far as yours, a jaw under its head, and eyes that glow in the dark.
 
@@ -311,15 +313,15 @@ singleplayer (Survival or Creative, and in the Nether) or playing multiplayer.
 **Options > Oxide Settings > Discord Status** is **ON**, **OFF** or **Detailed**; only
 Detailed names the world or the server's address.
 
-A build shows a presence only when it has a Discord application ID: make an application at
-<https://discord.com/developers/applications> (its name is the "Playing" title and its icon
-the picture), then build with `OXIDE_DISCORD_APP_ID` set to its ID. The same variable at run
-time, or a `discord-app-id.txt` in the data folder holding the ID, overrides it. The file is
-looked for again every fifteen seconds, so putting it there while the game runs is enough.
+A presence is shown as a Discord application, whose name is the "Playing" title and whose
+icon is the picture. Oxide has its own, so there is nothing to set up. To show another, make
+one at <https://discord.com/developers/applications> and build with `OXIDE_DISCORD_APP_ID`
+set to its ID; the same variable at run time, or a `discord-app-id.txt` in the data folder
+holding the ID, overrides the build's. The file is looked for again every fifteen seconds.
 
-A build with no ID has nothing to show, whatever Discord Status says: Oxide Settings then says
-so under its buttons. Discord itself must be running on the same computer, with sharing your
-activity turned on in its Activity Privacy settings.
+Discord itself must be running on the same computer, with sharing your activity turned on in
+its Activity Privacy settings. A build made with an empty ID and given none has nothing to
+show, whatever Discord Status says: Oxide Settings then says so under its buttons.
 
 ## Development checks
 

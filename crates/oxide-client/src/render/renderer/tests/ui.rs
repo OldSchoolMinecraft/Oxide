@@ -2110,7 +2110,14 @@ fn pets_screen_renders() -> Result<()> {
                 Pet::RedDragon,
                 false,
                 "&6Sir &cSmaug",
-                middle(layout.tile(16)),
+                middle(
+                    layout.tile(
+                        Pet::kinds()
+                            .iter()
+                            .position(|kind| *kind == Pet::RedDragon)
+                            .unwrap(),
+                    ),
+                ),
             ),
             (
                 "young-cow",
@@ -2127,6 +2134,10 @@ fn pets_screen_renders() -> Result<()> {
                 [0.; 2],
             ),
             ("ender-dragon", Pet::EnderDragon, false, "&5Ender", [0.; 2]),
+            // Its feet show under it, and its wings beat.
+            ("chicken", Pet::Chicken, false, "", [0.; 2]),
+            ("mini-me", Pet::MiniPlayer, false, "&bMini Me", [0.; 2]),
+            ("baby-me", Pet::MiniPlayer, true, "", [0.; 2]),
         ] {
             gui.options.pet = pet;
             gui.options.pet_kitten = young;

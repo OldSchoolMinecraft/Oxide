@@ -1,9 +1,25 @@
-//! The pets that walk upright (`pet::upright`): the mini Herobrine, which is the player's own
-//! model in its own skin, and release 1.6.4's enderman.
+//! The pets that walk upright (`pet::upright`): the mini player and the mini Herobrine, which
+//! are the player's own model in their owner's skin and in Herobrine's, and release 1.6.4's
+//! enderman.
 
 use super::models::{biped, biped_pose};
 use super::*;
 use crate::pet::upright::{BABY, ENDERMAN_SCALE, HEROBRINE_SCALE};
+
+/// A mini player: ModelBiped half the size, in its owner's own skin (`set_owner_look`) or,
+/// before the game has that, the default one. It plays the emote its entity was given, which
+/// is its owner's (`Companion::mirror_emote`). A young one is the baby.
+pub(super) fn mini_player(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], now: Instant) {
+    b.material = match crate::pet::upright::owner_look() {
+        Some(look) => Material::Player {
+            layer: look.layer,
+            modern: look.modern,
+            slim: look.slim,
+        },
+        None => Material::Skin(Skin::Player),
+    };
+    mini_biped(b, entity, swing, now);
+}
 
 /// A mini Herobrine: ModelBiped half the size, in the skin `pet::upright` has for it or, with
 /// none, the default one. A young one is the baby. `None` when its skin has no layer to be
@@ -22,6 +38,12 @@ pub(super) fn herobrine(
         },
         None => Material::Skin(Skin::Player),
     };
+    mini_biped(b, entity, swing, now);
+    Some(())
+}
+
+/// ModelBiped half the size in the builder's material, and the baby of it for a young one.
+fn mini_biped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], now: Instant) {
     // RenderPlayer draws a player fifteen sixteenths the size of the model.
     b.scale *= 0.9375 * HEROBRINE_SCALE;
     let (start, feet, unit) = (b.mesh.vertices.len(), b.base, b.scale);
@@ -29,7 +51,6 @@ pub(super) fn herobrine(
     if entity.byte(12) != 0 {
         baby(&mut b.mesh.vertices[start..], feet, unit);
     }
-    Some(())
 }
 
 /// Makes a biped just drawn a baby, as ModelBiped.render does a child, only more so: the body

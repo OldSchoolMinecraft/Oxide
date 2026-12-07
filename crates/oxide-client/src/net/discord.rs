@@ -12,21 +12,24 @@
 //! The application. An activity belongs to a Discord application, made at
 //! <https://discord.com/developers/applications>; its name is the "Playing ..." title and its
 //! icon the picture. Its ID is read from, in order, the `OXIDE_DISCORD_APP_ID` environment
-//! variable, `discord-app-id.txt` in the data folder, and `APPLICATION_ID` below (which a
-//! build can set with the same variable). With none there is no presence: the game says so
-//! on Oxide Settings (`Presence::needs_application`), and looks for an ID again every
-//! `RETRY`, so one put in the data folder while the game runs is taken up.
+//! variable, `discord-app-id.txt` in the data folder, and `APPLICATION_ID` below: Oxide's
+//! own, unless a build names another with the same variable. Were there none there would be
+//! no presence: the game says so on Oxide Settings (`Presence::needs_application`), and
+//! looks for an ID again every `RETRY`, so one put in the data folder while the game runs is
+//! taken up.
 use std::{
     io::{Read, Write},
     sync::mpsc,
     time::Duration,
 };
 
-/// Oxide's Discord application, when a build names one.
+/// Oxide's Discord application, unless a build names another.
 const APPLICATION_ID: &str = match option_env!("OXIDE_DISCORD_APP_ID") {
     Some(id) => id,
-    None => "",
+    None => OXIDE_APPLICATION,
 };
+/// The application Oxide is on Discord: an ID is public, as the name it shows is.
+const OXIDE_APPLICATION: &str = "1579530089236930771";
 /// How often Discord is looked for while it is not there, and pinged while it is.
 const RETRY: Duration = Duration::from_secs(15);
 /// Discord takes five activities in twenty seconds; changes closer together than this wait.
@@ -373,15 +376,22 @@ pub struct Presence {
     /// The thread could not be started at all: nothing is tried again.
     broken: bool,
     last: Option<Activity>,
+    /// Where the application's ID is looked for: `application_id`, but for a test.
+    application: fn() -> Option<String>,
 }
 
 impl Presence {
     pub fn new() -> Self {
+        Self::of(application_id)
+    }
+
+    fn of(application: fn() -> Option<String>) -> Self {
         Self {
             thread: None,
             unavailable: None,
             broken: false,
             last: None,
+            application,
         }
     }
 
@@ -406,7 +416,7 @@ impl Presence {
             if self.unavailable.is_some_and(|at| at.elapsed() < RETRY) {
                 return;
             }
-            let Some(id) = application_id() else {
+            let Some(id) = (self.application)() else {
                 if self.unavailable.is_none() {
                     println!(
                         "Discord presence is off: no application ID (set OXIDE_DISCORD_APP_ID, \

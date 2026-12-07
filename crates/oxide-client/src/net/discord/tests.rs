@@ -157,6 +157,13 @@ fn application_id_must_be_a_snowflake() {
         Some("987654321098765432")
     );
     assert_eq!(pick_id([Some(String::new()), None]), None);
+    // Oxide's own application is one, so a build with nothing set has a presence to show.
+    assert!(valid_id(OXIDE_APPLICATION));
+    assert!(valid_id(APPLICATION_ID));
+    assert_eq!(
+        pick_id([None, Some(APPLICATION_ID.to_owned())]).as_deref(),
+        Some(APPLICATION_ID)
+    );
 }
 
 #[test]
@@ -207,6 +214,15 @@ fn running_discord_refuses_unknown_application() {
     assert!(error.to_string().contains("Discord"), "{error}");
 }
 
+/// With Discord running: it knows Oxide's own application, and says it is ready for it. No
+/// activity is set.
+#[test]
+#[ignore = "needs the Discord desktop app running"]
+fn running_discord_accepts_oxides_application() {
+    let mut pipe = connect().expect("Discord's pipe");
+    handshake(&mut pipe, OXIDE_APPLICATION).expect("Discord takes Oxide's application");
+}
+
 #[test]
 fn presence_without_an_application_stays_quiet() {
     // Clearing before anything was shown starts nothing.
@@ -218,12 +234,9 @@ fn presence_without_an_application_stays_quiet() {
 
 #[test]
 fn presence_says_when_it_has_no_application_and_looks_again() {
-    // This test's process has no application: the variable is not set, and tests do not
-    // build with one. Skip quietly where a developer's environment has.
-    if application_id().is_some() {
-        return;
-    }
-    let mut presence = Presence::new();
+    // A presence that finds no application anywhere, as a build that names an empty one
+    // and has none in its data folder. (The real lookup would start talking to Discord.)
+    let mut presence = Presence::of(|| None);
     assert!(!presence.needs_application());
     let activity = Activity::of(Place::Menus, false, 0);
     // Something to show and nothing to show it as: no thread, and it says so.
