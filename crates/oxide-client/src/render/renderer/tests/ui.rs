@@ -1638,7 +1638,7 @@ fn item_browser_screens(atlas: &Atlas, folder: &str) -> Result<()> {
                 scale,
                 glyph_widths: widths,
             };
-            crate::item_browser::draw_tooltip(&mut b, &text, at);
+            crate::item_browser::draw_tooltip(&mut b, &text, at, ctx.size);
             ui.append(b.mesh);
         }
         renderer.replace_ui(&ui, true);
@@ -1889,7 +1889,7 @@ fn creative_inventory_renders() -> Result<()> {
                     .append(hud.doll(&inventory, None, feet, eyes, doll, scale));
             }
             if let Some(tooltip) = tooltip {
-                crate::creative_inventory::draw_tooltip(&mut b, &tooltip, gui);
+                crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, gui);
             }
             renderer.replace_ui(&b.mesh, true);
             let pixels = renderer.capture_image()?;
@@ -2150,5 +2150,66 @@ fn pets_screen_renders() -> Result<()> {
             assert_ne!(pair[0], pair[1]);
         }
     }
+    Ok(())
+}
+
+/// An item's name in the survival inventory and the Pets screen's note, in Beta's tooltip and
+/// in release 1.6.4's.
+#[test]
+#[ignore = "GPU: captures item tooltips in both styles"]
+fn item_tooltips_render_in_both_styles() -> Result<()> {
+    use crate::{
+        gui::Gui,
+        inventory::{Inventory, ItemStack},
+    };
+    let atlas = vanilla_test_atlas()?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/tooltips");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    // A diamond pickaxe, a stack of oak planks and a golden apple in the inventory.
+    let mut inventory = Inventory::default();
+    for (slot, id, count) in [(9, 278, 1), (10, 5, 64), (17, 322, 3)] {
+        inventory.slots[slot] = Some(ItemStack {
+            id,
+            count,
+            damage: 0,
+        });
+    }
+    inventory.open_player();
+    let window = inventory.window.as_ref().unwrap();
+    let mut hud = crate::hud::Hud::new(20);
+    let mut gui = Gui::new(true);
+    gui.open_pets();
+    let pets = crate::pets_menu::Layout::new(w, h);
+    let mut shots = Vec::new();
+    for (style, modern) in [("classic", false), ("modern", true)] {
+        crate::tooltip::set_modern(modern);
+        // The pickaxe at the left, and the apple at the right where a box may leave the window.
+        for (name, slot) in [("pickaxe", 9), ("apple", 17)] {
+            let [x, y] = crate::hud::slot_position(window, slot, (w, h));
+            hud.cursor = [(x + 8.) * scale, (y + 8.) * scale];
+            let (mut ui, _, window) =
+                hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);
+            ui.append(window);
+            renderer.replace_ui(&ui, true);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("inventory-{name}-{style}.png")))?;
+            shots.push(image);
+        }
+        let [x, y, ..] = pets.swatch(6);
+        let mouse = [(x + 5.) * scale, (y + 5.) * scale];
+        let mesh = gui.build(size, mouse, &atlas.ui.glyph_widths, None);
+        renderer.replace_ui(&mesh, true);
+        renderer
+            .capture_image()?
+            .save(dir.join(format!("pets-color-{style}.png")))?;
+    }
+    crate::tooltip::set_modern(false);
+    // The same item is named in another box.
+    assert_ne!(shots[0], shots[2]);
+    assert_ne!(shots[1], shots[3]);
     Ok(())
 }

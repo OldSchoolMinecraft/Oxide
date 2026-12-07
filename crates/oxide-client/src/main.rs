@@ -192,6 +192,7 @@ fn main() -> Result<()> {
     // Before the first mesh: signs bake display light.
     lighting::set_display_gamma(saved.gamma);
     hud::set_gui_scale(saved.gui_scale);
+    tooltip::set_modern(saved.modern_tooltips);
     settings::set_offline(options.offline);
     // The pets' textures are fetched beside the game's own. The benchmark has no pet.
     #[cfg(not(target_arch = "wasm32"))]

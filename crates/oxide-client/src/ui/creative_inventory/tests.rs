@@ -543,35 +543,3 @@ fn textures_draw_the_same_screen_in_the_same_places() {
     screen.draw(&context(&slots, [0, 0]), &mut b, None);
     assert!(b.mesh.vertices.iter().all(|v| v.mode != 55.));
 }
-
-#[test]
-fn tooltip_is_releases_box_kept_on_the_screen() {
-    let widths = [6_u8; 256];
-    let draw = |lines: &[&str], mouse: [i32; 2]| {
-        let mut b = Builder {
-            mesh: crate::mesh::Mesh::default(),
-            scale: 1.,
-            glyph_widths: &widths,
-        };
-        let tooltip = Tooltip {
-            lines: lines.iter().map(|line| line.to_string()).collect(),
-            mouse,
-        };
-        draw_tooltip(&mut b, &tooltip, SIZE);
-        // The box's filled middle is the third quad: its corner and size.
-        let quad = &b.mesh.vertices[8..12];
-        let (x, y) = (quad[3].position[0], quad[3].position[1]);
-        let (w, h) = (quad[1].position[0] - x, quad[1].position[1] - y);
-        [x, y, w, h].map(|c| c.round() as i32)
-    };
-    // "Stone" is 30 wide: twelve right of the pointer and twelve up, three around it.
-    assert_eq!(draw(&["Stone"], [100, 100]), [109, 85, 36, 14]);
-    // A second line is ten lower, after two more under the first.
-    assert_eq!(draw(&["Stone", "§9Building Blocks"], [100, 100])[3], 26);
-    // Near the right edge it goes to the pointer's left, and near the foot it is lifted.
-    assert_eq!(
-        draw(&["Stone"], [SIZE[0] - 10, 100])[0],
-        SIZE[0] - 10 + 12 - 28 - 30 - 3
-    );
-    assert_eq!(draw(&["Stone"], [100, SIZE[1] - 2])[1], SIZE[1] - 8 - 6 - 3);
-}

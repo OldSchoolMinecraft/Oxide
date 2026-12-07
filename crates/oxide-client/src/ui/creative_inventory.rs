@@ -14,7 +14,7 @@
 //! `creative` in the data folder, where `lang::fetch` puts them out of 1.6.4's jar the first
 //! time the screen is opened. Until they are there (or offline) the same screen is drawn from
 //! flat colors in the same places.
-use crate::{hud::Builder, inventory::ItemStack};
+use crate::{hud::Builder, inventory::ItemStack, tooltip::gradient};
 use std::{
     path::PathBuf,
     sync::{
@@ -310,7 +310,8 @@ pub enum Key {
     Close,
 }
 
-/// GuiContainer.drawHoveringText's lines, and the pointer they hang from.
+/// GuiContainer.drawHoveringText's lines, and the pointer they hang from: `tooltip::draw`
+/// draws them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tooltip {
     pub lines: Vec<String>,
@@ -969,65 +970,6 @@ impl Creative {
             lines,
             mouse: ctx.mouse,
         })
-    }
-}
-
-/// GuiContainer.drawHoveringText, release 1.6.4's tooltip: a dark box with a purple edge
-/// beside the pointer, kept on the screen, its first line set apart from the rest.
-pub fn draw_tooltip(b: &mut Builder<'_>, tooltip: &Tooltip, size: [i32; 2]) {
-    // The lines are already in the chosen language.
-    let width = tooltip
-        .lines
-        .iter()
-        .map(|line| b.width(line) as i32)
-        .max()
-        .unwrap_or(0);
-    let lines = tooltip.lines.len() as i32;
-    let mut x = tooltip.mouse[0] + 12;
-    let mut y = tooltip.mouse[1] - 12;
-    let mut height = 8;
-    if lines > 1 {
-        height += 2 + (lines - 1) * 10;
-    }
-    if x + width > size[0] {
-        x -= 28 + width;
-    }
-    if y + height + 6 > size[1] {
-        y = size[1] - height - 6;
-    }
-    // 0xF0100010, and an edge from 0x505000FF down to 0x5028007F.
-    let fill = ([16. / 255., 0., 16. / 255.], 240. / 255.);
-    let light = ([80. / 255., 0., 1.], 80. / 255.);
-    let dark = ([40. / 255., 0., 127. / 255.], 80. / 255.);
-    gradient(b, [x - 3, y - 4, width + 6, 1], fill, fill);
-    gradient(b, [x - 3, y + height + 3, width + 6, 1], fill, fill);
-    gradient(b, [x - 3, y - 3, width + 6, height + 6], fill, fill);
-    gradient(b, [x - 4, y - 3, 1, height + 6], fill, fill);
-    gradient(b, [x + width + 3, y - 3, 1, height + 6], fill, fill);
-    gradient(b, [x - 3, y - 2, 1, height + 4], light, dark);
-    gradient(b, [x + width + 2, y - 2, 1, height + 4], light, dark);
-    gradient(b, [x - 3, y - 3, width + 6, 1], light, light);
-    gradient(b, [x - 3, y + height + 2, width + 6, 1], dark, dark);
-    for (i, line) in tooltip.lines.iter().enumerate() {
-        b.text(line, x as f32, y as f32, [1.; 3]);
-        y += if i == 0 { 12 } else { 10 };
-    }
-}
-
-/// Gui.drawGradientRect: a rectangle from one color and opacity at the top to another at the
-/// bottom.
-fn gradient(
-    b: &mut Builder<'_>,
-    [x, y, w, h]: [i32; 4],
-    (top, top_alpha): ([f32; 3], f32),
-    (bottom, bottom_alpha): ([f32; 3], f32),
-) {
-    let start = b.mesh.vertices.len();
-    b.alpha([x as f32, y as f32, w as f32, h as f32], top, top_alpha);
-    // `Builder::quad` lays the corners out from the bottom left round to the top left.
-    for vertex in &mut b.mesh.vertices[start..start + 2] {
-        vertex.tint = bottom;
-        vertex.shade = bottom_alpha;
     }
 }
 

@@ -121,6 +121,7 @@ pub enum Setting {
     DebugPerformance,
     DisableOsmCosmetics,
     ClassicWalk,
+    ItemTooltips,
     MenuLogo,
     PetAge,
     DiscordPresence,
@@ -228,11 +229,12 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 4] = [
+    pub const OXIDE: [Self; 5] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
         Self::ClassicWalk,
+        Self::ItemTooltips,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -461,6 +463,9 @@ pub struct Settings {
     /// This player walks with the classic animation. A Hydra server passes it on, so other
     /// Oxide players see it too.
     pub classic_walk: bool,
+    /// The note that names the item under the pointer is release 1.6.4's, a dark box with a
+    /// purple edge, on every screen that has one; off, it is Beta's on every one (`tooltip`).
+    pub modern_tooltips: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
@@ -580,6 +585,7 @@ impl Default for Settings {
             debug_performance: false,
             disable_osm_cosmetics: false,
             classic_walk: false,
+            modern_tooltips: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             pet: crate::pet::Pet::None,
@@ -846,6 +852,14 @@ impl Settings {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
             ClassicWalk => format!("Classic Walk: {}", on(self.classic_walk)),
+            ItemTooltips => format!(
+                "Item Tooltips: {}",
+                if self.modern_tooltips {
+                    "Modern"
+                } else {
+                    "Classic"
+                }
+            ),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
             PetAge => format!(
                 "Pet Age: {}",
@@ -1068,6 +1082,7 @@ impl Settings {
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
             ClassicWalk => self.classic_walk = !self.classic_walk,
+            ItemTooltips => self.modern_tooltips = !self.modern_tooltips,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             PetAge => self.pet_kitten = !self.pet_kitten,
             DiscordPresence => self.discord_presence = (self.discord_presence + 1) % 3,
@@ -1270,6 +1285,7 @@ impl Settings {
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(classic_walk, "classic_walk");
+        boolean!(modern_tooltips, "modern_tooltips");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1432,6 +1448,7 @@ impl Settings {
             debug_performance,
             disable_osm_cosmetics,
             classic_walk,
+            modern_tooltips,
             flight_speed,
             discord_presence
         );

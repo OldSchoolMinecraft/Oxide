@@ -231,6 +231,19 @@ What 1.6.4 keeps out of its tabs is out here too (fire, fluids, the monster spaw
 like); HowManyItems and `/give` still have them. A monster spawner you place makes pigs, as
 in Beta, where pigs can spawn: on grass in the light.
 
+## Item tooltips
+
+**Options > Oxide Settings > Item Tooltips** chooses how the name of the item under the pointer
+is drawn, on every screen that names one: your inventory, chests and the other containers,
+the Creative inventory, HowManyItems and its recipes, and the Pets screen's notes.
+
+- **Classic** is Beta 1.7.3's: the name in white on a plain dark box.
+- **Modern** is release 1.6.4's: a dark box with a purple edge, turned to the pointer's other
+  side rather than left to run off the screen.
+
+It is Classic until you change it, the Creative inventory's included: its search still adds
+the item's tab on a line under the name.
+
 ## Languages
 
 **Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the

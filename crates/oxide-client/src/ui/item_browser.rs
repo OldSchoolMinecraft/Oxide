@@ -1316,7 +1316,9 @@ impl ItemBrowser {
             viewer.build(b, ctx.size[0], ctx.size[1], ctx.mouse, slots, &mut tooltip);
             // GuiContainer.drawScreen: the name of the item under the pointer.
             if let Some(item) = viewer.slot_item(ctx.mouse, ctx.size[0], ctx.size[1]) {
-                vanilla_tooltip(b, translated(item), ctx.mouse);
+                // An item's name is in the chosen language.
+                let _translating = crate::lang::translating();
+                crate::tooltip::name(b, translated(item), ctx.mouse, ctx.size);
             }
         }
         if !self.shown(config, ctx) {
@@ -1536,6 +1538,19 @@ impl ItemBrowser {
             return None;
         };
         let name = translated(item);
+        if crate::tooltip::style() == crate::tooltip::Style::Modern {
+            // Release 1.6.4's box is drawn whole over the overlay, the ID on a line under the
+            // name.
+            if name.is_empty() {
+                return Some((nice_name(item, config.item_ids), mouse));
+            }
+            let mut lines = vec![name.to_owned()];
+            if config.item_ids {
+                lines.push(format!("\u{a7}7{}", id_text(item).trim_start()));
+            }
+            crate::tooltip::draw(b, &lines, mouse, ctx.size);
+            return None;
+        }
         let [px, py] = mouse;
         let width = b.width(name) as i32;
         if px + 9 <= layout.left && px + width + 15 > layout.left {
@@ -1621,24 +1636,12 @@ fn place_tooltip(b: &Builder<'_>, text: &str, [mut x, mut y]: [i32; 2], w: i32) 
     [x, y]
 }
 
-/// Utils.drawStoredToolTip, at a place `place_tooltip` gave.
-pub fn draw_tooltip(b: &mut Builder<'_>, text: &str, [x, y]: [i32; 2]) {
+/// Utils.drawStoredToolTip, at a place `place_tooltip` gave on a screen `size`: in the style
+/// every tooltip is drawn in (`tooltip`).
+pub fn draw_tooltip(b: &mut Builder<'_>, text: &str, at: [i32; 2], size: [i32; 2]) {
     // An item's name is in the chosen language.
     let _translating = crate::lang::translating();
-    let (x, y) = ((x + 12) as f32, (y - 12) as f32);
-    b.alpha(
-        [x - 3., y - 3., b.width(text) + 6., 14.],
-        [0.; 3],
-        192. / 255.,
-    );
-    b.text(text, x, y, [1.; 3]);
-}
-
-/// GuiContainer.drawScreen's item name, which an item without one goes without.
-fn vanilla_tooltip(b: &mut Builder<'_>, name: &str, [x, y]: [i32; 2]) {
-    if !name.is_empty() {
-        draw_tooltip(b, name, [x, y]);
-    }
+    crate::tooltip::name(b, text, at, size);
 }
 
 /// GuiButtonHMI: gui.png's button in four corners, so it can be smaller than 20 high.

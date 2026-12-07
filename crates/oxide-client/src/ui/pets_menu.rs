@@ -408,14 +408,7 @@ pub fn draw_note(b: &mut Builder<'_>, layout: &Layout, mouse: [f32; 2], size: [f
     } else {
         return;
     };
-    crate::creative_inventory::draw_tooltip(
-        b,
-        &crate::creative_inventory::Tooltip {
-            lines: vec![line],
-            mouse: mouse.map(|v| v as i32),
-        },
-        size.map(|v| v as i32),
-    );
+    crate::tooltip::draw(b, &[line], mouse.map(|v| v as i32), size.map(|v| v as i32));
 }
 
 #[cfg(test)]

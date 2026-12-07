@@ -15,3 +15,4 @@ pub mod menus;
 pub mod minimap;
 pub mod pets_menu;
 pub mod recipe_viewer;
+pub mod tooltip;

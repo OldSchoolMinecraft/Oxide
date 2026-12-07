@@ -139,6 +139,7 @@ impl App {
         // Signs bake their light into the chunk mesh, so Brightness remeshes too.
         let remesh = crate::lighting::set_display_gamma(self.gui.options.gamma) || remesh;
         hud::set_gui_scale(self.gui.options.gui_scale);
+        crate::tooltip::set_modern(self.gui.options.modern_tooltips);
         self.camera.set_fov(f32::from(self.gui.options.fov));
         self.camera
             .set_hand_fov(f32::from(self.gui.options.hand_fov));

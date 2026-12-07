@@ -571,11 +571,9 @@ impl Hud {
                     && let Some(stack) = window.slots[hovered as usize]
                     && let Some(name) = crate::item_names::name(stack)
                 {
-                    let x = (self.cursor[0] / scale as f32).floor() + 12.;
-                    let y = (self.cursor[1] / scale as f32).floor() - 12.;
-                    let width = b.width(name);
-                    b.alpha([x - 3., y - 3., width + 6., 14.], [0.; 3], 192. / 255.);
-                    b.text(name, x, y, [1.; 3]);
+                    // GuiContainer.drawScreen's item name, or release 1.6.4's (`tooltip`).
+                    let mouse = self.cursor.map(|v| (v / scale as f32).floor() as i32);
+                    crate::tooltip::name(&mut b, name, mouse, [w as i32, h as i32]);
                 }
             }
             cross.mesh = Mesh::default();
@@ -652,7 +650,11 @@ fn furnace_progress(progress: [i16; 3]) -> Vec<([f32; 4], [f32; 4])> {
     result.push(([79., 34., width, 16.], [176., 14., width, 16.]));
     result
 }
-fn slot_position(window: &crate::inventory::Window, slot: usize, size: (f32, f32)) -> [f32; 2] {
+pub(crate) fn slot_position(
+    window: &crate::inventory::Window,
+    slot: usize,
+    size: (f32, f32),
+) -> [f32; 2] {
     let rows = window_rows(window);
     let left = ((size.0 - 176.) / 2.).floor();
     let top = ((size.1 - window_height(window)) / 2.).floor();

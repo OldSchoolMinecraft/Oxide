@@ -604,3 +604,32 @@ fn options_round_trip_and_invalid_values() -> Result<()> {
     std::fs::remove_file(p)?;
     Ok(())
 }
+
+#[test]
+fn item_tooltips_are_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-item-tooltips-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Beta's own until the other is chosen, on Oxide Settings.
+    assert!(!options.modern_tooltips);
+    assert_eq!(
+        options.label(Setting::ItemTooltips),
+        "Item Tooltips: Classic"
+    );
+    assert!(Setting::OXIDE.contains(&Setting::ItemTooltips));
+    options.change(Setting::ItemTooltips);
+    assert_eq!(
+        options.label(Setting::ItemTooltips),
+        "Item Tooltips: Modern"
+    );
+    options.save(&path)?;
+    assert!(Settings::load(&path).modern_tooltips);
+    options.change(Setting::ItemTooltips);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).modern_tooltips);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}

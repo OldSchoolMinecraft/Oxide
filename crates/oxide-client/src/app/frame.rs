@@ -795,15 +795,16 @@ impl App {
             }
             // Utils.drawStoredToolTip: over the held item.
             if let Some((text, at)) = tooltip {
+                let (scale, (w, h)) = hud::gui_size(size);
                 let mut b = hud::Builder {
                     mesh: Mesh::default(),
-                    scale: hud::gui_size(size).0,
+                    scale,
                     glyph_widths,
                 };
-                item_browser::draw_tooltip(&mut b, &text, at);
+                item_browser::draw_tooltip(&mut b, &text, at, [w as i32, h as i32]);
                 ui.append(b.mesh);
             }
-            // The Creative inventory's is release 1.6.4's.
+            // The Creative inventory's, in the style every tooltip is drawn in.
             if let Some(tooltip) = creative_tooltip {
                 let (scale, (w, h)) = hud::gui_size(size);
                 let mut b = hud::Builder {
@@ -811,7 +812,7 @@ impl App {
                     scale,
                     glyph_widths,
                 };
-                creative_inventory::draw_tooltip(&mut b, &tooltip, [w as i32, h as i32]);
+                crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, [w as i32, h as i32]);
                 ui.append(b.mesh);
             }
             if let Some(wheel) = wheel_ui {
