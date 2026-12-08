@@ -8,7 +8,7 @@
 //! ```json
 //! {
 //!   "format": 1, "name": "Wave", "length": 40,
-//!   "loop": false, "loop_start": 0, "fade_in": 3, "fade_out": 4,
+//!   "loop": false, "loop_start": 0, "hold": false, "fade_in": 3, "fade_out": 4,
 //!   "cancel_on_move": true, "head_follows_look": true,
 //!   "models": {
 //!     "hat": {"file": "tophat", "attach": "head"}
@@ -41,6 +41,10 @@
 //! - `scale` (root, head and limbs): `[x, y, z]`, or one number for all three, about the
 //!   bone's pivot.
 //!
+//! A clip that is not a `loop` ends at its `length`, unless it is a `hold`: that one rests on
+//! its last pose until its player sneaks or plays another, and may be walked about with. When
+//! it is let go it plays back the way it came, to where it began.
+//!
 //! A bone keeps its vanilla motion on every channel a clip leaves out, so a clip that only
 //! keys an arm can play over a walk. The head's rotation adds to where the player looks,
 //! unless `head_follows_look` is false. `ease` shapes the way into its key: `linear`, `in`,
@@ -55,12 +59,13 @@
 //! 0 hides it.
 //!
 //! Names this version does not know are skipped, so later clips still load here. Emotecraft's
-//! own JSON files load too (`emotecraft`).
+//! own JSON files load too (`emotecraft`), and Player Animation Library's (`pal`).
 
 mod emotecraft;
 mod fbx;
 mod glb;
 pub mod model;
+mod pal;
 mod retarget;
 
 pub use model::{Model, Socket, Texture};
@@ -408,6 +413,8 @@ pub struct Clip {
     pub looping: bool,
     /// Where a looping clip returns to, so it can have a lead-in.
     pub loop_start: f32,
+    /// Rests on its last pose once it is through, until it is stopped.
+    pub hold: bool,
     pub fade_in: f32,
     pub fade_out: f32,
     /// Walking, jumping or being pushed ends the clip.
@@ -419,7 +426,8 @@ pub struct Clip {
     pub source: Arc<str>,
 }
 impl Clip {
-    /// A clip from either format this client reads: its own, or Emotecraft's. Its models must
+    /// A clip from any format this client reads: its own, Emotecraft's, or Player Animation
+    /// Library's. Its models must
     /// be in the text, as they are in a clip another player sent.
     pub fn parse(id: &str, text: &str) -> Result<Self> {
         Self::parse_with(id, text, &Bundled)
@@ -427,7 +435,23 @@ impl Clip {
 
     /// `parse`, with the models folder to read a clip's `file` models from.
     pub fn parse_with(id: &str, text: &str, files: &dyn ModelFiles) -> Result<Self> {
+        let mut clips = Self::parse_all(id, text, files)?;
+        Ok(clips.swap_remove(0))
+    }
+
+    /// Every clip of a file, at least one: a Player Animation Library file may hold several
+    /// animations, the first of which takes `id` and the others ids made from it.
+    pub fn parse_all(id: &str, text: &str, files: &dyn ModelFiles) -> Result<Vec<Self>> {
         let json: Value = serde_json::from_str(text).context("Emote is not valid JSON")?;
+        if json["animations"].is_object() {
+            let mut clips = pal::import(id, &json).context("Player Animation Library animation")?;
+            // What goes out is the clip as this client writes it: one animation of the file,
+            // with its curves laid out, for a client that knows nothing of the file's format.
+            for clip in &mut clips {
+                clip.source = Arc::from(clip.to_json(true));
+            }
+            return Ok(clips);
+        }
         let mut clip = Self::parse_json(id, &json, files)?;
         // Another client has no models folder: what goes out carries the models themselves.
         clip.source = if clip.models.iter().any(|model| model.file.is_some()) {
@@ -435,7 +459,7 @@ impl Clip {
         } else {
             Arc::from(text)
         };
-        Ok(clip)
+        Ok(vec![clip])
     }
 
     /// An empty clip, for the editor to fill.
@@ -446,6 +470,7 @@ impl Clip {
             length: 40.,
             looping: false,
             loop_start: 0.,
+            hold: false,
             fade_in: 3.,
             fade_out: 4.,
             cancel_on_move: true,
@@ -545,6 +570,7 @@ impl Clip {
             length,
             looping,
             loop_start,
+            hold: !looping && flag("hold", false)?,
             fade_in: number("fade_in", 3.)?,
             fade_out: number("fade_out", 4.)?,
             cancel_on_move: flag("cancel_on_move", true)?,
@@ -553,6 +579,11 @@ impl Clip {
             models,
             source: Arc::from(""),
         })
+    }
+
+    /// Whether the clip is over at its length: it neither loops nor holds its last pose.
+    pub fn ends(&self) -> bool {
+        !self.looping && !self.hold
     }
 
     /// The moment of the clip `ticks` after it began: a looping clip wraps, another holds its
@@ -854,6 +885,8 @@ impl Clip {
             if self.loop_start != 0. {
                 field("loop_start", number_text(self.loop_start));
             }
+        } else if self.hold {
+            field("hold", "true".into());
         }
         field("fade_in", number_text(self.fade_in));
         field("fade_out", number_text(self.fade_out));
@@ -1146,9 +1179,15 @@ impl Playing {
     }
 
     /// Starts fading out; the clip keeps moving until it is `finished`, or rests while its
-    /// player walks back to where it began (`walk_back`).
+    /// player walks back to where it began (`walk_back`). A held clip plays backwards to its
+    /// start instead.
     pub fn stop(&mut self, now: Instant) {
         self.stopped.get_or_insert(now);
+    }
+
+    /// Whether a clip that holds its last pose has come to it.
+    pub fn resting(&self, now: Instant) -> bool {
+        self.clip.hold && self.ticks(now) >= self.clip.length
     }
 
     /// Whether `stop` was called: the clip is fading out.
@@ -1156,8 +1195,27 @@ impl Playing {
         self.stopped.is_some()
     }
 
+    /// Where a held clip that was stopped turned round, in ticks: where it had got to, or its
+    /// last key if it was resting past it.
+    fn turned(&self) -> Option<f32> {
+        if self.run != Run::Live || !self.clip.hold {
+            return None;
+        }
+        let last = self
+            .clip
+            .tracks
+            .iter()
+            .filter_map(|track| track.keys.last())
+            .fold(0_f32, |last, key| last.max(key.tick));
+        Some(self.stopped_at()?.min(last))
+    }
+
     fn ticks(&self, now: Instant) -> f32 {
         let ticks = now.saturating_duration_since(self.started).as_secs_f32() * TICKS_PER_SECOND;
+        // A held clip let go runs backwards from where it turned round to its start.
+        if let (Some(turned), Some(stopped)) = (self.turned(), self.stopped_at()) {
+            return (turned - (ticks - stopped)).max(0.);
+        }
         match self.run {
             Run::Held(tick) => tick,
             Run::Preview if !self.clip.looping => ticks % (self.clip.length + PREVIEW_PAUSE),
@@ -1190,11 +1248,12 @@ impl Playing {
     /// The walk back the clip ends with, if where it ends (stopped, or a one-shot clip at its
     /// end) its root is farther than `STRAY` over the ground from where the player stands.
     fn walk_back(&self) -> Option<WalkBack> {
-        if self.run != Run::Live {
+        // A held clip goes back the way it came instead.
+        if self.run != Run::Live || self.clip.hold {
             return None;
         }
         let clip = &self.clip;
-        let end = (!clip.looping).then_some(clip.length);
+        let end = clip.ends().then_some(clip.length);
         let from = match (self.stopped_at(), end) {
             (Some(stopped), Some(end)) => stopped.min(end),
             (Some(at), None) | (None, Some(at)) => at,
@@ -1220,11 +1279,15 @@ impl Playing {
         let ticks = self.ticks(now);
         let clip = &self.clip;
         let mut weight = Self::ramp(ticks, clip.fade_in);
+        // Running backwards, a held clip fades out as it faded in.
+        if self.turned().is_some() {
+            return Self::smooth(weight);
+        }
         match self.walk_back() {
             // The pose is let go where the clip rests; the walk brings the player back.
             Some(walk) => weight = weight.min(1. - Self::ramp(ticks - walk.from, clip.fade_out)),
             None => {
-                if !clip.looping {
+                if clip.ends() {
                     weight = weight.min(Self::ramp(clip.length - ticks, clip.fade_out));
                 }
                 if let Some(stopped) = self.stopped_at() {
@@ -1238,10 +1301,13 @@ impl Playing {
 
     pub fn finished(&self, now: Instant) -> bool {
         let ticks = self.ticks(now);
+        if self.turned().is_some() {
+            return ticks <= 0.;
+        }
         if let Some(walk) = self.walk_back() {
             return ticks >= walk.from + walk.ticks;
         }
-        (self.run == Run::Live && !self.clip.looping && ticks >= self.clip.length)
+        (self.run == Run::Live && self.clip.ends() && ticks >= self.clip.length)
             || self
                 .stopped_at()
                 .is_some_and(|stopped| ticks - stopped >= self.clip.fade_out)
@@ -1335,15 +1401,17 @@ impl Library {
             let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            let clip = crate::fs::read_to_string(&path)
+            let clips = crate::fs::read_to_string(&path)
                 .context("Reading the file")
-                .and_then(|text| Clip::parse_with(id, &text, &models));
-            match clip {
-                Ok(clip) => {
-                    let clip = Arc::new(clip);
-                    match library.clips.iter_mut().find(|known| known.id == id) {
-                        Some(known) => *known = clip,
-                        None => library.clips.push(clip),
+                .and_then(|text| Clip::parse_all(id, &text, &models));
+            match clips {
+                Ok(clips) => {
+                    for clip in clips {
+                        let clip = Arc::new(clip);
+                        match library.clips.iter_mut().find(|known| known.id == clip.id) {
+                            Some(known) => *known = clip,
+                            None => library.clips.push(clip),
+                        }
                     }
                 }
                 Err(error) => library.problems.push(format!("{id}.json: {error:#}")),

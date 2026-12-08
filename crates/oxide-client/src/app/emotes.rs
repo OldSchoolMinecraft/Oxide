@@ -101,6 +101,17 @@ impl App {
         {
             return;
         }
+        // A held emote is let go first, and plays back the way it came: this one follows it.
+        // Chosen again, the held one itself is only let go.
+        if let Some(held) = &mut local.emote
+            && held.clip.hold
+            && !held.finished(now)
+        {
+            held.stop(now);
+            self.emote_next = (held.clip.id != clip.id).then_some(clip);
+            return;
+        }
+        self.emote_next = None;
         local.emote = Some(emote::Playing::new(clip.clone(), now));
         // Other Oxide players see it too, where the server runs HydraProtocol.
         self.emote_shared = self
@@ -133,24 +144,34 @@ impl App {
             self.emote_wheel.close();
         }
         // A screen over the game ends the emote too: the inventory draws the player itself.
-        let interrupted = self.sneaking()
+        // A held pose is carried about until its player sneaks or plays another.
+        let sneaking = self.sneaking();
+        let interrupted = sneaking
             || self.gui.screen != gui::Screen::Game
             || (self.captured && (self.attacking || self.using_item));
         let moved = self.player.feet.distance_squared(self.emote_anchor) > MOVED * MOVED;
-        let mut fading = false;
+        let (mut fading, mut resting) = (false, false);
         let playing = self
             .local_entities
             .tracked
             .get_mut(&0)
             .is_some_and(|local| {
-                let busy = local.riding.is_some() || local.sleeping.is_some() || local.hurt(now);
+                let lying = local.riding.is_some() || local.sleeping.is_some();
+                let busy = lying || local.hurt(now);
+                let dying = local.dying();
                 let Some(playing) = &mut local.emote else {
                     return false;
                 };
-                if interrupted || busy || (moved && playing.clip.cancel_on_move) {
+                let stop = if playing.clip.hold {
+                    sneaking || lying || dying
+                } else {
+                    interrupted || busy
+                };
+                if stop || (moved && playing.clip.cancel_on_move) {
                     playing.stop(now);
                 }
                 fading = playing.stopping();
+                resting = playing.resting(now);
                 if playing.finished(now) {
                     local.emote = None;
                 }
@@ -166,7 +187,15 @@ impl App {
         if let Some(session) = &mut self.remote {
             session.advance_remote_emotes(now);
         }
-        if !playing && let Some(view) = self.emote_view.take() {
+        // The emote chosen while a held one was still to be let go.
+        if !playing && let Some(next) = self.emote_next.take() {
+            self.play_emote(next);
+            return;
+        }
+        // A held pose is walked about with in the player's own view.
+        if (!playing || resting)
+            && let Some(view) = self.emote_view.take()
+        {
             // F5 during the emote keeps the view the player chose.
             if self.perspective == camera::Perspective::Front {
                 self.perspective = view;

@@ -43,6 +43,13 @@ const BUILT: usize = 17 * 17;
 const BUILT_RADIUS: i32 = 9;
 /// World.updateBlocksAndPlayCaveSounds ticks, and so loads, the chunks within 9.
 const TICKED: i32 = 9;
+/// More queued light boxes than this is a backlog: `light` works longer each frame.
+const LIGHT_BACKLOG: usize = 20_000;
+const LIGHT_CATCH_UP: Duration = Duration::from_millis(3);
+/// With this many queued, `stream` installs no more chunks until the light catches up. Beta
+/// throws the whole queue away at a million, leaving the terrain unlit, and the Far Lands'
+/// overhangs queue several times what other terrain does, more still as the light spreads.
+const LIGHT_STALL: usize = 300_000;
 
 pub struct LocalWorld {
     /// The session's terrain, held here while the world runs.
@@ -112,6 +119,10 @@ pub struct LocalWorld {
     bolts: Vec<world_tick::Bolt>,
     /// World.loadedEntityList, by ID in the order they joined.
     pub(crate) entities: BTreeMap<i32, Entity>,
+    /// The boats' IDs while World.updateEntities runs, so each falling block, item and mob
+    /// asks only them what is solid rather than every entity. None outside the pass, and
+    /// from when a boat joins during it.
+    boat_ids: Option<Vec<i32>>,
     /// Entity.nextEntityID. The player is 1.
     next_entity: i32,
     /// Entities that left the world since the session last looked, and whether the player
@@ -534,6 +545,7 @@ impl LocalWorld {
             bolts: Vec::new(),
             building: Vec::new(),
             entities: BTreeMap::new(),
+            boat_ids: None,
             next_entity: 2,
             gone: Vec::new(),
             statuses: Vec::new(),
@@ -727,8 +739,15 @@ impl LocalWorld {
         self.terrain.block_state(p) != before
     }
 
+    /// World.updatingLighting, once a frame: at most 499 queued boxes. Chunks arrive here far
+    /// faster than Beta loaded them, so while a backlog waits the frame gives it `LIGHT_CATCH_UP`
+    /// more, a batch at a time.
     pub(crate) fn light(&mut self) {
-        light_queue::step(self, 500);
+        let started = Instant::now();
+        let mut more = light_queue::step(self, 500);
+        while more && self.lights.len() > LIGHT_BACKLOG && started.elapsed() < LIGHT_CATCH_UP {
+            more = light_queue::step(self, 65);
+        }
     }
 
     /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and

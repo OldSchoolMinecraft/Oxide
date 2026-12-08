@@ -394,7 +394,7 @@ impl LocalWorld {
             }
         }
         for entry @ (_, key) in wanted {
-            if started.elapsed() >= budget {
+            if started.elapsed() >= budget || self.lights.len() > LIGHT_STALL {
                 break;
             }
             if self.install_prefetched(key) {
@@ -413,7 +413,6 @@ impl LocalWorld {
         Ok(())
     }
 
-    /// World.updatingLighting, once a frame: at most 499 queued boxes.
     /// Cumulative chunk generation on the worker and on the game thread.
     pub(crate) fn generation_timing(&self) -> crate::frame_metrics::LocalTiming {
         let ms = |(n, t): (u64, Duration)| (n, t.as_secs_f64() * 1000.);

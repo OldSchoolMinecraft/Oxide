@@ -381,8 +381,15 @@ impl crate::world_mobs::Surroundings for LocalWorld {
             .collect()
     }
     fn vehicles(&self, bb: BoundingBox) -> Vec<BoundingBox> {
-        self.entities
-            .values()
+        // In ID order either way; a boat out of the map for its own update is in neither.
+        let listed = self
+            .boat_ids
+            .iter()
+            .flatten()
+            .filter_map(|id| self.entities.get(id));
+        let all = self.boat_ids.is_none().then(|| self.entities.values());
+        listed
+            .chain(all.into_iter().flatten())
             .filter(|e| matches!(e.kind, Kind::Boat(_)))
             .map(Entity::bounds)
             .filter(|b| b.intersects(bb))

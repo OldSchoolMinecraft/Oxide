@@ -513,6 +513,7 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
         length,
         looping: false,
         loop_start: 0.,
+        hold: false,
         fade_in: 3.,
         fade_out: 4.,
         cancel_on_move: true,

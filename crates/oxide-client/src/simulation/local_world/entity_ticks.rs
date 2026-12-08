@@ -18,6 +18,9 @@ impl LocalWorld {
 
     /// The end of World.loadedEntityList.
     pub(super) fn join(&mut self, entity: Entity) {
+        if matches!(entity.kind, Kind::Boat(_)) {
+            self.boat_ids = None;
+        }
         self.entities.insert(self.next_entity, entity);
         self.next_entity += 1;
     }
@@ -43,6 +46,13 @@ impl LocalWorld {
     /// included, each with the chunks 32 blocks around it loaded; the player in its place.
     pub(super) fn update_entities(&mut self) {
         self.update_bolts();
+        self.boat_ids = Some(
+            self.entities
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, Kind::Boat(_)))
+                .map(|(&id, _)| id)
+                .collect(),
+        );
         let mut cursor = i32::MIN;
         let mut player = false;
         loop {
@@ -63,6 +73,7 @@ impl LocalWorld {
                 self.update_entity(id);
             }
         }
+        self.boat_ids = None;
     }
 
     /// World.updateEntities: a rider waits for its mount's update, unless the mount is dead

@@ -2902,3 +2902,40 @@ fn sand_placed_over_falling_sand_waits_for_it() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn chunks_wait_for_a_light_backlog() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-light-stall-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&dir, "Light stall", "173", 2, &cancel)?;
+    // Boxes two apart never merge, and block light deep in the bedrock changes nothing.
+    let (cx, cz) = current_chunk(world.player.feet);
+    let base = IVec3::new(cx * 16, 0, cz * 16);
+    for n in 0..=LIGHT_STALL as i32 {
+        let p = base + IVec3::new(n % 8 * 2, 0, n / 8 % 8 * 2);
+        light_queue::schedule(&mut world, light_queue::Kind::Block, p, p);
+    }
+    assert!(world.lights.len() > LIGHT_STALL);
+    world.player.feet.x += 64. * 16.;
+    let stalled = Instant::now();
+    while stalled.elapsed() < Duration::from_millis(300) {
+        world.stream(Duration::from_millis(8))?;
+        std::thread::yield_now();
+    }
+    assert!(
+        world.terrain.chunks.is_empty(),
+        "installed past the backlog"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while world.terrain.chunks.is_empty() {
+        assert!(Instant::now() < deadline, "never caught up");
+        world.light();
+        world.stream(Duration::from_millis(8))?;
+        std::thread::yield_now();
+    }
+    assert!(world.lights.len() <= LIGHT_STALL);
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

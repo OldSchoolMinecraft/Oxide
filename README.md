@@ -116,7 +116,8 @@ or right click an empty slot for a new one. In the editor:
   does not quite loop.
 
 Emotes are saved as `.json` files in the `emotes` folder of the client's data folder, and files
-dropped there (Emotecraft's too) appear among the wheel's emotes the next time it opens. The
+dropped there (Emotecraft's and Player Animation Library's too) appear among the wheel's emotes
+the next time it opens. The
 file format is described at the top of `crates/oxide-client/src/entity/emote.rs`.
 
 **Custom models.** An emote can bring models with it: a hat, something in the hand, a chair.

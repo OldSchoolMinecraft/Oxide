@@ -547,6 +547,7 @@ fn main() -> Result<()> {
         emote_view: None,
         emote_anchor: glam::DVec3::ZERO,
         emote_shared: false,
+        emote_next: None,
         emote_editor: None,
         emote_editor_view: camera::Perspective::FirstPerson,
         zoom_mouse: Default::default(),
@@ -719,6 +720,8 @@ struct App {
     emote_anchor: glam::DVec3,
     /// The emote playing was sent to the Hydra channel, so its end is owed there too.
     emote_shared: bool,
+    /// The emote to play once the held one being let go has played back to its start.
+    emote_next: Option<Arc<emote::Clip>>,
     /// The emote editor, while it is open (`app::editing`).
     emote_editor: Option<emote_editor::Editor>,
     /// The view to return to when the editor closes.
