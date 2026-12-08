@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/client.ico");
     build_identity();
+    built_in_emotes();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("../../assets/client.ico")
@@ -24,6 +25,60 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
         println!("cargo:rustc-link-arg-bins=-zstack-size=8388608");
     }
+}
+
+/// Lists every `.json` of `assets/emotes` as a built-in emote, so a clip put there ships with
+/// the client without being named anywhere. The clips of `FIRST` lead, in that order, as the
+/// wheel and its saved layouts have known them; the rest follow in name order.
+fn built_in_emotes() {
+    const FIRST: [&str; 10] = [
+        "wave",
+        "clap",
+        "dance",
+        "sit",
+        "facepalm",
+        "shrug",
+        "bow",
+        "tip_hat",
+        "rat_dance",
+        "scuba_dance",
+    ];
+    let folder = "../../assets/emotes";
+    // A directory makes Cargo rescan it, so a clip added, removed or edited is picked up.
+    println!("cargo:rerun-if-changed={folder}");
+    let mut ids: Vec<String> = std::fs::read_dir(folder)
+        .expect("read assets/emotes")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let json = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            json.then(|| path.file_stem()?.to_str().map(str::to_owned))?
+        })
+        .collect();
+    let place = |id: &str| {
+        FIRST
+            .iter()
+            .position(|first| *first == id)
+            .unwrap_or(FIRST.len())
+    };
+    ids.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| a.cmp(b)));
+    let mut list = format!(
+        "const BUILT_IN: [(&str, &str); {}] = [
+",
+        ids.len()
+    );
+    for id in &ids {
+        list += &format!(
+            "    ({id:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../assets/emotes/{id}.json\"))),
+"
+        );
+    }
+    list += "];
+";
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR"))
+        .join("built_in_emotes.rs");
+    std::fs::write(out, list).expect("write the built-in emote list");
 }
 
 /// Records the build for benchmark reports: the git revision and whether tracked files

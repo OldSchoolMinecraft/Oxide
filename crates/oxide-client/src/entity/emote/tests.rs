@@ -1,4 +1,5 @@
 use super::*;
+use std::f32::consts::TAU;
 use web_time::Duration;
 
 const CLIP: &str = r#"{
@@ -26,10 +27,15 @@ fn built_in_emotes_load() {
                 clip.sample(clip.length - 1e-3),
             );
             for (from, to) in start.iter().zip(&end) {
-                for (a, b) in [(from.rot, to.rot), (from.pos, to.pos)] {
+                // An angle may come round a whole turn on, which is the same pose.
+                for (a, b, turn) in [(from.rot, to.rot, TAU), (from.pos, to.pos, f32::MAX)] {
                     let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+                    let apart = |a: f32, b: f32| {
+                        let apart = (a - b).abs() % turn;
+                        apart.min(turn - apart)
+                    };
                     assert!(
-                        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02),
+                        a.iter().zip(b).all(|(a, b)| apart(*a, b) < 0.02),
                         "{} jumps where it loops",
                         clip.id
                     );
@@ -91,6 +97,72 @@ fn playing_fades_in_and_out() {
     assert!((playing.pose(at(12.)).weight - 0.5).abs() < 1e-3);
     assert!(!playing.finished(at(13.)));
     assert!(playing.finished(at(14.1)));
+}
+
+#[test]
+fn a_clip_that_strays_walks_its_player_back() {
+    // A dance that carries the player a block to the side and loops there and back.
+    let text = r#"{
+        "format": 1, "name": "Stray", "length": 40, "loop": true, "fade_in": 0, "fade_out": 4,
+        "bones": {"root": {"pos": [
+            {"t": 0, "v": [0, 0, 0]}, {"t": 20, "v": [16, 2, 0]}, {"t": 40, "v": [0, 0, 0]}
+        ]}}
+    }"#;
+    let clip = Arc::new(Clip::parse("stray", text).unwrap());
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    let root = |pose: &Pose| pose.bone(Bone::Root).pos.unwrap();
+    // Playing, the offset over the ground is the clip's own, and the legs are the clip's.
+    let mut playing = Playing::new(clip.clone(), start);
+    let pose = playing.pose(at(20.));
+    assert_eq!((pose.weight, pose.ground, pose.stride), (1., 1., 0.));
+    // Stopped a block away, the pose is let go over fade_out as ever, but the player comes
+    // back at a walk: the clip rests where it stopped, and the legs step.
+    playing.stop(at(20.));
+    let walk = 16. / WALK_PACE;
+    let mut ground = 1.;
+    let mut stepped = false;
+    for tick in 1..walk as usize {
+        let now = at(20. + tick as f32);
+        let pose = playing.pose(now);
+        assert_eq!(root(&pose), [16., 2., 0.], "the clip rests");
+        assert!(
+            pose.ground < ground && pose.ground > 0.,
+            "{tick}: {}",
+            pose.ground
+        );
+        assert!(pose.stride.abs() <= STRIDE_SWING);
+        stepped |= pose.stride.abs() > 0.3;
+        assert_eq!(pose.weight == 0., tick >= 4, "{tick}");
+        assert!(!playing.finished(now), "{tick}");
+        ground = pose.ground;
+    }
+    assert!(stepped);
+    assert!(playing.finished(at(20. + walk)));
+    let home = playing.pose(at(20. + walk));
+    assert!(
+        home.ground.abs() < 1e-6 && home.stride.abs() < 1e-3,
+        "{} {}",
+        home.ground,
+        home.stride
+    );
+    // Stopped near where it began, it fades straight back.
+    let mut near = Playing::new(clip, start);
+    near.stop(at(42.));
+    assert_eq!(near.pose(at(44.)).stride, 0.);
+    assert!((near.pose(at(44.)).ground - 0.5).abs() < 1e-3);
+    assert!(near.finished(at(46.1)));
+    // A one-shot clip that ends away plays to its end at full weight and walks back from it.
+    let text = text.replace(r#""loop": true, "#, "").replace(
+        r#"{"t": 40, "v": [0, 0, 0]}"#,
+        r#"{"t": 40, "v": [0, 0, -12]}"#,
+    );
+    let playing = Playing::new(Arc::new(Clip::parse("away", &text).unwrap()), start);
+    assert_eq!(playing.pose(at(39.)).weight, 1.);
+    assert!(!playing.finished(at(40.)));
+    let pose = playing.pose(at(44.));
+    assert!(pose.weight == 0. && pose.ground > 0.5 && pose.stride != 0.);
+    assert!(playing.finished(at(40. + 12. / WALK_PACE)));
 }
 
 #[test]

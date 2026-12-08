@@ -79,6 +79,15 @@ pub const TICKS_PER_SECOND: f32 = 20.;
 /// How long a one-shot clip's preview rests on its last pose before it replays, in ticks.
 const PREVIEW_PAUSE: f32 = 12.;
 const FORMAT: u64 = 1;
+/// How far over the ground, in model pixels, a clip may leave its player from where it began
+/// and still fade straight back; from farther the player walks back.
+const STRAY: f32 = 3.;
+/// The pace of that walk, in model pixels a tick: an easy one, well under a player's own.
+const WALK_PACE: f32 = 1.25;
+/// The ground covered by one stride of it, both legs, in model pixels.
+const STRIDE: f32 = 10.;
+/// How far the legs swing in it, in radians.
+const STRIDE_SWING: f32 = 0.7;
 /// Models one clip may bring.
 pub const MAX_MODELS: usize = 8;
 
@@ -277,6 +286,11 @@ pub struct PosedModel {
 #[derive(Clone, Debug)]
 pub struct Pose {
     pub weight: f32,
+    /// How much of the root's offset over the ground there is (0 to 1): `weight`, but for a
+    /// clip that ended away from where it began, whose player walks back.
+    pub ground: f32,
+    /// The swing of the legs walking back, in radians: the right leg's, the left's opposite.
+    pub stride: f32,
     pub bones: [BonePose; BONES],
     /// Whether the head's rotation adds to where the player looks, or replaces it.
     pub head_follows_look: bool,
@@ -1079,6 +1093,20 @@ enum Run {
     Held(f32),
 }
 
+/// The walk back to where a clip began, from where it left its player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WalkBack {
+    /// When it sets off, in ticks since the clip began: the clip rests at this moment.
+    from: f32,
+    /// How long it takes, in ticks.
+    ticks: f32,
+    /// How far it is, in model pixels.
+    distance: f32,
+    /// How much of the clip's offset was showing as it set off (a clip stopped while fading
+    /// in had not gone all the way).
+    shown: f32,
+}
+
 /// A clip being played by one player.
 #[derive(Clone, Debug)]
 pub struct Playing {
@@ -1117,7 +1145,8 @@ impl Playing {
         }
     }
 
-    /// Starts fading out; the clip keeps moving until it is `finished`.
+    /// Starts fading out; the clip keeps moving until it is `finished`, or rests while its
+    /// player walks back to where it began (`walk_back`).
     pub fn stop(&mut self, now: Instant) {
         self.stopped.get_or_insert(now);
     }
@@ -1136,43 +1165,108 @@ impl Playing {
         }
     }
 
+    fn smooth(weight: f32) -> f32 {
+        weight * weight * (3. - 2. * weight)
+    }
+
+    fn ramp(elapsed: f32, fade: f32) -> f32 {
+        if fade <= 0. {
+            1.
+        } else {
+            (elapsed / fade).clamp(0., 1.)
+        }
+    }
+
+    /// When the clip was stopped, in ticks since it began.
+    fn stopped_at(&self) -> Option<f32> {
+        self.stopped.map(|stopped| {
+            stopped
+                .saturating_duration_since(self.started)
+                .as_secs_f32()
+                * TICKS_PER_SECOND
+        })
+    }
+
+    /// The walk back the clip ends with, if where it ends (stopped, or a one-shot clip at its
+    /// end) its root is farther than `STRAY` over the ground from where the player stands.
+    fn walk_back(&self) -> Option<WalkBack> {
+        if self.run != Run::Live {
+            return None;
+        }
+        let clip = &self.clip;
+        let end = (!clip.looping).then_some(clip.length);
+        let from = match (self.stopped_at(), end) {
+            (Some(stopped), Some(end)) => stopped.min(end),
+            (Some(at), None) | (None, Some(at)) => at,
+            (None, None) => return None,
+        };
+        let [x, _, z] = clip
+            .track(Target::Bone(Bone::Root), Channel::Pos)?
+            .sample(clip.tick_at(from));
+        let shown = Self::smooth(Self::ramp(from, clip.fade_in));
+        let distance = x.hypot(z) * shown;
+        (distance > STRAY).then(|| WalkBack {
+            from,
+            ticks: (distance / WALK_PACE).max(clip.fade_out),
+            distance,
+            shown,
+        })
+    }
+
     fn weight(&self, now: Instant) -> f32 {
         if self.run != Run::Live {
             return 1.;
         }
         let ticks = self.ticks(now);
         let clip = &self.clip;
-        let ramp = |elapsed: f32, fade: f32| {
-            if fade <= 0. {
-                1.
-            } else {
-                (elapsed / fade).clamp(0., 1.)
+        let mut weight = Self::ramp(ticks, clip.fade_in);
+        match self.walk_back() {
+            // The pose is let go where the clip rests; the walk brings the player back.
+            Some(walk) => weight = weight.min(1. - Self::ramp(ticks - walk.from, clip.fade_out)),
+            None => {
+                if !clip.looping {
+                    weight = weight.min(Self::ramp(clip.length - ticks, clip.fade_out));
+                }
+                if let Some(stopped) = self.stopped_at() {
+                    weight = weight.min(1. - Self::ramp(ticks - stopped, clip.fade_out));
+                }
             }
-        };
-        let mut weight = ramp(ticks, clip.fade_in);
-        if !clip.looping {
-            weight = weight.min(ramp(clip.length - ticks, clip.fade_out));
-        }
-        if let Some(stopped) = self.stopped {
-            let since = now.saturating_duration_since(stopped).as_secs_f32() * TICKS_PER_SECOND;
-            weight = weight.min(1. - ramp(since, clip.fade_out));
         }
         // Smoothstep, so a pose eases in and out of the vanilla one.
-        weight * weight * (3. - 2. * weight)
+        Self::smooth(weight)
     }
 
     pub fn finished(&self, now: Instant) -> bool {
-        (self.run == Run::Live && !self.clip.looping && self.ticks(now) >= self.clip.length)
-            || self.stopped.is_some_and(|stopped| {
-                now.saturating_duration_since(stopped).as_secs_f32() * TICKS_PER_SECOND
-                    >= self.clip.fade_out
-            })
+        let ticks = self.ticks(now);
+        if let Some(walk) = self.walk_back() {
+            return ticks >= walk.from + walk.ticks;
+        }
+        (self.run == Run::Live && !self.clip.looping && ticks >= self.clip.length)
+            || self
+                .stopped_at()
+                .is_some_and(|stopped| ticks - stopped >= self.clip.fade_out)
     }
 
     pub fn pose(&self, now: Instant) -> Pose {
-        let ticks = self.ticks(now);
+        let mut ticks = self.ticks(now);
+        let weight = self.weight(now);
+        let (mut ground, mut stride) = (weight, 0.);
+        if let Some(walk) = self.walk_back()
+            && ticks > walk.from
+        {
+            let gone = Self::smooth(((ticks - walk.from) / walk.ticks).clamp(0., 1.));
+            ground = walk.shown * (1. - gone);
+            // The legs step with the ground covered, from standing to standing.
+            let strides = (walk.distance / STRIDE).round().max(1.);
+            stride = (gone * strides * std::f32::consts::TAU).sin()
+                * STRIDE_SWING
+                * (gone * std::f32::consts::PI).sin().max(0.).sqrt();
+            ticks = walk.from;
+        }
         Pose {
-            weight: self.weight(now),
+            weight,
+            ground,
+            stride,
             bones: self.clip.sample(ticks),
             head_follows_look: self.clip.head_follows_look,
             models: self.clip.sample_models(ticks),
@@ -1180,36 +1274,8 @@ impl Playing {
     }
 }
 
-const BUILT_IN: [(&str, &str); 10] = [
-    ("wave", include_str!("../../../../assets/emotes/wave.json")),
-    ("clap", include_str!("../../../../assets/emotes/clap.json")),
-    (
-        "dance",
-        include_str!("../../../../assets/emotes/dance.json"),
-    ),
-    ("sit", include_str!("../../../../assets/emotes/sit.json")),
-    (
-        "facepalm",
-        include_str!("../../../../assets/emotes/facepalm.json"),
-    ),
-    (
-        "shrug",
-        include_str!("../../../../assets/emotes/shrug.json"),
-    ),
-    ("bow", include_str!("../../../../assets/emotes/bow.json")),
-    (
-        "tip_hat",
-        include_str!("../../../../assets/emotes/tip_hat.json"),
-    ),
-    (
-        "rat_dance",
-        include_str!("../../../../assets/emotes/rat_dance.json"),
-    ),
-    (
-        "scuba_dance",
-        include_str!("../../../../assets/emotes/scuba_dance.json"),
-    ),
-];
+// `BUILT_IN`: every `.json` of `assets/emotes` by file name, listed by the build script.
+include!(concat!(env!("OUT_DIR"), "/built_in_emotes.rs"));
 
 /// The clips the wheel offers: the built-in ones, then the player's own.
 #[derive(Default)]

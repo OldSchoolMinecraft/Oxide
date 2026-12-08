@@ -561,7 +561,7 @@ const ARM_JOINT: Vec3 = Vec3::new(-1., 4., 0.);
 fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     use crate::emote::Bone;
     let w = emote.weight;
-    if w <= 0. {
+    if w <= 0. && emote.ground <= 0. {
         return;
     }
     let turn = |angles: &mut [f32; 3], bone: Bone| {
@@ -601,6 +601,8 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
         shift(&mut pose.leg_pivots[i], bone);
         pose.emote.leg_bends[i] = bend(bone);
         pose.emote.leg_scales[i] = scale(bone);
+        // Walking back from where the clip left the player, the legs step.
+        pose.legs[i][0] += emote.stride * [1., -1.][i];
     }
     turn(&mut pose.body, Bone::Torso);
     if let Some([_, y, _]) = emote.bone(Bone::Torso).pos {
@@ -625,8 +627,10 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     pose.emote.head_scale = scale(Bone::Head);
     let root = emote.bone(Bone::Root);
     if root.rot.is_some() || root.pos.is_some() || root.scale.is_some() {
+        // Over the ground the offset goes at the pace of the walk back, when there is one.
+        let [x, y, z] = root.pos.unwrap_or_default();
         pose.emote.root = Some((
-            root.pos.unwrap_or_default().map(|v| v * w),
+            [x * emote.ground, y * w, z * emote.ground],
             root.rot.unwrap_or_default().map(|v| v * w),
             scale(Bone::Root),
         ));
