@@ -368,6 +368,30 @@ pub fn sprite(
     );
 }
 
+#[cfg(not(test))]
+static ITEMS_3D: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// A test chooses for itself alone: tests run side by side.
+#[cfg(test)]
+thread_local! {
+    static ITEMS_3D: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Chooses how a dropped item that isn't a block is drawn from now on: release 1.12's sprite
+/// with a thickness, turning, or Beta's flat one facing the viewer.
+pub fn set_items_3d(on: bool) {
+    #[cfg(not(test))]
+    ITEMS_3D.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    ITEMS_3D.with(|choice| choice.set(on));
+}
+
+fn items_3d() -> bool {
+    #[cfg(not(test))]
+    return ITEMS_3D.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    ITEMS_3D.with(std::cell::Cell::get)
+}
+
 /// Returns true for every nonliving entity, including unsupported future IDs.
 pub fn append_entity(
     mesh: &mut Mesh,
@@ -380,6 +404,13 @@ pub fn append_entity(
     use crate::entities::Kind;
     let (world, yaw) = entity.transform(now);
     let pos = (world - origin).as_vec3();
+    // An arrow keeps its shape and its light between frames.
+    if let Kind::Object { kind: 60 } = entity.kind {
+        let turn = (yaw, entity.model_angles(now).pitch);
+        let mut look = entity.arrow_look.borrow_mut();
+        ArrowLook::append(&mut look, mesh, entity, terrain, pos, turn);
+        return true;
+    }
     let brightness = terrain.map_or(1., |t| crate::lighting::entity_brightness(t, entity));
     if entity.drop_motion.landed && matches!(entity.kind, Kind::Object { kind: 70 | 71 }) {
         return true;
@@ -415,9 +446,6 @@ pub fn append_entity(
                 (yaw, pitch, entity.rock_angle(now).to_radians()),
                 brightness,
             );
-        }
-        Kind::Object { kind: 60, .. } => {
-            arrow(mesh, pos, yaw, entity.model_angles(now).pitch, brightness)
         }
         Kind::Object {
             kind: kind @ (50 | 70 | 71),
@@ -510,7 +538,20 @@ pub fn append_entity(
                 crate::entities::ItemGroup::Leads(total) => total,
                 _ => *count,
             };
-            let copies = if count > 20 {
+            let block_id = *id as u8;
+            let is_3d = *id < 256 && crate::special_blocks::item_in_3d(block_id);
+            // Release 1.12's RenderEntityItem, for the items Beta draws as flat sprites.
+            let thick = !is_3d && items_3d();
+            let copies = if thick {
+                // RenderEntityItem.getModelCount.
+                match count {
+                    49.. => 5,
+                    33.. => 4,
+                    17.. => 3,
+                    2.. => 2,
+                    _ => 1,
+                }
+            } else if count > 20 {
                 4
             } else if count > 5 {
                 3
@@ -519,16 +560,60 @@ pub fn append_entity(
             } else {
                 1
             };
-            // RenderItem resets java.util.Random to 187 every frame.
-            let mut seed = (187_u64 ^ 0x5DEECE66D) & ((1_u64 << 48) - 1);
+            // RenderItem resets java.util.Random to 187 every frame; 1.12's RenderEntityItem
+            // to the item's ID and damage, so each kind of item has a pile of its own.
+            let seed = if thick {
+                i64::from(*id) + i64::from(*damage)
+            } else {
+                187
+            };
+            let mut seed = (seed as u64 ^ 0x5DEECE66D) & ((1_u64 << 48) - 1);
             let mut random = || {
                 seed = (seed.wrapping_mul(0x5DEECE66D).wrapping_add(11)) & ((1_u64 << 48) - 1);
                 (seed >> 24) as f32 / (1_u32 << 24) as f32
             };
+            if thick {
+                let tile = if *id < 256 {
+                    u32::from(
+                        crate::mesh::material(block_id, *damage as u8, &crate::mesh::FACES[5]).0,
+                    )
+                } else {
+                    crate::hud::item_tile(crate::inventory::ItemStack {
+                        id: *id as u16,
+                        damage: *damage as u16,
+                        count,
+                    })
+                    .unwrap_or(0)
+                };
+                // The model is half a block across, standing on the entity's feet: Beta's
+                // EntityItem is drawn from the middle of its quarter-block box, an eighth up.
+                // Its copies are 0.09375 apart at that scale, the pile centred on the item.
+                const STEP: f32 = 0.09375 * 0.5;
+                let turned = Mat4::from_translation(pos + Vec3::Y * (bob + 0.125))
+                    * Mat4::from_rotation_y(age / 20. + entity.drop_phase)
+                    * Mat4::from_translation(Vec3::Z * (-STEP * (copies - 1) as f32 * 0.5));
+                // The sprite is read from behind: turned about, 1.12's front faces +Z.
+                let model = Mat4::from_scale(Vec3::splat(0.5))
+                    * Mat4::from_rotation_y(std::f32::consts::PI)
+                    * Mat4::from_translation(Vec3::new(-0.5, -0.5, 1. / 32.));
+                for copy in 0..copies {
+                    let mut offset = Vec3::Z * (STEP * copy as f32);
+                    if copy > 0 {
+                        offset.x = (random() * 2. - 1.) * 0.15 * 0.5;
+                        offset.y = (random() * 2. - 1.) * 0.15 * 0.5;
+                    }
+                    crate::equipment::append_sprite(
+                        mesh,
+                        tile,
+                        if *id < 256 { 16. } else { 17. },
+                        turned * Mat4::from_translation(offset) * model,
+                        brightness,
+                    );
+                }
+                return true;
+            }
             for copy in 0..copies {
                 let mut center = pos + Vec3::Y * bob;
-                let block_id = *id as u8;
-                let is_3d = *id < 256 && crate::special_blocks::item_in_3d(block_id);
                 if copy > 0 {
                     let radius = if is_3d { 0.2 } else { 0.15 };
                     let offset =
@@ -679,50 +764,135 @@ fn cart_pose(terrain: &Terrain, p: DVec3) -> Option<(DVec3, f32, f32)> {
     ))
 }
 
-pub fn arrow(mesh: &mut Mesh, pos: Vec3, yaw: f32, pitch: f32, brightness: f32) {
-    let frame = Mat4::from_translation(pos)
-        * Mat4::from_rotation_y(yaw - std::f32::consts::FRAC_PI_2)
-        * Mat4::from_rotation_z(pitch)
-        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4)
-        * Mat4::from_scale(Vec3::splat(0.05625))
-        * Mat4::from_translation(Vec3::new(-4., 0., 0.));
-    for reverse in [false, true] {
-        let mut p = [
-            [-7., -2., -2.],
-            [-7., -2., 2.],
-            [-7., 2., 2.],
-            [-7., 2., -2.],
-        ];
-        if reverse {
-            p.reverse();
+/// RenderArrow's model as an arrow's yaw and pitch turn it, wherever the arrow is. Most arrows
+/// are stuck in the ground, turned the same way frame after frame, so each keeps its shape
+/// (`ArrowLook`) and a frame only adds where it stands.
+///
+/// The model's matrix puts a corner at its translation plus the corner turned and scaled, and
+/// only the translation holds the arrow's position, added last. The two parts are kept as the
+/// matrix makes them, so `append` gives the very numbers the matrix would.
+pub struct ArrowShape {
+    yaw: f32,
+    pitch: f32,
+    /// The matrix's translation for an arrow at the origin.
+    offset: Vec3,
+    /// The two ends, then the four blades: each corner turned and scaled.
+    corners: [Vec3; 24],
+}
+
+impl ArrowShape {
+    pub fn new(yaw: f32, pitch: f32) -> Self {
+        let frame = Mat4::from_rotation_y(yaw - std::f32::consts::FRAC_PI_2)
+            * Mat4::from_rotation_z(pitch)
+            * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4)
+            * Mat4::from_scale(Vec3::splat(0.05625))
+            * Mat4::from_translation(Vec3::new(-4., 0., 0.));
+        let mut corners = [Vec3::ZERO; 24];
+        let mut next = 0;
+        let mut quad = |points: [Vec3; 4]| {
+            for p in points {
+                corners[next] = frame.transform_vector3(p);
+                next += 1;
+            }
+        };
+        for reverse in [false, true] {
+            let mut p = [
+                [-7., -2., -2.],
+                [-7., -2., 2.],
+                [-7., 2., 2.],
+                [-7., 2., -2.],
+            ];
+            if reverse {
+                p.reverse();
+            }
+            quad(p.map(Vec3::from_array));
         }
-        quad(
-            mesh,
-            p.map(|p| frame.transform_point3(p.into())),
-            [
-                [0., 5. / 32.],
-                [5. / 32., 5. / 32.],
-                [5. / 32., 10. / 32.],
-                [0., 10. / 32.],
-            ],
-            14.,
-            Skin::Arrow as u32,
-            [brightness; 3],
-            1.,
-        );
+        for i in 1..=4 {
+            let rotation = Quat::from_rotation_x(i as f32 * std::f32::consts::FRAC_PI_2);
+            quad(
+                [[-8., -2., 0.], [8., -2., 0.], [8., 2., 0.], [-8., 2., 0.]]
+                    .map(|p| rotation * Vec3::from_array(p)),
+            );
+        }
+        Self {
+            yaw,
+            pitch,
+            offset: frame.w_axis.truncate(),
+            corners,
+        }
     }
-    for i in 1..=4 {
-        let rotation = Quat::from_rotation_x(i as f32 * std::f32::consts::FRAC_PI_2);
-        quad(
-            mesh,
-            [[-8., -2., 0.], [8., -2., 0.], [8., 2., 0.], [-8., 2., 0.]]
-                .map(|p| frame.transform_point3(rotation * Vec3::from_array(p))),
-            [[0., 0.], [0.5, 0.], [0.5, 5. / 32.], [0., 5. / 32.]],
-            14.,
-            Skin::Arrow as u32,
-            [brightness; 3],
-            1.,
-        );
+
+    /// Whether this is the shape of an arrow turned so.
+    pub fn turned(&self, yaw: f32, pitch: f32) -> bool {
+        (self.yaw, self.pitch) == (yaw, pitch)
+    }
+
+    /// The arrow at `pos`.
+    pub fn append(&self, mesh: &mut Mesh, pos: Vec3, brightness: f32) {
+        const END: [[f32; 2]; 4] = [
+            [0., 5. / 32.],
+            [5. / 32., 5. / 32.],
+            [5. / 32., 10. / 32.],
+            [0., 10. / 32.],
+        ];
+        const BLADE: [[f32; 2]; 4] = [[0., 0.], [0.5, 0.], [0.5, 5. / 32.], [0., 5. / 32.]];
+        let at = self.offset + pos;
+        mesh.vertices.reserve(24);
+        mesh.indices.reserve(36);
+        for (i, corners) in self.corners.as_chunks::<4>().0.iter().enumerate() {
+            quad(
+                mesh,
+                corners.map(|corner| at + corner),
+                if i < 2 { END } else { BLADE },
+                14.,
+                Skin::Arrow as u32,
+                [brightness; 3],
+                1.,
+            );
+        }
+    }
+}
+
+/// What an arrow's renderer keeps from one frame to the next (`Entity::arrow_look`): its shape
+/// while it stays turned as it is, and its light, which is read once a tick. An entity's light
+/// is that of the block it is in (Entity.getEntityBrightness), and it changes blocks only when
+/// it is ticked.
+pub struct ArrowLook {
+    shape: ArrowShape,
+    /// The tick and place the light was read on, and the light.
+    lit: Option<(web_time::Instant, DVec3, f32)>,
+}
+
+impl ArrowLook {
+    fn append(
+        look: &mut Option<Box<Self>>,
+        mesh: &mut Mesh,
+        entity: &crate::entities::Entity,
+        terrain: Option<&Terrain>,
+        pos: Vec3,
+        (yaw, pitch): (f32, f32),
+    ) {
+        let look = look.get_or_insert_with(|| {
+            Box::new(Self {
+                shape: ArrowShape::new(yaw, pitch),
+                lit: None,
+            })
+        });
+        if !look.shape.turned(yaw, pitch) {
+            look.shape = ArrowShape::new(yaw, pitch);
+        }
+        let brightness = terrain.map_or(1., |terrain| {
+            let now = (entity.animation_tick(), entity.current_position());
+            match look.lit {
+                Some((tick, at, light)) if (tick, at) == now => light,
+                _ => {
+                    let light = crate::lighting::entity_brightness(terrain, entity);
+                    look.lit = Some((now.0, now.1, light));
+                    light
+                }
+            }
+        });
+        look.shape.append(mesh, pos, brightness);
     }
 }
 

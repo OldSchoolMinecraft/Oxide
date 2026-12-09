@@ -1041,6 +1041,15 @@ fn settings_menus_fit() {
                 assert_eq!(gui.click([x + 75., y + 10.], (320, 240)), Some(action));
             }
         }
+        if screen == Screen::OxideSettings {
+            // The dropped items' choice is beside the Creative menu's, in the last row.
+            let rect = |setting| {
+                let action = Action::Change(setting);
+                controls.iter().find(|b| b.action == action).unwrap().rect
+            };
+            assert_eq!(rect(Setting::CreativeMenu), [5., 160., 150., 20.]);
+            assert_eq!(rect(Setting::DroppedItems), [165., 160., 150., 20.]);
+        }
         for (index, button) in controls.iter().enumerate() {
             let [x, y, width, height] = button.rect;
             assert!(x >= 0. && y >= 0. && x + width <= 320. && y + height <= 240.);
@@ -1090,6 +1099,7 @@ fn settings_menus_fit() {
             (Setting::SmoothZoom, Screen::VideoSettings),
             (Setting::DebugPerformance, Screen::Performance),
             (Setting::DebugWatermark, Screen::OxideSettings),
+            (Setting::DroppedItems, Screen::OxideSettings),
             (Setting::Fov, Screen::Options),
             (Setting::VSync, Screen::VideoSettings),
         ] {

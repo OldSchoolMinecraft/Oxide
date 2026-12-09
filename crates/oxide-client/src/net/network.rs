@@ -216,7 +216,8 @@ impl Connection {
                             let _=events_sender.try_send(Packet::Retry(protocol::Version::Beta11));
                             return Ok(());
                         },
-                        Packet::Disconnect(reason)=>bail!("Server disconnected: {reason}"),
+                        // GuiConnectFailed shows the server's reason as it came.
+                        Packet::Disconnect(reason)=>bail!("{reason}"),
                         packet=>{
                             ensure!(logged_in,"World data arrived before login");
                             send_until_stopped(&events_sender, packet, &reader_stop)?;
@@ -415,6 +416,10 @@ pub struct Session {
     pub paused: bool,
     /// Minecraft.timer: when the local world's next tick is due.
     next_tick: Instant,
+    /// What the local world's entities were last shown from: their revision, the tick they
+    /// were drawn from and how many the store held. While all three stand, the store still
+    /// shows them as they are, and a frame needn't copy every entity over again.
+    shown: Option<(u64, Instant, usize)>,
     /// What the local world's last update cost, for F3 and the frame log.
     pub local_timing: crate::frame_metrics::LocalTiming,
     strikes: i32,
@@ -727,6 +732,7 @@ impl Session {
             local: None,
             paused: false,
             next_tick: Instant::now(),
+            shown: None,
             local_timing: Default::default(),
             strikes: 0,
             terrain: Terrain::empty(),
@@ -1041,7 +1047,10 @@ impl Session {
             Command::Dig { status, hit } => {
                 self.send(protocol::digging(status, hit.pos, hit.face)?)
             }
-            Command::Use(hit) => self.send(protocol::use_item(hit, self.inventory.held())),
+            Command::Use(hit) => {
+                self.send(protocol::use_item(hit, self.inventory.held()))?;
+                self.shoot_bow(hit)
+            }
             Command::Entity { id, attack } => {
                 if let Some(own) = self.entities.own_id {
                     self.send(protocol::use_entity(own, id, attack))?;
@@ -1050,6 +1059,35 @@ impl Session {
             }
             Command::Hit(_) | Command::Mining(_) | Command::Release => Ok(()),
         }
+    }
+
+    /// Minecraft.clickMouse(1) with a bow in hand. A block that does nothing with the click
+    /// passes it on to the item (PlayerControllerMP.sendUseItem, a second Packet15 at the
+    /// air), and ItemBow.onItemRightClick takes an arrow from the client's own inventory,
+    /// hotbar first, without waiting for the server to say so.
+    fn shoot_bow(&mut self, hit: Option<crate::targeting::BlockHit>) -> Result<()> {
+        let held = self.inventory.held();
+        if held.is_none_or(|s| s.id != 261)
+            || hit.is_some_and(|h| crate::placement::activates(h.state))
+        {
+            return Ok(());
+        }
+        if hit.is_some() {
+            self.send(if self.version == protocol::Version::Beta11 {
+                protocol::beta11::use_item(None, held)
+            } else {
+                protocol::use_item(None, held)
+            })?;
+        }
+        // InventoryPlayer.consumeInventoryItem: one from the first stack of arrows.
+        let arrows = (36..45)
+            .chain(9..36)
+            .find(|&n| self.inventory.slots[n].is_some_and(|s| s.id == 262));
+        if let Some(n) = arrows {
+            let stack = self.inventory.slots[n].and_then(alpha::less);
+            self.inventory.set_slot(0, n as i16, stack);
+        }
+        Ok(())
     }
 
     /// Beta 1.1_02's PlayerControllerMP: Alpha's dig stream, with the server keeping the
@@ -1070,7 +1108,10 @@ impl Session {
             }
             Command::Mining(hit) => self.send(protocol::alpha::digging(1, hit.pos, hit.face)?),
             Command::Release => self.send(protocol::alpha::release()),
-            Command::Use(hit) => self.send(protocol::beta11::use_item(hit, self.inventory.held())),
+            Command::Use(hit) => {
+                self.send(protocol::beta11::use_item(hit, self.inventory.held()))?;
+                self.shoot_bow(hit)
+            }
             Command::Entity { id, attack } => {
                 if let Some(own) = self.entities.own_id {
                     self.send(protocol::use_entity(own, id, attack))?;

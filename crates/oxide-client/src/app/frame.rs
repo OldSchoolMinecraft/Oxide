@@ -166,6 +166,13 @@ impl App {
         self.hud.advance(dt.min(0.1), health);
         self.hud.cursor = self.cursor;
         self.hud.third_person = self.perspective != camera::Perspective::FirstPerson;
+        // An emote whose body is seen in first person has the player's own arms in it.
+        self.hud.hand_hidden = self
+            .local_entities
+            .tracked
+            .get(&0)
+            .and_then(|local| local.emote.as_ref())
+            .is_some_and(|playing| playing.clip.first_person == emote::FirstPerson::Body);
         self.hud.fancy = self.gui.options.fancy;
         self.hud.flight_speed = (self.flight.active && self.gui.screen == gui::Screen::Game)
             .then_some(self.gui.options.flight_speed);
@@ -251,7 +258,7 @@ impl App {
             view.set_position(view.precise_position() - glam::DVec3::Y * drop);
             view
         } else {
-            self.camera.view(self.perspective, terrain)
+            self.emote_view(terrain)
         }
     }
 
@@ -394,6 +401,22 @@ impl App {
                     origin,
                 ));
             }
+            // In first person, what the player sees of an emote that is one to see so: the
+            // hand that holds the cigarette, and the cigarette.
+            if !self.hud.third_person
+                && !self.hud.sleeping
+                && !self.options.entity_preview
+                && let Some(local) = self.local_entities.tracked.get(&0)
+            {
+                entities_mesh.append(entity_mesh::first_person_emote(
+                    local,
+                    terrain,
+                    now,
+                    origin,
+                    view.forward(),
+                    self.appearances.look(&self.options.username),
+                ));
+            }
             // The pet, which the emote editor's view of the player leaves out.
             if self.emote_editor.is_none() {
                 entities_mesh.append(entity_mesh::build_world_appearance(
@@ -416,6 +439,7 @@ impl App {
                             origin,
                             view.forward(),
                             &self.atlas.ui.glyph_widths,
+                            self.show_performance,
                         )
                     },
                 )
@@ -481,6 +505,8 @@ impl App {
                 * std::mem::size_of::<mesh::Vertex>()
                 + entities_mesh.indices.len() * std::mem::size_of::<u32>();
             renderer.stats.entity_mesh_ms = entity_started.elapsed().as_secs_f64() * 1000.;
+            // The next frame's entities are built in this one's buffers.
+            entity_mesh::recycle(entities_mesh);
         }
     }
 

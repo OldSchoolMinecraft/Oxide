@@ -203,6 +203,10 @@ struct Builder<'a> {
     waist: Option<Mat4>,
     /// For the emote editor: which vertices belong to which bone, when it asks.
     picks: Option<Vec<Pick>>,
+    /// Where the emote's emitters have got to, by their place in the clip, about the mesh's
+    /// origin, and the way their particles set off (blocks a tick): kept when particles are
+    /// to be given off from them.
+    emitters: Option<Vec<(usize, Vec3, Vec3)>>,
 }
 impl Builder<'_> {
     /// Notes that the vertices added since `start` are `target`'s, when picks are kept.
@@ -508,6 +512,8 @@ struct EmotePose {
     root: Option<([f32; 3], [f32; 3], [f32; 3])>,
     /// The models the emote brings, as they stand at this moment.
     models: Vec<crate::emote::PosedModel>,
+    /// The points of them that give particles off.
+    emitters: Vec<(crate::emote::Target, [f32; 3], [f32; 3])>,
 }
 impl Default for EmotePose {
     fn default() -> Self {
@@ -522,6 +528,7 @@ impl Default for EmotePose {
             leg_scales: [[1.; 3]; 2],
             root: None,
             models: Vec::new(),
+            emitters: Vec::new(),
         }
     }
 }
@@ -592,6 +599,14 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     };
     for (i, bone) in [Bone::RightArm, Bone::LeftArm].into_iter().enumerate() {
         turn(&mut pose.arms[i], bone);
+        // An arm the clip turns is the clip's: the other arm's swing, at a block hit or
+        // placed, twists the shoulders and would carry it along. It stays at its own.
+        if emote.bone(bone).rot.is_some() {
+            let rest = [[-5., 0.], [5., 0.]][i];
+            let pivot = &mut pose.arm_pivots[i];
+            pivot[0] += (rest[0] - pivot[0]) * w;
+            pivot[2] += (rest[1] - pivot[2]) * w;
+        }
         shift(&mut pose.arm_pivots[i], bone);
         pose.emote.arm_bends[i] = bend(bone);
         pose.emote.arm_scales[i] = scale(bone);
@@ -637,6 +652,7 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     }
     // A model has no vanilla pose to blend from: it is there for as long as the emote is.
     pose.emote.models = emote.models;
+    pose.emote.emitters = emote.emitters;
 }
 
 #[cfg(test)]
@@ -760,7 +776,8 @@ pub fn build_visible_world(
         visible += usize::from(keep);
         keep
     });
-    let mut mesh = build_filtered(
+    let mut mesh = build_filtered_into(
+        spare(),
         filtered,
         now,
         time,
@@ -779,6 +796,33 @@ pub fn build_visible_world(
     (mesh, visible)
 }
 
+thread_local! {
+    /// The buffers of the last world's worth of entities drawn, emptied (`recycle`).
+    static SPARE: std::cell::RefCell<Mesh> = std::cell::RefCell::default();
+}
+
+/// An empty mesh with the room the last frame's entities needed, when that was given back.
+fn spare() -> Mesh {
+    SPARE.with(|spare| std::mem::take(&mut *spare.borrow_mut()))
+}
+
+/// Gives back the mesh `build_visible_world` made, once it is uploaded, for the next frame to
+/// fill. A crowd's mesh is megabytes: built in a new buffer every frame, it is grown from
+/// nothing through fresh memory each time, which costs more than working out its vertices.
+/// A buffer many times larger than this frame needed is let go instead.
+pub fn recycle(mut mesh: Mesh) {
+    const SMALL: usize = 4096;
+    let roomy = |used: usize, capacity: usize| capacity > SMALL && capacity / 8 > used;
+    if roomy(mesh.vertices.len(), mesh.vertices.capacity())
+        || roomy(mesh.indices.len(), mesh.indices.capacity())
+    {
+        return;
+    }
+    mesh.vertices.clear();
+    mesh.indices.clear();
+    SPARE.with(|spare| *spare.borrow_mut() = mesh);
+}
+
 fn build_filtered<'a>(
     entities: impl Iterator<Item = &'a Entity>,
     now: Instant,
@@ -788,7 +832,31 @@ fn build_filtered<'a>(
     view: Vec3,
     appearances: Option<&crate::player_appearance::Appearances>,
 ) -> Mesh {
-    let mut mesh = Mesh::default();
+    let mesh = Mesh::default();
+    build_filtered_into(
+        mesh,
+        entities,
+        now,
+        time,
+        terrain,
+        origin,
+        view,
+        appearances,
+    )
+}
+
+/// `build_filtered` after what `mesh` holds.
+#[allow(clippy::too_many_arguments)]
+fn build_filtered_into<'a>(
+    mut mesh: Mesh,
+    entities: impl Iterator<Item = &'a Entity>,
+    now: Instant,
+    time: f32,
+    terrain: Option<&crate::terrain::Terrain>,
+    origin: glam::DVec3,
+    view: Vec3,
+    appearances: Option<&crate::player_appearance::Appearances>,
+) -> Mesh {
     for entity in entities {
         if entity.byte(0) & 0x20 != 0
             || entity.projectile.hidden
@@ -867,6 +935,7 @@ fn build_filtered<'a>(
             root: None,
             waist: None,
             picks: None,
+            emitters: None,
         };
         let swing = entity.swing_pair(now);
         match &entity.kind {
@@ -1437,10 +1506,131 @@ pub fn emote_portrait(
         root: None,
         waist: None,
         picks: None,
+        emitters: None,
     };
     biped(&mut b, entity, [0.; 2], false, false, now);
     gui_relight(&mut mesh);
     mesh
+}
+
+/// The turn, about the eyes, that takes what a player's body holds in front of it to where
+/// the player looks along `view`: round to the way the head is turned, then up or down with
+/// it. What is seen of an emote in first person is turned so, to stay in view as the other
+/// hand does.
+pub fn first_person_turn(entity: &Entity, now: Instant, view: Vec3) -> Quat {
+    let (_, rotation) = crate::entity_pose::frame(entity, None, now, glam::DVec3::ZERO);
+    // The model's face looks along -Z.
+    let flat = |v: Vec3| Vec3::new(v.x, 0., v.z).normalize_or_zero();
+    let (body, level) = (flat(rotation * Vec3::NEG_Z), flat(view));
+    if body == Vec3::ZERO || level == Vec3::ZERO {
+        return Quat::IDENTITY;
+    }
+    Quat::from_rotation_arc(level, view.normalize()) * Quat::from_rotation_arc(body, level)
+}
+
+/// What a player sees of their own emote in first person, when its clip is one to see so
+/// (`Clip::first_person`), about the eyes at `origin` and lit as the player is: the arms the
+/// clip moves and the models it brings, turned with the `view` (`first_person_turn`), or the
+/// body below the head, where it is. Empty for any other clip, or none.
+pub fn first_person_emote(
+    entity: &Entity,
+    terrain: Option<&crate::terrain::Terrain>,
+    now: Instant,
+    origin: glam::DVec3,
+    view: Vec3,
+    look: Option<crate::player_appearance::Look>,
+) -> Mesh {
+    use crate::emote::{Bone, FirstPerson, Target};
+    let Some(clip) = entity
+        .emote
+        .as_ref()
+        .map(|playing| &playing.clip)
+        .filter(|clip| clip.first_person != FirstPerson::No)
+    else {
+        return Mesh::default();
+    };
+    let body = clip.first_person == FirstPerson::Body;
+    let moved = |bone: Bone| {
+        clip.tracks()
+            .iter()
+            .any(|track| track.target == Target::Bone(bone))
+    };
+    let (whole, picks) = player_picks(entity, now, origin, look);
+    // The body stays where it is: only what is held in view turns with it.
+    let turn = if body {
+        Quat::IDENTITY
+    } else {
+        first_person_turn(entity, now, view)
+    };
+    let brightness = terrain.map_or(1., |terrain| {
+        crate::lighting::entity_brightness(terrain, entity)
+    });
+    let mut mesh = Mesh::default();
+    for pick in picks {
+        let shown = match pick.target {
+            // The eyes are in the head: all but it.
+            Target::Bone(bone) if body => bone != Bone::Head,
+            Target::Bone(bone @ (Bone::RightArm | Bone::LeftArm)) => moved(bone),
+            Target::Bone(_) => false,
+            Target::Model(_) | Target::ModelBone(..) => true,
+        };
+        if !shown {
+            continue;
+        }
+        // The vertices of one bone, with the faces drawn among them.
+        let base = mesh.vertices.len() as u32;
+        let (start, end) = (pick.vertices.start as u32, pick.vertices.end as u32);
+        mesh.vertices
+            .extend(whole.vertices[pick.vertices.clone()].iter().map(|vertex| {
+                let mut vertex = *vertex;
+                vertex.tint = vertex.tint.map(|c| c * brightness);
+                vertex.position = (turn * Vec3::from(vertex.position)).to_array();
+                vertex
+            }));
+        mesh.indices.extend(
+            whole
+                .indices
+                .chunks_exact(3)
+                .filter(|face| face.iter().all(|index| (start..end).contains(index)))
+                .flatten()
+                .map(|index| index - start + base),
+        );
+    }
+    mesh
+}
+
+/// Where in the world each emitter of the player's emote is just now, by its place in the
+/// clip's `particles`, and the way its particles set off, in blocks a tick. The player is posed as it is drawn, into a mesh that is thrown away.
+pub fn emote_emitters(
+    entity: &Entity,
+    terrain: Option<&crate::terrain::Terrain>,
+    now: Instant,
+) -> Vec<(usize, glam::DVec3, glam::DVec3)> {
+    let origin = entity.transform(now).0;
+    let (base, rotation) = crate::entity_pose::frame(entity, terrain, now, origin);
+    let mut mesh = Mesh::default();
+    let mut b = Builder {
+        classic: entity.classic_walk,
+        mesh: &mut mesh,
+        base,
+        rotation,
+        scale: 1. / 16.,
+        stretch: Vec3::ONE,
+        material: player_material(None),
+        tint: [1.; 3],
+        angles: entity.model_angles(now),
+        root: None,
+        waist: None,
+        picks: None,
+        emitters: Some(Vec::new()),
+    };
+    biped(&mut b, entity, entity.swing_pair(now), false, false, now);
+    b.emitters
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(index, point, velocity)| (index, origin + point.as_dvec3(), velocity.as_dvec3()))
+        .collect()
 }
 
 /// A player's body and its emote's models as the world draws them about `origin`, with which
@@ -1466,6 +1656,7 @@ pub fn player_picks(
         root: None,
         waist: None,
         picks: Some(Vec::new()),
+        emitters: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     let picks = b.picks.take().unwrap_or_default();
@@ -1513,6 +1704,7 @@ pub fn portrait_with_fire(
         root: None,
         waist: None,
         picks: None,
+        emitters: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     held_equipment(&mut b, entity, now);
@@ -1604,6 +1796,7 @@ pub fn local_armor(
             root: None,
             waist: None,
             picks: None,
+            emitters: None,
         };
         armor(&mut b, &inventory.slots[5..9], entity, now);
     }
@@ -1640,6 +1833,7 @@ pub(crate) fn cuboid_reference_mesh(case: &serde_json::Value) -> Mesh {
         root: None,
         waist: None,
         picks: None,
+        emitters: None,
     }
     .add(part);
     mesh

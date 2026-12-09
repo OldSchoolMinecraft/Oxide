@@ -656,3 +656,26 @@ fn creative_menu_is_a_choice_that_is_kept() -> Result<()> {
     std::fs::remove_file(&path)?;
     Ok(())
 }
+
+#[test]
+fn dropped_items_are_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-dropped-items-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Beta's flat sprites until release 1.12's are chosen, on Oxide Settings.
+    assert!(!options.dropped_items_3d);
+    assert_eq!(options.label(Setting::DroppedItems), "Dropped Items: Flat");
+    assert!(Setting::OXIDE.contains(&Setting::DroppedItems));
+    options.change(Setting::DroppedItems);
+    assert_eq!(options.label(Setting::DroppedItems), "Dropped Items: 3D");
+    options.save(&path)?;
+    assert!(Settings::load(&path).dropped_items_3d);
+    options.change(Setting::DroppedItems);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).dropped_items_3d);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}

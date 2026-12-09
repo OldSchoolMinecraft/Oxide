@@ -123,6 +123,7 @@ pub enum Setting {
     ClassicWalk,
     ItemTooltips,
     CreativeMenu,
+    DroppedItems,
     MenuLogo,
     PetAge,
     DiscordPresence,
@@ -230,13 +231,14 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 6] = [
+    pub const OXIDE: [Self; 7] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
         Self::ClassicWalk,
         Self::ItemTooltips,
         Self::CreativeMenu,
+        Self::DroppedItems,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -471,6 +473,10 @@ pub struct Settings {
     /// The Creative inventory is release 1.0's one list; off, it is release 1.6.4's, with its
     /// tabs (`creative_inventory::Style`).
     pub classic_creative: bool,
+    /// A dropped item that isn't a block is its sprite with a thickness, turning as blocks do,
+    /// as release 1.12 draws it; off, it is Beta's flat sprite facing the viewer
+    /// (`object_mesh::set_items_3d`).
+    pub dropped_items_3d: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
@@ -592,6 +598,7 @@ impl Default for Settings {
             classic_walk: false,
             modern_tooltips: false,
             classic_creative: false,
+            dropped_items_3d: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             pet: crate::pet::Pet::None,
@@ -874,6 +881,10 @@ impl Settings {
                     "1.6.4"
                 }
             ),
+            DroppedItems => format!(
+                "Dropped Items: {}",
+                if self.dropped_items_3d { "3D" } else { "Flat" }
+            ),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
             PetAge => format!(
                 "Pet Age: {}",
@@ -1098,6 +1109,7 @@ impl Settings {
             ClassicWalk => self.classic_walk = !self.classic_walk,
             ItemTooltips => self.modern_tooltips = !self.modern_tooltips,
             CreativeMenu => self.classic_creative = !self.classic_creative,
+            DroppedItems => self.dropped_items_3d = !self.dropped_items_3d,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             PetAge => self.pet_kitten = !self.pet_kitten,
             DiscordPresence => self.discord_presence = (self.discord_presence + 1) % 3,
@@ -1302,6 +1314,7 @@ impl Settings {
         boolean!(classic_walk, "classic_walk");
         boolean!(modern_tooltips, "modern_tooltips");
         boolean!(classic_creative, "classic_creative");
+        boolean!(dropped_items_3d, "dropped_items_3d");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1466,6 +1479,7 @@ impl Settings {
             classic_walk,
             modern_tooltips,
             classic_creative,
+            dropped_items_3d,
             flight_speed,
             discord_presence
         );

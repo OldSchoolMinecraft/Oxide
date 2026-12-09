@@ -503,7 +503,7 @@ impl App {
             .as_ref()
             .map(|s| &s.terrain)
             .or(self.offline.as_ref());
-        let view = self.camera.view(self.perspective, terrain);
+        let view = self.emote_view(terrain);
         let Some(renderer) = &mut self.renderer else {
             return;
         };

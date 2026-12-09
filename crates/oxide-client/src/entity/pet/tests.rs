@@ -1351,9 +1351,10 @@ fn mr_chonks_is_a_cat_of_his_own() {
         let [r, g, b, a] = p.map(i32::from);
         a == 255 && r > 190 && r > g + 30 && g > b + 25
     };
-    let green = |p: [u8; 4]| {
+    // Yellow, pale or dark: as much red as green, and little blue.
+    let yellow = |p: [u8; 4]| {
         let [r, g, b, a] = p.map(i32::from);
-        a == 255 && g > r && g > b + 40
+        a == 255 && (r - g).abs() < 12 && g > b + 40
     };
     let count =
         |x: std::ops::Range<u32>, y: std::ops::Range<u32>, wanted: &dyn Fn([u8; 4]) -> bool| {
@@ -1362,10 +1363,10 @@ fn mr_chonks_is_a_cat_of_his_own() {
                 .count()
         };
     let painted = |p: [u8; 4]| p[3] == 255;
-    // His head, at (0, 0) and twenty by nine unfolded: green eyes in the row under his
+    // His head, at (0, 0) and twenty by nine unfolded: yellow eyes in the row under his
     // brow, ginger over the top of it, and white the rest.
-    assert!(count(0..20, 6..7, &green) >= 2);
-    assert_eq!(count(0..20, 0..6, &green) + count(0..20, 7..9, &green), 0);
+    assert!(count(0..20, 6..7, &yellow) >= 2);
+    assert_eq!(count(0..20, 0..6, &yellow) + count(0..20, 7..9, &yellow), 0);
     let (head_ginger, head_white) = (count(0..20, 0..9, &ginger), count(0..20, 0..9, &white));
     assert!(
         head_ginger >= 8 && head_white > head_ginger * 3,
@@ -1380,12 +1381,21 @@ fn mr_chonks_is_a_cat_of_his_own() {
         "{tail_ginger} {tail_white}"
     );
     // His body, at (20, 0) and forty by twenty-two unfolded, is mainly white, with ginger
-    // in a few blobs; his belly, four by sixteen at (26, 6), is white all over.
+    // in blobs. His belly, four by sixteen at (26, 6), is white under his chest; behind
+    // that, the blobs on his flank reach round onto it.
     let body = count(20..40, 0..22, &painted);
     let (gingers, whites) = (count(20..40, 0..22, &ginger), count(20..40, 0..22, &white));
     assert!(body > 400, "{body}");
-    assert!(gingers >= 10 && whites > gingers * 8, "{gingers} {whites}");
-    assert_eq!(count(26..30, 6..22, &white), 64);
+    assert!(gingers >= 10 && whites > gingers * 4, "{gingers} {whites}");
+    assert_eq!(count(26..30, 6..14, &white), 32);
+    let (belly_ginger, belly_white) = (
+        count(26..30, 14..22, &ginger),
+        count(26..30, 14..22, &white),
+    );
+    assert!(
+        belly_ginger >= 8 && belly_white >= 8,
+        "{belly_ginger} {belly_white}"
+    );
     // His legs are white.
     assert_eq!(count(40..48, 2..12, &white), 80);
 

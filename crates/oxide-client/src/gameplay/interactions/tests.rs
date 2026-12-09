@@ -17,9 +17,43 @@ fn rejected_break_retries_after_cooldown() {
     let start = vec![Command::Dig { status: 0, hit }];
     assert_eq!(controller.advance(0.05, input, &terrain), start);
     controller.break_predicted(hit);
-    // The server restored the original block before the next input tick.
-    assert!(controller.advance(0.25, input, &terrain).is_empty());
+    // The server restored the original block before the next input tick. Minecraft.runTick
+    // clicks again for a held button 5 ticks after the last click.
+    assert!(controller.advance(0.2, input, &terrain).is_empty());
     assert_eq!(controller.advance(0.05, input, &terrain), start);
+}
+
+/// PlayerControllerMP.clickBlock breaks a block that gives way at once on the click itself,
+/// whatever blockHitDelay says: tall grass goes as fast as the button is pressed.
+#[test]
+fn every_click_breaks_tall_grass() {
+    let (mut terrain, hit) = fixture();
+    let mut controller = Controller::default();
+    for x in 0..6 {
+        let mut hit = hit;
+        hit.pos.x += x;
+        hit.state = (crate::block::TALL_GRASS, 1);
+        terrain.set_remote_block(hit.pos, hit.state.0, hit.state.1);
+        let input = InteractionInput {
+            attack: true,
+            on_ground: true,
+            target: Some(Target::Block(hit)),
+            ..Default::default()
+        };
+        // Two clicks a tick apart, the button let go between them.
+        controller.press_attack();
+        assert_eq!(
+            controller.advance(0.001, input, &terrain),
+            vec![Command::Dig { status: 0, hit }],
+            "click {x}"
+        );
+        controller.break_predicted(hit);
+        let released = InteractionInput {
+            attack: false,
+            ..input
+        };
+        assert!(controller.advance(0.03, released, &terrain).is_empty());
+    }
 }
 
 #[test]

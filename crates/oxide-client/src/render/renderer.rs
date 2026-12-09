@@ -145,6 +145,12 @@ async fn open_gpu(
             // which passes 4096 pixels on Retina displays such as a 5K monitor.
             let limits = wgpu::Limits {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.max(4096),
+                // All water shares one vertex buffer; flooded terrain (the Far Lands at Far)
+                // needs more than the default 256 MB when the adapter allows it.
+                max_buffer_size: adapter
+                    .limits()
+                    .max_buffer_size
+                    .clamp(wgpu::Limits::downlevel_defaults().max_buffer_size, 1 << 30),
                 ..wgpu::Limits::downlevel_defaults()
             };
             #[cfg(debug_assertions)]
@@ -420,6 +426,8 @@ pub struct Renderer {
     underwater: bool,
     water_mesh: DynamicMesh,
     water: WaterBatch,
+    /// The console has been told that water was left out for want of buffer space.
+    water_full_reported: bool,
     water_texture_initialized: bool,
     water_animation: crate::fluid::Water,
     lava_animation: crate::lava::Lava,

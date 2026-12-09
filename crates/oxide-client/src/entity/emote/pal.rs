@@ -28,6 +28,10 @@
 //!   nearest of this client's. Smooth (`catmullrom`) and `bezier` keyframes and values written
 //!   as Molang (`molang`) have no like here: a channel with any is sampled once a tick.
 //!
+//! A bone the player does not have is looked for among the models of the models folder: the
+//! model that has it comes with the clip, and the bone is keyed as the file keys it. Made over
+//! the library's bending player, the model rides the player's own bones by their names.
+//!
 //! Every animation of a file is a clip: the first under the file's name, the others with
 //! their own after it. Items, the cape and other parts this client has no bone for are left
 //! out, as are sounds and particles.
@@ -245,13 +249,16 @@ fn frames(keys: &Value, channel: Channel) -> Result<Vec<Frame>> {
 }
 
 /// A value of the file in this client's terms.
-fn converted(bone: Bone, channel: Channel, [x, y, z]: [f32; 3]) -> [f32; 3] {
+fn converted(bone: Target, channel: Channel, [x, y, z]: [f32; 3]) -> [f32; 3] {
     let value = match channel {
         Channel::Pos => [x, -y, z],
         Channel::Bend => {
             // The fold's own angle, the natural way positive; its lean to the side turns the
             // hinge about the bone, and the rest twists the lower half.
-            let leg = matches!(bone, Bone::RightLeg | Bone::LeftLeg);
+            let leg = matches!(
+                bone,
+                Target::Bone(Bone::RightLeg) | Target::Bone(Bone::LeftLeg)
+            );
             let (fold, twist) = if leg { (x, y) } else { (-x, -y) };
             if z == 0. {
                 [fold, 0., twist]
@@ -340,7 +347,7 @@ fn value_at(frames: &[Frame], tick: f32) -> [f32; 3] {
 
 /// The keys of a track: the keyframes as they are where this client's own curves will do,
 /// or else the channel sampled once a tick as far as `length`.
-fn keys(frames: &[Frame], bone: Bone, channel: Channel, length: f32) -> Vec<Key> {
+fn keys(frames: &[Frame], bone: Target, channel: Channel, length: f32) -> Vec<Key> {
     let moving = frames
         .iter()
         .any(|frame| frame.value.iter().any(|value| !value.is_constant()));
@@ -404,7 +411,7 @@ fn keys(frames: &[Frame], bone: Bone, channel: Channel, length: f32) -> Vec<Key>
 
 /// Every animation of the file as a clip, in the file's order of names: the first with `id`
 /// for its own, the others with theirs after it.
-pub(super) fn import(id: &str, json: &Value) -> Result<Vec<Clip>> {
+pub(super) fn import(id: &str, json: &Value, files: &dyn ModelFiles) -> Result<Vec<Clip>> {
     let animations = json["animations"].as_object().context("has no animation")?;
     let mut clips: Vec<Clip> = Vec::new();
     let mut refused = None;
@@ -435,7 +442,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Vec<Clip>> {
                 .find(|own| clips.iter().all(|clip| clip.id != *own))
                 .expect("a free id")
         };
-        match animation_clip(&own, key, animation, json) {
+        match animation_clip(&own, key, animation, json, files) {
             Ok(clip) => clips.push(clip),
             Err(error) => refused = refused.or(Some(error.context(format!("\"{key}\"")))),
         }
@@ -447,12 +454,66 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Vec<Clip>> {
     }
 }
 
-fn animation_clip(id: &str, key: &str, animation: &Value, json: &Value) -> Result<Clip> {
+/// The model of the models folder that has the bone `name`, which an animation moves and the
+/// player does not have: the one named as the clip's file if it does, or else the first that
+/// does. The bone is the model's own, not one of the player's it was made over.
+fn model_with(
+    name: &str,
+    id: &str,
+    models: &mut Vec<Attached>,
+    files: &dyn ModelFiles,
+) -> Option<Target> {
+    let bone_in = |model: &Model| {
+        model
+            .bones
+            .iter()
+            .position(|bone| bone.name.eq_ignore_ascii_case(name) && bone.bound.is_none())
+    };
+    // One the clip has already brought, for another of its bones.
+    if let Some(found) = models
+        .iter()
+        .enumerate()
+        .find_map(|(index, attached)| Some(Target::ModelBone(index, bone_in(&attached.model)?)))
+    {
+        return Some(found);
+    }
+    if models.len() >= MAX_MODELS {
+        return None;
+    }
+    let mut names = files.names();
+    names.sort_by_key(|file| !file.eq_ignore_ascii_case(id));
+    let (file, model, bone) = names.into_iter().find_map(|file| {
+        let model = files.model(&file).ok()?;
+        let bone = bone_in(&model)?;
+        Some((file, model, bone))
+    })?;
+    models.push(Attached {
+        name: file.clone(),
+        model,
+        socket: Socket::Root,
+        file: Some(file),
+    });
+    Some(Target::ModelBone(models.len() - 1, bone))
+}
+
+fn animation_clip(
+    id: &str,
+    key: &str,
+    animation: &Value,
+    json: &Value,
+    files: &dyn ModelFiles,
+) -> Result<Clip> {
     // The channels there are, before any is laid out: the clip's length is theirs too.
-    let mut channels: Vec<(Bone, Channel, Vec<Frame>)> = Vec::new();
+    let mut channels: Vec<(Target, Channel, Vec<Frame>)> = Vec::new();
+    let mut models: Vec<Attached> = Vec::new();
     for (name, bone_channels) in animation["bones"].as_object().context("has no bones")? {
-        let Some(bone) = bone_named(name) else {
-            continue;
+        // One of the player's bones, or one of a model's in the models folder.
+        let target = match bone_named(name) {
+            Some(bone) => Target::Bone(bone),
+            None => match model_with(name, id, &mut models, files) {
+                Some(target) => target,
+                None => continue,
+            },
         };
         for (field, channel) in [
             ("rotation", Channel::Rot),
@@ -460,14 +521,16 @@ fn animation_clip(id: &str, key: &str, animation: &Value, json: &Value) -> Resul
             ("bend", Channel::Bend),
             ("scale", Channel::Scale),
         ] {
-            if bone_channels[field].is_null() || !channel.fits(Target::Bone(bone)) {
+            if bone_channels[field].is_null() || !channel.fits(target) {
                 continue;
             }
             let frames = frames(&bone_channels[field], channel)
                 .with_context(|| format!("{name}'s {field}"))?;
-            let known = channels.iter().any(|(b, c, _)| (*b, *c) == (bone, channel));
+            let known = channels
+                .iter()
+                .any(|(t, c, _)| (*t, *c) == (target, channel));
             if !frames.is_empty() && !known {
-                channels.push((bone, channel, frames));
+                channels.push((target, channel, frames));
             }
         }
     }
@@ -486,13 +549,20 @@ fn animation_clip(id: &str, key: &str, animation: &Value, json: &Value) -> Resul
     let length = length.max(last).max(1.);
 
     // In this client's order of bones, as its own clips are written.
-    channels.sort_by_key(|(bone, channel, _)| (*bone as usize, *channel as usize));
+    channels.sort_by_key(|(target, channel, _)| {
+        let place = match target {
+            Target::Bone(bone) => (0, *bone as usize, 0),
+            Target::Model(model) => (1, *model, 0),
+            Target::ModelBone(model, bone) => (1, *model, bone + 1),
+        };
+        (place, *channel as usize)
+    });
     let tracks: Vec<Track> = channels
         .iter()
-        .map(|(bone, channel, frames)| Track {
-            target: Target::Bone(*bone),
+        .map(|(target, channel, frames)| Track {
+            target: *target,
             channel: *channel,
-            keys: keys(frames, *bone, *channel, length),
+            keys: keys(frames, *target, *channel, length),
         })
         .collect();
 
@@ -530,13 +600,16 @@ fn animation_clip(id: &str, key: &str, animation: &Value, json: &Value) -> Resul
         looping,
         loop_start: if looping { loop_start } else { 0. },
         hold,
+        replay: false,
+        particles: Vec::new(),
+        first_person: FirstPerson::No,
         fade_in: 3.,
         fade_out: 4.,
         // A pose that is held is one to walk about in.
         cancel_on_move: !hold,
         head_follows_look,
         tracks,
-        models: Vec::new(),
+        models,
         source: Arc::from(""),
     })
 }

@@ -1372,6 +1372,64 @@ fn collect_animation_and_fire_metadata() -> Result<()> {
     Ok(())
 }
 
+/// ItemBow.onItemRightClick runs on the client too: the arrow leaves its own inventory at
+/// once, hotbar first, and a block that ignores the click passes it on to the bow.
+#[test]
+fn bow_takes_an_arrow_before_the_server_says_so() -> Result<()> {
+    use crate::{interactions::Command, inventory::ItemStack};
+    let (mut s, _, sent, _peer) = packet_session()?;
+    let stack = |id, count| {
+        Some(ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    s.inventory.selected = 0;
+    s.inventory.slots[36] = stack(261, 1);
+    s.inventory.slots[9] = stack(262, 5);
+    s.inventory.slots[38] = stack(262, 1);
+    s.interact(Command::Use(None))?;
+    assert_eq!(s.inventory.slots[38], None, "the hotbar's arrows go first");
+    assert_eq!(s.inventory.slots[9], stack(262, 5));
+    assert_eq!(sent.try_recv()?[0], 15);
+    assert!(sent.try_recv().is_err());
+
+    s.terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    let hit = |s: &mut Session, id| {
+        let pos = IVec3::new(8, 63, 8);
+        s.terrain.set_remote_block(pos, id, 0);
+        crate::targeting::BlockHit {
+            pos,
+            face: 1,
+            state: (id, 0),
+            bounds: crate::shapes::selection(pos, id, 0).unwrap(),
+            distance: 2.,
+        }
+    };
+    // Stone does nothing with the click: Packet15 at it, then another at the air.
+    let stone = hit(&mut s, 1);
+    s.interact(Command::Use(Some(stone)))?;
+    assert_eq!(s.inventory.slots[9], stack(262, 4));
+    assert_eq!(sent.try_recv()?[10], 1);
+    assert_eq!(sent.try_recv()?[10], 255);
+    // A chest opens instead, and the bow stays drawn.
+    let chest = hit(&mut s, crate::block::CHEST);
+    s.interact(Command::Use(Some(chest)))?;
+    assert_eq!(s.inventory.slots[9], stack(262, 4));
+    assert_eq!(sent.try_recv()?[10], 1);
+    assert!(sent.try_recv().is_err());
+
+    // No arrows, no change; and nothing but a bow takes one.
+    s.inventory.slots[9] = None;
+    s.interact(Command::Use(None))?;
+    s.inventory.slots[9] = stack(262, 2);
+    s.inventory.slots[36] = stack(280, 1);
+    s.interact(Command::Use(None))?;
+    assert_eq!(s.inventory.slots[9], stack(262, 2));
+    Ok(())
+}
+
 #[test]
 fn inventory_pipeline_retries_full_queue() -> Result<()> {
     let (mut session, _, sent, _peer) = packet_session()?;
@@ -4022,5 +4080,81 @@ fn live_hydra_server_relays_emotes_between_clients() -> Result<()> {
         );
         pump(&mut [&mut alice, &mut carol])?;
     }
+    Ok(())
+}
+
+#[test]
+fn unchanged_local_world_is_not_shown_again() -> Result<()> {
+    use super::*;
+    use crate::world_entities::Entity;
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("oxide-shown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Shown", "173", 2, &AtomicBool::new(false))?;
+    world.entities.clear();
+    let at = world.player.feet + DVec3::new(2., 0.5, 0.);
+    world.entities.insert(900, Entity::loose_arrow(at, 1));
+    // One that joins already burning.
+    let mut burning = Entity::loose_arrow(at + DVec3::X, 2);
+    burning.fire = 40;
+    world.entities.insert(901, burning);
+    let mut session = Session::singleplayer(world);
+    session.show_entities();
+    assert_eq!(session.entities.tracked.len(), 2);
+    // It shows its fire from the first frame it is drawn.
+    assert_eq!(session.entities.tracked[&901].byte(0) & 1, 1);
+    assert_eq!(session.entities.tracked[&900].byte(0) & 1, 0);
+    // A frame in which the world's entities weren't touched copies nothing over: a mark left
+    // on the store's arrow is still there after.
+    let mark = |session: &mut Session| session.entities.tracked.get_mut(&900).unwrap().pitch = 9.;
+    let marked = |session: &Session| session.entities.tracked[&900].pitch == 9.;
+    mark(&mut session);
+    for _ in 0..3 {
+        session.show_entities();
+    }
+    assert!(marked(&session));
+    // Reading the world's entities is not touching them.
+    let world = session.local.as_mut().unwrap();
+    assert!(!world.entities[&900].dead && world.entities.len() == 2);
+    session.show_entities();
+    assert!(marked(&session));
+    // An entity handed out to be changed, as each is when the world ticks, and they are all
+    // shown anew.
+    let world = session.local.as_mut().unwrap();
+    world.entities.get_mut(&900).unwrap().fire = 20;
+    session.show_entities();
+    assert!(!marked(&session));
+    assert_eq!(session.entities.tracked[&900].byte(0) & 1, 1);
+    // So are they when the tick they are drawn from moves on, as it does while paused...
+    mark(&mut session);
+    session.next_tick += Duration::from_millis(50);
+    session.show_entities();
+    assert!(!marked(&session));
+    // ...when one of them is missing from the store...
+    mark(&mut session);
+    session.entities.tracked.remove(&901);
+    session.show_entities();
+    assert!(!marked(&session));
+    assert!(session.entities.tracked.contains_key(&901));
+    // ...and when one joins or leaves the world.
+    mark(&mut session);
+    let world = session.local.as_mut().unwrap();
+    world.entities.insert(902, Entity::loose_arrow(at, 3));
+    session.show_entities();
+    assert!(!marked(&session) && session.entities.tracked.len() == 3);
+    mark(&mut session);
+    let world = session.local.as_mut().unwrap();
+    world.entities.remove(&902);
+    world.gone.push((902, false));
+    session.show_entities();
+    assert!(!marked(&session) && session.entities.tracked.len() == 2);
+    // A real frame with no tick due leaves them be as well.
+    session.next_tick = Instant::now() + Duration::from_secs(60);
+    session.poll()?;
+    mark(&mut session);
+    session.poll()?;
+    assert!(marked(&session));
+    drop(session);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

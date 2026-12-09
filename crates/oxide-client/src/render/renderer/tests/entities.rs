@@ -1372,8 +1372,14 @@ fn nameplates_keep_depth_against_clouds() -> Result<()> {
             .unwrap()
             .metadata
             .insert(0, if sneak { 2 } else { 0 });
-        let (ghost, visible) =
-            crate::nameplates::build(&entities, now, origin, -Vec3::Z, &atlas.ui.glyph_widths);
+        let (ghost, visible) = crate::nameplates::build(
+            &entities,
+            now,
+            origin,
+            -Vec3::Z,
+            &atlas.ui.glyph_widths,
+            false,
+        );
         renderer.replace_labels(&ghost, &visible);
         renderer.atmosphere.enabled = false;
         let clear = renderer.capture_image()?;
@@ -1525,6 +1531,7 @@ fn downloaded_players_render() -> Result<()> {
             origin,
             (Vec3::Y * 1.2 - camera.position).normalize(),
             &atlas.ui.glyph_widths,
+            false,
         );
         renderer.replace_labels(&ghost, &visible);
         renderer.update_camera(&camera);
@@ -1583,8 +1590,14 @@ fn downloaded_players_render() -> Result<()> {
             .unwrap()
             .metadata
             .insert(0, if sneak { 2 } else { 0 });
-        let (ghost, visible) =
-            crate::nameplates::build(&entities, now, origin, -Vec3::Z, &atlas.ui.glyph_widths);
+        let (ghost, visible) = crate::nameplates::build(
+            &entities,
+            now,
+            origin,
+            -Vec3::Z,
+            &atlas.ui.glyph_widths,
+            false,
+        );
         renderer.replace_labels(&ghost, &visible);
         let image = renderer.capture_image()?;
         let differences = image

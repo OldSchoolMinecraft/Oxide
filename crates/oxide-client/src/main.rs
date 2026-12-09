@@ -193,6 +193,7 @@ fn main() -> Result<()> {
     lighting::set_display_gamma(saved.gamma);
     hud::set_gui_scale(saved.gui_scale);
     tooltip::set_modern(saved.modern_tooltips);
+    object_mesh::set_items_3d(saved.dropped_items_3d);
     settings::set_offline(options.offline);
     // The pets' textures are fetched beside the game's own. The benchmark has no pet.
     #[cfg(not(target_arch = "wasm32"))]
@@ -374,6 +375,7 @@ fn main() -> Result<()> {
                 origin,
                 camera.forward(),
                 &atlas.ui.glyph_widths,
+                false,
             );
             renderer.replace_labels(&ghost, &labels);
             renderer.update_sign_text(terrain, &camera, &atlas.ui.glyph_widths);
@@ -548,6 +550,7 @@ fn main() -> Result<()> {
         emote_anchor: glam::DVec3::ZERO,
         emote_shared: false,
         emote_next: None,
+        emote_particles_at: Instant::now(),
         emote_editor: None,
         emote_editor_view: camera::Perspective::FirstPerson,
         zoom_mouse: Default::default(),
@@ -722,6 +725,8 @@ struct App {
     emote_shared: bool,
     /// The emote to play once the held one being let go has played back to its start.
     emote_next: Option<Arc<emote::Clip>>,
+    /// When the emotes' particles were last given off.
+    emote_particles_at: Instant,
     /// The emote editor, while it is open (`app::editing`).
     emote_editor: Option<emote_editor::Editor>,
     /// The view to return to when the editor closes.

@@ -236,13 +236,19 @@ impl LocalWorld {
             .bounds()
             .inflate(DVec3::new(f64::from(0.2_f32), 0., f64::from(0.2_f32)));
         let mut total = DVec3::ZERO;
-        for other in self.entities.values_mut() {
-            if matches!(other.kind, Kind::Boat(_)) && other.bounds().intersects(reach) {
+        let mut touching = std::mem::take(&mut self.touching);
+        self.entities.solid_near(reach, &mut touching);
+        for &other in &touching {
+            let touched = |other: &Entity| {
+                matches!(other.kind, Kind::Boat(_)) && other.bounds().intersects(reach)
+            };
+            if let Some(other) = self.entities.get_mut_if(other, touched) {
                 let push = collision_push(boat.position, other.position);
                 other.motion.velocity -= push;
                 total += push;
             }
         }
+        self.touching = touching;
         boat.motion.velocity += total;
         // Snow layers under its corners are knocked away.
         for i in 0..4 {

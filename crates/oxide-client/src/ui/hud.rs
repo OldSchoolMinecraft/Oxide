@@ -163,6 +163,8 @@ pub struct Hud {
     pub cursor: [f32; 2],
     pub look: Option<crate::player_appearance::Look>,
     pub third_person: bool,
+    /// The first-person hand is not drawn: the player sees their own body there (sitting).
+    pub hand_hidden: bool,
     pub sleeping: bool,
     /// EntityPlayer.sleepTimer, which darkens the screen.
     pub sleep_timer: i32,

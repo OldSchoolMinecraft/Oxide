@@ -118,7 +118,14 @@ pub struct LocalWorld {
     /// The lightning bolts still flashing (World.weatherEffects).
     bolts: Vec<world_tick::Bolt>,
     /// World.loadedEntityList, by ID in the order they joined.
-    pub(crate) entities: BTreeMap<i32, Entity>,
+    pub(crate) entities: EntityMap,
+    /// The entities a mob or the player may be touching, kept between their searches so each
+    /// needn't allocate its own list.
+    touching: Vec<i32>,
+    /// The chunk areas found wholly loaded while World.updateEntities runs, each from its
+    /// lowest chunk to its highest, so the entities of a crowd don't each ask for the same
+    /// chunks. Emptied when the pass starts and whenever a chunk leaves.
+    loaded_areas: Vec<(ChunkKey, ChunkKey)>,
     /// The boats' IDs while World.updateEntities runs, so each falling block, item and mob
     /// asks only them what is solid rather than every entity. None outside the pass, and
     /// from when a boat joins during it.
@@ -544,7 +551,9 @@ impl LocalWorld {
             strikes: Vec::new(),
             bolts: Vec::new(),
             building: Vec::new(),
-            entities: BTreeMap::new(),
+            entities: EntityMap::default(),
+            touching: Vec::new(),
+            loaded_areas: Vec::new(),
             boat_ids: None,
             next_entity: 2,
             gone: Vec::new(),
@@ -919,6 +928,7 @@ impl LocalWorld {
             self.changed.insert(key);
         }
         self.terrain.chunks.clear();
+        self.loaded_areas.clear();
         self.terrain.pistons.clear();
         self.terrain.spawners.clear();
         self.gone
@@ -1028,6 +1038,8 @@ mod chunks;
 mod clicks;
 mod commands;
 pub(crate) use commands::{Cheats, Class, Npcs};
+mod entity_map;
+pub(crate) use entity_map::EntityMap;
 mod entity_ticks;
 mod fishing;
 mod generating;

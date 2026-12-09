@@ -282,11 +282,17 @@ impl LocalWorld {
         let reach = cart
             .bounds()
             .inflate(DVec3::new(f64::from(0.2_f32), 0., f64::from(0.2_f32)));
-        for other in self.entities.values_mut() {
-            if matches!(other.kind, Kind::Minecart(_)) && other.bounds().intersects(reach) {
+        let mut touching = std::mem::take(&mut self.touching);
+        self.entities.solid_near(reach, &mut touching);
+        for &other in &touching {
+            let touched = |other: &Entity| {
+                matches!(other.kind, Kind::Minecart(_)) && other.bounds().intersects(reach)
+            };
+            if let Some(other) = self.entities.get_mut_if(other, touched) {
                 carts_bump(other, cart);
             }
         }
+        self.touching = touching;
         // A furnace cart burns a unit of fuel one tick in four while it drives.
         let Kind::Minecart(m) = &mut cart.kind else {
             return;

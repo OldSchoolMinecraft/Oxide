@@ -8,11 +8,15 @@
 //! ```json
 //! {
 //!   "format": 1, "name": "Wave", "length": 40,
-//!   "loop": false, "loop_start": 0, "hold": false, "fade_in": 3, "fade_out": 4,
-//!   "cancel_on_move": true, "head_follows_look": true,
+//!   "loop": false, "loop_start": 0, "hold": false, "replay": false,
+//!   "fade_in": 3, "fade_out": 4,
+//!   "cancel_on_move": true, "head_follows_look": true, "first_person": false,
 //!   "models": {
 //!     "hat": {"file": "tophat", "attach": "head"}
 //!   },
+//!   "particles": [
+//!     {"kind": "smoke", "on": "hat", "at": [0, 34, 0], "from": 0, "to": 40, "every": 4}
+//!   ],
 //!   "bones": {
 //!     "right_arm": {
 //!       "rot":   [{"t": 0, "v": [0, 0, 0]}, {"t": 6, "v": [0, 0, 115], "ease": "in_out"}],
@@ -43,7 +47,8 @@
 //!
 //! A clip that is not a `loop` ends at its `length`, unless it is a `hold`: that one rests on
 //! its last pose until its player sneaks or plays another, and may be walked about with. When
-//! it is let go it plays back the way it came, to where it began.
+//! it is let go it plays back the way it came, to where it began. Chosen again while it holds,
+//! it is let go too, unless it is a `replay`: then it plays again from its `loop_start`.
 //!
 //! A bone keeps its vanilla motion on every channel a clip leaves out, so a clip that only
 //! keys an arm can play over a walk. The head's rotation adds to where the player looks,
@@ -57,6 +62,20 @@
 //! ride on (`model::Socket`; `root` if left out). Under `bones` the model's name keys the model
 //! as a whole and `name.bone` one of its bones, each with `rot`, `pos` and `scale`; a scale of
 //! 0 hides it.
+//!
+//! Particles: each entry of `particles` gives off one `kind` (`smoke`, `large_smoke` or
+//! `flame`) from a point of the player or of one of the clip's models: `on` names the bone,
+//! the model or its bone as `bones` does, and `at` is the point in a model file's own
+//! coordinates (pixels from the feet, Y up, the face toward -Z), which moves with it. A
+//! player does not see their own in first person. One is given off `every` so many ticks
+//! while the clip is between `from` and `to`, setting off the way `velocity` says (pixels a
+//! tick, in the same coordinates) if it has one: a breath blown forward.
+//!
+//! A clip turns a first-person view round to face its player while it plays, unless it is
+//! `first_person`: that one is watched from the player's own eyes. `true` (or `"hands"`)
+//! draws the arms it moves and its models there, held in view, and gives its particles off;
+//! `"body"` draws the body below the head where it is, and takes the eyes down as far as
+//! the `root` goes: a player who sits sees their lap.
 //!
 //! Names this version does not know are skipped, so later clips still load here. Emotecraft's
 //! own JSON files load too (`emotecraft`), and Player Animation Library's (`pal`).
@@ -95,6 +114,57 @@ const STRIDE: f32 = 10.;
 const STRIDE_SWING: f32 = 0.7;
 /// Models one clip may bring.
 pub const MAX_MODELS: usize = 8;
+/// Places one clip may give particles off from.
+pub const MAX_EMITTERS: usize = 8;
+/// How long a replayed clip takes to come from the pose it held to the one it plays from.
+const REPLAY_BLEND: f32 = 4.;
+
+/// What a clip's own player sees of it in first person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FirstPerson {
+    /// Nothing: the view turns round to face the player while it plays.
+    #[default]
+    No,
+    /// The arms it moves and its models, held in view as the other hand is, with its
+    /// particles: a cigarette brought to the mouth.
+    Hands,
+    /// The player's body below the head, where it is, the eyes going down with it: the lap
+    /// of a player who sits.
+    Body,
+}
+
+/// What a clip's emitter gives off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Particle {
+    Smoke,
+    LargeSmoke,
+    Flame,
+}
+impl Particle {
+    const ALL: [(&str, Self); 3] = [
+        ("smoke", Self::Smoke),
+        ("large_smoke", Self::LargeSmoke),
+        ("flame", Self::Flame),
+    ];
+}
+
+/// A point of the player, or of one of a clip's models, that gives particles off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Emitter {
+    pub particle: Particle,
+    /// The player's bone, the model, or the bone of it, the point moves with.
+    pub on: Target,
+    /// The point at rest, in Java model coordinates as the model's cubes are.
+    pub at: [f32; 3],
+    /// The way its particles set off, in the same coordinates, in pixels a tick: it turns
+    /// with what the point is on.
+    pub velocity: [f32; 3],
+    /// The ticks of the clip it gives them off between.
+    pub from: f32,
+    pub to: f32,
+    /// One particle each so many ticks.
+    pub every: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bone {
@@ -260,6 +330,23 @@ pub struct BonePose {
     pub scale: Option<[f32; 3]>,
 }
 impl BonePose {
+    /// The pose `t` of the way from this one to `to`, on the channels both have; `to`'s own
+    /// on the rest.
+    fn mix(&self, to: &Self, t: f32) -> Self {
+        let mix = |from: Option<[f32; 3]>, to: Option<[f32; 3]>| match (from, to) {
+            (Some(from), Some(to)) => {
+                Some(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t))
+            }
+            (_, to) => to,
+        };
+        Self {
+            rot: mix(self.rot, to.rot),
+            pos: mix(self.pos, to.pos),
+            bend: mix(self.bend, to.bend),
+            scale: mix(self.scale, to.scale),
+        }
+    }
+
     fn set(&mut self, channel: Channel, value: [f32; 3], model: bool) {
         match channel {
             Channel::Rot => self.rot = Some(value.map(f32::to_radians)),
@@ -301,6 +388,9 @@ pub struct Pose {
     pub head_follows_look: bool,
     /// The clip's models as they stand at this moment.
     pub models: Vec<PosedModel>,
+    /// The points that give particles off: what each moves with, where at rest, and the way
+    /// its particles set off.
+    pub emitters: Vec<(Target, [f32; 3], [f32; 3])>,
 }
 impl Pose {
     pub fn bone(&self, bone: Bone) -> &BonePose {
@@ -323,6 +413,12 @@ pub struct Attached {
 /// Where a clip's `file` models come from.
 pub trait ModelFiles {
     fn model(&self, file: &str) -> Result<Arc<Model>>;
+
+    /// The models there are to look through, for a file that names none: those of the models
+    /// folder.
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// No files: a clip from another player, or built in, carries its models itself.
@@ -380,6 +476,10 @@ impl ModelFolder {
     }
 }
 impl ModelFiles for ModelFolder {
+    fn names(&self) -> Vec<String> {
+        ModelFolder::names(self)
+    }
+
     fn model(&self, file: &str) -> Result<Arc<Model>> {
         self.read
             .borrow_mut()
@@ -415,6 +515,11 @@ pub struct Clip {
     pub loop_start: f32,
     /// Rests on its last pose once it is through, until it is stopped.
     pub hold: bool,
+    /// For a clip that holds: chosen again, it plays again from `loop_start`.
+    pub replay: bool,
+    pub particles: Vec<Emitter>,
+    /// How its own player sees it in first person.
+    pub first_person: FirstPerson,
     pub fade_in: f32,
     pub fade_out: f32,
     /// Walking, jumping or being pushed ends the clip.
@@ -444,7 +549,8 @@ impl Clip {
     pub fn parse_all(id: &str, text: &str, files: &dyn ModelFiles) -> Result<Vec<Self>> {
         let json: Value = serde_json::from_str(text).context("Emote is not valid JSON")?;
         if json["animations"].is_object() {
-            let mut clips = pal::import(id, &json).context("Player Animation Library animation")?;
+            let mut clips =
+                pal::import(id, &json, files).context("Player Animation Library animation")?;
             // What goes out is the clip as this client writes it: one animation of the file,
             // with its curves laid out, for a client that knows nothing of the file's format.
             for clip in &mut clips {
@@ -471,6 +577,9 @@ impl Clip {
             looping: false,
             loop_start: 0.,
             hold: false,
+            replay: false,
+            particles: Vec::new(),
+            first_person: FirstPerson::No,
             fade_in: 3.,
             fade_out: 4.,
             cancel_on_move: true,
@@ -485,6 +594,12 @@ impl Clip {
         if json["emote"].is_object() {
             return emotecraft::import(id, json).context("Emotecraft emote");
         }
+        // A Blockbench export of the wrong thing: the player it was animated on, without the
+        // animation.
+        ensure!(
+            json["minecraft:geometry"].is_null(),
+            "This is a model, not an animation: in Blockbench, export the animation              (Animation > Export Animations) and use that file"
+        );
         let format = json["format"].as_u64().context("Emote has no format")?;
         ensure!(
             format == FORMAT,
@@ -557,11 +672,58 @@ impl Clip {
         let length = number("length", last_key)?;
         ensure!(length > 0., "Emote length must be more than 0");
         let looping = flag("loop", false)?;
+        let hold = !looping && flag("hold", false)?;
+        let replay = hold && flag("replay", false)?;
         let loop_start = number("loop_start", 0.)?;
         ensure!(
-            !looping || loop_start < length,
+            !(looping || replay) || loop_start < length,
             "Emote loop_start must be before its length"
         );
+        let mut particles = Vec::new();
+        for entry in json["particles"].as_array().into_iter().flatten() {
+            ensure!(
+                particles.len() < MAX_EMITTERS,
+                "Emote has more than {MAX_EMITTERS} particles"
+            );
+            // A kind or a model this version does not know is skipped, as a bone is.
+            let particle = entry["kind"].as_str().and_then(|kind| {
+                Particle::ALL
+                    .iter()
+                    .find(|(name, _)| *name == kind)
+                    .map(|(_, particle)| *particle)
+            });
+            let on = entry["on"]
+                .as_str()
+                .and_then(|name| target_named(name, &models));
+            let (Some(particle), Some(on)) = (particle, on) else {
+                continue;
+            };
+            let part = |i: usize| entry["at"][i].as_f64().unwrap_or(0.) as f32;
+            let time = |key: &str, default: f32| {
+                let value = entry[key].as_f64().map_or(default, |v| v as f32);
+                if value.is_finite() { value } else { default }
+            };
+            let at = [part(0), 24. - part(1), part(2)];
+            ensure!(
+                at.iter().all(|v| v.is_finite() && v.abs() <= 2048.),
+                "Emote particle is out of range"
+            );
+            let speed = |i: usize| entry["velocity"][i].as_f64().unwrap_or(0.) as f32;
+            let velocity = [speed(0), -speed(1), speed(2)].map(|v| v + 0.);
+            ensure!(
+                velocity.iter().all(|v| v.is_finite() && v.abs() <= 16.),
+                "Emote particle is out of range"
+            );
+            particles.push(Emitter {
+                particle,
+                on,
+                at,
+                velocity,
+                from: time("from", 0.),
+                to: time("to", length),
+                every: time("every", 4.).max(1.),
+            });
+        }
         Ok(Self {
             id: id.to_owned(),
             name: json["name"]
@@ -570,7 +732,16 @@ impl Clip {
             length,
             looping,
             loop_start,
-            hold: !looping && flag("hold", false)?,
+            hold,
+            replay,
+            particles,
+            first_person: match &json["first_person"] {
+                Value::Bool(true) => FirstPerson::Hands,
+                Value::String(what) if what == "hands" => FirstPerson::Hands,
+                Value::String(what) if what == "body" => FirstPerson::Body,
+                // A way of seeing it this version does not know is none.
+                _ => FirstPerson::No,
+            },
             fade_in: number("fade_in", 3.)?,
             fade_out: number("fade_out", 4.)?,
             cancel_on_move: flag("cancel_on_move", true)?,
@@ -887,6 +1058,12 @@ impl Clip {
             }
         } else if self.hold {
             field("hold", "true".into());
+            if self.replay {
+                field("replay", "true".into());
+                if self.loop_start != 0. {
+                    field("loop_start", number_text(self.loop_start));
+                }
+            }
         }
         field("fade_in", number_text(self.fade_in));
         field("fade_out", number_text(self.fade_out));
@@ -895,6 +1072,11 @@ impl Clip {
         }
         if !self.head_follows_look {
             field("head_follows_look", "false".into());
+        }
+        match self.first_person {
+            FirstPerson::No => {}
+            FirstPerson::Hands => field("first_person", "true".into()),
+            FirstPerson::Body => field("first_person", "\"body\"".into()),
         }
         if !self.models.is_empty() {
             let models: Vec<String> = self
@@ -924,6 +1106,42 @@ impl Clip {
                 })
                 .collect();
             field("models", format!("{{\n{}\n  }}", models.join(",\n")));
+        }
+        let particles: Vec<String> = self
+            .particles
+            .iter()
+            .filter_map(|emitter| {
+                let kind = Particle::ALL
+                    .iter()
+                    .find(|(_, particle)| *particle == emitter.particle)?
+                    .0;
+                let [x, y, z] = emitter.at;
+                let velocity = if emitter.velocity == [0.; 3] {
+                    String::new()
+                } else {
+                    let [x, y, z] = emitter.velocity;
+                    format!(
+                        ", \"velocity\": [{}, {}, {}]",
+                        number_text(x),
+                        number_text(-y + 0.),
+                        number_text(z)
+                    )
+                };
+                Some(format!(
+                    "    {{\"kind\": {}, \"on\": {}, \"at\": [{}, {}, {}], \"from\": {}, \"to\": {}, \"every\": {}{velocity}}}",
+                    quote(kind),
+                    quote(&self.target_name(emitter.on)?),
+                    number_text(x),
+                    number_text(24. - y),
+                    number_text(z),
+                    number_text(emitter.from),
+                    number_text(emitter.to),
+                    number_text(emitter.every),
+                ))
+            })
+            .collect();
+        if !particles.is_empty() {
+            field("particles", format!("[\n{}\n  ]", particles.join(",\n")));
         }
         // Tracks grouped by what they move, in the order the targets are met.
         let mut targets: Vec<Target> = Vec::new();
@@ -1147,6 +1365,8 @@ pub struct Playing {
     started: Instant,
     stopped: Option<Instant>,
     run: Run,
+    /// A clip played again: the tick it held at, which it comes from, and when.
+    blend: Option<(f32, Instant)>,
 }
 impl Playing {
     pub fn new(clip: Arc<Clip>, now: Instant) -> Self {
@@ -1155,6 +1375,7 @@ impl Playing {
             started: now,
             stopped: None,
             run: Run::Live,
+            blend: None,
         }
     }
 
@@ -1165,6 +1386,7 @@ impl Playing {
             started,
             stopped: None,
             run: Run::Preview,
+            blend: None,
         }
     }
 
@@ -1175,6 +1397,7 @@ impl Playing {
             started: now,
             stopped: None,
             run: Run::Held(tick),
+            blend: None,
         }
     }
 
@@ -1183,6 +1406,54 @@ impl Playing {
     /// start instead.
     pub fn stop(&mut self, now: Instant) {
         self.stopped.get_or_insert(now);
+    }
+
+    /// Plays a held clip that replays again from its `loop_start`, coming there from the
+    /// pose it is in. Whether it did: another clip, or one being let go, is left alone.
+    pub fn replay(&mut self, now: Instant) -> bool {
+        if self.run != Run::Live || !self.clip.replay || self.stopped.is_some() {
+            return false;
+        }
+        let held = self.clip.tick_at(self.ticks(now));
+        let lead = web_time::Duration::from_secs_f32(self.clip.loop_start / TICKS_PER_SECOND);
+        self.blend = Some((held, now));
+        self.started = now.checked_sub(lead).unwrap_or(now);
+        true
+    }
+
+    /// The emitters of the clip that give a particle off between `before` and `now`, as
+    /// places in `Clip::particles`.
+    pub fn particles(&self, before: Instant, now: Instant) -> Vec<usize> {
+        if self.run != Run::Live || self.stopped.is_some() || self.clip.particles.is_empty() {
+            return Vec::new();
+        }
+        let raw = |at: Instant| {
+            at.saturating_duration_since(self.started).as_secs_f32() * TICKS_PER_SECOND
+        };
+        let (earlier, later) = (raw(before), raw(now));
+        let tick = self.clip.tick_at(later);
+        self.clip
+            .particles
+            .iter()
+            .enumerate()
+            .filter(|(_, emitter)| {
+                (emitter.from..=emitter.to).contains(&tick)
+                    && (later / emitter.every).floor() > (earlier / emitter.every).floor()
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// How far below where they stand the eyes of a player who sees the clip's body in first
+    /// person are just now, in blocks: as far as the root has gone down.
+    pub fn eye_drop(&self, now: Instant) -> f32 {
+        if self.clip.first_person != FirstPerson::Body {
+            return 0.;
+        }
+        let pose = self.pose(now);
+        let down = pose.bone(Bone::Root).pos.map_or(0., |[_, y, _]| y);
+        // A player's model is drawn at fifteen sixteenths of a pixel to the pixel.
+        down * pose.weight * 0.9375 / 16.
     }
 
     /// Whether a clip that holds its last pose has come to it.
@@ -1329,13 +1600,37 @@ impl Playing {
                 * (gone * std::f32::consts::PI).sin().max(0.).sqrt();
             ticks = walk.from;
         }
+        let mut bones = self.clip.sample(ticks);
+        let mut models = self.clip.sample_models(ticks);
+        // Played again, it comes from the pose it held over a few ticks.
+        if let Some((held, since)) = self.blend {
+            let gone = now.saturating_duration_since(since).as_secs_f32() * TICKS_PER_SECOND;
+            if gone < REPLAY_BLEND {
+                let t = Self::smooth(gone / REPLAY_BLEND);
+                for (bone, from) in bones.iter_mut().zip(self.clip.sample(held)) {
+                    *bone = from.mix(bone, t);
+                }
+                for (posed, from) in models.iter_mut().zip(self.clip.sample_models(held)) {
+                    posed.pose.root = from.pose.root.mix(&posed.pose.root, t);
+                    for (bone, from) in posed.pose.bones.iter_mut().zip(from.pose.bones) {
+                        *bone = from.mix(bone, t);
+                    }
+                }
+            }
+        }
         Pose {
             weight,
             ground,
             stride,
-            bones: self.clip.sample(ticks),
+            bones,
             head_follows_look: self.clip.head_follows_look,
-            models: self.clip.sample_models(ticks),
+            models,
+            emitters: self
+                .clip
+                .particles
+                .iter()
+                .map(|emitter| (emitter.on, emitter.at, emitter.velocity))
+                .collect(),
         }
     }
 }

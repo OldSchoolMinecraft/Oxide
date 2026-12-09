@@ -601,13 +601,12 @@ impl App {
                                 .as_ref()
                                 .is_none_or(|s| placement::entities_clear(p, &s.entities, now))
                         }) else {
-                            // Local prediction must not veto a valid server placement.
+                            // Local prediction must not veto a valid server placement, so
+                            // the server still hears of the click. But the arm stays still:
+                            // Minecraft.clickMouse(1) swings only when ItemBlock.onItemUse
+                            // placed the block on the client.
                             if self.remote.is_some() {
                                 queued.push(command);
-                                // The fallback still attempted placement. Feed the same
-                                // immediate swing/equip path as predicted placements.
-                                used_item |= stack.count > 0;
-                                consumed_placement |= stack.count > 1;
                             }
                             continue;
                         };

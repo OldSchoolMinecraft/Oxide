@@ -163,7 +163,7 @@ pub enum Coat {
     Tuxedo,
     Tabby,
     Siamese,
-    /// Mr Chonks: white with blobs of ginger, a ginger and white striped tail and green
+    /// Mr Chonks: white with blobs of ginger, a ginger and white striped tail and yellow
     /// eyes, in a coat of Oxide's own (`chonks`), on a broader body than any other cat's.
     Chonks,
 }
@@ -774,7 +774,7 @@ fn drawn(coat: Coat) -> Arc<Texture> {
 }
 
 /// Mr Chonks's coat, on ModelOcelot's sheet: white, with a few blobs of ginger on his back
-/// and flanks; a white head, ginger over the top of it and down to his green eyes, with a
+/// and flanks; a white head, ginger over the top of it and down to his yellow eyes, with a
 /// white blaze between; and a tail in rings of ginger and white. It is Oxide's own, painted
 /// by hand, and is part of the client (`assets/pets/mr_chonks.png`).
 fn chonks() -> Arc<Texture> {

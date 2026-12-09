@@ -307,6 +307,9 @@ pub struct WaterEntry {
 pub struct WaterBatch {
     pub entries: BTreeMap<Option<SectionPos>, WaterEntry>,
     pub end: u32,
+    /// The most vertices the GPU buffer may hold, when the device limits it. A section whose
+    /// water does not fit is left out until it is meshed again.
+    pub limit: Option<u32>,
     free: Vec<Range<u32>>,
     dirty: bool,
     last_position: Option<Vec3>,
@@ -373,21 +376,27 @@ impl WaterBatch {
             self.dirty = true;
         }
     }
-    pub fn insert(&mut self, key: Option<SectionPos>, source: WaterSource) {
+    /// Slots are whole multiples of this many vertices (16 faces), so a section whose water
+    /// changes a little keeps its slot. Rounding to a power of two instead wasted 40% of the
+    /// buffer, which the Far Lands' flooded chunks pushed past the largest buffer allowed.
+    const SLOT: u32 = 64;
+
+    /// Returns false when the water was left out because the buffer is at its limit.
+    pub fn insert(&mut self, key: Option<SectionPos>, source: WaterSource) -> bool {
         let size = source.mesh.vertices.len() as u32;
         if size == 0 {
             self.remove(key);
-            return;
+            return true;
         }
         if let Some(entry) = self.entries.get_mut(&key)
             && entry.capacity >= size
         {
             entry.source = source;
             self.dirty = true;
-            return;
+            return true;
         }
         self.remove(key);
-        let capacity = size.next_power_of_two();
+        let capacity = size.next_multiple_of(Self::SLOT);
         let base = if let Some(index) = self.free.iter().position(|r| r.end - r.start >= capacity) {
             let base = self.free[index].start;
             self.free[index].start += capacity;
@@ -397,6 +406,12 @@ impl WaterBatch {
             base
         } else {
             let base = self.end;
+            if self
+                .limit
+                .is_some_and(|limit| u64::from(base) + u64::from(capacity) > u64::from(limit))
+            {
+                return false;
+            }
             self.end += capacity;
             base
         };
@@ -409,6 +424,7 @@ impl WaterBatch {
             },
         );
         self.dirty = true;
+        true
     }
     pub fn prepare(&mut self, position: Vec3, frustum: &Frustum) -> bool {
         self.visible_scratch.clear();

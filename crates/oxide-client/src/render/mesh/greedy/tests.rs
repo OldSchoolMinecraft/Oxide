@@ -612,3 +612,107 @@ fn floor_step_splits_only_touching_edges() {
         legacy.indices.len()
     );
 }
+
+/// Seed-173 terrain around chunk (cx, cz) with its light spread, as a loaded world has it.
+fn lit_fixture(cx: i32, cz: i32, radius: i32) -> Terrain {
+    let generator = crate::generation::Generator::new(173);
+    let mut terrain = Terrain::empty();
+    terrain.lighting.climate = Arc::new(crate::biome::Climate::new(173));
+    for x in cx - radius..=cx + radius {
+        for z in cz - radius..=cz + radius {
+            terrain.chunks.insert((x, z), generator.chunk(x, z));
+        }
+    }
+    let columns: Vec<IVec3> = terrain
+        .chunks
+        .keys()
+        .flat_map(|&(x, z)| (0..256).map(move |i| IVec3::new(x * 16 + i / 16, 0, z * 16 + i % 16)))
+        .collect();
+    terrain.relight_changed(&columns, &mut Default::default());
+    terrain
+}
+
+#[test]
+#[ignore = "manual CPU timing; run in release with --nocapture and --test-threads=1"]
+fn far_lands_meshing_benchmark() {
+    for (name, cx) in [("ordinary", 0), ("far lands", 12_551_000 / 16)] {
+        let mut terrain = lit_fixture(cx, 0, 3);
+        for smooth in [true, false] {
+            terrain.lighting.smooth = smooth;
+            // The inner 5x5, whose neighbours are all loaded.
+            let snapshots: Vec<_> = terrain
+                .chunks
+                .keys()
+                .filter(|&&(x, z)| (x - cx).abs() <= 2 && z.abs() <= 2)
+                .map(|&key| (key, terrain.meshing_snapshot(key)))
+                .collect();
+            let mut phases = [[0.; 7]; 4];
+            let (mut triangles, mut vertices, mut bytes, mut stats) =
+                (0, 0, 0, GreedyStats::default());
+            let mut blocks = 0;
+            // `run` indexes each phase's samples.
+            #[allow(clippy::needless_range_loop)]
+            for run in 0..7 {
+                let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.;
+                for (key, snapshot) in &snapshots {
+                    let chunk = &snapshot.chunks[key];
+                    let mut climate = ColumnClimate::default();
+                    for section in 0..crate::terrain::SECTIONS {
+                        let t = std::time::Instant::now();
+                        let mut rects = Vec::new();
+                        append_section(&mut rects, snapshot, *key, section, &mut climate);
+                        phases[0][run] += ms(t);
+                        std::hint::black_box(rects);
+                        let t = std::time::Instant::now();
+                        let mut mesh = Mesh::default();
+                        let greedy = mesh.append_chunk_cancellable(
+                            snapshot,
+                            *key,
+                            section * 16..section * 16 + 16,
+                            &mut climate,
+                            &|| false,
+                        );
+                        phases[1][run] += ms(t);
+                        let t = std::time::Instant::now();
+                        let prepared = crate::mesh::PreparedChunk::new(&mesh);
+                        phases[2][run] += ms(t);
+                        let t = std::time::Instant::now();
+                        std::hint::black_box(crate::render_scene::Visibility::of_section(
+                            chunk, section,
+                        ));
+                        phases[3][run] += ms(t);
+                        if run == 0 {
+                            triangles += prepared.opaque.indices.len() / 3;
+                            vertices += prepared.opaque.vertices.len();
+                            bytes += prepared.bytes();
+                            stats += greedy;
+                        }
+                    }
+                    if run == 0 {
+                        blocks += chunk.block.iter().filter(|&&id| id != 0).count();
+                    }
+                }
+            }
+            let median = phases.map(|mut p| {
+                p.sort_by(f64::total_cmp);
+                p[3] / snapshots.len() as f64
+            });
+            let n = snapshots.len();
+            println!(
+                "{name} smooth={smooth} chunks={n} per chunk: greedy_scan={:.3}ms \
+                 mesh_total={:.3}ms prepare={:.3}ms visibility={:.3}ms | triangles={} \
+                 vertices={} bytes={} faces={} quads={} blocks={}",
+                median[0],
+                median[1],
+                median[2],
+                median[3],
+                triangles / n,
+                vertices / n,
+                bytes / n,
+                stats.faces as usize / n,
+                stats.quads as usize / n,
+                blocks / n,
+            );
+        }
+    }
+}

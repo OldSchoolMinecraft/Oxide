@@ -1341,3 +1341,313 @@ fn dragon_is_whole_on_both_sides_and_across_its_tiles() {
         }
     }
 }
+
+/// The lit end of the smoking emote's cigarette, where its smoke is given off, is at the
+/// player's mouth while it is puffed.
+#[test]
+fn an_emotes_emitter_is_where_its_model_has_gone() {
+    use crate::emote::{Library, Playing};
+    let now = std::time::Instant::now();
+    let feet = glam::DVec3::new(3., 64., -2.);
+    let mut entities = crate::entities::Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let entity = entities.tracked.get_mut(&0).unwrap();
+    assert!(super::emote_emitters(entity, None, now).is_empty());
+    let clip = Library::built_in().find("smoking").unwrap().clone();
+    // Fifteen ticks in, the cigarette is at the mouth.
+    let started = now - std::time::Duration::from_millis(750);
+    entity.emote = Some(Playing::new(clip, started));
+    let mut places = super::emote_emitters(entity, None, now);
+    places.sort_by_key(|(index, ..)| *index);
+    assert_eq!(places.len(), 2);
+    let (index, place, still) = places[0];
+    assert_eq!(still, glam::DVec3::ZERO);
+    assert_eq!(index, 0);
+    let up = place.y - feet.y;
+    let out = ((place.x - feet.x).powi(2) + (place.z - feet.z).powi(2)).sqrt();
+    assert!((1.2..1.9).contains(&up), "{up} up");
+    assert!((0.2..0.8).contains(&out), "{out} out");
+    // The other is the mouth: on the front of the head, near the cigarette's end.
+    let (index, mouth, blown) = places[1];
+    assert_eq!(index, 1);
+    let up = mouth.y - feet.y;
+    let out = ((mouth.x - feet.x).powi(2) + (mouth.z - feet.z).powi(2)).sqrt();
+    assert!((1.4..1.7).contains(&up), "{up} up");
+    assert!((0.3..0.5).contains(&out), "{out} out");
+    assert!(mouth.distance(place) < 0.6, "{}", mouth.distance(place));
+    // It is blown out, away from the player and a little up, clear of the face.
+    let away = (mouth - feet) * glam::DVec3::new(1., 0., 1.);
+    assert!(
+        blown.dot(away.normalize()) > 0.03 && blown.y > 0.005,
+        "{blown}"
+    );
+}
+
+/// In first person the smoking emote shows its player the arm that holds the cigarette and
+/// the cigarette, and nothing else of them; an emote that is not one to see so shows nothing.
+#[test]
+fn a_first_person_emote_shows_its_arm_and_model() {
+    use crate::emote::{Library, Playing};
+    let now = std::time::Instant::now();
+    let feet = glam::DVec3::new(3., 64., -2.);
+    let mut entities = crate::entities::Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let entity = entities.tracked.get_mut(&0).unwrap();
+    let eyes = feet + glam::DVec3::Y * 1.62;
+    // The way the player faces: where a point in front of their body is from their feet.
+    let ahead = {
+        let front = crate::emote::Clip::parse(
+            "front",
+            r#"{"format": 1, "length": 40, "fade_in": 0,
+                "particles": [{"kind": "smoke", "on": "root", "at": [0, 12, -8]}],
+                "bones": {"left_arm": {"rot": [{"t": 0, "v": [-10, 0, 0]}]}}}"#,
+        )
+        .unwrap();
+        entity.emote = Some(Playing::new(
+            std::sync::Arc::new(front),
+            now - std::time::Duration::from_millis(750),
+        ));
+        let point = super::emote_emitters(entity, None, now)[0].1;
+        entity.emote = None;
+        ((point - feet) * glam::DVec3::new(1., 0., 1.))
+            .normalize()
+            .as_vec3()
+    };
+    // Looking level the way the body faces, nothing is turned.
+    let level = super::first_person_turn(entity, now, ahead);
+    assert!(level.angle_between(glam::Quat::IDENTITY) < 1e-3, "{level}");
+    let library = Library::built_in();
+    let started = now - std::time::Duration::from_millis(750);
+    assert!(
+        super::first_person_emote(entity, None, now, eyes, ahead, None)
+            .vertices
+            .is_empty()
+    );
+    entity.emote = Some(Playing::new(library.find("wave").unwrap().clone(), started));
+    assert!(
+        super::first_person_emote(entity, None, now, eyes, ahead, None)
+            .vertices
+            .is_empty()
+    );
+    let smoking = library.find("smoking").unwrap().clone();
+    assert_eq!(smoking.first_person, crate::emote::FirstPerson::Hands);
+    entity.emote = Some(Playing::new(smoking, started));
+    let mesh = super::first_person_emote(entity, None, now, eyes, ahead, None);
+    let (whole, picks) = super::player_picks(entity, now, eyes, None);
+    // The left arm's vertices and the cigarette's six faces: far fewer than the player's.
+    let arm: usize = picks
+        .iter()
+        .filter(|pick| pick.target == crate::emote::Target::Bone(crate::emote::Bone::LeftArm))
+        .map(|pick| pick.vertices.len())
+        .sum();
+    assert!(arm > 0);
+    assert_eq!(mesh.vertices.len(), arm + 24);
+    assert!(mesh.vertices.len() < whole.vertices.len() / 3);
+    // Every face is whole, and all of it is on the player's left, up by the mouth.
+    assert_eq!(mesh.indices.len() % 3, 0);
+    assert!(
+        mesh.indices
+            .iter()
+            .all(|index| (*index as usize) < mesh.vertices.len())
+    );
+    assert!(mesh.indices.len() >= mesh.vertices.len());
+    let high = mesh
+        .vertices
+        .iter()
+        .map(|vertex| vertex.position[1])
+        .fold(f32::MIN, f32::max);
+    assert!((-0.4..0.1).contains(&high), "{high}");
+    // Looking up, or round, it comes with the view: as far from the eyes, and as far from
+    // where the player looks, as it was.
+    let middle = |mesh: &crate::mesh::Mesh| {
+        mesh.vertices
+            .iter()
+            .map(|vertex| glam::Vec3::from(vertex.position))
+            .sum::<glam::Vec3>()
+            / mesh.vertices.len() as f32
+    };
+    let level = middle(&mesh);
+    for view in [
+        glam::Vec3::new(ahead.x, 1., ahead.z).normalize(),
+        glam::Vec3::new(ahead.x, -2., ahead.z).normalize(),
+        glam::Quat::from_rotation_y(0.6) * ahead,
+    ] {
+        let turned = middle(&super::first_person_emote(
+            entity, None, now, eyes, view, None,
+        ));
+        assert!((turned.length() - level.length()).abs() < 1e-3);
+        assert!((turned.dot(view) - level.dot(ahead)).abs() < 1e-3, "{view}");
+        assert!(turned.distance(level) > 0.1);
+    }
+}
+
+/// An arm an emote turns stays where it is while the other arm swings at a block: the swing
+/// twists the shoulders, which carries along only the arm the emote leaves alone.
+#[test]
+fn a_swing_does_not_carry_the_arm_an_emote_holds() {
+    use crate::emote::{Clip, Playing};
+    let clip = Clip::parse(
+        "hold",
+        r#"{"format": 1, "length": 10, "bones": {"left_arm": {"rot": [{"t": 0, "v": [-45, 0, 0]}]}}}"#,
+    )
+    .unwrap();
+    let now = std::time::Instant::now();
+    let held = Playing::held(std::sync::Arc::new(clip), 5., now);
+    let angles = ModelAngles {
+        body_yaw: 0.,
+        head_turn: 0.,
+        pitch: 0.,
+    };
+    // Early in a swing the shoulders are twisted their farthest.
+    let mut pose = classic_pose(angles, 0., 0., 0.0625);
+    let swung = pose.arm_pivots;
+    assert!((swung[1][0] - 5.).abs() > 0.05, "{swung:?}");
+    super::apply_emote(&mut pose, held.pose(now));
+    assert_eq!(pose.arm_pivots[0], swung[0]);
+    assert_eq!(
+        [pose.arm_pivots[1][0], pose.arm_pivots[1][2]],
+        [5., 0.],
+        "the held arm is at its own shoulder"
+    );
+    assert_eq!(pose.arm_pivots[1][1], swung[1][1]);
+    assert!((pose.arms[1][0] + 45_f32.to_radians()).abs() < 1e-6);
+}
+
+/// Sitting, a player in first person sees their body below the head, where it is, from eyes
+/// that have gone down with it.
+#[test]
+fn a_sitting_player_sees_their_lap() {
+    use crate::emote::{Bone, FirstPerson, Library, Playing, Target};
+    let now = std::time::Instant::now();
+    let feet = glam::DVec3::new(3., 64., -2.);
+    let mut entities = crate::entities::Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let entity = entities.tracked.get_mut(&0).unwrap();
+    let sit = Library::built_in().find("sit").unwrap().clone();
+    assert_eq!(sit.first_person, FirstPerson::Body);
+    // Two seconds in, the player is down: ten pixels of the model, and the eyes with them.
+    let playing = Playing::new(sit, now - std::time::Duration::from_secs(2));
+    let drop = playing.eye_drop(now);
+    assert!((drop - 10. * 0.9375 / 16.).abs() < 1e-4, "{drop}");
+    // A clip that is not seen so takes the eyes nowhere.
+    let wave = Library::built_in().find("wave").unwrap().clone();
+    assert_eq!(Playing::new(wave, now).eye_drop(now), 0.);
+    entity.emote = Some(playing);
+    let eyes = feet + glam::DVec3::Y * (1.62 - f64::from(drop));
+    let ahead = glam::Vec3::NEG_X;
+    let mesh = super::first_person_emote(entity, None, now, eyes, ahead, None);
+    let (whole, picks) = super::player_picks(entity, now, eyes, None);
+    // All of the player but the head.
+    let head: usize = picks
+        .iter()
+        .filter(|pick| pick.target == Target::Bone(Bone::Head))
+        .map(|pick| pick.vertices.len())
+        .sum();
+    assert!(head > 0);
+    assert_eq!(mesh.vertices.len(), whole.vertices.len() - head);
+    // It is the body where it stands, whichever way the player looks: all of it below the
+    // eyes, down to the ground the player sits on.
+    let up = super::first_person_emote(entity, None, now, eyes, glam::Vec3::Y, None);
+    assert_eq!(up.vertices.len(), mesh.vertices.len());
+    for (a, b) in mesh.vertices.iter().zip(&up.vertices) {
+        assert_eq!(a.position, b.position);
+    }
+    let heights = mesh.vertices.iter().map(|vertex| vertex.position[1]);
+    let (low, high) = heights.fold((f32::MAX, f32::MIN), |(low, high), y| {
+        (low.min(y), high.max(y))
+    });
+    assert!(high < 0., "{high}");
+    assert!((low + 1.62 - drop).abs() < 0.2, "{low}");
+}
+
+#[test]
+fn world_mesh_buffers_are_filled_again() {
+    use crate::{
+        camera::Camera,
+        entities::{Metadata, Update},
+        terrain::Terrain,
+    };
+    let now = Instant::now();
+    let mut crowd = Entities::default();
+    for id in 0..300 {
+        let spawn = Update::Spawn {
+            id,
+            kind: Kind::Mob(51),
+            position: glam::DVec3::new(f64::from(id % 20) - 10., 0., -8. - f64::from(id / 20)),
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Metadata::new(),
+        };
+        crowd.apply(spawn, now).unwrap();
+    }
+    let mut camera = Camera::new(&Terrain::empty());
+    camera.set_remote(crate::protocol::Pose {
+        feet: glam::DVec3::new(0., 2., 6.),
+        yaw: 180.,
+        pitch: 10.,
+    });
+    let build =
+        |crowd: &Entities| build_visible_world(crowd, now, 0., None, &camera, (640, 480), None);
+    let bytes = |mesh: &Mesh| bytemuck::cast_slice::<_, u8>(&mesh.vertices).to_vec();
+    let (first, seen) = build(&crowd);
+    assert!(seen > 100 && first.vertices.len() > 40_000);
+    let (drawn, indices) = (bytes(&first), first.indices.clone());
+    let buffers = (first.vertices.as_ptr(), first.indices.as_ptr());
+    let room = first.vertices.capacity();
+    // Given back, its buffers hold the next frame's mesh, which is the same mesh.
+    recycle(first);
+    let (second, _) = build(&crowd);
+    assert_eq!((second.vertices.as_ptr(), second.indices.as_ptr()), buffers);
+    assert_eq!(second.vertices.capacity(), room);
+    assert_eq!(bytes(&second), drawn);
+    assert_eq!(second.indices, indices);
+    // Not given back, the next frame starts from nothing, as do the other meshes built
+    // while this one is out.
+    let (third, _) = build(&crowd);
+    assert_ne!(third.vertices.as_ptr(), buffers.0);
+    assert_eq!(bytes(&third), drawn);
+    recycle(second);
+    recycle(third);
+    // A buffer many times roomier than the frame needed is let go rather than kept.
+    crowd.tracked.retain(|&id, _| id < 2);
+    let (few, seen) = build(&crowd);
+    assert_eq!(seen, 2);
+    assert!(few.vertices.capacity() >= room);
+    recycle(few);
+    let (fresh, _) = build(&crowd);
+    assert!(fresh.vertices.capacity() < room / 8);
+    // A small mesh keeps its buffer however little of it is used.
+    let small = fresh.vertices.as_ptr();
+    recycle(fresh);
+    crowd.tracked.clear();
+    let (none, _) = build(&crowd);
+    assert!(none.vertices.is_empty());
+    assert_eq!(none.vertices.as_ptr(), small);
+}

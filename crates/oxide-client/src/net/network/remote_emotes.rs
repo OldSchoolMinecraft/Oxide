@@ -117,6 +117,13 @@ impl Session {
         if Some(entity) == self.entities.own_id {
             return;
         }
+        // The held emote the player has, played again: another puff, from where it replays.
+        if let Some(held) = self.remote_emotes.playing.get_mut(&entity)
+            && held.clip.id == id
+            && held.replay(now)
+        {
+            return;
+        }
         let clip = match emote::Clip::parse(id, clip) {
             Ok(clip) => Arc::new(clip),
             Err(error) => {

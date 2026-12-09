@@ -492,6 +492,7 @@ impl Renderer {
             underwater: false,
             water_mesh: DynamicMesh::default(),
             water,
+            water_full_reported: false,
             water_texture_initialized: false,
             water_animation: crate::fluid::Water::default(),
             lava_animation: crate::lava::Lava::default(),

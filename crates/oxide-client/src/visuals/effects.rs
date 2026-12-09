@@ -486,24 +486,11 @@ fn breaking_mesh(terrain: &Terrain, hit: BlockHit, stage: u8) -> Mesh {
     let mut mesh = Mesh::default();
     let (id, meta) = terrain.block_state(hit.pos);
     if matches!(id, 63 | 68) {
-        // Signs use a tile-entity model. Extend the overlay to its board/stick.
-        crate::object_mesh::sign(&mut mesh, terrain, hit.pos, id, meta);
-        for quad in mesh.vertices.as_chunks_mut::<4>().0 {
-            for axis in 0..2 {
-                let lo = quad
-                    .iter()
-                    .map(|v| v.uv[axis])
-                    .fold(f32::INFINITY, f32::min);
-                let hi = quad
-                    .iter()
-                    .map(|v| v.uv[axis])
-                    .fold(f32::NEG_INFINITY, f32::max);
-                for v in quad.iter_mut() {
-                    v.uv[axis] = (v.uv[axis] - lo) / (hi - lo).max(1e-6);
-                }
-            }
-        }
-    } else if crate::special_blocks::append(&mut mesh, terrain, hit.pos, id, meta) {
+        // BlockSign.getRenderType is -1: RenderBlocks draws nothing for a sign, whose
+        // board is a tile entity's model, so a sign shows no cracks.
+        return mesh;
+    }
+    if crate::special_blocks::append(&mut mesh, terrain, hit.pos, id, meta) {
         // Captured RenderBlocks UVs address the complete terrain atlas.
         for v in &mut mesh.vertices {
             v.uv = v.uv.map(|u| (u * 16.).rem_euclid(1.));

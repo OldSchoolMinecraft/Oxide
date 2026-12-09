@@ -355,6 +355,7 @@ impl LocalWorld {
             self.occupied.remove(&key);
             self.saved_at.remove(&key);
             self.terrain.chunks.remove(&key);
+            self.loaded_areas.clear();
             // Chunk.onChunkUnload: its entities leave the world.
             let left: Vec<i32> = self
                 .entities

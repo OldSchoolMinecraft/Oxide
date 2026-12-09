@@ -100,9 +100,9 @@ impl Controller {
         // attack on that input event, while keeping held mining at 20 Hz.
         if std::mem::take(&mut self.attack_press)
             && input.attack
-            && (self.local || self.alpha || self.mining.is_none() && self.cooldown == 0)
+            && (self.local || self.alpha || self.mining.is_none())
         {
-            self.pressed = self.local || self.alpha;
+            self.pressed = true;
             self.accumulator = self.accumulator.max(0.05);
         }
         // Minecraft.runTick: every right-click press clicks at once and restarts the 5-tick repeat.
@@ -178,13 +178,15 @@ impl Controller {
         {
             return self.mine_local(h, input, terrain, cooling, out);
         }
-        self.pressed = false;
-        if cooling || !input.attack {
+        // Minecraft.clickMouse(0): a press clicks its block there and then. Only the held
+        // button waits, for blockHitDelay after mining a block and 5 ticks between clicks.
+        let pressed = std::mem::take(&mut self.pressed);
+        if !input.attack {
             return out;
         }
         match input.target {
             Some(Target::Entity(id)) => {
-                if self.entity_delay == 0 {
+                if !cooling && self.entity_delay == 0 {
                     out.push(Command::Entity { id, attack: true });
                     self.entity_delay = 5;
                 }
@@ -198,10 +200,16 @@ impl Controller {
                 }
                 let strength = registry::strength(tool, h.state.0, input.in_water, input.on_ground);
                 if self.mining.is_none() {
+                    if cooling && !pressed {
+                        return out;
+                    }
+                    // PlayerControllerMP.clickBlock: a block that gives way at once (tall
+                    // grass, a torch) breaks on every click, as fast as they come.
                     out.push(Command::Dig { status: 0, hit: h });
                     if strength >= 1. {
                         self.awaiting = Some((h.pos, h.state, 40));
-                        self.cooldown = 5;
+                        // Held, the next click is 5 ticks after this one.
+                        self.cooldown = 4;
                         return out;
                     } else {
                         self.mining = Some(Mining {
@@ -214,6 +222,10 @@ impl Controller {
                 }
                 // Minecraft processes clickBlock and sendBlockRemoving in the
                 // same input tick: the first mining hit must sound immediately.
+                // sendBlockRemoving itself waits out blockHitDelay.
+                if cooling {
+                    return out;
+                }
                 if let Some(m) = &mut self.mining {
                     m.hit = h;
                     m.progress += strength;

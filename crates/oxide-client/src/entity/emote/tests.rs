@@ -170,6 +170,10 @@ fn bad_clips_are_refused() {
     for (text, reason) in [
         ("{", "not valid JSON"),
         (r#"{"bones": {}}"#, "no format"),
+        (
+            r#"{"format_version": "1.12.0", "minecraft:geometry": [{"bones": []}]}"#,
+            "a model, not an animation",
+        ),
         (r#"{"format": 2, "bones": {}}"#, "not supported"),
         (r#"{"format": 1, "bones": {"tail": {}}}"#, "moves no bone"),
         (
@@ -1126,4 +1130,165 @@ fn molang_is_read_and_worked_out() {
     ] {
         assert_eq!(value(text, 0.), None, "{text}");
     }
+}
+
+/// One model, as a models folder would hold it.
+struct OneModel(&'static str, Arc<Model>);
+impl ModelFiles for OneModel {
+    fn names(&self) -> Vec<String> {
+        vec![self.0.to_owned()]
+    }
+    fn model(&self, file: &str) -> Result<Arc<Model>> {
+        ensure!(file == self.0, "no such model");
+        Ok(self.1.clone())
+    }
+}
+
+#[test]
+fn a_player_animation_library_animation_brings_the_model_it_moves() {
+    // A cigarette made over the library's bending player: the player's own halves, the guide
+    // where a held item goes, and the cigarette in the left hand.
+    let face = |u: u32| serde_json::json!({"uv": [u, 0], "uv_size": [1, 1]});
+    let faces = serde_json::json!({
+        "north": face(0), "south": face(1), "east": face(2),
+        "west": face(3), "up": face(4), "down": face(5)
+    });
+    let blank = serde_json::json!({"north": {"uv": [3, 4], "uv_size": [0, 0]}});
+    let geometry = serde_json::json!({"minecraft:geometry": [{
+        "description": {"texture_width": 16, "texture_height": 16},
+        "bones": [
+            {"name": "torso", "pivot": [0, 24, 0],
+             "cubes": [{"origin": [-4, 12, -2], "size": [8, 6, 4], "uv": faces}]},
+            {"name": "torso_bend", "parent": "torso", "pivot": [0, 18, 0],
+             "cubes": [{"origin": [-4, 18, -2], "size": [8, 6, 4], "uv": faces}]},
+            {"name": "left_arm", "pivot": [5, 22, 0],
+             "cubes": [{"origin": [4, 18, -2], "size": [4, 6, 4], "uv": faces}]},
+            {"name": "left_arm_bend", "parent": "left_arm", "pivot": [5, 18, 0],
+             "cubes": [{"origin": [4, 12, -2], "size": [4, 6, 4], "uv": faces}]},
+            {"name": "left_item", "parent": "left_arm_bend", "pivot": [6, 12, -2],
+             "cubes": [{"origin": [6, 12.25, -11], "size": [0, 4, 11], "uv": blank}]},
+            {"name": "cigarette", "parent": "left_arm_bend", "pivot": [6, 12, -2],
+             "cubes": [{"origin": [5.5, 12, -5], "size": [1, 1, 3], "uv": faces}]}
+        ]
+    }]});
+    let texture = Texture::from_png(&model::tests::png(16, 16, [1, 2, 3, 255])).unwrap();
+    let model = Arc::new(Model::parse(&geometry, texture).unwrap());
+    // The player's halves ride the player's own and are the player's to draw; the guide is
+    // not drawn; only the cigarette is left.
+    let bound = |name: &str| model.bones[model.bone(name).unwrap()].bound;
+    assert_eq!(bound("torso_bend"), Some(Socket::Chest));
+    assert_eq!(bound("left_arm_bend"), Some(Socket::LeftForearm));
+    assert_eq!(bound("cigarette"), None);
+    let drawn: Vec<_> = model
+        .bones
+        .iter()
+        .filter(|bone| !bone.cubes.is_empty())
+        .map(|bone| bone.name.as_str())
+        .collect();
+    assert_eq!(drawn, ["cigarette"]);
+
+    let animation = r#"{"animations": {"Smoking": {"animation_length": 1, "bones": {
+        "left_arm": {"rotation": {"0": [0, 0, 0], "0.5": [-45, 0, 0]}},
+        "Cigarette": {
+            "position": {"0": [0, 0, 0], "0.5": [-2, 10, -3]},
+            "rotation": {"0.5": [10, -20, 5]},
+            "scale": {"0": [0, 0, 1], "0.25": [1, 1, 1]}
+        },
+        "pipe": {"rotation": {"0": [1, 2, 3]}}
+    }}}}"#;
+    // The model that has the bone the animation moves comes with the clip, and the bone is
+    // keyed; a bone no model has is left out.
+    let files = OneModel("smoke", model);
+    let clip = Clip::parse_with("smoke_anim", animation, &files).unwrap();
+    assert_eq!(clip.models.len(), 1);
+    assert_eq!(clip.models[0].file.as_deref(), Some("smoke"));
+    let bone = clip.models[0].model.bone("cigarette").unwrap();
+    let target = Target::ModelBone(0, bone);
+    assert_eq!(clip.value_at(target, Channel::Pos, 10.), [-2., -10., -3.]);
+    assert_eq!(clip.value_at(target, Channel::Rot, 10.), [10., -20., 5.]);
+    assert_eq!(clip.value_at(target, Channel::Scale, 0.), [0., 0., 1.]);
+    assert_eq!(clip.tracks().len(), 4);
+    // It goes to other players with the model inside it, and reads back there with none of
+    // the files.
+    let sent = Clip::parse("smoke_anim", &clip.source).unwrap();
+    assert_eq!(sent.models.len(), 1);
+    assert_eq!(sent.tracks().len(), 4);
+    assert!(
+        clip.tracks()
+            .iter()
+            .all(|track| sent.tracks().contains(track))
+    );
+    // Without the model the player's own bones still play.
+    let bare = Clip::parse("smoke_anim", animation).unwrap();
+    assert!(bare.models.is_empty() && bare.tracks().len() == 1);
+}
+
+#[test]
+fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
+    let clip = Library::built_in().find("smoking").unwrap().clone();
+    assert!(clip.hold && clip.replay && !clip.cancel_on_move);
+    assert_eq!(clip.models.len(), 1);
+    // The cigarette's lit end, and the mouth the smoke is breathed out of.
+    let [smoke, breath] = clip.particles[..] else {
+        panic!("two emitters");
+    };
+    assert_eq!(breath.on, Target::Bone(Bone::Head));
+    assert_eq!(smoke.particle, Particle::Smoke);
+    let cigarette = clip.models[0].model.bone("cigarette").unwrap();
+    assert_eq!(smoke.on, Target::ModelBone(0, cigarette));
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    let mut playing = Playing::new(clip.clone(), start);
+    // No smoke before the cigarette is out; then a wisp each `every` ticks, held or not.
+    assert!(playing.particles(at(0.), at(5.)).is_empty());
+    let given = |playing: &Playing, emitter: usize, from: usize, to: usize| {
+        (from..to)
+            .flat_map(|tick| playing.particles(at(tick as f32), at(tick as f32 + 1.)))
+            .filter(|index| *index == emitter)
+            .count()
+    };
+    let wisps = |playing: &Playing, from: usize, to: usize| given(playing, 0, from, to);
+    assert_eq!(wisps(&playing, 6, 48), 7);
+    assert_eq!(wisps(&playing, 200, 260), 10);
+    // The breath comes as the hand goes back down from the mouth, and not while it is
+    // held; puffed again, it comes again.
+    assert_eq!(given(&playing, 1, 0, 23), 0);
+    assert_eq!(given(&playing, 1, 23, 41), 17);
+    assert_eq!(given(&playing, 1, 41, 300), 0);
+    // Held, the cigarette is out, lowered; chosen again it is puffed again: from the pose
+    // it held, over a few ticks, to the mouth, and through the clip from there.
+    let pos = |playing: &Playing, ticks: f32| {
+        playing.pose(at(ticks)).models[0].pose.bones[cigarette]
+            .pos
+            .unwrap()
+    };
+    assert!(playing.resting(at(300.)));
+    assert_eq!(pos(&playing, 300.), [-2., -9., -6.]);
+    assert!(playing.replay(at(300.)));
+    assert!(!playing.resting(at(301.)));
+    assert_eq!(pos(&playing, 300.), [-2., -9., -6.]);
+    let halfway = pos(&playing, 302.);
+    assert!(halfway[1] < -9. && halfway[1] > -11., "{halfway:?}");
+    assert_eq!(pos(&playing, 305.), [-3., -11., -3.]);
+    assert!(given(&playing, 1, 300, 360) >= 16);
+    assert!(playing.resting(at(300. + 50.)));
+    // Let go, it goes back the way it came, the cigarette away to nothing, and gives off
+    // no more smoke; it is not puffed again from there.
+    playing.stop(at(400.));
+    assert!(wisps(&playing, 400, 430) == 0 && !playing.replay(at(401.)));
+    assert_eq!(given(&playing, 1, 400, 460), 0);
+    let scale = |ticks: f32| {
+        playing.pose(at(ticks)).models[0].pose.bones[cigarette]
+            .scale
+            .unwrap()
+    };
+    assert_eq!(scale(400.), [1.; 3]);
+    assert_eq!(scale(449.5)[0], 0.);
+    assert!(!playing.finished(at(449.)) && playing.finished(at(450.1)));
+    // A clip that only holds is not replayed.
+    let head = Library::built_in().find("head_pop").unwrap().clone();
+    assert!(!Playing::new(head, start).replay(at(100.)));
+    // The emitter is written out and read back.
+    let again = Clip::parse("smoking", &clip.to_json(true)).unwrap();
+    assert_eq!(again.particles, clip.particles);
 }

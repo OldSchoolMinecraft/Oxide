@@ -2939,3 +2939,401 @@ fn chunks_wait_for_a_light_backlog() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// A new world with a lit stone floor up in the sky, `radius` blocks out from the player
+/// standing at its middle, and nothing else on it. `clock` seeds its randoms, so two worlds
+/// opened with the same one go the same way. Returns the floor's middle block and the folder.
+fn sky_floor(
+    tag: &str,
+    radius: i32,
+    clock: i64,
+) -> Result<(LocalWorld, IVec3, std::path::PathBuf)> {
+    let dir = std::env::temp_dir().join(format!("oxide-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open_seeded(&dir, "Test", "173", 2, &cancel, clock)?;
+    let at = world.player.feet.floor().as_ivec3();
+    let base = IVec3::new(at.x, 100, at.z);
+    for x in -radius..=radius {
+        for z in -radius..=radius {
+            world.set_block(base + IVec3::new(x, 0, z), block::STONE, 0);
+        }
+    }
+    light_queue::drain(&mut world);
+    world.player.feet = base.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+    world.player.health = 20;
+    world.weather = Weather::default();
+    world.entities.clear();
+    world.gone.clear();
+    Ok((world, base, dir))
+}
+
+/// `count` of `species` kept standing around the player, 4 to 14 blocks off: those that died
+/// are made up for, each where `spots` next says.
+fn keep_crowd(
+    world: &mut LocalWorld,
+    species: crate::world_mobs::Species,
+    count: usize,
+    spots: &mut JavaRandom,
+) {
+    let alive = world
+        .entities
+        .values()
+        .filter(|e| e.living().is_some_and(|l| l.species == species))
+        .count();
+    for _ in alive..count {
+        let (angle, far) = (
+            spots.double() * std::f64::consts::TAU,
+            4. + spots.double() * 10.,
+        );
+        let feet = world.player.feet + DVec3::new(angle.cos() * far, 0., angle.sin() * far);
+        let seed = world.seed_entity();
+        let mob = crate::world_mobs::new_mob(species, feet, seed, world);
+        world.add_entity(mob);
+    }
+}
+
+#[test]
+fn stuck_arrows_wait_where_they_are() -> Result<()> {
+    let (mut world, base, dir) = sky_floor("stuck-arrow", 6, 173)?;
+    // A second floor three blocks down, for the arrow to fall to.
+    let spot = base + IVec3::new(2, 0, 2);
+    world.set_block(spot - IVec3::Y * 3, block::STONE, 0);
+    let seed = world.seed_entity();
+    let mut arrow = Entity::loose_arrow(spot.as_dvec3() + DVec3::new(0.5, 3., 0.5), seed);
+    arrow.motion.velocity = DVec3::new(0., -1., 0.);
+    let id = world.add_entity(arrow).expect("loaded");
+    let stuck = |w: &LocalWorld| match &w.entities[&id].kind {
+        Kind::Arrow(a) => (a.in_ground, a.ground_ticks, a.shake),
+        _ => unreachable!("an arrow"),
+    };
+    for _ in 0..20 {
+        world.tick()?;
+    }
+    let (in_ground, waited, shake) = stuck(&world);
+    assert!(in_ground && waited > 0 && shake == 0);
+    // Stuck, each tick it has waited one more, where it is, still in the world's list.
+    let at = world.entities[&id].position;
+    assert_eq!(at.floor().as_ivec3(), spot + IVec3::Y);
+    world.tick()?;
+    assert_eq!(stuck(&world), (true, waited + 1, 0));
+    let arrow = &world.entities[&id];
+    assert_eq!((arrow.position, arrow.previous), (at, at));
+    // Its block gone, it comes loose, falls, and sticks in the floor below.
+    world.set_block(spot, block::AIR, 0);
+    world.tick()?;
+    assert_eq!(stuck(&world), (false, 0, 0));
+    for _ in 0..40 {
+        world.tick()?;
+    }
+    assert!(stuck(&world).0);
+    let lower = world.entities[&id].position.floor().as_ivec3();
+    assert_eq!(lower, spot - IVec3::Y * 2);
+    // Water over it puts it out and pushes at it, though it stays put.
+    world.entities.get_mut(&id).expect("the arrow").fire = 40;
+    world.set_block(lower, block::WATER_STILL, 0);
+    world.tick()?;
+    let arrow = &world.entities[&id];
+    assert_eq!(arrow.fire, 0);
+    assert!(matches!(&arrow.kind, Kind::Arrow(a) if a.in_water && a.in_ground));
+    assert_eq!(arrow.position.floor().as_ivec3(), lower);
+    // After 1200 ticks in the ground it is gone.
+    if let Kind::Arrow(a) = &mut world.entities.get_mut(&id).expect("the arrow").kind {
+        a.ground_ticks = 1198;
+    }
+    world.tick()?;
+    assert!(world.entities.contains_key(&id));
+    assert!(!world.gone.contains(&(id, false)));
+    world.tick()?;
+    assert!(!world.entities.contains_key(&id));
+    assert!(world.gone.contains(&(id, false)));
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn entities_wait_for_the_chunks_around_them() -> Result<()> {
+    let (mut world, base, dir) = sky_floor("unloaded", 2, 173)?;
+    // An item falling from high above the floor moves every tick.
+    let stack = ItemStack {
+        id: 4,
+        count: 1,
+        damage: 0,
+    };
+    let start = base.as_dvec3() + DVec3::new(0.5, 25., 0.5);
+    let id = world
+        .new_item(start, stack, Some(DVec3::ZERO), 10)
+        .expect("loaded");
+    let height = |w: &LocalWorld| w.entities[&id].position.y;
+    world.tick()?;
+    world.tick()?;
+    let falling = height(&world);
+    assert!(falling < start.y);
+    // With a chunk within 32 blocks of it gone it waits (World.updateEntityWithOptionalForce),
+    // though the pass before found them all loaded.
+    let (cx, cz) = chunk_of(base);
+    let key = (cx + 2, cz);
+    let chunk = world.terrain.chunks.remove(&key).expect("loaded");
+    for _ in 0..3 {
+        world.tick()?;
+    }
+    assert_eq!(height(&world), falling);
+    assert_eq!(world.entities[&id].previous.y, falling);
+    // The chunk back, it falls on.
+    world.terrain.chunks.insert(key, chunk);
+    world.tick()?;
+    assert!(height(&world) < falling);
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// A crowd fighting on a floor in the sun for `ticks`: skeletons and zombies that burn, shoot
+/// and jostle around the player, with boats, falling sand, lit TNT and dropped items among
+/// them. Returns every entity as the last tick left it, and what the player was pushed by.
+fn crowd_fight(tag: &str, ticks: usize, scan_everything: bool) -> Result<(Vec<String>, DVec3)> {
+    use crate::world_mobs::Species;
+    let (mut world, base, dir) = sky_floor(tag, 18, 0x0B7E_1A73)?;
+    world.cheats.damage = false;
+    if scan_everything {
+        world.entities.search_everything();
+    }
+    let floor = base.as_dvec3() + DVec3::Y;
+    let mut spots = JavaRandom::new(42);
+    for i in 0..12 {
+        let offset = DVec3::new(
+            f64::from(i % 4) * 1.3 - 6.,
+            0.2,
+            f64::from(i / 4) * 1.3 + 5.,
+        );
+        let seed = world.seed_entity();
+        world.add_entity(Entity::boat(floor + offset, seed));
+        let stack = ItemStack {
+            id: if i % 2 == 0 { 4 } else { 262 },
+            count: 3,
+            damage: 0,
+        };
+        world.new_item(floor + offset + DVec3::new(9., 0.5, -9.), stack, None, 10);
+        let seed = world.seed_entity();
+        let above = floor + DVec3::new(f64::from(i) - 6., 12. + f64::from(i), -6.5);
+        world.add_entity(Entity::falling(above, block::SAND, seed));
+    }
+    let tnt = world.primed(base + IVec3::new(-9, 1, 9));
+    world.add_entity(tnt);
+    let mut push = DVec3::ZERO;
+    for _ in 0..ticks {
+        world.time = 6000;
+        keep_crowd(&mut world, Species::Skeleton, 45, &mut spots);
+        keep_crowd(&mut world, Species::Zombie, 30, &mut spots);
+        world.tick()?;
+        push += std::mem::take(&mut world.push);
+        world.player.health = 20;
+    }
+    let state = world
+        .entities
+        .iter()
+        .map(|(id, e)| {
+            let living = e.living().map(|l| (l.species, l.health, l.hurt_time));
+            let arrow = match &e.kind {
+                Kind::Arrow(a) => Some((a.in_ground, a.ground_ticks, a.air_ticks)),
+                _ => None,
+            };
+            let item = match e.kind {
+                Kind::Item { stack, age, .. } => Some((stack.id, stack.count, age)),
+                _ => None,
+            };
+            format!(
+                "{id} {:?} {:?} {} {} {} {} {living:?} {arrow:?} {item:?}",
+                e.position.to_array().map(f64::to_bits),
+                e.motion.velocity.to_array().map(f64::to_bits),
+                e.yaw.to_bits(),
+                e.pitch.to_bits(),
+                e.fire,
+                e.dead,
+            )
+        })
+        .collect();
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok((state, push))
+}
+
+#[test]
+fn index_finds_what_a_scan_of_every_entity_would() -> Result<()> {
+    // The same fight twice: once asking the index what is near, once taking every entity as
+    // the scans before it did. Every search in the first is also checked against a scan as it
+    // is made (`EntityMap`).
+    let indexed = crowd_fight("crowd-indexed", 260, false)?;
+    let scanned = crowd_fight("crowd-scanned", 260, true)?;
+    let count = |what: &str| indexed.0.iter().filter(|e| e.contains(what)).count();
+    // It was a fight: mobs burning and hurt, arrows flying and stuck, drops lying about.
+    assert!(count("Skeleton") >= 40 && count("Zombie") >= 25);
+    assert!(count("Some((true, ") > 50, "arrows in the ground");
+    assert!(count("Some((false, ") > 0, "arrows in the air");
+    assert!(count("Some((262, ") + count("Some((352, ") + count("Some((288, ") > 10);
+    assert!(indexed.1 != DVec3::ZERO, "the crowd pushed the player");
+    assert_eq!(
+        indexed.1.to_array().map(f64::to_bits),
+        scanned.1.to_array().map(f64::to_bits)
+    );
+    assert_eq!(indexed.0.len(), scanned.0.len());
+    for (a, b) in indexed.0.iter().zip(&scanned.0) {
+        assert_eq!(a, b);
+    }
+    Ok(())
+}
+
+#[test]
+fn index_keeps_an_entity_wider_than_its_cells() -> Result<()> {
+    use crate::world_mobs::{Species, new_mob};
+    let (mut world, base, dir) = sky_floor("wide-slime", 8, 173)?;
+    world.time = 18000;
+    let floor = base.as_dvec3() + DVec3::Y;
+    let seed = world.seed_entity();
+    let zombie = new_mob(
+        Species::Zombie,
+        floor + DVec3::new(7., 0., 0.),
+        seed,
+        &mut world,
+    );
+    let zombie = world.add_entity(zombie).expect("loaded");
+    let seed = world.seed_entity();
+    let slime = new_mob(
+        Species::Slime,
+        floor + DVec3::new(0., 0., 3.),
+        seed,
+        &mut world,
+    );
+    let slime = world.add_entity(slime).expect("loaded");
+    let mut found = Vec::new();
+    let near = world.entities[&zombie].bounds();
+    world.entities.solid_near(near, &mut found);
+    assert_eq!(found, [zombie], "the slime is cells away");
+    // Grown where it is to 72 blocks across (EntitySlime.setSlimeSize), far past the cells it
+    // was filed under and too wide to be filed under cells at all: the zombie is inside it.
+    let l = world
+        .entities
+        .get_mut(&slime)
+        .expect("the slime")
+        .living_mut();
+    (l.flags, l.health) = (120, 120 * 120);
+    assert!(
+        world.entities[&slime]
+            .bounds()
+            .intersects(world.entities[&zombie].bounds())
+    );
+    world.entities.solid_near(near, &mut found);
+    assert_eq!(found, [zombie, slime]);
+    // Their ticks ask the index what they touch, each search checked against a scan.
+    for _ in 0..5 {
+        world.tick()?;
+    }
+    // Small again, it is filed under cells once more.
+    let l = world
+        .entities
+        .get_mut(&slime)
+        .expect("the slime")
+        .living_mut();
+    l.flags = 1;
+    world.tick()?;
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// What a crowd around the player costs, a skeleton crowd against a zombie one: the world's
+/// tick once the arrows have piled up, then a frame's work on the client. Run it in release:
+/// `cargo test --release -p oxide-client crowd_timings -- --ignored --nocapture`, with the
+/// number of mobs in `CROWD` (400 without).
+#[test]
+#[ignore = "prints timings; run on purpose, in release"]
+fn crowd_timings() -> Result<()> {
+    use crate::world_mobs::Species;
+    let count = std::env::var("CROWD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400);
+    // The best of several runs of 20, in milliseconds each.
+    let time = |f: &mut dyn FnMut()| {
+        (0..6)
+            .map(|_| {
+                let started = Instant::now();
+                for _ in 0..20 {
+                    f();
+                }
+                started.elapsed().as_secs_f64() * 1000. / 20.
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    for species in [Species::Skeleton, Species::Zombie] {
+        let (mut world, _, dir) = sky_floor("crowd-timings", 24, 0x0B7E_1A73)?;
+        world.cheats.damage = false;
+        let mut spots = JavaRandom::new(42);
+        // Arrows last 1200 ticks in the ground: by 1400 as many go as come.
+        let (mut total, mut slowest) = (0., 0_f64);
+        for tick in 0..1400 {
+            world.time = 6000;
+            keep_crowd(&mut world, species, count, &mut spots);
+            let started = Instant::now();
+            world.tick()?;
+            let took = started.elapsed().as_secs_f64() * 1000.;
+            if tick >= 1200 {
+                total += took;
+                slowest = slowest.max(took);
+            }
+            world.gone.clear();
+            world.sounds.clear();
+            world.particles.clear();
+            world.player.health = 20;
+        }
+        let of = |wanted: &dyn Fn(&Entity) -> bool| {
+            world.entities.values().filter(|e| wanted(e)).count()
+        };
+        println!(
+            "{count} of {species:?}: {} mobs, {} arrows, {} items",
+            of(&|e| e.living().is_some()),
+            of(&|e| matches!(e.kind, Kind::Arrow(_))),
+            of(&|e| matches!(e.kind, Kind::Item { .. })),
+        );
+        println!("  tick {:.2} ms, slowest {slowest:.2} ms", total / 200.);
+        // The client's frame: the store's bookkeeping, the entities' mesh as the frame builds
+        // and hands it back, and their shadows, seen from where the whole crowd is in view.
+        let feet = world.player.feet;
+        let mut session = Session::singleplayer(world);
+        session.terrain.lighting.fancy = true;
+        session.poll()?;
+        let now = Instant::now();
+        let advance = time(&mut || session.entities.advance(now, &session.terrain));
+        let mut camera = crate::camera::Camera::new(&session.terrain);
+        camera.set_remote(crate::protocol::Pose {
+            feet: feet + DVec3::new(0., 6., 22.),
+            yaw: 180.,
+            pitch: 15.,
+        });
+        let (mut vertices, mut visible) = (0, 0);
+        let mesh = time(&mut || {
+            let (mesh, seen) = crate::entity_mesh::build_visible_world(
+                &session.entities,
+                now,
+                0.,
+                Some(&session.terrain),
+                &camera,
+                (1280, 720),
+                None,
+            );
+            (vertices, visible) = (mesh.vertices.len(), seen);
+            crate::entity_mesh::recycle(mesh);
+        });
+        let origin = camera.precise_position();
+        let shadows = time(&mut || {
+            crate::entity_shadows::build(&session.entities, &session.terrain, now, origin, feet);
+        });
+        println!(
+            "  frame: advance {advance:.2} ms, mesh {mesh:.2} ms ({visible} entities, {vertices} vertices), shadows {shadows:.2} ms"
+        );
+        drop(session);
+        std::fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}

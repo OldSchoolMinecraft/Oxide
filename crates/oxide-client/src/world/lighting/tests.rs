@@ -310,16 +310,33 @@ fn thunder_darkens_sky() {
 }
 #[test]
 fn shared_corners_match_samples() {
-    let origin = IVec3::new(8, 64, 8);
     let ids = [0, 1, 20, 18, 44, 60, 53, 89, 9];
+    // Inside a chunk, on its edges beside loaded and unloaded chunks, and at the world's
+    // top and bottom.
+    let origins = [
+        IVec3::new(8, 64, 8),
+        IVec3::new(0, 64, 15),
+        IVec3::new(15, 127, 0),
+        IVec3::new(-1, 0, 16),
+        IVec3::new(16, 1, -1),
+    ];
     for seed in 0..64_i32 {
+        let origin = origins[seed as usize % origins.len()];
         let mut terrain = Terrain::empty();
-        let mut chunk = crate::chunk::Chunk::new();
-        let c = Arc::make_mut(&mut chunk);
+        for key in [(0, 0), (-1, 0), (0, 1), (1, -1)] {
+            terrain.chunks.insert(key, crate::chunk::Chunk::new());
+        }
         for x in -2..=2 {
             for y in -2..=2 {
                 for z in -2..=2 {
                     let p = origin + IVec3::new(x, y, z);
+                    let Some(chunk) = terrain.chunks.get_mut(&(p.x >> 4, p.z >> 4)) else {
+                        continue;
+                    };
+                    if !(0..128).contains(&p.y) {
+                        continue;
+                    }
+                    let c = Arc::make_mut(chunk);
                     let code = (x * 31 + y * 17 + z * 7 + seed * 13).rem_euclid(97);
                     c.set_block(p, ids[(code % 9) as usize], 0);
                     c.set_block_light(p, (code % 16) as u8);
@@ -327,7 +344,6 @@ fn shared_corners_match_samples() {
                 }
             }
         }
-        terrain.chunks.insert((0, 0), chunk);
         for smooth in [true, false] {
             terrain.lighting.smooth = smooth;
             for face in &crate::mesh::FACES {
@@ -345,4 +361,24 @@ fn shared_corners_match_samples() {
             }
         }
     }
+}
+
+#[test]
+fn model_light_is_two_lamps_and_ambient() {
+    // RenderHelper's lights, from above to either side; faces turned from both keep 0.4.
+    let lamps = [Vec3::new(0.2, 1., -0.7), Vec3::new(-0.2, 1., 0.7)].map(Vec3::normalize);
+    for normal in [
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        -Vec3::X,
+        -Vec3::Y,
+        -Vec3::Z,
+        lamps[0],
+    ] {
+        let lit: f32 = lamps.iter().map(|lamp| normal.dot(*lamp).max(0.)).sum();
+        assert_eq!(model_light(normal), 0.4 + 0.6 * lit);
+    }
+    assert_eq!(model_light(-Vec3::Y), 0.4);
+    assert!(model_light(Vec3::Y) > 1.3);
 }

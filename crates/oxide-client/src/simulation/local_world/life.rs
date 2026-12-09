@@ -81,28 +81,30 @@ impl LocalWorld {
             self.player_box()
                 .inflate(DVec3::new(f64::from(0.2_f32), 0., f64::from(0.2_f32)));
         let feet = self.player.feet;
-        for mob in self.entities.values_mut() {
+        let mut touching = std::mem::take(&mut self.touching);
+        self.entities.solid_near(reach, &mut touching);
+        for &other in &touching {
             // Entity.applyEntityCollision leaves a rider and its mount be.
-            if matches!(mob.kind, Kind::Mob(_) | Kind::Boat(_))
-                && !mob.dead
-                && mob.rider != Some(Target::Player)
-                && mob.bounds().intersects(reach)
-            {
+            let touched = |mob: &Entity| {
+                matches!(mob.kind, Kind::Mob(_) | Kind::Boat(_) | Kind::Minecart(_))
+                    && !mob.dead
+                    && mob.rider != Some(Target::Player)
+                    && mob.bounds().intersects(reach)
+            };
+            let Some(mob) = self.entities.get_mut_if(other, touched) else {
+                continue;
+            };
+            if !matches!(mob.kind, Kind::Minecart(_)) {
                 let push = collision_push(mob.position, feet);
                 mob.motion.velocity += push;
                 self.push -= push;
-            }
-            // EntityMinecart.applyEntityCollision: the cart takes most of it.
-            if matches!(mob.kind, Kind::Minecart(_))
-                && !mob.dead
-                && mob.rider != Some(Target::Player)
-                && mob.bounds().intersects(reach)
-                && let Some(push) = minecarts::cart_apart(mob.position, feet)
-            {
+            } else if let Some(push) = minecarts::cart_apart(mob.position, feet) {
+                // EntityMinecart.applyEntityCollision: the cart takes most of it.
                 mob.motion.velocity -= push;
                 self.push += push / 4.;
             }
         }
+        self.touching = touching;
         self.pick_up();
         if let Some(v) = self.vehicle {
             self.position_rider(v, Target::Player);

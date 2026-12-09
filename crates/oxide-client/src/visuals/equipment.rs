@@ -97,15 +97,28 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
         * Mat4::from_rotation_y(50_f32.to_radians())
         * Mat4::from_rotation_z(335_f32.to_radians())
         * Mat4::from_translation(Vec3::new(-15. / 16., -1. / 16., 0.));
-    let mut quad = |points: [[f32; 3]; 4], uv: [[f32; 2]; 4]| {
+    append_sprite(mesh, tile, mode, frame, brightness);
+}
+
+/// ItemRenderer.renderItemIn2D's sprite of `tile` where `frame` puts it: a unit square from
+/// the origin, a sixteenth thick behind it, read the right way round from behind.
+pub(crate) fn append_sprite(mesh: &mut Mesh, tile: u32, mode: f32, frame: Mat4, brightness: f32) {
+    // The sprite's quads are the same for every item and every frame; only where they stand,
+    // their light and their tile differ. A crowd of skeletons draws one for each bow.
+    let flipped = frame.determinant() < 0.;
+    let corner = [(tile % 16) as f32 / 16., (tile / 16) as f32 / 16.];
+    let quads = sprite_quads();
+    mesh.vertices.reserve(quads.len() * 4);
+    mesh.indices.reserve(quads.len() * 6);
+    for (points, uv) in quads {
         let mut points = points.map(|p| frame.transform_point3(Vec3::from_array(p)));
         let mut uv = uv.map(|[u, v]| {
             [
-                (tile % 16) as f32 / 16. + u * (15.99 / 256.),
-                (tile / 16) as f32 / 16. + v * (15.99 / 256.),
+                corner[0] + u * (15.99 / 256.),
+                corner[1] + v * (15.99 / 256.),
             ]
         });
-        if frame.determinant() < 0. {
+        if flipped {
             points.reverse();
             uv.reverse();
         }
@@ -121,7 +134,24 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
             [brightness; 3],
             crate::lighting::model_light(normal),
         );
-    };
+    }
+}
+
+/// A quad's corners in the sprite's own space, and where in its tile each draws from.
+type SpriteQuad = ([[f32; 3]; 4], [[f32; 2]; 4]);
+
+/// ItemRenderer.renderItemIn2D: the sprite's front and back, a sixteenth apart, and the 64
+/// strips between them that give each row and column of its pixels a side.
+fn sprite_quads() -> &'static [SpriteQuad] {
+    static QUADS: OnceLock<Vec<SpriteQuad>> = OnceLock::new();
+    QUADS.get_or_init(|| {
+        let mut quads = Vec::with_capacity(66);
+        sprite_quads_into(&mut |points, uv| quads.push((points, uv)));
+        quads
+    })
+}
+
+fn sprite_quads_into(quad: &mut impl FnMut([[f32; 3]; 4], [[f32; 2]; 4])) {
     quad(
         [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
         [[1., 1.], [0., 1.], [0., 0.], [1., 0.]],
@@ -180,3 +210,6 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
         );
     }
 }
+
+#[cfg(test)]
+mod tests;
