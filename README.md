@@ -151,8 +151,8 @@ walk at it.
 A fifth cat is Oxide's own: **Mr Chonks**. He is white with a few blobs of ginger on his
 back, ginger over the top of his head and down to his green eyes with a white blaze between,
 ginger ears, and a tail ringed ginger and white. His model is his own too: the cat's, with a
-body half as wide again, legs set wider under it and a thicker tail. He does everything the other cats do. His coat is part of the
-client (`assets/pets/mr_chonks.png`) and needs no download.
+body half as wide again, legs set wider under it and a thicker tail. He does everything the other cats do. His coat is
+Oxide's own (`assets/pets/mr_chonks.png`), and is downloaded with the other pets' textures.
 
 Four more are animals of the Aether mod, drawn as the mod's models draw them: the **Flying
 Pig** (the phyg) and the **Flying Cow**, which are mini and fly as the mini ghast does, beating
@@ -202,7 +202,8 @@ other players do not see it.
 and the Aether animals' are the Aether mod's; none is part of Oxide, and nor is Herobrine's
 skin. On launch the client downloads the ones it does not have into `pets` in its data folder
 (`pets/cat`, `pets/rabbit`, `pets/parrot`, `pets/aether`, `pets/dragon`, `pets/enderman` and
-`pets/herobrine`), as it downloads the default textures. A texture already there is never replaced, so your own
+`pets/herobrine`), as it downloads the default textures. Mr Chonks's coat, which is Oxide's
+own, comes with them. A texture already there is never replaced, so your own
 drawings stay, and `--offline` downloads nothing.
 
 Without the download, the first time a pet is shown the client looks for the cats' in the
@@ -215,8 +216,8 @@ the rabbits too, and 1.12 or later the parrots), the Aether mod's ZIP (Aether 1.
 
 The cats' four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
 pixels each (larger ones are scaled down), and your own drawings in their place work too. A
-pet with no texture is drawn in plain colors. Mr Chonks's coat is laid out the same way: a
-`mr_chonks.png` in `pets/cat` repaints him.
+pet with no texture is drawn in plain colors. Mr Chonks's coat is `mr_chonks.png`, beside
+them in `pets/cat` and laid out the same way: your own drawing in its place repaints him.
 
 The rabbits' eight files are `brown.png`, `white.png`, `black.png`, `white_splotched.png`,
 `gold.png`, `salt.png`, `toast.png` and `caerbannog.png`, 64 by 32 pixels each as the cats'

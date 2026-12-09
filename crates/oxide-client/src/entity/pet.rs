@@ -197,8 +197,8 @@ impl Coat {
         ][self as usize]
     }
 
-    /// The texture's file name, as RenderOcelot names it. Mr Chonks's is in no jar: a file of
-    /// this name in `pets/cat` is a coat of your own painting for him.
+    /// The texture's file name, as RenderOcelot names it. Mr Chonks's is in no jar: it is
+    /// Oxide's own, and `pets.zip` brings it with the others'.
     fn file(self) -> &'static str {
         [
             "ocelot.png",
@@ -633,9 +633,10 @@ fn reload_textures() {
 }
 
 fn load_textures() -> [Arc<Texture>; 5] {
-    // Tests draw the coats made here: they neither read nor fill the player's data folder.
+    // Tests draw the coats made here, and Mr Chonks in the one painted for him: they neither
+    // read nor fill the player's data folder.
     if cfg!(test) {
-        return Coat::ALL.map(drawn);
+        return Coat::ALL.map(standby);
     }
     let folder = folder().join("cat");
     #[cfg(not(target_arch = "wasm32"))]
@@ -648,13 +649,23 @@ fn load_textures() -> [Arc<Texture>; 5] {
     Coat::ALL.map(|coat| {
         let path = folder.join(coat.file());
         let Ok(bytes) = crate::fs::read(&path) else {
-            return drawn(coat);
+            return standby(coat);
         };
         wide_texture(&bytes).unwrap_or_else(|error| {
             eprintln!("Pet texture skipped ({}): {error:#}", path.display());
-            drawn(coat)
+            standby(coat)
         })
     })
+}
+
+/// The coat a cat wears while its file is not there: a plain one. Where nothing is downloaded,
+/// in tests and on the web, Mr Chonks keeps the coat painted for him.
+fn standby(coat: Coat) -> Arc<Texture> {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    if coat == Coat::Chonks {
+        return chonks();
+    }
+    drawn(coat)
 }
 
 /// A model's texture from a PNG: a sheet 64 by 32 or a multiple of it, as ModelOcelot's and
@@ -671,12 +682,28 @@ fn wide_texture(bytes: &[u8]) -> Result<Arc<Texture>> {
     Texture::from_png(bytes)
 }
 
+/// Whether a pixel of the plain Mr Chonks's body is in one of his ginger blobs, each three
+/// pixels square: one on either flank and two on his back, none on his belly.
+fn blob(x: u32, y: u32) -> bool {
+    [(22, 10), (33, 15), (38, 8), (37, 17)]
+        .iter()
+        .any(|&(bx, by)| x.abs_diff(bx) <= 1 && y.abs_diff(by) <= 1)
+}
+
 /// A plain coat for when the game's own texture is not there: each of ModelOcelot's boxes in
 /// the coat's colors, with eyes, a nose and the coat's markings.
 fn drawn(coat: Coat) -> Arc<Texture> {
     use image::{Rgba, RgbaImage};
     let [fur, marking, muzzle, socks, tail, eyes] = match coat {
-        Coat::Chonks => return chonks(),
+        // White, with ginger ears, blobs and tail tip.
+        Coat::Chonks => [
+            [246, 244, 238],
+            [222, 134, 52],
+            [250, 248, 244],
+            [246, 244, 238],
+            [222, 134, 52],
+            [222, 200, 64],
+        ],
         Coat::Ocelot => [
             [226, 186, 84],
             [98, 66, 30],
@@ -742,13 +769,15 @@ fn drawn(coat: Coat) -> Arc<Texture> {
         };
         fill(u, v, 2 * (w + d), d + h, color);
         match index {
-            // The body lies along its box's height: bands across the tabby, spots on the ocelot.
+            // The body lies along its box's height: bands across the tabby, spots on the ocelot,
+            // a few blobs on Mr Chonks.
             4 => {
                 for y in v..v + d + h {
                     for x in u..u + 2 * (w + d) {
                         let marked = match coat {
                             Coat::Tabby => y % 4 == 0,
                             Coat::Ocelot => (x * 7 + y * 13) % 11 == 0,
+                            Coat::Chonks => blob(x, y),
                             _ => false,
                         };
                         if marked {
@@ -776,7 +805,9 @@ fn drawn(coat: Coat) -> Arc<Texture> {
 /// Mr Chonks's coat, on ModelOcelot's sheet: white, with a few blobs of ginger on his back
 /// and flanks; a white head, ginger over the top of it and down to his green eyes, with a
 /// white blaze between; and a tail in rings of ginger and white. It is Oxide's own, painted
-/// by hand, and is part of the client (`assets/pets/mr_chonks.png`).
+/// by hand (`assets/pets/mr_chonks.png`), and `pets.zip` brings it with the other pets'
+/// textures: it is part of the client only where `standby` wants it.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn chonks() -> Arc<Texture> {
     wide_texture(include_bytes!("../../../../assets/pets/mr_chonks.png"))
         .expect("Mr Chonks's coat is a cat's sheet")
