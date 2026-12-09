@@ -182,8 +182,51 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
 fn offline_without_an_archive_asks_nothing_and_adds_nothing() {
     let folder = folder("offline");
     sync(&folder, None).unwrap();
-    assert_eq!(missing(&folder).len(), 28);
+    assert_eq!(missing(&folder).len(), 29);
     assert!(!folder.exists());
+}
+
+/// Mr Chonks's coat is Oxide's own, and comes in the archive as the others' textures do.
+#[test]
+fn mr_chonks_coat_comes_with_the_other_textures() {
+    // A folder from before his coat was in the archive: it has every texture but that.
+    let folder = folder("chonks");
+    let older = Server::new(bundle(&["mr_chonks.png"]));
+    older.sync(&folder).unwrap();
+    assert_eq!(older.asked(), [File::Manifest, File::Archive]);
+    assert_eq!(missing(&folder), [("cat", "mr_chonks.png")]);
+    // While the server has only that archive, its manifest is read and that is all.
+    older.sync(&folder).unwrap();
+    assert_eq!(older.asked(), [File::Manifest]);
+    // An archive with his coat in it is fetched, and the coat is all that is taken from it.
+    let ocelot = std::fs::read(folder.join("cat/ocelot.png")).unwrap();
+    let files: Vec<_> = wanted()
+        .map(|(kind, file)| (format!("{kind}/{file}"), texture(kind, 99)))
+        .collect();
+    let newer = Server::new(archive(&files));
+    newer.sync(&folder).unwrap();
+    assert_eq!(newer.asked(), [File::Manifest, File::Archive]);
+    assert!(missing(&folder).is_empty());
+    assert_eq!(
+        std::fs::read(folder.join("cat/mr_chonks.png")).unwrap(),
+        png(64, 32, 99)
+    );
+    assert_eq!(
+        std::fs::read(folder.join("cat/ocelot.png")).unwrap(),
+        ocelot
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+    // A coat of the player's own painting is left as it is.
+    std::fs::create_dir_all(folder.join("cat")).unwrap();
+    let own = png(128, 64, 200);
+    std::fs::write(folder.join("cat/mr_chonks.png"), &own).unwrap();
+    newer.sync(&folder).unwrap();
+    assert!(missing(&folder).is_empty());
+    assert_eq!(
+        std::fs::read(folder.join("cat/mr_chonks.png")).unwrap(),
+        own
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -252,10 +295,11 @@ fn every_texture_has_a_name_of_its_own_in_the_archive() {
     let names: Vec<String> = wanted()
         .map(|(kind, file)| format!("{kind}/{file}"))
         .collect();
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 29);
     let unique: std::collections::HashSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len());
     assert!(names.contains(&"cat/black.png".to_owned()));
+    assert!(names.contains(&"cat/mr_chonks.png".to_owned()));
     assert!(names.contains(&"aether/Mob_FlyingCowBase.png".to_owned()));
     assert!(names.contains(&"dragon/dragon_eyes.png".to_owned()));
     assert!(names.contains(&"rabbit/caerbannog.png".to_owned()));

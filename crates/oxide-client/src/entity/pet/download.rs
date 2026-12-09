@@ -35,7 +35,8 @@ enum File {
 type Wanted = (&'static str, &'static str);
 
 fn wanted() -> impl Iterator<Item = Wanted> {
-    Coat::MOJANG
+    // Every cat's, Mr Chonks's too: his coat is in no jar, so the archive is where it is had.
+    Coat::ALL
         .map(|coat| ("cat", coat.file()))
         .into_iter()
         .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file())))

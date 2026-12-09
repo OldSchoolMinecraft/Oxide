@@ -5,6 +5,8 @@ Give it a folder laid out as the client's own `pets` folder is: `cat/` with the 
 `aether/` with the Aether animals' six sheets, `dragon/` with the ender dragon's two,
 `rabbit/` with the rabbits' eight, `enderman/` with the enderman's two, `herobrine/` with
 Herobrine's skin and `parrot/` with the parrots' five.
+Mr Chonks's coat is Oxide's own: it is taken from assets/pets/mr_chonks.png in this
+repository, and not from the folder.
 Upload the two files it writes to
 https://os-mc.net/files/oxide/assets/ (see assets/README.md).
 """
@@ -21,7 +23,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 # dragon::FILES, rabbit::Fur::file, upright's ENDERMAN_FILES and HEROBRINE_FILE, and
 # parrot::Plumage::file).
 TEXTURES = {
-    "cat": ["ocelot.png", "black.png", "red.png", "siamese.png"],
+    "cat": ["ocelot.png", "black.png", "red.png", "siamese.png", "mr_chonks.png"],
     "aether": [
         "Mob_FlyingPigBase.png",
         "Mob_FlyingCowBase.png",
@@ -51,6 +53,9 @@ TEXTURES = {
         "parrot_grey.png",
     ],
 }
+# The textures that are Oxide's own, and where this repository keeps them: these are packed
+# from here, whatever the folder given has under their names.
+OWN = {"cat/mr_chonks.png": PROJECT / "assets/pets/mr_chonks.png"}
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_TEXTURE = 4 * 1024 * 1024
 
@@ -76,7 +81,7 @@ def main():
     files, absent = [], []
     for kind, names in TEXTURES.items():
         for name in names:
-            path = args.pets / kind / name
+            path = OWN.get(f"{kind}/{name}", args.pets / kind / name)
             if not path.is_file():
                 absent.append(f"{kind}/{name}")
                 continue
@@ -115,7 +120,7 @@ def main():
     manifest.write_text(
         json.dumps(
             {
-                "purpose": "Pet textures: the cats', the Aether animals', the ender dragon's, the rabbits', the enderman's, the parrots' and Herobrine's skin",
+                "purpose": "Pet textures: the cats' and Mr Chonks's, the Aether animals', the ender dragon's, the rabbits', the enderman's, the parrots' and Herobrine's skin",
                 "png_count": len(files),
                 "bundle_sha256": digest,
                 "files": [name for name, _ in files],

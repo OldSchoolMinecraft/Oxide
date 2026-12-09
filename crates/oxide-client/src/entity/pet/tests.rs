@@ -1329,6 +1329,46 @@ fn the_enderman_gives_off_portal_particles() {
     assert!(companion.take_particles().is_empty());
 }
 
+/// Until `pets.zip` has brought his coat, Mr Chonks is drawn as a cat without its texture is:
+/// in plain colors, white and ginger.
+#[test]
+fn mr_chonks_without_his_coat_is_plain_white_and_ginger() {
+    let plain = drawn(Coat::Chonks);
+    assert_eq!(plain.pixels.dimensions(), (64, 64));
+    let at = |x: u32, y: u32| plain.pixels.get_pixel(x, y * 2).0;
+    let white = |[r, g, b, a]: [u8; 4]| a == 255 && r > 215 && g > 210 && b > 195;
+    let ginger = |p: [u8; 4]| {
+        let [r, g, b, a] = p.map(i32::from);
+        a == 255 && r > 190 && r > g + 30 && g > b + 25
+    };
+    let count =
+        |x: std::ops::Range<u32>, y: std::ops::Range<u32>, wanted: &dyn Fn([u8; 4]) -> bool| {
+            y.flat_map(|y| x.clone().map(move |x| (x, y)))
+                .filter(|&(x, y)| wanted(at(x, y)))
+                .count()
+        };
+    // His body, at (20, 0) and twenty by twenty-two unfolded: white, with four ginger blobs
+    // and nothing else. His belly, four by sixteen at (26, 6), is white all over.
+    let (gingers, whites) = (count(20..40, 0..22, &ginger), count(20..40, 0..22, &white));
+    assert_eq!(gingers + whites, 20 * 22);
+    assert_eq!(gingers, 4 * 9);
+    assert_eq!(count(26..30, 6..22, &white), 4 * 16);
+    // His ears and the far half of his tail are ginger; the near half and his legs are white.
+    assert_eq!(count(0..6, 10..13, &ginger), 6 * 3);
+    assert_eq!(count(4..8, 15..24, &ginger), 4 * 9);
+    assert_eq!(count(0..4, 15..24, &white), 4 * 9);
+    assert_eq!(count(40..48, 0..12, &white), 8 * 12);
+    // His eyes, either side of his face, are neither.
+    for x in [5, 9] {
+        assert!(!white(at(x, 6)) && !ginger(at(x, 6)), "{:?}", at(x, 6));
+    }
+    // It is not the coat painted for him, which tests draw him in.
+    assert_ne!(plain.pixels, texture(Coat::Chonks).pixels);
+    assert_ne!(plain.key, texture(Coat::Chonks).key);
+    // The other cats' plain coats are what tests draw them in.
+    assert_eq!(drawn(Coat::Tabby).pixels, texture(Coat::Tabby).pixels);
+}
+
 #[test]
 fn mr_chonks_is_a_cat_of_his_own() {
     let pet = Pet::Cat(Coat::Chonks);
@@ -1338,7 +1378,7 @@ fn mr_chonks_is_a_cat_of_his_own() {
     assert!(pet.same_kind(CAT_PET));
     assert_eq!(pet.variants().last(), Some(&pet));
     assert_eq!(Coat::from_index(Coat::Chonks as u8), Coat::Chonks);
-    // His coat is Oxide's own: no jar has it, and nothing fetches it.
+    // His coat is Oxide's own: no jar has it, so none is looked in for it.
     assert!(!Coat::MOJANG.contains(&Coat::Chonks));
 
     // His coat is the painted sheet in the client's assets, 64 by 32, its rows doubled onto

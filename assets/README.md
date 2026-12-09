@@ -29,7 +29,8 @@ downloaded once (run the client, or point `OXIDE_HOME` at a data folder that has
 ## Pet textures
 
 The cats', the rabbits', the parrots', the Aether animals', the enderman's and the ender
-dragon's textures and Herobrine's skin are downloaded the same way, by
+dragon's textures and Herobrine's skin are downloaded the same way, and with them Mr Chonks's
+coat, which is Oxide's own (`pets/mr_chonks.png` here), by
 `crates/oxide-client/src/entity/pet/download.rs`, on a thread of its own at launch:
 
 - `<data folder>/pets/textures.zip` from https://os-mc.net/files/oxide/assets/pets.zip
@@ -49,14 +50,22 @@ files:
 
     python scripts/build-pet-textures.py <pets folder> [output folder]
 
+Mr Chonks's coat goes into the archive as `cat/mr_chonks.png` from `pets/mr_chonks.png` here,
+whatever the folder given has under that name: to change his coat, change that file and build
+the pair again.
+
 Upload `pets.zip` before `pets.json`, so that the manifest never names an archive that is not
 there yet. Changing a texture on the server does not change it for players who already have
 it; they delete the file from `pets` to fetch it again.
 
 A pet added later has textures no player has yet, so every client asks for the new archive on
 its next launch; the dragon's two textures, the rabbits' eight, the parrots' five, the
-enderman's two and Herobrine's skin are fetched that way. The red dragon needs no file: it is painted from the
-ender dragon's.
+enderman's two, Herobrine's skin and Mr Chonks's coat are fetched that way. Until the server
+has an archive with the new texture in it, that pet is drawn in plain colors. The red dragon
+needs no file: it is painted from the ender dragon's.
+
+The web build downloads none of these, so Mr Chonks's coat is compiled into it; the other
+builds have it only from the archive.
 
 ## Bundled texture packs
 
