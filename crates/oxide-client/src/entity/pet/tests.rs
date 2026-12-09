@@ -147,6 +147,7 @@ fn the_other_players_pets_keep_to_their_owners() {
             String::new()
         },
         at,
+        told: None,
         look: None,
         emote: None,
     };
@@ -203,6 +204,372 @@ fn the_other_players_pets_keep_to_their_owners() {
     assert_eq!(others.drawn().count(), 0);
 }
 
+fn pose_at(position: DVec3) -> sync::Pose {
+    sync::Pose {
+        position,
+        yaw: 0.,
+        pitch: 0.,
+        sitting: false,
+        sneaking: false,
+        sprinting: false,
+        dancing: false,
+        still: false,
+    }
+}
+
+/// What is told of a pet is how far it is from where its owner stood, in 32nds of a block,
+/// with where it looks and what it does: enough to draw it by, and nothing of where in the
+/// world that is.
+#[test]
+fn a_pets_state_is_told_from_where_its_owner_stood() {
+    use std::f32::consts::PI;
+    let pose = sync::Pose {
+        yaw: 1.5 * PI,
+        pitch: -0.2,
+        sitting: true,
+        still: true,
+        ..pose_at(DVec3::new(10.5, 64., -3.25))
+    };
+    let from = DVec3::new(9.5, 64., -1.25);
+    let told = sync::Told::of(&pose, from).expect("beside its owner");
+    assert_eq!(told.offset, [32, 0, -64]);
+    // Three quarters of a turn is a quarter back.
+    assert_eq!((told.yaw, told.pitch), (-64, -8));
+    assert_eq!(told.bits, sync::SITTING | sync::STILL);
+    assert!(told.still() && told.within_reach());
+    // The same pet comes of it, beside wherever its owner is seen.
+    let back = told.pose(from);
+    assert_eq!(back.position, pose.position);
+    assert!(shortest_turn(back.yaw, pose.yaw).abs() < 0.02);
+    assert!((back.pitch - pose.pitch).abs() < 0.02);
+    assert!(back.sitting && back.still && !back.sneaking && !back.sprinting && !back.dancing);
+    assert_eq!(
+        told.pose(DVec3::new(100., 70., 100.)).position,
+        DVec3::new(101., 70., 98.)
+    );
+    // Each of the rest has its bit.
+    let bits = |pose: sync::Pose| sync::Told::of(&pose, pose.position).unwrap().bits;
+    let still = pose_at(DVec3::ZERO);
+    assert_eq!(bits(still), 0);
+    assert_eq!(
+        bits(sync::Pose {
+            sneaking: true,
+            ..still
+        }),
+        sync::SNEAKING
+    );
+    assert_eq!(
+        bits(sync::Pose {
+            sprinting: true,
+            ..still
+        }),
+        sync::SPRINTING
+    );
+    assert_eq!(
+        bits(sync::Pose {
+            dancing: true,
+            ..still
+        }),
+        sync::DANCING
+    );
+    // Sixteen blocks off is as far as a pet is told of; further is not told at all, and what
+    // another client tells of further is not believed.
+    let far = |blocks: f64| sync::Told::of(&pose_at(DVec3::new(0., blocks, 0.)), DVec3::ZERO);
+    assert_eq!(far(-16.).unwrap().offset, [0, -sync::REACH, 0]);
+    assert!(far(16.02).is_none() && far(-40.).is_none());
+    let beyond = sync::Told {
+        offset: [0, 0, sync::REACH + 1],
+        ..told
+    };
+    assert!(!beyond.within_reach());
+}
+
+/// The owner's client tells of its pet when what there is to tell has changed, ten times a
+/// second at most, and counts the pet's place from where the player stood a moment before
+/// the pet's tick: where the others see them about then.
+#[test]
+fn the_owners_client_tells_of_its_pet_as_it_changes() {
+    let mut sender = sync::Sender::default();
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let cat = (CAT_PET, false);
+    // The player walks east, a block every quarter of a second, a frame every 10 ms.
+    let feet = |ms: u64| DVec3::new(ms as f64 * 0.004, 1., 0.5);
+    let pet = |x: f64| pose_at(DVec3::new(x, 1., 0.5));
+    for ms in (0..400).step_by(10) {
+        assert!(sender.due(cat, None, feet(ms), at(ms)).is_none(), "no pet");
+    }
+    // A pet at 5, in a tick at 400 ms: the player stood at 1 at 250 ms, four blocks back.
+    let told = sender
+        .due(cat, Some((pet(5.), at(400))), feet(400), at(400))
+        .expect("a pet to tell of");
+    assert_eq!(told.offset, [128, 0, 0]);
+    // It is due until it is told, and then no more while it is the same.
+    assert_eq!(
+        sender.due(cat, Some((pet(5.), at(400))), feet(400), at(400)),
+        Some(told)
+    );
+    sender.sent(told, cat, at(400));
+    assert!(
+        sender
+            .due(cat, Some((pet(5.), at(400))), feet(400), at(400))
+            .is_none()
+    );
+    // It has moved, and so has the player: too soon at 450 ms, told at 500, from where the
+    // player stood at 350.
+    assert!(
+        sender
+            .due(cat, Some((pet(5.5), at(450))), feet(450), at(450))
+            .is_none()
+    );
+    let next = sender
+        .due(cat, Some((pet(6.), at(500))), feet(500), at(500))
+        .expect("a tenth of a second on");
+    assert_eq!(next.offset, [147, 0, 0]);
+    sender.sent(next, cat, at(500));
+    // A pet's tick is behind the frame it is told in: its place is counted from the tick.
+    let late = sender
+        .due(cat, Some((pet(6.), at(550))), feet(600), at(600))
+        .expect("the player went on");
+    assert_eq!(late.offset, [141, 0, 0], "from where they stood at 400 ms");
+    sender.sent(late, cat, at(600));
+    // Another pet in the same place is another thing to tell.
+    let pig = (Pet::Pig, false);
+    let same = Some((pet(6.), at(550)));
+    assert!(sender.due(cat, same, feet(600), at(600)).is_none());
+    assert_eq!(sender.due(pig, same, feet(600), at(700)), Some(late));
+    sender.sent(late, pig, at(700));
+    // Taken far off, as by a command, the player is seen there at once: the pet that came
+    // with them is counted from there.
+    let away = DVec3::new(500., 1., 0.5);
+    let beside = Some((pose_at(away + DVec3::X), at(800)));
+    let there = sender.due(pig, beside, away, at(800)).expect("it came");
+    assert_eq!(there.offset, [32, 0, 0]);
+    sender.sent(there, pig, at(800));
+    // Left behind for a tick, it is too far to tell of.
+    let behind = Some((pet(6.), at(900)));
+    assert!(sender.due(pig, behind, away, at(900)).is_none());
+    // Without a pet there is nothing to tell, and the next is told of from the start.
+    assert!(sender.due(pig, None, away, at(1000)).is_none());
+    assert_eq!(sender.due(pig, beside, away, at(1010)), Some(there));
+}
+
+fn told_at(x: f64, z: f64, bits: u8) -> sync::Told {
+    sync::Told {
+        offset: [(x * sync::UNIT) as i16, 0, (z * sync::UNIT) as i16],
+        yaw: 64,
+        pitch: 0,
+        bits,
+    }
+}
+
+/// A pet its owner's client tells of is drawn where that says, not moved here. One that stays
+/// is held where it is while its owner walks about it, and one nothing is told of any longer
+/// follows its owner on its own again.
+#[test]
+fn a_pet_that_is_told_of_is_drawn_where_it_is_told() {
+    let terrain = flat();
+    let mut others = Others::default();
+    let mut here = owner(0.5, 0.5);
+    let their = |at: Owner, told: Option<sync::Told>| Theirs {
+        owner: 8,
+        pet: CAT_PET,
+        young: false,
+        name: String::new(),
+        at,
+        told,
+        look: None,
+        emote: None,
+    };
+    let mut now = Instant::now();
+    let mut frame = |others: &mut Others, at: Owner, told: Option<sync::Told>| {
+        now += TICK;
+        others.update(vec![their(at, told)], &[], &terrain, now);
+        position(others.companion(8).expect("their cat"))
+    };
+    // Two blocks east of its owner and one south, sitting, looking a quarter turn round.
+    let seat = here.feet + DVec3::new(2., 0., 1.);
+    let sitting = sync::SITTING | sync::STILL;
+    for _ in 0..5 {
+        assert_eq!(
+            frame(&mut others, here, Some(told_at(2., 1., sitting))),
+            seat
+        );
+    }
+    let cat = others.companion(8).unwrap();
+    assert_eq!(cat.entities.tracked[&ID].byte(16), 5, "sitting");
+    let body = cat.body.as_ref().unwrap();
+    assert!((body.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+    // Its owner walks off. What is told of the cat is counted from where they stood at
+    // another moment than they are seen at here, which is two ticks out: it stays all the
+    // same, since it is said to.
+    for _ in 0..10 {
+        here.feet.x += 0.2;
+        let told = told_at(seat.x - (here.feet.x + 0.4), 1., sitting);
+        assert_eq!(frame(&mut others, here, Some(told)), seat);
+    }
+    // They stop. It had shuffled a quarter of a block meanwhile: once they have stood a
+    // while, what is told is right, and it is put there.
+    let shuffled = seat + DVec3::X * 0.25;
+    let told = told_at(shuffled.x - here.feet.x, 1., sitting);
+    assert_eq!(frame(&mut others, here, Some(told)), seat);
+    for _ in 0..6 {
+        frame(&mut others, here, Some(told));
+    }
+    assert_eq!(frame(&mut others, here, Some(told)), shuffled);
+    // It gets up and comes after them: wherever it is told to be, at once, creeping or
+    // running as it is told.
+    let near = frame(&mut others, here, Some(told_at(1., 0.5, sync::SPRINTING)));
+    assert_eq!(near, here.feet + DVec3::new(1., 0., 0.5));
+    let cat = others.companion(8).unwrap();
+    assert_eq!(cat.entities.tracked[&ID].byte(16), 4, "up again");
+    assert_eq!(cat.entities.tracked[&ID].byte(0) & 8, 8, "running");
+    // Its owner is taken far off, and it with them: it appears there.
+    here.feet.x += 20.;
+    let far = frame(&mut others, here, Some(told_at(1., 0.5, 0)));
+    assert_eq!(far, here.feet + DVec3::new(1., 0., 0.5));
+    // Nothing is told of it any more: it follows its owner here, as it did before any was.
+    here.feet.z += 8.;
+    for _ in 0..100 {
+        frame(&mut others, here, None);
+    }
+    let alone = frame(&mut others, here, None);
+    assert!(beside(alone, here) < 4., "{alone}");
+    assert_ne!(alone, far);
+}
+
+/// One frame on both screens: the owner's client moves the pet and tells of it, and another
+/// player's draws it from that.
+#[allow(clippy::too_many_arguments)]
+fn on_both_screens(
+    own: &mut Companion,
+    sender: &mut sync::Sender,
+    others: &mut Others,
+    told: &mut Option<sync::Told>,
+    here: Owner,
+    terrain: &Terrain,
+    now: Instant,
+) -> (DVec3, DVec3) {
+    own.update(CAT_PET, false, Some(here), Some(terrain), now);
+    let cat = (CAT_PET, false);
+    if let Some(due) = sender.due(cat, own.pose(), here.feet, now) {
+        sender.sent(due, cat, now);
+        *told = Some(due);
+    }
+    let theirs = Theirs {
+        owner: 8,
+        pet: CAT_PET,
+        young: false,
+        name: String::new(),
+        at: here,
+        told: *told,
+        look: None,
+        emote: None,
+    };
+    others.update(vec![theirs], &[], terrain, now);
+    (
+        position(own),
+        position(others.companion(8).expect("the cat on the other screen")),
+    )
+}
+
+/// The point of it all: a pet is in the same place, doing the same, on its owner's screen and
+/// on another player's. While it moves the other screen is a moment behind; once it stays,
+/// the two agree to the 32nd of a block it is told in.
+#[test]
+fn everyone_sees_a_pet_where_its_owner_does() {
+    let terrain = flat();
+    let (mut own, mut sender, mut others) = (
+        Companion::default(),
+        sync::Sender::default(),
+        Others::default(),
+    );
+    let mut told = None;
+    let mut here = owner(0.5, 0.5);
+    let mut now = Instant::now();
+    let sitting = |companion: &Companion| {
+        let seated = |entity: &crate::entities::Entity| entity.byte(16) & 1 != 0;
+        companion.entities.tracked.get(&ID).is_some_and(seated)
+    };
+    // Its owner stays: it strolls about them and sits down, on both screens.
+    let mut furthest: f64 = 0.;
+    let mut ticks = 0;
+    while !sitting(&own) {
+        now += TICK;
+        let (mine, theirs) = on_both_screens(
+            &mut own,
+            &mut sender,
+            &mut others,
+            &mut told,
+            here,
+            &terrain,
+            now,
+        );
+        furthest = furthest.max(mine.distance(theirs));
+        ticks += 1;
+        assert!(ticks < 2000, "it never sat");
+    }
+    assert!(furthest < 0.5, "a moment behind at most: {furthest}");
+    for _ in 0..10 {
+        now += TICK;
+        on_both_screens(
+            &mut own,
+            &mut sender,
+            &mut others,
+            &mut told,
+            here,
+            &terrain,
+            now,
+        );
+    }
+    let theirs = others.companion(8).unwrap();
+    assert!(sitting(theirs), "it sits there too");
+    assert!(position(&own).distance(position(theirs)) < 0.03);
+    let (mine, there) = (own.body.as_ref().unwrap(), theirs.body.as_ref().unwrap());
+    assert!(shortest_turn(mine.yaw, there.yaw).abs() < 0.02);
+    // The owner walks off and stops: it comes after them on both screens, and where it
+    // stops is the same on both.
+    for _ in 0..60 {
+        here.feet.x += 0.2;
+        now += TICK;
+        let (mine, theirs) = on_both_screens(
+            &mut own,
+            &mut sender,
+            &mut others,
+            &mut told,
+            here,
+            &terrain,
+            now,
+        );
+        assert!(mine.distance(theirs) < 2., "{mine} {theirs}");
+    }
+    assert!(!sitting(others.companion(8).unwrap()), "up on both");
+    let mut stayed = 0;
+    let mut ticks = 0;
+    while stayed < 10 {
+        now += TICK;
+        on_both_screens(
+            &mut own,
+            &mut sender,
+            &mut others,
+            &mut told,
+            here,
+            &terrain,
+            now,
+        );
+        stayed = if own.pose().is_some_and(|(pose, _)| pose.still) {
+            stayed + 1
+        } else {
+            0
+        };
+        ticks += 1;
+        assert!(ticks < 2000, "it never stopped");
+    }
+    let (mine, theirs) = (position(&own), position(others.companion(8).unwrap()));
+    assert!(beside(mine, here) < 4.);
+    assert!(mine.distance(theirs) < 0.03, "{mine} {theirs}");
+}
+
 /// Another player's mini player is that player over again, as one's own is oneself: it is
 /// drawn in their look and plays the emote they play, in time with them.
 #[test]
@@ -237,6 +604,7 @@ fn another_players_mini_player_plays_their_emote_in_their_skin() {
                 young: false,
                 name: String::new(),
                 at: owner(-6.5, 0.5),
+                told: None,
                 look: look(6),
                 emote: emote.cloned(),
             },
@@ -246,6 +614,7 @@ fn another_players_mini_player_plays_their_emote_in_their_skin() {
                 young: false,
                 name: String::new(),
                 at: owner(8.5, 0.5),
+                told: None,
                 look: look(11),
                 emote: None,
             },

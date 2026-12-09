@@ -1,10 +1,12 @@
 //! The other players' pets, on a Hydra server.
 //!
-//! The server does not move a pet: it says only which pet a player has with them (the pet's
-//! number and whether it is a young one, in that player's status flags). Each client then has
-//! the pet follow that player as it has its own player's follow them, with the same
-//! `Companion`. So a pet is beside the same player on every screen, though not on the same
-//! block of each.
+//! The server does not move a pet: it says which pet a player has with them (the pet's
+//! number and whether it is a young one, in that player's status flags), and passes on what
+//! that player's client says of where the pet is (`sync`). The pet is drawn there, with the
+//! same `Companion` this client's own is drawn with, so it is in the same place on every
+//! screen. Of a pet nothing is told of (its owner's client is an older one, or has not said
+//! yet) each client has one follow that player on its own, as it has its own player's follow
+//! them: beside the same player everywhere, though not on the same block.
 //!
 //! A mini player is its owner over again here too: it wears that player's skin and plays the
 //! emote they play, in time with them.
@@ -14,7 +16,7 @@
 //! than a name may be, with nothing in it but what can be typed and the colors of its `&`
 //! codes. The server has already put it through its chat filter.
 
-use super::{Companion, Owner, Pet, SIGHT, Sight, name_text};
+use super::{Companion, Owner, Pet, SIGHT, Sight, name_text, sync};
 use crate::{emote::Playing, entities::Entities, player_appearance::Look, terrain::Terrain};
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -36,6 +38,8 @@ pub struct Theirs {
     pub name: String,
     /// Where that player is and what they are doing.
     pub at: Owner,
+    /// Where their client says the pet is and what it is doing, if it has said.
+    pub told: Option<sync::Told>,
     /// The look of that player, for a mini player to wear.
     pub look: Option<Look>,
     /// The emote that player is playing, for a mini player to play with them.
@@ -45,6 +49,8 @@ pub struct Theirs {
 #[derive(Default)]
 struct Other {
     companion: Companion,
+    /// What is kept to put it where its owner's client says it is.
+    follower: sync::Follower,
     look: Option<Look>,
     /// Its name as its owner typed it, and as it is drawn (`name_text`).
     name: String,
@@ -96,9 +102,30 @@ impl Others {
                 })
                 .copied()
                 .collect();
-            other
-                .companion
-                .update(their.pet, their.young, Some(their.at), Some(terrain), now);
+            match their.told {
+                Some(told) => {
+                    let pose = other.follower.place(told, their.at.feet, now);
+                    other.companion.update_led(
+                        their.pet,
+                        their.young,
+                        their.at,
+                        pose,
+                        terrain,
+                        now,
+                    );
+                }
+                // Nothing is told of it: it follows its owner here.
+                None => {
+                    other.follower = sync::Follower::default();
+                    other.companion.update(
+                        their.pet,
+                        their.young,
+                        Some(their.at),
+                        Some(terrain),
+                        now,
+                    );
+                }
+            }
             other
                 .companion
                 .mirror_emote(their.pet, their.emote.as_ref());

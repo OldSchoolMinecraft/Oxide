@@ -43,6 +43,24 @@ fn frames_match_the_plugin() -> Result<()> {
         server::player_status_named(7, 0x0503, "Bo")?,
         [0, 0, 0, 13, 0x04, 0, 0, 0, 7, 0, 0, 5, 3, 0, 2, b'B', b'o']
     );
+    // A pet a block east of its owner and two north, turned a quarter, looking up a little,
+    // sitting still.
+    let told = Told {
+        offset: [32, 0, -64],
+        yaw: 64,
+        pitch: -3,
+        bits: 17,
+    };
+    assert_eq!(
+        pet_state(told),
+        [0, 0, 0, 10, 0x05, 0, 32, 0, 0, 0xFF, 0xC0, 64, 0xFD, 17]
+    );
+    assert_eq!(
+        server::pet_state_of(7, told),
+        [
+            0, 0, 0, 14, 0x05, 0, 0, 0, 7, 0, 32, 0, 0, 0xFF, 0xC0, 64, 0xFD, 17
+        ]
+    );
     let mut permissions = vec![0, 0, 0, 22, 0x20, 0, 2, 0, 7];
     permissions.extend(b"oxide.a");
     permissions.extend([0, 8]);
@@ -254,5 +272,43 @@ fn bad_frames_are_rejected() -> Result<()> {
     assert_eq!(decode(&frame)?, None);
     assert!(emote_play(&"x".repeat(MAX_EMOTE_ID + 1), "{}").is_err());
     assert!(emote_play("x", &" ".repeat(MAX_CLIP + 1)).is_err());
+    Ok(())
+}
+
+/// Where a pet is goes both ways as it was told. One told further from its owner than the
+/// server lets a pet be is not acted on, and half a state is a broken message.
+#[test]
+fn pet_states_round_trip() -> Result<()> {
+    let told = Told {
+        offset: [-512, 37, 512],
+        yaw: -128,
+        pitch: 127,
+        bits: 0xFF,
+    };
+    let frame = |bytes: Vec<u8>| -> Result<Frame> {
+        read_frame(&mut &bytes[..], MAX_FRAME)?.context("no frame")
+    };
+    assert_eq!(server::read_pet_state(&frame(pet_state(told))?)?, told);
+    assert_eq!(
+        decode(&frame(server::pet_state_of(9, told))?)?,
+        Some(Event::PetState { entity: 9, told })
+    );
+    // A later server's fields after the ones known here are ignored.
+    let mut longer = server::pet_state_of(9, told);
+    longer[3] += 2;
+    longer.extend([7, 7]);
+    assert_eq!(
+        decode(&frame(longer)?)?,
+        Some(Event::PetState { entity: 9, told })
+    );
+    let beyond = Told {
+        offset: [0, 513, 0],
+        ..told
+    };
+    assert_eq!(decode(&frame(server::pet_state_of(9, beyond))?)?, None);
+    let mut short = server::pet_state_of(9, told);
+    short[3] -= 1;
+    short.pop();
+    assert!(decode(&frame(short)?).is_err());
     Ok(())
 }

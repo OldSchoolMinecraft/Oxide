@@ -92,6 +92,7 @@ impl App {
                     pet: theirs.pet,
                     young: theirs.young,
                     name: theirs.name,
+                    told: theirs.told,
                     at: pet::Owner {
                         feet,
                         sneaking: entity.sneaking_other(),

@@ -9,9 +9,11 @@
 //! In singleplayer there is always the pet that was chosen. On a server there is one only for
 //! a player who holds `oxide.pets` (`PERMISSION`), which a Hydra server alone can grant: the
 //! client tells that server which pet it is (`Pet::number`, in its status), the server tells
-//! the other players' clients, and each of them has the pet follow its owner as this one
-//! does (`others`). So everyone sees a player's pet beside them, each client moving it on its
-//! own.
+//! the other players' clients, and each of them draws the pet beside its owner (`others`).
+//! This client also tells where the pet is and what it is doing as that changes, and the
+//! others draw it there, so that everyone sees the same pet in the same place (`sync`). A
+//! client that is told nothing of where a pet is has it follow its owner on its own, as this
+//! one has its own follow.
 //!
 //! A pet follows its owner as a tamed cat does (EntityAIFollowOwner): it walks after them,
 //! runs when they get ahead, swims, jumps up a block and, left far behind or stuck, appears
@@ -77,6 +79,7 @@ pub mod dragon;
 pub mod others;
 pub mod parrot;
 pub mod rabbit;
+pub mod sync;
 pub mod upright;
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::start as download_textures;
@@ -1187,6 +1190,8 @@ struct Body {
     /// The strolls it still takes before it settles down, and the ticks until the next.
     strolls: u8,
     idle: u32,
+    /// It did not move in its last tick (`sync::stays`).
+    still: bool,
     /// Where the entity that draws it was last sent.
     sent: DVec3,
 }
@@ -1374,8 +1379,51 @@ impl Body {
             stroll_for: 0,
             strolls: 1,
             idle: STROLL_AFTER.1,
+            still: false,
             sent: position,
         }
+    }
+
+    /// The pet as it is told to the other players' clients (`sync`).
+    fn pose(&self) -> sync::Pose {
+        sync::Pose {
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            sitting: self.sitting,
+            sneaking: self.gait == Gait::Sneak,
+            sprinting: self.gait == Gait::Sprint,
+            dancing: self.dancing,
+            still: self.still,
+        }
+    }
+
+    /// Another player's pet, put where its owner's client has it and doing what it does
+    /// there, in place of a tick of its own. True when that is so far from where it was that
+    /// it appears there rather than goes there. What it would do on its own waits: left to
+    /// itself again, it carries on from here.
+    fn lead(&mut self, pose: sync::Pose, owner: Owner) -> bool {
+        let leapt = self.position.distance_squared(pose.position) > sync::LEAP * sync::LEAP;
+        if leapt {
+            *self = Self::new(pose.position, owner);
+        }
+        self.position = pose.position;
+        self.velocity = DVec3::NEG_Y * 0.08;
+        self.yaw = pose.yaw;
+        self.pitch = pose.pitch;
+        self.gait = match pose {
+            sync::Pose { sneaking: true, .. } => Gait::Sneak,
+            sync::Pose {
+                sprinting: true, ..
+            } => Gait::Sprint,
+            sync::Pose { still: true, .. } => Gait::Rest,
+            _ => Gait::Walk,
+        };
+        self.sitting = pose.sitting;
+        self.dancing = pose.dancing;
+        self.still = pose.still;
+        self.stuck = 0;
+        leapt
     }
 
     /// Where a pet that is going nowhere looks, as a yaw and a pitch to turn to: at its owner
@@ -1854,6 +1902,13 @@ impl Companion {
         }
     }
 
+    /// The pet as it is now and when its last tick was, for the other players' clients to be
+    /// told (`sync::Sender`). None while there is no pet.
+    pub fn pose(&self) -> Option<(sync::Pose, Instant)> {
+        let (body, next) = (self.body.as_ref()?, self.tick?);
+        Some((body.pose(), next.checked_sub(TICK).unwrap_or(next)))
+    }
+
     /// Each frame: the pet's ticks that are due, then the entity that draws it. Without a pet,
     /// an owner or a world there is none.
     pub fn update(
@@ -1861,6 +1916,32 @@ impl Companion {
         pet: Pet,
         young: bool,
         owner: Option<Owner>,
+        terrain: Option<&Terrain>,
+        now: Instant,
+    ) {
+        self.advance(pet, young, owner, None, terrain, now);
+    }
+
+    /// Each frame, for another player's pet that their client tells of: it is put where
+    /// `pose` has it (`sync::Follower::place`) rather than moved here.
+    pub fn update_led(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Owner,
+        pose: sync::Pose,
+        terrain: &Terrain,
+        now: Instant,
+    ) {
+        self.advance(pet, young, Some(owner), Some(pose), Some(terrain), now);
+    }
+
+    fn advance(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Option<Owner>,
+        led: Option<sync::Pose>,
         terrain: Option<&Terrain>,
         now: Instant,
     ) {
@@ -1874,7 +1955,7 @@ impl Companion {
             tick = now;
         }
         while tick <= now {
-            self.step(pet, mob, young, owner, terrain, tick);
+            self.step(pet, mob, young, owner, led, terrain, tick);
             tick += TICK;
         }
         self.tick = Some(tick);
@@ -1884,18 +1965,32 @@ impl Companion {
         self.entities.death_bursts.clear();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
         pet: Pet,
         mob: u8,
         young: bool,
         owner: Owner,
+        led: Option<sync::Pose>,
         terrain: &Terrain,
         now: Instant,
     ) {
-        let appeared = match &mut self.body {
-            Some(body) => body.tick(pet, young, owner, terrain, &self.sights, &mut self.whim),
-            None => {
+        let appeared = match (&mut self.body, led) {
+            (Some(body), Some(pose)) => body.lead(pose, owner),
+            (Some(body), None) => {
+                let from = body.position;
+                let appeared = body.tick(pet, young, owner, terrain, &self.sights, &mut self.whim);
+                body.still = !appeared && sync::stays(from, body.position);
+                appeared
+            }
+            (None, Some(pose)) => {
+                let mut body = Body::new(pose.position, owner);
+                body.lead(pose, owner);
+                self.body = Some(body);
+                true
+            }
+            (None, None) => {
                 let (half, height) = pet.size(young);
                 let flying = pet.flies();
                 let near = owner.feet + DVec3::Y * if flying { HOVER } else { 0. };

@@ -11,6 +11,7 @@
 //! | 0x02 | WELCOME       |                      | (empty): the token was accepted          |
 //! | 0x03 | CLIENT_STATUS | string client, string version, i32 flags, string pet name | |
 //! | 0x04 | PLAYER_STATUS |                      | i32 entity, i32 flags, string pet name   |
+//! | 0x05 | PET_STATE     | i16 x, i16 y, i16 z, i8 yaw, i8 pitch, u8 bits | i32 entity, then the same |
 //! | 0x10 | EMOTE_PLAY    | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
 //! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
 //! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
@@ -30,11 +31,19 @@
 //! codes too) and empty for none. It is at the messages' end because it came later: a status
 //! from an older peer simply ends before it. The server passes it on with the pet, and only if
 //! its chat filter lets the name by.
+//!
+//! PET_STATE is where this player's pet is and what it is doing (`pet::sync::Told`): how far
+//! it is from where the player stood a moment before, in 32nds of a block, where it looks in
+//! 256ths of a turn, and whether it sits, creeps, runs, dances or stays. It goes out as it
+//! changes, ten times a second at most. The server passes it on, with the pet, to the players
+//! near this one who can see them, and drops a pet further than 16 blocks from its owner.
 
 use std::{
     io::{self, Read},
     time::Duration,
 };
+
+use crate::pet::sync::Told;
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -42,6 +51,7 @@ pub const HELLO: u8 = 0x01;
 pub const WELCOME: u8 = 0x02;
 pub const CLIENT_STATUS: u8 = 0x03;
 pub const PLAYER_STATUS: u8 = 0x04;
+pub const PET_STATE: u8 = 0x05;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
 pub const PERMISSIONS: u8 = 0x20;
@@ -131,6 +141,8 @@ pub enum Event {
         flags: u32,
         pet_name: String,
     },
+    /// Where the pet of the player whose entity is `entity` is, and what it is doing.
+    PetState { entity: i32, told: Told },
     /// The player whose entity is `entity` started `clip` (its JSON), `elapsed` ago.
     EmotePlayed {
         entity: i32,
@@ -184,10 +196,25 @@ impl Writer {
         }
     }
 
-    #[cfg(test)]
+    fn byte(mut self, value: u8) -> Self {
+        self.payload.push(value);
+        self
+    }
+
     fn short(mut self, value: u16) -> Self {
         self.payload.extend(value.to_be_bytes());
         self
+    }
+
+    /// A pet's state, as PET_STATE has it.
+    fn told(self, told: Told) -> Self {
+        let [x, y, z] = told.offset.map(|offset| offset as u16);
+        self.short(x)
+            .short(y)
+            .short(z)
+            .byte(told.yaw as u8)
+            .byte(told.pitch as u8)
+            .byte(told.bits)
     }
 
     fn int(mut self, value: i32) -> Self {
@@ -245,6 +272,24 @@ impl Body<'_> {
         Ok(u16::from_be_bytes(self.take(2)?.try_into()?))
     }
 
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    /// A pet's state, as PET_STATE has it.
+    fn told(&mut self) -> Result<Told> {
+        Ok(Told {
+            offset: [
+                self.short()? as i16,
+                self.short()? as i16,
+                self.short()? as i16,
+            ],
+            yaw: self.byte()? as i8,
+            pitch: self.byte()? as i8,
+            bits: self.byte()?,
+        })
+    }
+
     fn string(&mut self, max: usize) -> Result<String> {
         let length = usize::from(self.short()?);
         ensure!(
@@ -277,6 +322,11 @@ pub fn client_status(client: &str, version: &str, status: ClientStatus<'_>) -> R
         .int(status.flags() as i32)
         .string(status.sent_pet_name(), MAX_PET_NAME)?
         .frame())
+}
+
+/// Where this client's player's pet is and what it is doing.
+pub fn pet_state(told: Told) -> Vec<u8> {
+    Writer::new(PET_STATE).told(told).frame()
 }
 
 /// This client's player started an emote: its id and its clip's JSON.
@@ -320,6 +370,12 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
                 body.string(MAX_PET_NAME)?
             },
         }),
+        PET_STATE => {
+            let (entity, told) = (body.int()?, body.told()?);
+            // Further from its owner than the server lets a pet be: not a state to draw by.
+            told.within_reach()
+                .then_some(Event::PetState { entity, told })
+        }
         PERMISSIONS => {
             let count = usize::from(body.short()?);
             ensure!(
@@ -372,6 +428,21 @@ pub mod server {
             .int(flags as i32)
             .string(pet_name, MAX_PET_NAME)?
             .frame())
+    }
+
+    /// Another player's pet's state.
+    pub fn pet_state_of(entity: i32, told: Told) -> Vec<u8> {
+        Writer::new(PET_STATE).int(entity).told(told).frame()
+    }
+
+    /// The state in a client's PET_STATE.
+    pub fn read_pet_state(frame: &Frame) -> Result<Told> {
+        ensure!(
+            frame.kind == PET_STATE,
+            "expected PET_STATE, got {}",
+            frame.kind
+        );
+        Body(&frame.payload).told()
     }
 
     pub fn permissions(nodes: &[&str]) -> Result<Vec<u8>> {

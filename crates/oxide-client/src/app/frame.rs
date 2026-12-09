@@ -118,12 +118,20 @@ impl App {
         // other players of each, while this one holds the permission for it.
         let classic_walk = self.gui.options.classic_walk;
         self.local_entities.set_local_classic_walk(classic_walk);
-        if let Some(session) = &self.remote {
+        let pet_pose = self.pet.pose();
+        if let Some(session) = &mut self.remote {
             let options = &self.gui.options;
             session.share_status(
                 classic_walk,
                 (options.pet, options.pet_kitten),
                 &options.pet_name,
+            );
+            // And where the pet is, after which pet it is.
+            session.share_pet(
+                (options.pet, options.pet_kitten),
+                pet_pose,
+                self.player.feet,
+                now,
             );
         }
         self.hud.on_fire = self

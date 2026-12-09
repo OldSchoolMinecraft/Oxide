@@ -99,6 +99,9 @@ impl Session {
                         flags,
                         pet_name,
                     } => self.hydra_player_status(entity, flags, &pet_name),
+                    crate::hydra::Event::PetState { entity, told } => {
+                        self.hydra_pet_state(entity, told)
+                    }
                 }
             }
         }

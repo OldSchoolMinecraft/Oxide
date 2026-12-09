@@ -1,6 +1,6 @@
 //! What a Hydra server's channel says besides emotes: this player's permissions, and how the
 //! other players' clients are set up (who walks with the classic animation, and who has which
-//! pet with them).
+//! pet with them, and where). And what it is told of this player's pet in turn.
 //!
 //! The server names a player by entity id, and its word is kept here rather than on the entity
 //! for the reason `remote_emotes` gives: it can arrive before the player is in view and has to
@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::Session;
-use crate::entities::Kind;
+use crate::{entities::Kind, pet::sync};
 
 #[derive(Default)]
 pub struct HydraStatus {
@@ -18,6 +18,9 @@ pub struct HydraStatus {
     permissions: crate::hydra::Permissions,
     /// The other players' status, by entity id.
     players: BTreeMap<i32, PlayerStatus>,
+    /// What the server was told of where this player's pet is.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no channel
+    pet_sender: sync::Sender,
 }
 
 /// What a Hydra server says of another player.
@@ -26,6 +29,8 @@ struct PlayerStatus {
     flags: u32,
     /// Their pet's name as they typed it; empty for none.
     pet_name: String,
+    /// Where their client says that pet is, once it has said.
+    pet_told: Option<sync::Told>,
 }
 
 /// `hydra::channel`'s `FLAG_CLASSIC_WALK`, `FLAG_PET_YOUNG`, `PET_MASK` and `PET_SHIFT`, which
@@ -45,6 +50,9 @@ pub struct PlayerPet {
     /// Its name as its owner typed it, `&` color codes and all; empty for none. It is another
     /// player's text: `pet::name_text` makes of it what is safe to draw.
     pub name: String,
+    /// Where their client says the pet is and what it is doing; None before it has said, and
+    /// for a client that does not say.
+    pub told: Option<sync::Told>,
 }
 
 impl Session {
@@ -91,6 +99,38 @@ impl Session {
         let _ = (classic_walk, pet, pet_young, pet_name);
     }
 
+    /// Keeps the server told where this player's pet is and what it is doing, so the other
+    /// players' clients draw it where this one does (`pet::sync`). Call it every frame, after
+    /// `share_status`: it sends only what changed, ten times a second at most.
+    ///
+    /// `pet` is the pet chosen and whether it is a young one, `pose` the pet in the world and
+    /// when its last tick was (`pet::Companion::pose`; None while the player has none with
+    /// them), and `feet` where the player stands.
+    pub fn share_pet(
+        &mut self,
+        pet: (crate::pet::Pet, bool),
+        pose: Option<(sync::Pose, web_time::Instant)>,
+        feet: glam::DVec3,
+        now: web_time::Instant,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(connection) = &self.connection else {
+                return;
+            };
+            let sender = &mut self.hydra_status.pet_sender;
+            if let Some(told) = sender.due(pet, pose, feet, now)
+                && connection
+                    .hydra()
+                    .send(crate::hydra::channel::pet_state(told))
+            {
+                sender.sent(told, pet, now);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (pet, pose, feet, now);
+    }
+
     /// The pets the server says the other players have with them, by the player's entity.
     /// A pet this client does not know (a later client's) is left out.
     pub fn player_pets(&self) -> impl Iterator<Item = PlayerPet> + '_ {
@@ -107,6 +147,7 @@ impl Session {
                     pet,
                     young: flags & FLAG_PET_YOUNG != 0,
                     name: status.pet_name.clone(),
+                    told: status.pet_told,
                 })
             })
     }
@@ -124,13 +165,36 @@ impl Session {
         if Some(entity) == self.entities.own_id {
             return;
         }
+        let players = &mut self.hydra_status.players;
         if flags == 0 {
-            self.hydra_status.players.remove(&entity);
+            players.remove(&entity);
         } else {
+            // Where the pet is stays known while it is the same pet; another is nowhere
+            // until its owner's client says.
+            let pet_told = players
+                .get(&entity)
+                .filter(|status| (status.flags ^ flags) & PET_MASK == 0)
+                .and_then(|status| status.pet_told);
             let pet_name = pet_name.to_owned();
-            self.hydra_status
-                .players
-                .insert(entity, PlayerStatus { flags, pet_name });
+            players.insert(
+                entity,
+                PlayerStatus {
+                    flags,
+                    pet_name,
+                    pet_told,
+                },
+            );
+        }
+    }
+
+    /// The server passed on where another player's pet is. It tells of a player's pet before
+    /// it tells where the pet is, so a place without a pet is a stale one, and is dropped.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no channel
+    pub(super) fn hydra_pet_state(&mut self, entity: i32, told: sync::Told) {
+        if let Some(status) = self.hydra_status.players.get_mut(&entity)
+            && status.flags & PET_MASK != 0
+        {
+            status.pet_told = Some(told);
         }
     }
 
