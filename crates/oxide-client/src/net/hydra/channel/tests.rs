@@ -1,5 +1,12 @@
 use super::*;
 
+fn classic_walk() -> ClientStatus<'static> {
+    ClientStatus {
+        classic_walk: true,
+        ..Default::default()
+    }
+}
+
 /// The same byte vectors `ChannelTest.framesRoundTrip` checks on the plugin's side.
 #[test]
 fn frames_match_the_plugin() -> Result<()> {
@@ -8,15 +15,33 @@ fn frames_match_the_plugin() -> Result<()> {
     assert_eq!(emote_stop(), [0, 0, 0, 1, 0x11]);
     assert_eq!(server::welcome(), [0, 0, 0, 1, 0x02]);
     assert_eq!(
-        client_status("Oxide", "1.0", ClientStatus { classic_walk: true })?,
+        client_status("Oxide", "1.0", classic_walk())?,
         [
-            0, 0, 0, 17, 0x03, 0, 5, b'O', b'x', b'i', b'd', b'e', 0, 3, b'1', b'.', b'0', 0, 0, 0,
-            1
+            0, 0, 0, 19, 0x03, 0, 5, b'O', b'x', b'i', b'd', b'e', 0, 3, b'1', b'.', b'0', 0, 0, 0,
+            1, 0, 0
+        ]
+    );
+    // A young pet number 5, called Bo, beside a player who walks classic: 0x0503.
+    let status = ClientStatus {
+        classic_walk: true,
+        pet: 5,
+        pet_young: true,
+        pet_name: "Bo",
+    };
+    assert_eq!(
+        client_status("Oxide", "1.0", status)?,
+        [
+            0, 0, 0, 21, 0x03, 0, 5, b'O', b'x', b'i', b'd', b'e', 0, 3, b'1', b'.', b'0', 0, 0, 5,
+            3, 0, 2, b'B', b'o'
         ]
     );
     assert_eq!(
         server::player_status(7, 1),
-        [0, 0, 0, 9, 0x04, 0, 0, 0, 7, 0, 0, 0, 1]
+        [0, 0, 0, 11, 0x04, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0]
+    );
+    assert_eq!(
+        server::player_status_named(7, 0x0503, "Bo")?,
+        [0, 0, 0, 13, 0x04, 0, 0, 0, 7, 0, 0, 5, 3, 0, 2, b'B', b'o']
     );
     let mut permissions = vec![0, 0, 0, 22, 0x20, 0, 2, 0, 7];
     permissions.extend(b"oxide.a");
@@ -28,13 +53,27 @@ fn frames_match_the_plugin() -> Result<()> {
 
 #[test]
 fn status_and_permissions_round_trip() -> Result<()> {
-    let bytes = client_status("Oxide", "0.9.1", ClientStatus { classic_walk: true })?;
+    let bytes = client_status("Oxide", "0.9.1", classic_walk())?;
     let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
     assert_eq!(
         server::read_client_status(&frame)?,
-        ("Oxide".into(), "0.9.1".into(), FLAG_CLASSIC_WALK)
+        (
+            "Oxide".into(),
+            "0.9.1".into(),
+            FLAG_CLASSIC_WALK,
+            String::new()
+        )
     );
     assert_eq!(ClientStatus::default().flags(), 0);
+    let pet = |pet, pet_young| ClientStatus {
+        classic_walk: false,
+        pet,
+        pet_young,
+        pet_name: "",
+    };
+    assert_eq!(pet(73, false).flags(), 73 << PET_SHIFT);
+    assert_eq!(pet(255, true).flags(), PET_MASK | FLAG_PET_YOUNG);
+    assert_eq!(pet(0, true).flags(), 0, "no pet, none to be young");
     assert!(
         decode(&frame).is_err(),
         "a server never sends CLIENT_STATUS"
@@ -46,9 +85,61 @@ fn status_and_permissions_round_trip() -> Result<()> {
         decode(&frame)?,
         Some(Event::PlayerStatus {
             entity: -3,
-            flags: FLAG_CLASSIC_WALK | 0x8000_0000
+            flags: FLAG_CLASSIC_WALK | 0x8000_0000,
+            pet_name: String::new()
         })
     );
+
+    // A pet's name goes both ways as it was typed, color codes and all.
+    let named = ClientStatus {
+        classic_walk: false,
+        pet: 64,
+        pet_young: false,
+        pet_name: "&6Mr Chönks",
+    };
+    let bytes = client_status("Oxide", "1", named)?;
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(server::read_client_status(&frame)?.3, "&6Mr Chönks");
+    let bytes = server::player_status_named(9, 64 << PET_SHIFT, "&6Mr Chönks")?;
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(
+        decode(&frame)?,
+        Some(Event::PlayerStatus {
+            entity: 9,
+            flags: 64 << PET_SHIFT,
+            pet_name: "&6Mr Chönks".into()
+        })
+    );
+    // Without a pet no name is sent, and one too long for the message is cut where it fits.
+    assert_eq!(ClientStatus { pet: 0, ..named }.sent_pet_name(), "");
+    let long = "é".repeat(100);
+    let cut = ClientStatus {
+        pet_name: &long,
+        ..named
+    };
+    assert_eq!(cut.sent_pet_name(), "é".repeat(64));
+    assert!(client_status("Oxide", "1", cut).is_ok());
+    // A status from a server that knows of no names ends after the flags.
+    let frame = Frame {
+        kind: PLAYER_STATUS,
+        payload: vec![0, 0, 0, 9, 0, 0, 0x40, 0],
+    };
+    assert_eq!(
+        decode(&frame)?,
+        Some(Event::PlayerStatus {
+            entity: 9,
+            flags: 64 << PET_SHIFT,
+            pet_name: String::new()
+        })
+    );
+    // A name longer than a name may be is not one.
+    let mut payload = vec![0, 0, 0, 9, 0, 0, 0x40, 0, 0, 129];
+    payload.extend([b'a'; 129]);
+    let frame = Frame {
+        kind: PLAYER_STATUS,
+        payload,
+    };
+    assert!(decode(&frame).is_err());
 
     let bytes = server::permissions(&["-oxide.staff.vanish", "oxide.staff.*"])?;
     let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
@@ -66,13 +157,14 @@ fn status_and_permissions_round_trip() -> Result<()> {
     // A later server may add fields after the ones this client reads.
     let mut frame = Frame {
         kind: PLAYER_STATUS,
-        payload: vec![0, 0, 0, 5, 0, 0, 0, 1, 9, 9],
+        payload: vec![0, 0, 0, 5, 0, 0, 0, 1, 0, 1, b'x', 9, 9],
     };
     assert_eq!(
         decode(&frame)?,
         Some(Event::PlayerStatus {
             entity: 5,
-            flags: 1
+            flags: 1,
+            pet_name: "x".into()
         })
     );
     // A count that runs past the frame, and one past the limit, are errors.

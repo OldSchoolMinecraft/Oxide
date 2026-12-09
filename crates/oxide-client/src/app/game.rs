@@ -85,6 +85,7 @@ impl App {
             self.local_entities = entities::Entities::default();
             // The pet stays in the world left behind; another appears beside the player.
             self.pet.clear();
+            self.other_pets.clear();
             self.ambient.clear();
             self.player = player::Player::new(self.player.feet);
             self.flight.active = false;

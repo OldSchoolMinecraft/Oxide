@@ -799,6 +799,15 @@ impl Gui {
         );
         let [x, y] = layout.field();
         self.text_field(b, x, y, &self.input, true);
+        if self.pet_unpermitted {
+            // On the name's caption line, after the caption.
+            b.text(
+                "Needs oxide.pets on this server",
+                x + 36.,
+                y - 12.,
+                [1., 0.66, 0.33],
+            );
+        }
     }
 
     fn draw_logo_text(&self, b: &mut Builder<'_>, w: f32) {

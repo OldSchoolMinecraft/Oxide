@@ -94,9 +94,11 @@ impl Session {
                         self.remote_emote_stopped(entity, now)
                     }
                     crate::hydra::Event::Permissions(nodes) => self.hydra_permissions(nodes),
-                    crate::hydra::Event::PlayerStatus { entity, flags } => {
-                        self.hydra_player_status(entity, flags)
-                    }
+                    crate::hydra::Event::PlayerStatus {
+                        entity,
+                        flags,
+                        pet_name,
+                    } => self.hydra_player_status(entity, flags, &pet_name),
                 }
             }
         }

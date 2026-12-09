@@ -48,6 +48,37 @@ const OUTGOING_LIMIT: usize = 64;
 /// Events waiting for the game; past this, the oldest go.
 const EVENT_LIMIT: usize = 1024;
 
+/// A status the server was told, kept to see when the game's differs from it.
+#[derive(Debug, PartialEq, Eq)]
+struct Told {
+    classic_walk: bool,
+    pet: u8,
+    pet_young: bool,
+    pet_name: String,
+}
+
+impl Told {
+    fn status(&self) -> ClientStatus<'_> {
+        ClientStatus {
+            classic_walk: self.classic_walk,
+            pet: self.pet,
+            pet_young: self.pet_young,
+            pet_name: &self.pet_name,
+        }
+    }
+}
+
+impl From<ClientStatus<'_>> for Told {
+    fn from(status: ClientStatus<'_>) -> Self {
+        Self {
+            classic_walk: status.classic_walk,
+            pet: status.pet,
+            pet_young: status.pet_young,
+            pet_name: status.pet_name.to_owned(),
+        }
+    }
+}
+
 struct Open {
     mux: Arc<Multiplexer>,
     outgoing: SyncSender<Vec<u8>>,
@@ -64,7 +95,7 @@ struct Shared {
     slot: Mutex<Slot>,
     /// What the server was last told, or is to be told once the channel opens. Locked only while
     /// `slot` is, so a status set as the channel opens is sent exactly once.
-    status: Mutex<Option<ClientStatus>>,
+    status: Mutex<Option<Told>>,
     closed: AtomicBool,
     events: Mutex<VecDeque<Event>>,
 }
@@ -142,8 +173,8 @@ impl HydraChannel {
                         // The status the game set while we were connecting; if it cannot be
                         // queued it is forgotten, so the game's next `set_status` sends it.
                         let mut status = lock(&shared.status);
-                        if let Some(current) = *status
-                            && !send_status(&open, current)
+                        if let Some(current) = &*status
+                            && !send_status(&open, current.status())
                         {
                             *status = None;
                         }
@@ -200,16 +231,16 @@ impl HydraChannel {
     /// Tells the server what this client is and how it is set up: as soon as the channel opens,
     /// and again whenever `status` differs from what it was last told. Cheap to call every
     /// frame; never blocks.
-    pub fn set_status(&self, status: ClientStatus) {
+    pub fn set_status(&self, status: ClientStatus<'_>) {
         let slot = lock(&self.shared.slot);
         let mut current = lock(&self.shared.status);
-        if *current == Some(status) {
+        if current.as_ref().is_some_and(|told| told.status() == status) {
             return;
         }
         *current = match &*slot {
             // Not sent: left unset so the next call tries again.
             Slot::Open(open) if !send_status(open, status) => None,
-            _ => Some(status),
+            _ => Some(status.into()),
         };
     }
 
@@ -232,7 +263,7 @@ impl HydraChannel {
 }
 
 /// Queues a CLIENT_STATUS on an open channel; false when the writer is backed up or gone.
-fn send_status(open: &Open, status: ClientStatus) -> bool {
+fn send_status(open: &Open, status: ClientStatus<'_>) -> bool {
     match channel::client_status(CLIENT_NAME, CLIENT_VERSION, status) {
         Ok(frame) => open.outgoing.try_send(frame).is_ok(),
         Err(error) => {

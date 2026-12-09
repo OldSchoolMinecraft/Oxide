@@ -3,10 +3,15 @@
 //! The first is the cat, as release 1.6.4 has it: EntityOcelot's four coats, its size and its
 //! speeds, drawn by `entity_mesh` as ModelOcelot and RenderOcelot draw it. The others are
 //! Beta's own farm animals: a pig, a sheep, a cow and a chicken. A pet is this client's own: it
-//! is chosen under Options > Oxide Settings, no server knows of it and, for now, nobody else
-//! sees it. It is an ordinary tracked entity all the same, moved through the updates a
-//! server's entities are moved through, so that a pet another client announces can later be
-//! shown the same way.
+//! is chosen under Options > Oxide Settings and no server moves it. It is an ordinary tracked
+//! entity all the same, moved through the updates a server's entities are moved through.
+//!
+//! In singleplayer there is always the pet that was chosen. On a server there is one only for
+//! a player who holds `oxide.pets` (`PERMISSION`), which a Hydra server alone can grant: the
+//! client tells that server which pet it is (`Pet::number`, in its status), the server tells
+//! the other players' clients, and each of them has the pet follow its owner as this one
+//! does (`others`). So everyone sees a player's pet beside them, each client moving it on its
+//! own.
 //!
 //! A pet follows its owner as a tamed cat does (EntityAIFollowOwner): it walks after them,
 //! runs when they get ahead, swims, jumps up a block and, left far behind or stuck, appears
@@ -69,13 +74,19 @@ use web_time::{Duration, Instant};
 #[cfg(not(target_arch = "wasm32"))]
 mod download;
 pub mod dragon;
+pub mod others;
 pub mod parrot;
 pub mod rabbit;
 pub mod upright;
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::start as download_textures;
+pub use others::{Others, Theirs};
 use parrot::Plumage;
 use rabbit::Fur;
+
+/// The permission a player needs on a server for there to be a pet with them, and for the
+/// other players to see it. Singleplayer asks for none.
+pub const PERMISSION: &str = "oxide.pets";
 
 /// EntityOcelot's entity id in the releases that have it.
 pub const CAT: u8 = 98;
@@ -324,6 +335,41 @@ impl Pet {
         Self::CYCLE
             .into_iter()
             .find(|pet| pet.key() == key)
+            .unwrap_or_default()
+    }
+
+    /// The pet's number in the status a Hydra server passes on to the other players, where 0
+    /// is no pet. A number stays its pet's for good, for clients of different versions meet:
+    /// a new pet takes one that was never used, and each kind's are kept together with room
+    /// to grow (a cat's from 1, a rabbit's from 32, a parrot's from 48).
+    pub fn number(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Cat(coat) => 1 + coat as u8,
+            Self::Pig => 16,
+            Self::Sheep => 17,
+            Self::Cow => 18,
+            Self::Chicken => 19,
+            Self::Rabbit(fur) => 32 + fur as u8,
+            Self::Parrot(plumage) => 48 + plumage as u8,
+            Self::MiniPlayer => 64,
+            Self::Herobrine => 65,
+            Self::Enderman => 66,
+            Self::Ghast => 67,
+            Self::Phyg => 68,
+            Self::FlyingCow => 69,
+            Self::Sheepuff => 70,
+            Self::Aerbunny => 71,
+            Self::EnderDragon => 72,
+            Self::RedDragon => 73,
+        }
+    }
+
+    /// The pet a number is; none for one this client does not know, a later client's.
+    pub fn from_number(number: u8) -> Self {
+        Self::CYCLE
+            .into_iter()
+            .find(|pet| pet.number() == number)
             .unwrap_or_default()
     }
 
@@ -1024,7 +1070,7 @@ const HOVER: f64 = 1.3;
 const BOB: f64 = 0.15;
 const KEEP: f64 = 1.75;
 
-/// What a pet follows: the local player.
+/// What a pet follows: the local player, or for another player's pet that player.
 #[derive(Clone, Copy, Debug)]
 pub struct Owner {
     pub feet: DVec3,
@@ -1039,7 +1085,12 @@ pub type Sight = (i32, DVec3);
 /// The mobs and the other players within `SIGHT` and a little of `near`, for the pet there to
 /// look at: `Companion::sights`. The dying are not looked at.
 pub fn sights(entities: &Entities, near: DVec3, now: Instant) -> Vec<Sight> {
-    let reach = (SIGHT + 4.) * (SIGHT + 4.);
+    sights_within(entities, near, SIGHT + 4., now)
+}
+
+/// The mobs and the other players within `reach` of `near`, where their eyes are.
+pub fn sights_within(entities: &Entities, near: DVec3, reach: f64, now: Instant) -> Vec<Sight> {
+    let reach = reach * reach;
     entities
         .tracked
         .iter()
@@ -1140,7 +1191,8 @@ struct Body {
     sent: DVec3,
 }
 
-/// The local player's pet and the entities that draw it.
+/// A player's pet and the entities that draw it: the local player's, or one of the other
+/// players' (`Others`).
 #[derive(Default)]
 pub struct Companion {
     pub entities: Entities,

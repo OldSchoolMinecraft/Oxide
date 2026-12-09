@@ -530,6 +530,7 @@ fn main() -> Result<()> {
         appearances,
         local_entities: entities::Entities::default(),
         pet: Default::default(),
+        other_pets: Default::default(),
         #[cfg(not(target_arch = "wasm32"))]
         presence: discord::Presence::new(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -691,8 +692,11 @@ struct App {
     ambient: ambient_particles::Ambient,
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,
-    /// The animal that follows the player, which only this client draws.
+    /// The animal that follows the player. On a server it is there only for a player with
+    /// `oxide.pets`, and a Hydra server has the other players' clients draw it too.
     pet: pet::Companion,
+    /// The other players' pets, which a Hydra server tells of.
+    other_pets: pet::Others,
     /// What Discord shows of the game (`app::presence`).
     #[cfg(not(target_arch = "wasm32"))]
     presence: discord::Presence,

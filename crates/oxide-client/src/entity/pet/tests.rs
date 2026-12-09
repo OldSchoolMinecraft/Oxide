@@ -98,6 +98,204 @@ fn options_keep_the_pet_by_name() {
     assert_eq!(Pet::from_key("a pet of a later version"), Pet::None);
 }
 
+/// The number a Hydra server passes on is the pet's own: no two share one, none is 0 but no
+/// pet, and each comes back as the pet it was.
+#[test]
+fn every_pet_has_a_number_of_its_own() {
+    let mut numbers = std::collections::BTreeSet::new();
+    for pet in Pet::choices() {
+        assert!(numbers.insert(pet.number()), "{pet:?} shares its number");
+        assert_eq!(Pet::from_number(pet.number()), *pet);
+    }
+    assert_eq!(Pet::None.number(), 0);
+    // The numbers the first clients to tell of their pets sent: they are not to change.
+    for (pet, number) in [
+        (Pet::Cat(Coat::Ocelot), 1),
+        (Pet::Cat(Coat::Tuxedo), 2),
+        (Pet::Cat(Coat::Chonks), 5),
+        (Pet::Pig, 16),
+        (Pet::Chicken, 19),
+        (Pet::Rabbit(Fur::Brown), 32),
+        (Pet::Rabbit(Fur::Killer), 39),
+        (Pet::Parrot(Plumage::Red), 48),
+        (Pet::Parrot(Plumage::Grey), 52),
+        (Pet::MiniPlayer, 64),
+        (Pet::RedDragon, 73),
+    ] {
+        assert_eq!(pet.number(), number, "{pet:?}");
+    }
+    // A later client's pet is none here.
+    for unknown in [6, 15, 20, 40, 53, 74, 255] {
+        assert_eq!(Pet::from_number(unknown), Pet::None);
+    }
+}
+
+/// The other players' pets: each appears beside its own owner and comes after them, is the
+/// pet its owner chose, and is gone when its owner is.
+#[test]
+fn the_other_players_pets_keep_to_their_owners() {
+    let terrain = flat();
+    let mut others = Others::default();
+    let theirs = |owner: i32, pet: Pet, at: Owner| Theirs {
+        owner,
+        pet,
+        young: false,
+        // The cat has a name, in a color, with more to it than a name may hold.
+        name: if owner == 8 {
+            format!("&aTibbles\u{a7}k{}", "!".repeat(40))
+        } else {
+            String::new()
+        },
+        at,
+        look: None,
+        emote: None,
+    };
+    let (mut here, there) = (owner(-6.5, 0.5), owner(8.5, 0.5));
+    let mut now = Instant::now();
+    let mut run = |others: &mut Others, here: Owner, ticks: u32| {
+        for _ in 0..ticks {
+            now += TICK;
+            others.update(
+                vec![theirs(8, CAT_PET, here), theirs(9, Pet::Pig, there)],
+                &[],
+                &terrain,
+                now,
+            );
+        }
+        now
+    };
+    let at = run(&mut others, here, 10);
+    let cat = others.companion(8).expect("the first player's cat");
+    let pig = others.companion(9).expect("the second player's pig");
+    assert!(matches!(cat.entities.tracked[&ID].kind, Kind::Mob(CAT)));
+    assert!(matches!(pig.entities.tracked[&ID].kind, Kind::Mob(90)));
+    assert!(beside(position(cat), here) < 4. && beside(position(pig), there) < 4.);
+    // Each is drawn under its own name, made safe to draw: the cat's in its color, without
+    // the section sign its owner's client should never have sent, and no longer than a name.
+    let drawn: Vec<_> = others.drawn().collect();
+    assert_eq!(drawn.len(), 2);
+    assert_eq!(drawn[0].name, format!("\u{a7}aTibblesk{}", "!".repeat(22)));
+    assert_eq!(drawn[0].lift, CAT_PET.name_height(false));
+    assert_eq!(drawn[1].name, "");
+    let (faint, plain) = crate::nameplates::pet(
+        drawn[0].entities,
+        drawn[0].name,
+        drawn[0].lift,
+        at,
+        DVec3::new(-6.5, 2., 0.5),
+        glam::Vec3::NEG_Z,
+        &[6; 256],
+    );
+    assert!(!faint.vertices.is_empty() && !plain.vertices.is_empty());
+    // The first walks off: their cat comes after them, and the pig stays by the second.
+    for _ in 0..40 {
+        here.feet.z += 0.2;
+        run(&mut others, here, 1);
+    }
+    let now = run(&mut others, here, 60);
+    assert!(beside(position(others.companion(8).unwrap()), here) < 4.);
+    assert!(beside(position(others.companion(9).unwrap()), there) < 4.);
+    // The second goes out of view, or puts the pig away: it is gone, and the cat is not.
+    others.update(vec![theirs(8, CAT_PET, here)], &[], &terrain, now + TICK);
+    assert!(others.companion(9).is_none());
+    assert!(others.companion(8).is_some());
+    others.clear();
+    assert_eq!(others.drawn().count(), 0);
+}
+
+/// Another player's mini player is that player over again, as one's own is oneself: it is
+/// drawn in their look and plays the emote they play, in time with them.
+#[test]
+fn another_players_mini_player_plays_their_emote_in_their_skin() {
+    use crate::emote::Playing;
+    let terrain = flat();
+    let mut others = Others::default();
+    let look = |layer| {
+        Some(crate::player_appearance::Look {
+            layer,
+            cape: false,
+            modern: true,
+            slim: false,
+        })
+    };
+    let clip = Arc::new(
+        crate::emote::Clip::parse(
+            "wave",
+            r#"{"format": 1, "length": 40, "fade_in": 4, "bones": {
+                "right_arm": {"rot": [{"t": 0, "v": [-170, 0, 0]}, {"t": 20, "v": [-170, 0, 40]}]}
+            }}"#,
+        )
+        .unwrap(),
+    );
+    let mut now = Instant::now();
+    let playing = Playing::new(clip.clone(), now);
+    let theirs = |emote: Option<&Playing>| {
+        vec![
+            Theirs {
+                owner: 8,
+                pet: Pet::MiniPlayer,
+                young: false,
+                name: String::new(),
+                at: owner(-6.5, 0.5),
+                look: look(6),
+                emote: emote.cloned(),
+            },
+            Theirs {
+                owner: 9,
+                pet: Pet::MiniPlayer,
+                young: false,
+                name: String::new(),
+                at: owner(8.5, 0.5),
+                look: look(11),
+                emote: None,
+            },
+        ]
+    };
+    for _ in 0..10 {
+        now += TICK;
+        others.update(theirs(Some(&playing)), &[], &terrain, now);
+    }
+    let emote = |others: &Others, owner| {
+        others.companion(owner).unwrap().entities.tracked[&ID]
+            .emote
+            .clone()
+    };
+    let mirrored = emote(&others, 8).expect("it plays its owner's emote");
+    assert!(Arc::ptr_eq(&mirrored.clip, &clip));
+    assert_eq!(mirrored.pose(now).weight, playing.pose(now).weight);
+    assert!(emote(&others, 9).is_none(), "only its own owner's");
+    // Each is drawn in its own owner's skin: the look comes with the entities to draw.
+    let looks: Vec<u32> = others
+        .drawn()
+        .map(|pet| pet.look.expect("its owner's look").layer)
+        .collect();
+    assert_eq!(looks, [6, 11]);
+    for pet in others.drawn() {
+        upright::set_owner_look(pet.look);
+        let layer = pet.look.unwrap().layer;
+        let mesh = crate::entity_mesh::build_world_appearance(
+            pet.entities,
+            now,
+            0.,
+            None,
+            DVec3::ZERO,
+            glam::Vec3::NEG_Z,
+            None,
+        );
+        assert!(!mesh.vertices.is_empty());
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.mode == 15. && v.tile == layer)
+        );
+    }
+    upright::set_owner_look(None);
+    // Their owner stops: so does it.
+    now += TICK;
+    others.update(theirs(None), &[], &terrain, now);
+    assert!(emote(&others, 8).is_none());
+}
+
 #[test]
 fn names_take_their_colors_from_ampersands() {
     assert_eq!(name_text("Tom"), "Tom");

@@ -114,11 +114,17 @@ impl App {
             self.remote.as_ref().and_then(|s| s.own_disguise),
             now,
         );
-        // The classic walk is this client's setting; a Hydra server tells the other players.
+        // The classic walk and the pet are this client's settings; a Hydra server tells the
+        // other players of each, while this one holds the permission for it.
         let classic_walk = self.gui.options.classic_walk;
         self.local_entities.set_local_classic_walk(classic_walk);
         if let Some(session) = &self.remote {
-            session.share_status(classic_walk);
+            let options = &self.gui.options;
+            session.share_status(
+                classic_walk,
+                (options.pet, options.pet_kitten),
+                &options.pet_name,
+            );
         }
         self.hud.on_fire = self
             .remote
@@ -417,17 +423,26 @@ impl App {
                     self.appearances.look(&self.options.username),
                 ));
             }
-            // The pet, which the emote editor's view of the player leaves out.
+            // The pets, which the emote editor's view of the player leaves out: the player's
+            // own and then the other players'. A mini player is drawn in its owner's skin, so
+            // each is told whose that is before it is built.
             if self.emote_editor.is_none() {
-                entities_mesh.append(entity_mesh::build_world_appearance(
-                    &self.pet.entities,
-                    now,
-                    self.animation_start.elapsed().as_secs_f32(),
-                    terrain,
-                    origin,
-                    view.forward(),
-                    None,
-                ));
+                let own = self.appearances.look(&self.options.username);
+                let others = self.other_pets.drawn().map(|pet| (pet.entities, pet.look));
+                let pets = std::iter::once((&self.pet.entities, own)).chain(others);
+                for (pet, look) in pets {
+                    pet::upright::set_owner_look(look);
+                    entities_mesh.append(entity_mesh::build_world_appearance(
+                        pet,
+                        now,
+                        self.animation_start.elapsed().as_secs_f32(),
+                        terrain,
+                        origin,
+                        view.forward(),
+                        None,
+                    ));
+                }
+                pet::upright::set_owner_look(own);
             }
             let (ghost, labels) = if self.hud_visible {
                 entities.map_or_else(
@@ -460,6 +475,20 @@ impl App {
                 );
                 ghost.append(faint);
                 labels.append(plain);
+                // The other players' pets' names, as their owners have them.
+                for pet in self.other_pets.drawn() {
+                    let (faint, plain) = nameplates::pet(
+                        pet.entities,
+                        pet.name,
+                        pet.lift,
+                        now,
+                        origin,
+                        view.forward(),
+                        &self.atlas.ui.glyph_widths,
+                    );
+                    ghost.append(faint);
+                    labels.append(plain);
+                }
             }
             renderer.replace_labels(&ghost, &labels);
             renderer.replace_relative_entities(&entities_mesh, origin);
@@ -490,13 +519,17 @@ impl App {
                 && self.emote_editor.is_none()
                 && let Some(terrain) = terrain
             {
-                shadows.append(entity_shadows::build(
-                    &self.pet.entities,
-                    terrain,
-                    now,
-                    origin,
-                    self.camera.precise_position(),
-                ));
+                let pets = std::iter::once(&self.pet.entities)
+                    .chain(self.other_pets.drawn().map(|pet| pet.entities));
+                for pet in pets {
+                    shadows.append(entity_shadows::build(
+                        pet,
+                        terrain,
+                        now,
+                        origin,
+                        self.camera.precise_position(),
+                    ));
+                }
             }
             renderer.replace_shadows(&shadows);
             renderer.stats.entities = entities.map_or(0, |e| e.tracked.len());

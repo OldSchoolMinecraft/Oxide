@@ -3585,7 +3585,7 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let channel_port = i32::from(channel_listener.local_addr()?.port());
     let wave = built_in_emote("wave");
     let server_wave = wave.source.to_string();
-    type Seen = ((String, String), Vec<(String, String, u32)>);
+    type Seen = ((String, String), Vec<(String, String, u32, String)>);
     let server = thread::spawn(move || -> Result<Seen> {
         let (mut peer, _) = game.accept()?;
         peer.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -3619,19 +3619,22 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         peer.write_all(&bytes)?;
 
         let (mux, stream) = accept_hydra_client(&channel_listener, "tok-1")?;
-        // The client says what it is and that its player walks classic.
+        // The client says what it is, that its player walks classic and which pet they have.
         let frame =
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
         let mut statuses = vec![channel::server::read_client_status(&frame)?];
-        // It is staff, bar one node; another player (entity 8) walks classic too.
+        // It is staff, bar one node; another player (entity 8) walks classic too, and has a
+        // mini player with them.
         (&stream).write_all(&channel::server::permissions(&[
             "-oxide.staff.vanish",
             "oxide.staff.*",
         ])?)?;
-        (&stream).write_all(&channel::server::player_status(
+        (&stream).write_all(&channel::server::player_status_named(
             8,
-            channel::FLAG_CLASSIC_WALK,
-        ))?;
+            channel::FLAG_CLASSIC_WALK
+                | u32::from(crate::pet::Pet::MiniPlayer.number()) << channel::PET_SHIFT,
+            "&bMini",
+        )?)?;
         // Another player (entity 8) is already waving; then stops.
         (&stream).write_all(&channel::server::emote_played(
             8,
@@ -3640,7 +3643,8 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             &server_wave,
         )?)?;
         (&stream).flush()?;
-        // The player turns the classic walk off: one more status, not one per frame.
+        // The player turns the classic walk off and the pet away: one more status, not one
+        // per frame.
         let frame =
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
         statuses.push(channel::server::read_client_status(&frame)?);
@@ -3693,8 +3697,9 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         "nothing is permitted before the server's list arrives"
     );
     // The game says this every frame; the server hears it once.
-    session.share_status(true);
-    session.share_status(true);
+    let kitten = (crate::pet::Pet::Cat(crate::pet::Coat::Tabby), true);
+    session.share_status(true, kitten, "&6Tibbles");
+    session.share_status(true, kitten, "&6Tibbles");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -3716,8 +3721,16 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     assert!(!session.permitted("oxide.staff.vanish"));
     assert!(!session.permitted("oxide.cosmetic.cape"));
     assert!(session.entities.tracked[&8].classic_walk);
+    let pets: Vec<_> = session.player_pets().collect();
+    assert_eq!(pets.len(), 1);
+    assert_eq!(
+        (pets[0].owner, pets[0].pet, pets[0].young),
+        (8, crate::pet::Pet::MiniPlayer, false)
+    );
+    assert_eq!(pets[0].name, "&bMini");
 
-    session.share_status(false);
+    // No pet: there is nothing to be young or to have the name.
+    session.share_status(false, (crate::pet::Pet::None, true), "&6Tibbles");
 
     let clap = built_in_emote("clap");
     assert!(session.share_emote(&clap));
@@ -3727,6 +3740,7 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         session.advance_remote_emotes(Instant::now());
         if session.remote_emote(8).is_none_or(|p| p.stopping())
             && !session.entities.tracked[&8].classic_walk
+            && session.player_pets().next().is_none()
         {
             break;
         }
@@ -3748,12 +3762,14 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     assert_eq!(
         statuses,
         [
+            // A young tabby is pet 3.
             (
                 "Oxide".to_owned(),
                 version.clone(),
-                channel::FLAG_CLASSIC_WALK
+                channel::FLAG_CLASSIC_WALK | channel::FLAG_PET_YOUNG | 3 << channel::PET_SHIFT,
+                "&6Tibbles".to_owned()
             ),
-            ("Oxide".to_owned(), version, 0)
+            ("Oxide".to_owned(), version, 0, String::new())
         ]
     );
     Ok(())
@@ -3862,9 +3878,9 @@ fn player_status_marks_only_other_players() -> Result<()> {
     )?;
     // Entity 9 is not in view yet; 0x40 is a flag this client does not know.
     for entity in [7, 8, 9, 12] {
-        session.hydra_player_status(entity, FLAG_CLASSIC_WALK | 0x40);
+        session.hydra_player_status(entity, FLAG_CLASSIC_WALK | 0x40, "");
     }
-    session.hydra_player_status(10, 0x40);
+    session.hydra_player_status(10, 0x40, "");
     session.advance_remote_emotes(now);
     // The session does not track its own player's entity.
     let classic = |session: &Session, id: i32| {
@@ -3886,7 +3902,7 @@ fn player_status_marks_only_other_players() -> Result<()> {
     assert!(classic(&session, 9), "the status waited for its player");
     assert!(!classic(&session, 10));
 
-    session.hydra_player_status(8, 0);
+    session.hydra_player_status(8, 0, "");
     session.advance_remote_emotes(now);
     assert!(!classic(&session, 8) && classic(&session, 9));
 
@@ -3894,6 +3910,54 @@ fn player_status_marks_only_other_players() -> Result<()> {
     session.hydra_permissions(vec!["oxide.*".into()]);
     assert!(!session.hydra_open());
     assert!(!session.permitted("oxide.staff.flight"));
+    Ok(())
+}
+
+/// The pet a Hydra server reports is its player's, by entity: which pet and whether it is a
+/// young one, out of the status flags. This client's own is not among them, nor is a pet it
+/// does not know.
+#[test]
+fn player_status_names_the_other_players_pets() -> Result<()> {
+    use crate::hydra::channel::{FLAG_CLASSIC_WALK, FLAG_PET_YOUNG, PET_MASK, PET_SHIFT};
+    use crate::pet::{Coat, Pet};
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    session.entities.own_id = Some(7);
+    let flags = |pet: Pet| u32::from(pet.number()) << PET_SHIFT;
+    let pets = |session: &Session| -> Vec<(i32, Pet, bool)> {
+        session
+            .player_pets()
+            .map(|pet| (pet.owner, pet.pet, pet.young))
+            .collect()
+    };
+    let names =
+        |session: &Session| -> Vec<String> { session.player_pets().map(|pet| pet.name).collect() };
+    assert!(pets(&session).is_empty());
+    session.hydra_player_status(7, flags(Pet::Pig), "");
+    session.hydra_player_status(8, flags(Pet::Cat(Coat::Chonks)) | FLAG_PET_YOUNG, "");
+    session.hydra_player_status(9, flags(Pet::MiniPlayer) | FLAG_CLASSIC_WALK | 0x40, "");
+    // No pet: the classic walk alone, a young nothing, and a number no pet has yet.
+    session.hydra_player_status(10, FLAG_CLASSIC_WALK, "");
+    session.hydra_player_status(11, FLAG_PET_YOUNG, "");
+    session.hydra_player_status(12, PET_MASK, "");
+    assert_eq!(
+        pets(&session),
+        [
+            (8, Pet::Cat(Coat::Chonks), true),
+            (9, Pet::MiniPlayer, false)
+        ]
+    );
+    assert_eq!(names(&session), ["", ""]);
+    // The pet is changed and named, and the other put away.
+    session.hydra_player_status(8, flags(Pet::RedDragon), "&cEmber");
+    session.hydra_player_status(9, FLAG_CLASSIC_WALK, "");
+    assert_eq!(pets(&session), [(8, Pet::RedDragon, false)]);
+    assert_eq!(names(&session), ["&cEmber"]);
+    // The name is taken back: the pet stays.
+    session.hydra_player_status(8, flags(Pet::RedDragon), "");
+    assert_eq!(pets(&session), [(8, Pet::RedDragon, false)]);
+    assert_eq!(names(&session), [""]);
+    session.hydra_player_status(8, 0, "");
+    assert!(pets(&session).is_empty());
     Ok(())
 }
 

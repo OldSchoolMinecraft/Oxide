@@ -340,6 +340,9 @@ pub struct Gui {
     /// Discord Status is on but this build has no Discord application to show it as
     /// (`discord::Presence::needs_application`): Oxide Settings says so.
     pub discord_unconfigured: bool,
+    /// The player is on a server that has not given them `oxide.pets`, so there is no pet with
+    /// them there: the Pets screen says so.
+    pub pet_unpermitted: bool,
     /// Why the default textures are missing, for the missing-textures screen.
     pub textures_problem: String,
     pub login_server: String,
@@ -534,6 +537,7 @@ impl Gui {
             own_world: false,
             settings_error: String::new(),
             discord_unconfigured: false,
+            pet_unpermitted: false,
             textures_problem: String::new(),
             login_server: String::new(),
             login_username: String::new(),
