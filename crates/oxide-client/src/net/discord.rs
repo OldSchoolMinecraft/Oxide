@@ -10,13 +10,14 @@
 //! restarted Discord is noticed and told the activity again.
 //!
 //! The application. An activity belongs to a Discord application, made at
-//! <https://discord.com/developers/applications>; its name is the "Playing ..." title and its
-//! icon the picture. Its ID is read from, in order, the `OXIDE_DISCORD_APP_ID` environment
-//! variable, `discord-app-id.txt` in the data folder, and `APPLICATION_ID` below: Oxide's
-//! own, unless a build names another with the same variable. Were there none there would be
-//! no presence: the game says so on Oxide Settings (`Presence::needs_application`), and
-//! looks for an ID again every `RETRY`, so one put in the data folder while the game runs is
-//! taken up.
+//! <https://discord.com/developers/applications>; its name is the "Playing ..." title, and
+//! the picture is its Rich Presence art asset named `LARGE_IMAGE`
+//! (`assets/discord-presence.png` here), or its icon if it has no such asset. Its ID is read
+//! from, in order, the `OXIDE_DISCORD_APP_ID` environment variable, `discord-app-id.txt` in
+//! the data folder, and `APPLICATION_ID` below: Oxide's own, unless a build names another
+//! with the same variable. Were there none there would be no presence: the game says so on
+//! Oxide Settings (`Presence::needs_application`), and looks for an ID again every `RETRY`,
+//! so one put in the data folder while the game runs is taken up.
 use std::{
     io::{Read, Write},
     sync::mpsc,
@@ -30,6 +31,9 @@ const APPLICATION_ID: &str = match option_env!("OXIDE_DISCORD_APP_ID") {
 };
 /// The application Oxide is on Discord: an ID is public, as the name it shows is.
 const OXIDE_APPLICATION: &str = "1579530089236930771";
+/// The key of the application's art asset every activity shows as its picture. Discord
+/// resolves it among the application's own assets, and falls back to its icon without one.
+const LARGE_IMAGE: &str = "oxide";
 /// How often Discord is looked for while it is not there, and pinged while it is.
 const RETRY: Duration = Duration::from_secs(15);
 /// Discord takes five activities in twenty seconds; changes closer together than this wait.
@@ -150,6 +154,7 @@ fn activity_command(activity: Option<&Activity>, pid: u32, nonce: u64) -> serde_
     let activity = activity.map_or(serde_json::Value::Null, |a| {
         let mut shown = serde_json::json!({
             "timestamps": { "start": a.start },
+            "assets": { "large_image": LARGE_IMAGE },
             "buttons": [{
                 "label": "Get Oxide",
                 "url": "https://github.com/OldSchoolMinecraft/Oxide",

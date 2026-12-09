@@ -45,10 +45,20 @@ asks the server only while one is missing: once the folder is complete, launches
 request. A texture that is missing from the archive too costs one request for `pets.json`
 per launch, and `pets.zip` is fetched again when that names a new archive.
 
+The client has a `pets.json` of its own too, compiled in from `pets/pets.json` here: the
+manifest of the archive it was built with. It follows that one when the server gives it no
+`pets.json`, or one that names no archive, so `pets.zip` alone on the server is enough for
+the clients built with it. The server's `pets.json` is still the one followed when it is
+there, and is how clients already released come to a later archive: without it they refuse
+an archive other than the one they were built with.
+
 To publish the textures, build the pair from a folder laid out as `pets` is and upload both
 files:
 
     python scripts/build-pet-textures.py <pets folder> [output folder]
+
+The script writes `pets.json` to `pets/pets.json` here as well; commit that with the upload,
+so that the next client built is built with the archive on the server.
 
 Mr Chonks's coat goes into the archive as `cat/mr_chonks.png` from `pets/mr_chonks.png` here,
 whatever the folder given has under that name: to change his coat, change that file and build
@@ -88,5 +98,9 @@ launch, unless a local copy or a custom sound path is found.
 `oxide-logo.png` is the custom Oxide title artwork supplied by the user. It is
 embedded separately, retains its source transparency, and is selected through
 Options > Oxide Settings > Logo: Oxide PNG.
+
+`discord-presence.png` is the picture a Discord presence shows. It is not built into the
+client: it is uploaded to Oxide's Discord application as the Rich Presence art asset named
+`oxide`, which every activity asks for by that name (`net/discord.rs`).
 
 `title-splashes.txt` holds the title screen's splash lines.

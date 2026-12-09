@@ -13,6 +13,11 @@
 //! beside them again. A cat creeps along beside a sneaking owner and sits beside one who stays
 //! put. A young pet is drawn as release 1.6.4's models draw a young animal.
 //!
+//! Beside an owner who stays, it does not only look at them: now and then it looks at a mob or
+//! another player nearby, as EntityAIWatchClosest has a mob look, or away at nothing, as
+//! EntityAILookIdle has it (`Body::look`). It takes a stroll or two about them as well, and
+//! then settles down, a cat on its haunches, until its owner goes far enough to be followed.
+//!
 //! The mini ghast is Beta's ghast at a fraction of its size. It does not walk: it flies after
 //! its owner and hovers beside them, bobbing, and rises over what is in its way.
 //!
@@ -986,6 +991,29 @@ const HOP_FAR: (f64, f64, u8) = (0.8, 0.3, 0);
 /// before it sits.
 const STUCK: u32 = 60;
 const SIT_AFTER: u32 = 120;
+/// The ticks it looks at its owner on coming to rest beside them, and each time it looks at
+/// them again; EntityAIWatchClosest's 40 to 80 at a mob or another player, who must be within
+/// its 8 blocks; and EntityAILookIdle's 20 to 40 away at nothing.
+const WATCH_FIRST: u32 = 40;
+const WATCH_OWNER: (u32, u32) = (60, 160);
+const WATCH: (u32, u32) = (40, 80);
+const LOOK_IDLE: (u32, u32) = (20, 40);
+const SIGHT: f64 = 8.;
+/// The strolls a pet takes beside an owner who stays before it settles down, the ticks it
+/// waits before each, and the ticks one may take before it is given up.
+const STROLLS: (u32, u32) = (1, 3);
+const STROLL_AFTER: (u32, u32) = (100, 240);
+const STROLL_FOR: u32 = 80;
+/// How far from its owner a stroll takes it: never so far that it must come after them.
+const STROLL_NEAR: (f64, f64) = (1.2, 2.6);
+/// A stroll's pace against a walk's, and a rabbit's hop on one: half the hop it follows in,
+/// and a longer wait on the ground after it.
+const AMBLE: f64 = 0.7;
+const HOP_SHORT: (f64, f64, u8) = (0.25, 0.2, 8);
+/// The ticks one that flies takes around its owner to another side of them, and how hard it
+/// is pushed that way each tick.
+const FLIT: (u32, u32) = (30, 70);
+const FLIT_PUSH: f64 = 0.012;
 
 /// The mini ghast's size against the 16-pixel block its model is made in (Beta's ghast is 4.5),
 /// grown and young.
@@ -1005,6 +1033,73 @@ pub struct Owner {
     pub music: bool,
 }
 
+/// A mob or a player near enough for a pet to look at: its entity's id and where its eyes are.
+pub type Sight = (i32, DVec3);
+
+/// The mobs and the other players within `SIGHT` and a little of `near`, for the pet there to
+/// look at: `Companion::sights`. The dying are not looked at.
+pub fn sights(entities: &Entities, near: DVec3, now: Instant) -> Vec<Sight> {
+    let reach = (SIGHT + 4.) * (SIGHT + 4.);
+    entities
+        .tracked
+        .iter()
+        .filter(|(id, entity)| {
+            matches!(entity.kind, Kind::Mob(_) | Kind::Player(_))
+                && entities.own_id != Some(**id)
+                && !entity.dying()
+        })
+        .filter_map(|(id, entity)| {
+            let (position, _) = entity.transform(now);
+            if position.distance_squared(near) > reach {
+                return None;
+            }
+            let bounds = crate::targeting::entity_bounds(&entity.kind, entity.byte(16), position)?;
+            Some((*id, position + DVec3::Y * bounds.size().y * 0.85))
+        })
+        .collect()
+}
+
+/// Numbers for what a pet does by chance. SplitMix64: any state will do, and a pet's whims
+/// and particles need no better.
+#[derive(Debug, Default)]
+struct Chance(u64);
+
+impl Chance {
+    /// A number from 0 up to 1, as Random.nextDouble gives one.
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// A whole number from `low` to `high`, either of them too.
+    fn between(&mut self, (low, high): (u32, u32)) -> u32 {
+        low + (self.next() * f64::from(high - low + 1)) as u32
+    }
+}
+
+/// What a pet that is going nowhere looks at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gaze {
+    Owner,
+    /// A mob or another player: its entity's id.
+    Other(i32),
+    /// Nothing: the yaw it looks along.
+    Away(f32),
+}
+
+/// A stroll beside an owner who stays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stroll {
+    /// On foot, to this place.
+    To(DVec3),
+    /// On the wing, around the owner: 1 one way, -1 the other.
+    Around(f64),
+}
+
+/// `Rest` is not being after its owner: it stands, sits or strolls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gait {
     Rest,
@@ -1032,6 +1127,15 @@ struct Body {
     stuck: u32,
     /// Ticks on the ground before a rabbit's next hop.
     pause: u8,
+    /// What it looks at while it goes nowhere, and the ticks it still does.
+    gaze: Gaze,
+    gaze_for: u32,
+    /// The stroll it is on, and the ticks before it gives that up.
+    stroll: Option<Stroll>,
+    stroll_for: u32,
+    /// The strolls it still takes before it settles down, and the ticks until the next.
+    strolls: u8,
+    idle: u32,
     /// Where the entity that draws it was last sent.
     sent: DVec3,
 }
@@ -1047,7 +1151,12 @@ pub struct Companion {
     /// (`take_particles`): where each ends, and how far from there it starts.
     particles: Vec<(DVec3, DVec3)>,
     /// What the particles' places are drawn from.
-    chance: u64,
+    chance: Chance,
+    /// The mobs and the other players about, for the pet to look at now and then: the game
+    /// names them each frame (`sights`).
+    pub sights: Vec<Sight>,
+    /// What it looks at and where it strolls are drawn from this.
+    whim: Chance,
 }
 
 /// An enderman's particles that wait to be taken: more than a few ticks' worth are not kept.
@@ -1127,6 +1236,70 @@ fn spot_near(
     best.map(|(_, position)| position)
 }
 
+/// The floor a pet at `at` would stand on, if it can stand there: one within a step of where
+/// `at` is, with room over it, and no liquid.
+fn footing(terrain: &Terrain, at: DVec3, half: f64, height: f64) -> Option<f64> {
+    let cell = at.floor().as_ivec3();
+    let floor = [cell - IVec3::Y, cell]
+        .into_iter()
+        .flat_map(|cell| terrain.collision(cell))
+        .map(|b| b.max.y)
+        .filter(|top| (top - at.y).abs() <= STEP + 1e-6)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if floor == f64::NEG_INFINITY {
+        return None;
+    }
+    let bb = bounds(DVec3::new(at.x, floor, at.z), half, height);
+    (terrain.area_loaded(bb.min, bb.max)
+        && !crate::movement_environment::any_liquid(terrain, bb)
+        && !obstacles(terrain, bb).iter().any(|b| b.intersects(bb)))
+    .then_some(floor)
+}
+
+/// Somewhere for a pet at `position` to stroll to: a place `STROLL_NEAR` from its owner and a
+/// block or more from itself, with floor all the way there that it can walk without a jump.
+/// A few are tried; among walls and holes there may be none.
+fn stroll_spot(
+    terrain: &Terrain,
+    position: DVec3,
+    feet: DVec3,
+    (half, height): (f64, f64),
+    whim: &mut Chance,
+) -> Option<DVec3> {
+    for _ in 0..4 {
+        let angle = whim.next() * std::f64::consts::TAU;
+        let reach = STROLL_NEAR.0 + (STROLL_NEAR.1 - STROLL_NEAR.0) * whim.next();
+        let way = DVec3::new(
+            feet.x + angle.cos() * reach - position.x,
+            0.,
+            feet.z + angle.sin() * reach - position.z,
+        );
+        let length = way.length();
+        if length < 1. {
+            continue;
+        }
+        let steps = (length * 2.).ceil();
+        let mut level = position.y;
+        let mut step = 0.;
+        let clear = loop {
+            if step >= steps {
+                break true;
+            }
+            step += 1.;
+            let at = position + way * (step / steps);
+            match footing(terrain, DVec3::new(at.x, level, at.z), half, height) {
+                Some(floor) => level = floor,
+                None => break false,
+            }
+        };
+        if clear {
+            let spot = position + way;
+            return Some(DVec3::new(spot.x, level, spot.z));
+        }
+    }
+    None
+}
+
 impl Body {
     fn new(position: DVec3, owner: Owner) -> Self {
         Self {
@@ -1143,8 +1316,90 @@ impl Body {
             resting: 0,
             stuck: 0,
             pause: 0,
+            gaze: Gaze::Owner,
+            gaze_for: WATCH_FIRST,
+            stroll: None,
+            stroll_for: 0,
+            strolls: 1,
+            idle: STROLL_AFTER.1,
             sent: position,
         }
+    }
+
+    /// Where a pet that is going nowhere looks, as a yaw and a pitch to turn to: at its owner
+    /// for a while, then perhaps at a mob or another player within `SIGHT`, or away at
+    /// nothing, and at its owner again. `eyes` are its own.
+    fn look(
+        &mut self,
+        eyes: DVec3,
+        owner: Owner,
+        sights: &[Sight],
+        whim: &mut Chance,
+    ) -> (f32, f32) {
+        let seen = |id: i32| {
+            sights
+                .iter()
+                .find(|(other, at)| *other == id && at.distance(eyes) < SIGHT + 2.)
+                .map(|(_, at)| *at)
+        };
+        if self.gaze_for == 0 || matches!(self.gaze, Gaze::Other(id) if seen(id).is_none()) {
+            let near: Vec<i32> = sights
+                .iter()
+                .filter(|(_, at)| (0.5..SIGHT).contains(&at.distance(eyes)))
+                .map(|(id, _)| *id)
+                .collect();
+            // From its owner it mostly looks elsewhere; from elsewhere, mostly back at them.
+            let (other, away) = if self.gaze == Gaze::Owner {
+                (0.5, 0.8)
+            } else {
+                (0.25, 0.4)
+            };
+            let roll = whim.next();
+            let (gaze, ticks) = if roll < other && !near.is_empty() {
+                let pick = (whim.next() * near.len() as f64) as usize;
+                (Gaze::Other(near[pick.min(near.len() - 1)]), WATCH)
+            } else if roll < away {
+                let yaw = (whim.next() * std::f64::consts::TAU) as f32;
+                (Gaze::Away(yaw), LOOK_IDLE)
+            } else {
+                (Gaze::Owner, WATCH_OWNER)
+            };
+            self.gaze = gaze;
+            self.gaze_for = whim.between(ticks);
+        }
+        self.gaze_for -= 1;
+        let at = match self.gaze {
+            // Their eyes.
+            Gaze::Owner => owner.feet + DVec3::Y * 1.62,
+            Gaze::Other(id) => seen(id).unwrap_or(eyes),
+            Gaze::Away(yaw) => return (yaw, 0.),
+        };
+        let to = at - eyes;
+        if to.x.hypot(to.z) < 1e-3 {
+            return (self.yaw, self.pitch);
+        }
+        (yaw_toward(to), -(to.y.atan2(to.x.hypot(to.z)) as f32))
+    }
+
+    /// Following is over: beside its owner again, it has its strolls to take before it
+    /// settles down.
+    fn arrive(&mut self, whim: &mut Chance) {
+        self.strolls = whim.between(STROLLS) as u8;
+        self.idle = whim.between(STROLL_AFTER);
+    }
+
+    /// Whether the next stroll is to begin this tick: it counts the ticks down to it.
+    fn stroll_due(&mut self, whim: &mut Chance) -> bool {
+        if self.strolls == 0 {
+            return false;
+        }
+        if self.idle > 0 {
+            self.idle -= 1;
+            return false;
+        }
+        self.strolls -= 1;
+        self.idle = whim.between(STROLL_AFTER);
+        true
     }
 
     /// One tick. Returns whether it appeared somewhere else rather than moving there.
@@ -1152,7 +1407,15 @@ impl Body {
     /// owner, `KEEP` to their side at the height of their shoulder: it is drawn to that from
     /// further out and pushed back to it from nearer in, and it brakes as it arrives, so that
     /// it neither flies into its owner nor comes to rest over their head.
-    fn fly(&mut self, pet: Pet, young: bool, owner: Owner, terrain: &Terrain) -> bool {
+    fn fly(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Owner,
+        terrain: &Terrain,
+        sights: &[Sight],
+        whim: &mut Chance,
+    ) -> bool {
         let (half, height) = pet.size(young);
         let bb = bounds(self.position, half, height);
         let loaded = terrain.area_loaded(bb.min - DVec3::ONE, bb.max + DVec3::ONE);
@@ -1176,12 +1439,8 @@ impl Body {
         let across = to_owner.x.hypot(to_owner.z);
         // How far outside its place it is; inside it, less than nothing.
         let error = across - KEEP;
-        let follow = error
-            > if self.gait == Gait::Rest {
-                FOLLOW_FROM - KEEP
-            } else {
-                0.25
-            };
+        let followed = self.gait != Gait::Rest;
+        let follow = error > if followed { 0.25 } else { FOLLOW_FROM - KEEP };
         self.gait = if !follow {
             Gait::Rest
         } else if distance > RUN_FROM || (self.gait == Gait::Sprint && distance > RUN_TO) {
@@ -1191,9 +1450,6 @@ impl Body {
         };
         // Its age, which the bob goes by.
         self.resting = self.resting.wrapping_add(1);
-        let turn = if follow { 30_f32 } else { 10. }.to_radians();
-        self.yaw += shortest_turn(self.yaw, yaw_toward(to_owner)).clamp(-turn, turn);
-        self.pitch = 0.;
         // The way to its owner; right over or under them, the way it faces.
         let inward = if across > 1e-3 {
             DVec3::new(to_owner.x, 0., to_owner.z) / across
@@ -1201,6 +1457,42 @@ impl Body {
             let yaw = f64::from(self.yaw);
             DVec3::new(-yaw.sin(), 0., yaw.cos())
         };
+        // Beside an owner who stays it flits around them to another side now and then, and
+        // after a few of those keeps its place. One that dances stays where it dances.
+        if follow || self.dancing {
+            self.stroll = None;
+        } else if followed {
+            self.arrive(whim);
+        } else if self.stroll.is_some() {
+            self.stroll_for = self.stroll_for.saturating_sub(1);
+            if self.stroll_for == 0 {
+                self.stroll = None;
+            }
+        } else if self.stroll_due(whim) {
+            let side = if whim.next() < 0.5 { -1. } else { 1. };
+            self.stroll = Some(Stroll::Around(side));
+            self.stroll_for = whim.between(FLIT);
+        }
+        let around = match self.stroll {
+            Some(Stroll::Around(side)) => DVec3::new(-inward.z, 0., inward.x) * side,
+            _ => DVec3::ZERO,
+        };
+        // It looks at its owner while it follows them and along its way while it flits;
+        // otherwise where `look` has it look, and it turns there slowly: most of these turn
+        // with their whole body. None of them looks up or down.
+        let (yaw, turn) = if follow {
+            self.gaze = Gaze::Owner;
+            self.gaze_for = WATCH_FIRST;
+            (yaw_toward(to_owner), 30_f32)
+        } else if self.stroll.is_some() {
+            (yaw_toward(around), 10.)
+        } else {
+            let eyes = self.position + DVec3::Y * height * 0.8;
+            (self.look(eyes, owner, sights, whim).0, 4.)
+        };
+        let turn = turn.to_radians();
+        self.yaw += shortest_turn(self.yaw, yaw).clamp(-turn, turn);
+        self.pitch = 0.;
         // It is pulled as a weight on a spring is, no harder than lets it keep up with a
         // walking owner, or catch up when it is far behind; it is pushed away harder than
         // that, as fast as an owner walks into it.
@@ -1214,7 +1506,7 @@ impl Body {
         } else {
             error * 0.02
         };
-        self.velocity += inward * pull.clamp(-0.08, limit);
+        self.velocity += inward * pull.clamp(-0.08, limit) + around * FLIT_PUSH;
         // It is drawn toward its height the same way, and over what stops it.
         let bob = if self.dancing {
             0.
@@ -1247,9 +1539,17 @@ impl Body {
         false
     }
 
-    fn tick(&mut self, pet: Pet, young: bool, owner: Owner, terrain: &Terrain) -> bool {
+    fn tick(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Owner,
+        terrain: &Terrain,
+        sights: &[Sight],
+        whim: &mut Chance,
+    ) -> bool {
         if pet.flies() {
-            return self.fly(pet, young, owner, terrain);
+            return self.fly(pet, young, owner, terrain, sights, whim);
         }
         let (half, height) = pet.size(young);
         let cat = matches!(pet, Pet::Cat(_));
@@ -1270,12 +1570,8 @@ impl Body {
             self.stuck = 0;
         }
         let wet = crate::movement_environment::water_current(terrain, bb).0;
-        let follow = distance
-            > if self.gait == Gait::Rest {
-                FOLLOW_FROM
-            } else {
-                FOLLOW_TO
-            };
+        let followed = self.gait != Gait::Rest;
+        let follow = distance > if followed { FOLLOW_TO } else { FOLLOW_FROM };
         self.gait = if !follow {
             Gait::Rest
         } else if distance > RUN_FROM || (self.gait == Gait::Sprint && distance > RUN_TO) {
@@ -1285,50 +1581,97 @@ impl Body {
         } else {
             Gait::Walk
         };
-        if follow || wet || !self.grounded {
+        // Beside an owner who stays it takes a stroll now and then, as EntityAIWander has a
+        // mob wander, and after a few of those it stays where it is. A stroll is over when it
+        // is there, when it has taken too long, and in water.
+        if follow {
+            self.stroll = None;
+        } else if followed {
+            self.arrive(whim);
+        } else if let Some(Stroll::To(spot)) = self.stroll {
+            self.stroll_for = self.stroll_for.saturating_sub(1);
+            let left = (spot.x - self.position.x).hypot(spot.z - self.position.z);
+            if wet || self.stroll_for == 0 || left < 0.5 {
+                self.stroll = None;
+            }
+        } else if !wet && self.grounded && self.stroll_due(whim) {
+            self.stroll = stroll_spot(terrain, self.position, owner.feet, (half, height), whim)
+                .map(Stroll::To);
+            self.stroll_for = STROLL_FOR;
+        }
+        // Where it is going: after its owner, or to where it strolls.
+        let way = match self.stroll {
+            _ if follow => Some(to_owner),
+            Some(Stroll::To(spot)) => Some(spot - self.position),
+            _ => None,
+        };
+        if way.is_some() || wet || !self.grounded {
             self.sitting = false;
             self.resting = 0;
         } else {
             self.resting += 1;
-            self.sitting |= cat && self.resting > SIT_AFTER;
+            // A cat sits once it has had its strolls.
+            self.sitting |= cat && self.strolls == 0 && self.resting > SIT_AFTER;
         }
-        // It looks at its owner, and so along its way: EntityMoveHelper turns a mob 30 degrees
-        // a tick, EntityAIWatchClosest's look 10.
-        let turn = if follow { 30_f32 } else { 10. }.to_radians();
-        self.yaw += shortest_turn(self.yaw, yaw_toward(to_owner)).clamp(-turn, turn);
-        // The owner's eyes from its own, no further up or down than getVerticalFaceSpeed's 40.
-        let rise = to_owner.y + 1.62 - height * 0.8;
-        let pitch = -(rise.atan2(to_owner.x.hypot(to_owner.z)) as f32);
+        // It looks at its owner while it follows them, and so along its way, as it looks
+        // along the way it strolls: EntityMoveHelper turns a mob 30 degrees a tick,
+        // EntityAIWatchClosest's look 10. Going nowhere, it looks where `look` has it look.
+        // The owner's eyes are looked at from its own.
+        let eyes = self.position + DVec3::Y * height * 0.8;
+        let (yaw, pitch, turn) = if follow {
+            self.gaze = Gaze::Owner;
+            self.gaze_for = WATCH_FIRST;
+            let rise = to_owner.y + 1.62 - height * 0.8;
+            let pitch = -(rise.atan2(to_owner.x.hypot(to_owner.z)) as f32);
+            (yaw_toward(to_owner), pitch, 30_f32)
+        } else if let Some(way) = way {
+            (yaw_toward(way), 0., 30.)
+        } else {
+            let (yaw, pitch) = self.look(eyes, owner, sights, whim);
+            (yaw, pitch, 10.)
+        };
+        let turn = turn.to_radians();
+        self.yaw += shortest_turn(self.yaw, yaw).clamp(-turn, turn);
+        // No further up or down than getVerticalFaceSpeed's 40.
         self.pitch += (pitch.clamp(-40_f32.to_radians(), 40_f32.to_radians()) - self.pitch) * 0.3;
 
         // EntityLiving.moveEntityWithHeading, with the block under it as slippery as most.
         let friction = if self.grounded { 0.6 * 0.91 } else { 0.91 };
-        let along = DVec3::new(to_owner.x, 0., to_owner.z).normalize_or_zero();
+        let along = way.map_or(DVec3::ZERO, |way| {
+            DVec3::new(way.x, 0., way.z).normalize_or_zero()
+        });
         if pet.hops() && !wet {
             // EntityRabbit does not walk: from the ground it leaps the way it is going, and
             // what carries it there is that leap. A hop is EnumMoveType's HOP, a fifth of a
             // block a tick upward; left behind, it bounds further and at once, and with its
             // way barred it leaps half a block a tick, as getJumpUpwardsMotion has it leap
-            // at what is above it.
-            if follow && self.grounded {
+            // at what is above it. On a stroll its hops are short, and it stops at what bars
+            // its way.
+            if way.is_some() && self.grounded {
                 if self.pause > 0 {
                     self.pause -= 1;
                 } else {
-                    let (out, up, pause) = if self.gait == Gait::Sprint {
+                    let (out, up, pause) = if !follow {
+                        // No further than where it strolls to: a hop carries it about
+                        // three and a third times what it leaves the ground at.
+                        let left = way.map_or(0., |way| way.x.hypot(way.z));
+                        (HOP_SHORT.0.min(left / 3.3), HOP_SHORT.1, HOP_SHORT.2)
+                    } else if self.gait == Gait::Sprint {
                         HOP_FAR
                     } else {
                         HOP
                     };
                     self.velocity = along * out;
-                    self.velocity.y = if self.blocked { 0.5 } else { up };
+                    self.velocity.y = if self.blocked && follow { 0.5 } else { up };
                     self.pause = pause;
                 }
             }
-        } else if follow {
+        } else if way.is_some() {
             let speed = SPEED
                 * match self.gait {
                     Gait::Sneak => SNEAK,
                     Gait::Sprint => SPRINT,
+                    _ if !follow => AMBLE,
                     _ => 1.,
                 };
             // moveFlying: its own speed on the ground, jumpMovementFactor in the air and in water.
@@ -1360,6 +1703,10 @@ impl Body {
         self.position += moved;
         self.blocked = moved.x != delta.x || moved.z != delta.z;
         self.grounded = delta.y < 0. && moved.y != delta.y;
+        // A stroll is not worth a jump: what bars its way ends it.
+        if self.blocked && !follow {
+            self.stroll = None;
+        }
         for axis in 0..3 {
             if moved[axis] != delta[axis] {
                 self.velocity[axis] = 0.;
@@ -1425,14 +1772,9 @@ impl Companion {
         std::mem::take(&mut self.particles)
     }
 
-    /// A number from 0 up to 1, as Random.nextDouble gives one.
+    /// A number from 0 up to 1, for the particles' places.
     fn chance(&mut self) -> f64 {
-        // SplitMix64: any state will do, and the pet's particles need no better.
-        self.chance = self.chance.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.chance;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        self.chance.next()
     }
 
     /// EntityEnderman.onLivingUpdate's two portal particles a tick: each ends somewhere in
@@ -1500,7 +1842,7 @@ impl Companion {
         now: Instant,
     ) {
         let appeared = match &mut self.body {
-            Some(body) => body.tick(pet, young, owner, terrain),
+            Some(body) => body.tick(pet, young, owner, terrain, &self.sights, &mut self.whim),
             None => {
                 let (half, height) = pet.size(young);
                 let flying = pet.flies();
@@ -1508,6 +1850,8 @@ impl Companion {
                 let Some(spot) = spot_near(terrain, near, half, height, flying) else {
                     return;
                 };
+                // Where it appears is as good a seed as any for what it then does.
+                self.whim.0 ^= spot.x.to_bits() ^ spot.z.to_bits().rotate_left(32);
                 self.body = Some(Body::new(spot, owner));
                 true
             }

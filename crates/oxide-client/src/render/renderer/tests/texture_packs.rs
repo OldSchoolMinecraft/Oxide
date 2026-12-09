@@ -98,6 +98,131 @@ fn hd_sprite_and_cloud_side_walls() -> Result<()> {
 }
 
 #[test]
+#[ignore = "GPU: HD texel-wide silhouettes must have side walls on dropped and held sprites"]
+fn hd_entity_sprite_side_walls() -> Result<()> {
+    use crate::entities::{Entities, Kind, Update};
+    use glam::{DVec3, Vec3};
+    let mut atlas = Atlas::load(None, true)?;
+    for layer in &mut atlas.ui.layers {
+        *layer = image::RgbaImage::new(1024, 1024);
+    }
+    atlas.ui.item_size = [1024; 2];
+    // Lone opaque pixels. Each original-resolution strip reads a wholly transparent row or
+    // column: only a strip for every HD pixel finds them and gives them their sides.
+    for y in (0..1024).step_by(4) {
+        for x in (0..1024).step_by(4) {
+            atlas.ui.layers[2].put_pixel(x, y, image::Rgba([255, 0, 255, 255]));
+        }
+    }
+    let terrain = crate::terrain::Terrain::empty();
+    let mut camera = Camera::new(&terrain);
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (256, 256)))?;
+    assert_eq!(renderer.hand_sprite_sizes[0], [64; 2]);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/texture-packs");
+    std::fs::create_dir_all(&dir)?;
+    let now = std::time::Instant::now();
+    let spawn = |kind, held: Option<u16>| -> Result<Entities> {
+        let mut entities = Entities::default();
+        entities.apply(
+            Update::Spawn {
+                id: 1,
+                kind,
+                position: DVec3::new(8.5, 64., 8.5),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+        if let Some(id) = held {
+            entities.apply(
+                Update::Equipment {
+                    id: 1,
+                    slot: 0,
+                    stack: Some(crate::inventory::ItemStack {
+                        id,
+                        count: 1,
+                        damage: 0,
+                    }),
+                },
+                now,
+            )?;
+        }
+        Ok(entities)
+    };
+    let dropped = spawn(
+        Kind::Item {
+            id: 264,
+            damage: 0,
+            count: 1,
+        },
+        None,
+    )?;
+    // Another player, a diamond in hand.
+    let holder = spawn(Kind::Player("Holder".into()), Some(264))?;
+    crate::object_mesh::set_items_3d(true);
+    // The drop has turned by its phase alone: along its own X it is seen edge on.
+    let phase = dropped.tracked[&1].drop_phase;
+    let edge_on = Vec3::new(phase.cos(), 0., -phase.sin());
+    let face_on = Vec3::new(phase.sin(), 0., phase.cos());
+    for (name, entities, target, eye) in [
+        (
+            "dropped",
+            &dropped,
+            Vec3::new(8.5, 64.35, 8.5),
+            [
+                edge_on * 0.9,
+                -edge_on * 0.9,
+                (edge_on + face_on * 0.5 + Vec3::Y * 0.4) * 0.8,
+            ],
+        ),
+        (
+            "held",
+            &holder,
+            Vec3::new(8.5, 64.9, 8.9),
+            [
+                Vec3::new(1.4, 0.2, 0.),
+                Vec3::new(-1.4, 0.2, 0.3),
+                Vec3::new(0.3, 1.2, 0.8),
+            ],
+        ),
+    ] {
+        let mut counts = Vec::new();
+        for (detail, sizes) in [("coarse", [[16; 2]; 2]), ("hd", renderer.hand_sprite_sizes)] {
+            crate::equipment::set_sprite_pixels(sizes);
+            let mut count = 0;
+            for (turn, eye) in eye.into_iter().enumerate() {
+                camera.look_at(target + eye, target);
+                let origin = camera.precise_position();
+                let mesh = crate::entity_mesh::build_world(entities, now, 0., None, origin);
+                renderer.replace_relative_entities(&mesh, origin);
+                renderer.update_camera(&camera);
+                let image = renderer.capture_image()?;
+                count += image
+                    .pixels()
+                    .filter(|p| p[0] > 40 && p[1] < 10 && p[2] > 40)
+                    .count();
+                image.save(dir.join(format!("thin-{name}-{detail}-{turn}.png")))?;
+            }
+            counts.push(count);
+        }
+        assert!(
+            counts[1] > counts[0] * 2 + 300,
+            "HD {name} sprite walls missing: {counts:?}"
+        );
+    }
+    crate::object_mesh::set_items_3d(false);
+    // Default restores Beta's strips.
+    let base = Atlas::load(None, true)?;
+    renderer.reload_assets(&base);
+    let mut mesh = Mesh::default();
+    crate::equipment::append_sprite(&mut mesh, 0, 17., glam::Mat4::IDENTITY, 1.);
+    assert_eq!(mesh.vertices.len(), 66 * 4);
+    Ok(())
+}
+
+#[test]
 #[ignore = "GPU: optional user-owned PureBDCraft pack, native HD sheets and MCPatcher strips"]
 fn purebdcraft_pack_round_trip() -> Result<()> {
     let path = std::env::var_os("OXIDE_TEST_TEXTURE_PACK")

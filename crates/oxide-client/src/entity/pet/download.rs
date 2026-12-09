@@ -9,6 +9,10 @@
 //! The network is asked only when a texture is missing that the kept archive cannot supply:
 //! first for `pets.json`, and for `pets.zip` only if it names another archive than the one
 //! kept. Offline mode never asks.
+//!
+//! The manifest of the archive the client was built with is compiled in
+//! (`assets/pets/pets.json`), and is the one followed when the server has none to give: the
+//! archive alone on the server is enough.
 use super::{Coat, Fur, Plumage, Sheet, dragon, upright, valid_texture};
 use crate::assets::default_textures::{agent, get, sha256, write};
 use anyhow::{Context, Result, ensure};
@@ -21,6 +25,9 @@ pub const ZIP_URL: &str = "https://os-mc.net/files/oxide/assets/pets.zip";
 pub const JSON_URL: &str = "https://os-mc.net/files/oxide/assets/pets.json";
 const MAX_ZIP: u64 = 16 * 1024 * 1024;
 const MAX_JSON: u64 = 1024 * 1024;
+/// The manifest of the archive this client was built with, which
+/// `scripts/build-pet-textures.py` writes: followed when the server's cannot be had.
+const BUILT_IN_JSON: &[u8] = include_bytes!("../../../../../assets/pets/pets.json");
 /// A sheet is a few kilobytes; nothing much larger is one.
 const MAX_TEXTURE: u64 = 4 * 1024 * 1024;
 
@@ -106,7 +113,12 @@ fn extract(zip: &[u8], folder: &Path, missing: &[Wanted]) -> Result<Vec<Wanted>>
 
 /// Fills in the textures `folder` lacks: from the archive kept there, and from the server's
 /// when that one cannot supply them. `fetch` asks the server; without it, nothing does.
-fn sync(folder: &Path, fetch: Option<&dyn Fn(File) -> Result<Vec<u8>>>) -> Result<()> {
+/// `built_in` is the manifest followed when the server gives none that names an archive.
+fn sync(
+    folder: &Path,
+    fetch: Option<&dyn Fn(File) -> Result<Vec<u8>>>,
+    built_in: &[u8],
+) -> Result<()> {
     let mut missing = missing(folder);
     if missing.is_empty() {
         return Ok(());
@@ -123,8 +135,14 @@ fn sync(folder: &Path, fetch: Option<&dyn Fn(File) -> Result<Vec<u8>>>) -> Resul
     let Some(fetch) = fetch.filter(|_| !missing.is_empty()) else {
         return Ok(());
     };
-    let json = fetch(File::Manifest).context("pets.json")?;
-    let hash = bundle_hash(&json)?;
+    let server = fetch(File::Manifest).and_then(|json| bundle_hash(&json).map(|_| json));
+    let json = server.unwrap_or_else(|error| {
+        eprintln!(
+            "Pet textures: the server gave no pets.json, the client's own is used: {error:#}"
+        );
+        built_in.to_vec()
+    });
+    let hash = bundle_hash(&json).context("the client's own")?;
     if kept.is_some_and(|zip| sha256(&zip) == hash) {
         // The server has nothing the kept archive does not.
         return Ok(());
@@ -154,7 +172,7 @@ pub fn start() {
             File::Manifest => get(&agent, JSON_URL, MAX_JSON),
             File::Archive => get(&agent, ZIP_URL, MAX_ZIP),
         };
-        let result = sync(&folder, (!offline).then_some(&fetch));
+        let result = sync(&folder, (!offline).then_some(&fetch), BUILT_IN_JSON);
         let added = before.saturating_sub(missing(&folder).len());
         if added > 0 {
             println!("Pet textures: {added} added to {}", folder.display());

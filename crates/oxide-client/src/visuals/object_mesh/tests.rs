@@ -460,8 +460,8 @@ fn dropped_items_have_release_1_12s_thickness_when_chosen() {
         .collect();
     let lo = own.iter().copied().fold(Vec3::INFINITY, Vec3::min);
     let hi = own.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
-    // The strips stand a hair outside the faces.
-    let near = |a: Vec3, b: Vec3| a.abs_diff_eq(b, 2e-3);
+    // The strips end where the faces do.
+    let near = |a: Vec3, b: Vec3| a.abs_diff_eq(b, 1e-5);
     assert!(near(lo, Vec3::new(-0.25, bob - 0.125, -1. / 64.)), "{lo}");
     assert!(near(hi, Vec3::new(0.25, bob + 0.375, 1. / 64.)), "{hi}");
     // Its face to the south reads the right way round: left to right, top to bottom.

@@ -14,6 +14,10 @@ impl App {
             music: self.effects.music_audible(self.player.feet),
         };
         let session = self.remote.as_ref().filter(|s| shown && s.health > 0);
+        // The mobs and the other players about, for it to look at now and then.
+        self.pet.sights = session.map_or_else(Vec::new, |s| {
+            pet::sights(&s.entities, self.player.feet, now)
+        });
         self.pet.update(
             self.gui.options.pet,
             self.gui.options.pet_kitten,

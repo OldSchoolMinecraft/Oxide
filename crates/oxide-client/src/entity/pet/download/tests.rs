@@ -57,18 +57,26 @@ fn folder(name: &str) -> PathBuf {
     folder
 }
 
-/// A server with `zip` on it, which notes what it is asked for.
+/// The manifest of a client built with an archive that none of these servers has.
+fn built_in() -> Vec<u8> {
+    manifest(b"the archive the client was built with")
+}
+
+/// A server with `zip` on it, and its manifest unless `json` is taken away, which notes what
+/// it is asked for. `built_in` is the manifest of the client that asks.
 struct Server {
     zip: Vec<u8>,
-    json: Vec<u8>,
+    json: Option<Vec<u8>>,
+    built_in: Vec<u8>,
     asked: RefCell<Vec<File>>,
 }
 
 impl Server {
     fn new(zip: Vec<u8>) -> Self {
         Self {
-            json: manifest(&zip),
+            json: Some(manifest(&zip)),
             zip,
+            built_in: built_in(),
             asked: RefCell::default(),
         }
     }
@@ -76,12 +84,12 @@ impl Server {
     fn sync(&self, folder: &Path) -> Result<()> {
         let fetch = |file| {
             self.asked.borrow_mut().push(file);
-            Ok(match file {
-                File::Manifest => self.json.clone(),
-                File::Archive => self.zip.clone(),
-            })
+            match file {
+                File::Manifest => self.json.clone().context("404 Not Found"),
+                File::Archive => Ok(self.zip.clone()),
+            }
         };
-        sync(folder, Some(&fetch))
+        sync(folder, Some(&fetch), &self.built_in)
     }
 
     fn asked(&self) -> Vec<File> {
@@ -125,7 +133,7 @@ fn kept_archive_restores_a_texture_without_the_network() {
     std::fs::remove_file(folder.join("aether/aerbunny.png")).unwrap();
     std::fs::remove_file(folder.join("cat/red.png")).unwrap();
     // Offline: nothing to ask, and nothing needs asking.
-    sync(&folder, None).unwrap();
+    sync(&folder, None, &built_in()).unwrap();
     assert!(missing(&folder).is_empty());
     std::fs::remove_file(folder.join("cat/red.png")).unwrap();
     server.sync(&folder).unwrap();
@@ -134,7 +142,7 @@ fn kept_archive_restores_a_texture_without_the_network() {
     // A kept archive that no longer matches its manifest is not trusted: it is fetched again.
     std::fs::remove_file(folder.join("cat/red.png")).unwrap();
     std::fs::write(folder.join("textures.zip"), b"damaged").unwrap();
-    sync(&folder, None).unwrap();
+    sync(&folder, None, &built_in()).unwrap();
     assert_eq!(missing(&folder), [("cat", "red.png")]);
     server.sync(&folder).unwrap();
     assert_eq!(server.asked(), [File::Manifest, File::Archive]);
@@ -181,7 +189,7 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
 #[test]
 fn offline_without_an_archive_asks_nothing_and_adds_nothing() {
     let folder = folder("offline");
-    sync(&folder, None).unwrap();
+    sync(&folder, None, &built_in()).unwrap();
     assert_eq!(missing(&folder).len(), 29);
     assert!(!folder.exists());
 }
@@ -235,14 +243,19 @@ fn archives_that_do_not_match_or_hold_no_textures_are_refused() {
     let zip = bundle(&[]);
     // Not the archive the manifest names.
     let mut wrong = Server::new(zip.clone());
-    wrong.json = manifest(b"another");
+    wrong.json = Some(manifest(b"another"));
     assert!(wrong.sync(&folder).is_err());
     assert_eq!(wrong.asked(), [File::Manifest, File::Archive]);
-    // A manifest that names none is not followed to an archive; nor is one that is not JSON.
-    wrong.json = b"{}".to_vec();
+    // A manifest that names none is not followed, nor is one that is not JSON: the client's
+    // own is, and the archive is not the one that names either.
+    wrong.json = Some(b"{}".to_vec());
     assert!(wrong.sync(&folder).is_err());
-    assert_eq!(wrong.asked(), [File::Manifest]);
-    wrong.json = b"<html>Not Found</html>".to_vec();
+    assert_eq!(wrong.asked(), [File::Manifest, File::Archive]);
+    wrong.json = Some(b"<html>Not Found</html>".to_vec());
+    assert!(wrong.sync(&folder).is_err());
+    assert_eq!(wrong.asked(), [File::Manifest, File::Archive]);
+    // With no manifest of the client's own to follow either, no archive is asked for.
+    wrong.built_in = b"{}".to_vec();
     assert!(wrong.sync(&folder).is_err());
     assert_eq!(wrong.asked(), [File::Manifest]);
     // Not a ZIP, and a ZIP with nothing of the pets' in it: names that only resemble theirs,
@@ -259,8 +272,64 @@ fn archives_that_do_not_match_or_hold_no_textures_are_refused() {
     assert!(!folder.exists());
     // A server that cannot be reached is an error too.
     let down = |_: File| -> Result<Vec<u8>> { anyhow::bail!("connection refused") };
-    assert!(sync(&folder, Some(&down)).is_err());
+    assert!(sync(&folder, Some(&down), &built_in()).is_err());
     assert!(!folder.exists());
+}
+
+/// The server has the archive and no manifest: the one compiled into the client is followed.
+#[test]
+fn clients_own_manifest_is_followed_when_the_server_has_none() {
+    let folder = folder("built-in");
+    let mut server = Server::new(bundle(&["aerbunny.png"]));
+    server.json = None;
+    // A client built with another archive refuses this one.
+    assert!(server.sync(&folder).is_err());
+    assert_eq!(server.asked(), [File::Manifest, File::Archive]);
+    assert!(!folder.exists());
+    // A client built with this one takes it, and keeps its own manifest beside it.
+    server.built_in = manifest(&server.zip);
+    server.sync(&folder).unwrap();
+    assert_eq!(server.asked(), [File::Manifest, File::Archive]);
+    assert_eq!(missing(&folder), [("aether", "aerbunny.png")]);
+    assert_eq!(
+        std::fs::read(folder.join("textures.json")).unwrap(),
+        server.built_in
+    );
+    // The archive kept is the one the client names: the server is not asked for it again.
+    server.sync(&folder).unwrap();
+    assert_eq!(server.asked(), [File::Manifest]);
+    // It restores a texture with no network, as one that came with the server's manifest does.
+    std::fs::remove_file(folder.join("cat/red.png")).unwrap();
+    sync(&folder, None, &server.built_in).unwrap();
+    assert_eq!(missing(&folder), [("aether", "aerbunny.png")]);
+    // Once the server has a manifest, that is the one followed: to a newer archive here.
+    let mut newer = Server::new(bundle(&[]));
+    newer.built_in = server.built_in.clone();
+    newer.sync(&folder).unwrap();
+    assert_eq!(newer.asked(), [File::Manifest, File::Archive]);
+    assert!(missing(&folder).is_empty());
+    assert_eq!(
+        std::fs::read(folder.join("textures.json")).unwrap(),
+        newer.json.clone().unwrap()
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The manifest compiled in names an archive, and lists nothing but the pets' textures.
+#[test]
+fn compiled_in_manifest_names_an_archive_of_pet_textures() {
+    let hash = bundle_hash(BUILT_IN_JSON).unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(hash.bytes().all(|digit| digit.is_ascii_hexdigit()));
+    let manifest: serde_json::Value = serde_json::from_slice(BUILT_IN_JSON).unwrap();
+    let names: Vec<String> = wanted()
+        .map(|(kind, file)| format!("{kind}/{file}"))
+        .collect();
+    let files = manifest["files"].as_array().unwrap();
+    assert!(!files.is_empty());
+    for file in files {
+        assert!(names.contains(&file.as_str().unwrap().to_owned()), "{file}");
+    }
 }
 
 #[test]
@@ -321,7 +390,7 @@ fn built_bundle_installs_every_texture() {
             File::Archive => "pets.zip",
         }))?)
     };
-    sync(&folder, Some(&fetch)).unwrap();
+    sync(&folder, Some(&fetch), BUILT_IN_JSON).unwrap();
     assert_eq!(missing(&folder), []);
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -336,7 +405,7 @@ fn textures_download_from_the_server() {
         File::Manifest => get(&agent, JSON_URL, MAX_JSON),
         File::Archive => get(&agent, ZIP_URL, MAX_ZIP),
     };
-    sync(&folder, Some(&fetch)).unwrap();
+    sync(&folder, Some(&fetch), BUILT_IN_JSON).unwrap();
     assert_eq!(missing(&folder), []);
     std::fs::remove_dir_all(&folder).unwrap();
 }

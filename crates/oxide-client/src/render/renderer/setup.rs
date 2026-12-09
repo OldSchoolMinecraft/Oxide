@@ -546,6 +546,7 @@ impl Renderer {
             stats: FrameStats::default(),
         };
         renderer.atmosphere.texture_size = atlas.ui.cloud_size;
+        crate::equipment::set_sprite_pixels(renderer.hand_sprite_sizes);
         renderer.upload_water_source(None);
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("OXIDE_PRISM_FINAL")

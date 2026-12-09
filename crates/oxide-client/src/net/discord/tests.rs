@@ -104,6 +104,8 @@ fn activity_is_sent_and_pings_answered() {
     assert_eq!(shown["state"], "New World");
     assert_eq!(shown["timestamps"]["start"], 1_800_000_000_u64);
     assert_eq!(shown["buttons"][0]["label"], "Get Oxide");
+    // The picture is named by its key among the application's art assets.
+    assert_eq!(shown["assets"]["large_image"], "oxide");
     assert_eq!(heard[1], (PONG, serde_json::json!({ "n": 7 })));
     // A pipe that ends mid-answer is an error, so the thread looks for Discord again.
     let mut gone = Scripted::saying(&[]);

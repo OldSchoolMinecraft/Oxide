@@ -53,6 +53,25 @@ fn run(
     now
 }
 
+/// Runs until the cat sits, a frame a tick, and returns when that was: beside an owner who
+/// stays, it has its strolls to take first.
+fn until_sitting(
+    companion: &mut Companion,
+    owner: Owner,
+    terrain: &Terrain,
+    start: Instant,
+) -> Instant {
+    let mut now = start;
+    for _ in 0..2000 {
+        let sitting = |entity: &crate::entities::Entity| entity.byte(16) & 1 != 0;
+        if companion.entities.tracked.get(&ID).is_some_and(sitting) {
+            return now;
+        }
+        now = run(companion, owner, terrain, now, 1);
+    }
+    panic!("it never sat");
+}
+
 fn position(companion: &Companion) -> DVec3 {
     companion
         .body
@@ -309,7 +328,14 @@ fn a_chicken_flutters_down() {
         body.grounded = false;
         let mut ticks = 0;
         while !body.grounded && ticks < 400 {
-            body.tick(pet, false, owner(0.5, 0.5), &terrain);
+            body.tick(
+                pet,
+                false,
+                owner(0.5, 0.5),
+                &terrain,
+                &[],
+                &mut Chance::default(),
+            );
             ticks += 1;
         }
         assert_eq!(body.position.y, 1.);
@@ -458,14 +484,281 @@ fn sits_while_its_owner_stays() {
     let terrain = flat();
     let mut companion = Companion::default();
     let here = owner(0.5, 0.5);
-    let now = run(&mut companion, here, &terrain, Instant::now(), SIT_AFTER);
+    let start = Instant::now();
+    let now = run(&mut companion, here, &terrain, start, SIT_AFTER);
     assert_eq!(companion.entities.tracked[&ID].byte(16) & 1, 0);
-    let now = run(&mut companion, here, &terrain, now, 3);
+    // It has a stroll to take first, and sits where that has brought it: never far off.
+    let first = position(&companion);
+    let now = until_sitting(&mut companion, here, &terrain, now);
+    assert!(now.duration_since(start) > TICK * (SIT_AFTER + STROLL_AFTER.0));
     assert_eq!(companion.entities.tracked[&ID].byte(16), 5, "sitting");
     let seat = position(&companion);
+    assert!(seat.distance(first) > 0.5, "{first} {seat}");
+    assert!(seat.distance(here.feet) < FOLLOW_FROM, "{seat}");
+    // There it stays for as long as its owner does.
+    let now = run(&mut companion, here, &terrain, now, 1000);
+    assert_eq!(companion.entities.tracked[&ID].byte(16), 5, "sitting still");
+    assert_eq!(position(&companion), seat);
     run(&mut companion, owner(6.5, 0.5), &terrain, now, 2);
     assert_eq!(companion.entities.tracked[&ID].byte(16), 4, "up again");
     assert!(position(&companion).x > seat.x);
+}
+
+/// How far `companion`'s pet got from where it was and from its owner, over `ticks` ticks,
+/// and how many strolls it began; with it, when the last tick was. `resting`, it is at no
+/// time after its owner.
+fn wander(
+    companion: &mut Companion,
+    pet: Pet,
+    owner: Owner,
+    terrain: &Terrain,
+    (start, ticks): (Instant, u32),
+    resting: bool,
+) -> (f64, f64, u32, Instant) {
+    let from = position(companion);
+    let (mut roamed, mut strayed, mut strolls, mut now) = (0_f64, 0_f64, 0, start);
+    for _ in 0..ticks {
+        let strolled = companion.body.as_ref().unwrap().stroll.is_some();
+        now += TICK;
+        companion.update(pet, false, Some(owner), Some(terrain), now);
+        let body = companion.body.as_ref().unwrap();
+        assert!(
+            !resting || body.gait == Gait::Rest,
+            "{pet:?} is after its owner"
+        );
+        strolls += u32::from(body.stroll.is_some() && !strolled);
+        // Across the ground: one in the air bobs where it is.
+        roamed = roamed.max(beside(
+            body.position,
+            Owner {
+                feet: from,
+                ..owner
+            },
+        ));
+        strayed = strayed.max(beside(body.position, owner));
+    }
+    (roamed, strayed, strolls, now)
+}
+
+#[test]
+fn strolls_beside_an_owner_who_stays_and_then_settles() {
+    let terrain = flat();
+    for pet in [
+        CAT_PET,
+        Pet::Pig,
+        Pet::Chicken,
+        Pet::Rabbit(Fur::Brown),
+        Pet::Enderman,
+        Pet::Ghast,
+        Pet::Parrot(Plumage::ALL[0]),
+    ] {
+        let mut companion = Companion::default();
+        let here = owner(0.5, 0.5);
+        let mut now = Instant::now();
+        // It appears, and one that flies finds its place.
+        for _ in 0..60 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        // No stroll yet: it has only just appeared.
+        let (roamed, _, strolls, now) =
+            wander(&mut companion, pet, here, &terrain, (now, 100), true);
+        assert_eq!(strolls, 0, "{pet:?}");
+        assert!(roamed < 0.5, "{pet:?} went {roamed}");
+        // Then a stroll, near its owner all the while, and no more after that.
+        let (roamed, strayed, strolls, now) =
+            wander(&mut companion, pet, here, &terrain, (now, 600), true);
+        assert_eq!(strolls, 1, "{pet:?}");
+        assert!(roamed > 0.75, "{pet:?} went {roamed}");
+        assert!(strayed < FOLLOW_FROM, "{pet:?} strayed {strayed}");
+        let (roamed, _, strolls, now) =
+            wander(&mut companion, pet, here, &terrain, (now, 800), true);
+        assert_eq!(strolls, 0, "{pet:?}");
+        // One on the ground stays where it is; one in the air only bobs.
+        assert!(roamed < 0.5, "{pet:?} went {roamed}");
+
+        // Its owner walks off and stops: it comes after them, and has its strolls again,
+        // one to three of them.
+        let there = owner(8.5, 0.5);
+        let (_, _, early, now) = wander(&mut companion, pet, there, &terrain, (now, 150), false);
+        assert!(beside(position(&companion), there) < FOLLOW_FROM, "{pet:?}");
+        let (_, strayed, strolls, now) =
+            wander(&mut companion, pet, there, &terrain, (now, 1300), true);
+        assert!((1..=3).contains(&(early + strolls)), "{pet:?}: {strolls}");
+        assert!(strayed < FOLLOW_FROM, "{pet:?} strayed {strayed}");
+        let (roamed, _, strolls, _) =
+            wander(&mut companion, pet, there, &terrain, (now, 600), true);
+        assert_eq!(strolls, 0, "{pet:?}");
+        assert!(roamed < 0.5, "{pet:?} went {roamed}");
+        if !pet.flies() {
+            assert_eq!(position(&companion).y, 1., "{pet:?}");
+        }
+    }
+}
+
+#[test]
+fn a_stroll_keeps_to_the_floor_it_is_on() {
+    // A platform five across over nothing, with a wall along one side and water along
+    // another: wherever it strolls, it stays up there, dry.
+    let mut terrain = flat();
+    for x in -8..9_i32 {
+        for z in -8..9_i32 {
+            if x.abs() > 2 || z.abs() > 2 {
+                set(&mut terrain, IVec3::new(x, 0, z), block::AIR);
+            }
+        }
+    }
+    for z in -2..3 {
+        set(&mut terrain, IVec3::new(-2, 1, z), block::GRASS);
+        set(&mut terrain, IVec3::new(2, 0, z), block::WATER_STILL);
+    }
+    for pet in [CAT_PET, Pet::Rabbit(Fur::Brown), Pet::Sheep] {
+        let mut companion = Companion::default();
+        let here = owner(0.5, 0.5);
+        let mut now = Instant::now();
+        let mut strolls = 0;
+        for round in 0..8 {
+            // Each time its owner steps aside and back, it has strolls to take again.
+            let aside = Owner {
+                feet: DVec3::new(0.5, 1., if round % 2 == 0 { -0.5 } else { 1.5 }),
+                ..here
+            };
+            for _ in 0..3 {
+                now += TICK;
+                companion.update(pet, false, Some(aside), Some(&terrain), now);
+            }
+            let body = companion.body.as_mut().unwrap();
+            (body.strolls, body.idle) = (3, 0);
+            for _ in 0..500 {
+                let strolled = companion.body.as_ref().unwrap().stroll.is_some();
+                now += TICK;
+                companion.update(pet, false, Some(here), Some(&terrain), now);
+                let body = companion.body.as_ref().unwrap();
+                strolls += u32::from(body.stroll.is_some() && !strolled);
+                let at = body.position;
+                // A rabbit's hop takes it no higher than a hop does.
+                assert!((1. ..1.5).contains(&at.y), "{pet:?} left the floor at {at}");
+                assert!(pet.hops() || at.y == 1., "{pet:?} left the floor at {at}");
+                assert!(
+                    at.x > -1. && at.x < 2. && at.z.abs() < 3.,
+                    "{pet:?} at {at}"
+                );
+            }
+        }
+        assert!(strolls > 4, "{pet:?} took {strolls} strolls");
+    }
+}
+
+#[test]
+fn looks_at_a_mob_nearby_now_and_then() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    // Whether the pet's look is on what `yaw` and `pitch` are, near enough.
+    let facing = |body: &Body, to: DVec3| {
+        shortest_turn(body.yaw, yaw_toward(to)).abs() < 0.05
+            && (body.pitch + to.y.atan2(to.x.hypot(to.z)) as f32).abs() < 0.05
+    };
+    for pet in [CAT_PET, Pet::Cow, Pet::Ghast] {
+        let (_, height) = pet.size(false);
+        let eyes = |body: &Body| body.position + DVec3::Y * height * 0.8;
+        // A zombie's eyes four blocks off, and those of something too far away to see.
+        let zombie = DVec3::new(0.5, 2.6, 4.5);
+        let far = DVec3::new(30.5, 2.6, 0.5);
+        let mut companion = Companion {
+            sights: vec![(7, zombie), (8, far)],
+            ..Companion::default()
+        };
+        let mut now = Instant::now();
+        let (mut owner_ticks, mut zombie_ticks, mut away_ticks) = (0, 0, 0);
+        let (mut met, mut watched) = (false, false);
+        for tick in 0..3000 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+            let body = companion.body.as_ref().unwrap();
+            if body.stroll.is_some() {
+                continue;
+            }
+            match body.gaze {
+                Gaze::Owner => {
+                    owner_ticks += 1;
+                    // Its owner first, for a while.
+                    assert!(tick >= WATCH_FIRST || (zombie_ticks, away_ticks) == (0, 0));
+                    let to = here.feet + DVec3::Y * 1.62 - eyes(body);
+                    met |= pet.flies() || facing(body, to);
+                }
+                Gaze::Other(id) => {
+                    assert_eq!(id, 7, "{pet:?} looks at what is out of sight");
+                    zombie_ticks += 1;
+                    watched |= pet.flies() || facing(body, zombie - eyes(body));
+                }
+                Gaze::Away(yaw) => {
+                    away_ticks += 1;
+                    assert!(pet.flies() || body.pitch.abs() < 0.7);
+                    let _ = yaw;
+                }
+            }
+        }
+        assert!(owner_ticks > 600, "{pet:?}: {owner_ticks}");
+        assert!(zombie_ticks > 200, "{pet:?}: {zombie_ticks}");
+        assert!(away_ticks > 60, "{pet:?}: {away_ticks}");
+        assert!(met && watched, "{pet:?}: {met} {watched}");
+        // The entity that draws it looks where it does.
+        let body = companion.body.as_ref().unwrap();
+        let (_, drawn) = companion.entities.tracked[&ID].transform(now);
+        assert!(shortest_turn(drawn, body.yaw).abs() < 0.2, "{pet:?}");
+
+        // With nobody about it still looks away from its owner at times, at nothing; and
+        // one it was looking at who goes is looked at no longer.
+        companion.sights.clear();
+        let mut away_ticks = 0;
+        for _ in 0..2000 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+            let body = companion.body.as_ref().unwrap();
+            assert!(!matches!(body.gaze, Gaze::Other(_)), "{pet:?}");
+            away_ticks += u32::from(matches!(body.gaze, Gaze::Away(_)));
+        }
+        assert!(away_ticks > 60, "{pet:?}: {away_ticks}");
+    }
+}
+
+#[test]
+fn the_mobs_and_players_about_are_what_it_may_look_at() {
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    let spawn = |id, kind, x: f64| Update::Spawn {
+        id,
+        kind,
+        position: DVec3::new(x, 1., 0.5),
+        yaw: 0.,
+        pitch: 0.,
+        metadata: Metadata::new(),
+    };
+    for update in [
+        spawn(2, Kind::Mob(90), 3.5),
+        spawn(3, Kind::Player("Steve".into()), -4.5),
+        // Not a dropped item, nor a pig a long way off, nor the player's own entity.
+        spawn(
+            4,
+            Kind::Item {
+                id: 1,
+                damage: 0,
+                count: 1,
+            },
+            1.5,
+        ),
+        spawn(5, Kind::Mob(90), 40.5),
+        spawn(6, Kind::Player("Owner".into()), 0.5),
+    ] {
+        entities.apply(update, now).unwrap();
+    }
+    entities.own_id = Some(6);
+    let seen = sights(&entities, DVec3::new(0.5, 1., 0.5), now);
+    let ids: Vec<i32> = seen.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [2, 3]);
+    // Their eyes: most of the way up a pig's 0.9 and a player's 1.8.
+    assert!((seen[0].1 - DVec3::new(3.5, 1.765, 0.5)).length() < 1e-6);
+    assert!((seen[1].1 - DVec3::new(-4.5, 2.53, 0.5)).length() < 1e-6);
 }
 
 #[test]
@@ -621,7 +914,7 @@ fn is_drawn_as_the_ocelot_model() {
     );
 
     // Sitting, its body rears up; young, it is smaller with a head large for it.
-    let now = run(&mut companion, here, &terrain, now, SIT_AFTER + 2);
+    let now = until_sitting(&mut companion, here, &terrain, now);
     let (sitting, sat) = mesh(&companion, now);
     assert_eq!(sitting.vertices.len(), standing.vertices.len());
     assert!(sat > height + 0.05, "{sat} {height}");
@@ -652,7 +945,8 @@ fn the_dragons_are_pets() {
         assert!(pet.flies() && !pet.floats());
         let mut companion = Companion::default();
         let mut now = Instant::now();
-        for _ in 0..60 {
+        // While it still looks at its owner: turning to look elsewhere, it banks.
+        for _ in 0..WATCH_FIRST - 5 {
             now += TICK;
             companion.update(pet, false, Some(here), Some(&terrain), now);
         }

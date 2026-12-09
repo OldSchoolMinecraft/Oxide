@@ -18,12 +18,12 @@ fn sprite_quad_by_quad(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brigh
         * Mat4::from_rotation_y(50_f32.to_radians())
         * Mat4::from_rotation_z(335_f32.to_radians())
         * Mat4::from_translation(Vec3::new(-15. / 16., -1. / 16., 0.));
-    sprite_quads_into(&mut |points, uv| {
+    sprite_quads_into([16; 2], [16; 2], &mut |points, uv| {
         let mut points = points.map(|p| frame.transform_point3(Vec3::from_array(p)));
         let mut uv = uv.map(|[u, v]| {
             [
-                (tile % 16) as f32 / 16. + u * (15.99 / 256.),
-                (tile / 16) as f32 / 16. + v * (15.99 / 256.),
+                (tile % 16) as f32 / 16. + u / 16.,
+                (tile / 16) as f32 / 16. + v / 16.,
             ]
         });
         if frame.determinant() < 0. {
@@ -95,6 +95,108 @@ fn held_sprites_match_quad_by_quad() {
         }
     }
     // The quads are worked out once and are the same ones every time.
-    assert_eq!(sprite_quads().len(), 66);
-    assert!(std::ptr::eq(sprite_quads(), sprite_quads()));
+    let quads = || sprite_quads([16; 2], [16; 2]);
+    assert_eq!(quads().len(), 66);
+    assert!(Arc::ptr_eq(&quads(), &quads()));
+}
+
+/// The strips of a sprite: each one's side, as the axis it crosses, where along that axis it
+/// stands, and the middle of the row or column of pixels it reads, as a place on that axis.
+fn sides(quads: &[SpriteQuad]) -> Vec<(usize, f32, f32)> {
+    quads[2..]
+        .iter()
+        .map(|(points, uv)| {
+            let axis = usize::from(points.iter().all(|p| p[1] == points[0][1]));
+            assert!(points.iter().all(|p| p[axis] == points[0][axis]));
+            assert!(uv.iter().all(|t| t[axis] == uv[0][axis]));
+            // The picture runs the other way to the sprite, across and down.
+            (axis, points[0][axis], 1. - uv[0][axis])
+        })
+        .collect()
+}
+
+#[test]
+fn hd_sprites_have_a_side_for_every_pixel() {
+    // An HD pack: items 128 pixels across and 64 down, terrain 32 pixels each way.
+    set_sprite_pixels([[128, 64], [32, 32]]);
+    let count = |mode: f32, frame: Mat4| {
+        let mut mesh = Mesh::default();
+        append_sprite(&mut mesh, 37, mode, frame, 1.);
+        mesh.vertices.len() / 4
+    };
+    // A dropped item, half a block across, so far from the viewer.
+    let dropped = |away: f32| {
+        Mat4::from_translation(Vec3::new(0., -1., -away)) * Mat4::from_scale(Vec3::splat(0.5))
+    };
+    // Up close, the two faces and two sides for every row and column of the pack's pixels.
+    assert_eq!(count(17., dropped(2.)), 2 + 2 * (128 + 64));
+    assert_eq!(count(16., dropped(2.)), 2 + 2 * (32 + 32));
+    // A model built about its own origin, as the inventory's is, keeps them all.
+    assert_eq!(count(17., Mat4::IDENTITY), 2 + 2 * (128 + 64));
+    // Further off they are halved, and never to fewer than Beta's.
+    assert_eq!(count(17., dropped(6.)), 2 + 2 * (128 + 64));
+    assert_eq!(count(17., dropped(12.)), 2 + 2 * (64 + 64));
+    assert_eq!(count(17., dropped(24.)), 2 + 2 * (32 + 32));
+    assert_eq!(count(17., dropped(200.)), 2 + 2 * (16 + 16));
+    assert_eq!(count(16., dropped(200.)), 2 + 2 * (16 + 16));
+    // Every strip's sides stand on its edges, and each reads the pixels just inside it: a
+    // wall is where the picture beside it says, whatever the strips' width.
+    for strips in [[128, 64], [64, 32], [16, 16]] {
+        let pixels = [128, 64];
+        let quads = sprite_quads(pixels, strips);
+        let sides = sides(&quads);
+        for axis in 0..2 {
+            let (pixel, wide) = (1. / pixels[axis] as f32, 1. / strips[axis] as f32);
+            let own: Vec<_> = sides.iter().filter(|side| side.0 == axis).collect();
+            assert_eq!(own.len(), strips[axis] as usize * 2);
+            for edge in 0..=strips[axis] {
+                // Exactly on the edge, no way out from it or in: a side set out from its
+                // pixels shows as a lip round them.
+                let at = edge as f32 * wide;
+                let mut read: Vec<f32> = own
+                    .iter()
+                    .filter(|side| side.1 == at)
+                    .map(|side| side.2 - at)
+                    .collect();
+                read.sort_by(f32::total_cmp);
+                // One side for the pixels before the edge and one for those after it, each
+                // reading the middle of the pixel next to it; the sprite's own edges have
+                // the one inside.
+                let mut expected = vec![-pixel / 2., pixel / 2.];
+                if edge == 0 {
+                    expected.remove(0);
+                } else if edge == strips[axis] {
+                    expected.pop();
+                }
+                assert_eq!(read.len(), expected.len(), "{strips:?}: edge {edge}");
+                for (read, expected) in read.iter().zip(expected) {
+                    assert!(
+                        (read - expected).abs() < 1e-6,
+                        "{strips:?}: edge {edge} reads {read}"
+                    );
+                }
+            }
+            // At full detail, every row and column has both its sides.
+            if strips == pixels {
+                for i in 0..pixels[axis] {
+                    let middle = (i as f32 + 0.5) * pixel;
+                    let both = own
+                        .iter()
+                        .filter(|side| (side.2 - middle).abs() < 1e-6)
+                        .count();
+                    assert_eq!(both, 2, "axis {axis}, pixel {i}");
+                }
+            }
+        }
+    }
+    // A width that doesn't halve to whole pixels is left as it is.
+    set_sprite_pixels([[24, 24], [50, 50]]);
+    assert_eq!(count(17., dropped(200.)), 2 + 2 * (24 + 24));
+    assert_eq!(count(16., dropped(200.)), 2 + 2 * (25 + 25));
+    // Beta's own textures have Beta's 64 strips wherever the sprite is.
+    set_sprite_pixels([[16; 2]; 2]);
+    for away in [0.5, 2., 30., 200.] {
+        assert_eq!(count(17., dropped(away)), 66);
+        assert_eq!(count(16., dropped(away)), 66);
+    }
 }

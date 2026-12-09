@@ -1,7 +1,7 @@
 //! RenderPlayer/RenderBiped attachment transforms and ItemRenderer sprite extrusion.
 use crate::{inventory::ItemStack, mesh::Mesh};
 use glam::{Mat4, Vec3};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 fn flags(id: u16) -> (bool, bool) {
     static FLAGS: OnceLock<Vec<(u16, bool, bool)>> = OnceLock::new();
@@ -101,23 +101,23 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
 }
 
 /// ItemRenderer.renderItemIn2D's sprite of `tile` where `frame` puts it: a unit square from
-/// the origin, a sixteenth thick behind it, read the right way round from behind.
+/// the origin, a sixteenth thick behind it, read the right way round from behind. Its sides
+/// are cut as finely as the textures in use are drawn (`set_sprite_pixels`).
 pub(crate) fn append_sprite(mesh: &mut Mesh, tile: u32, mode: f32, frame: Mat4, brightness: f32) {
     // The sprite's quads are the same for every item and every frame; only where they stand,
     // their light and their tile differ. A crowd of skeletons draws one for each bow.
     let flipped = frame.determinant() < 0.;
     let corner = [(tile % 16) as f32 / 16., (tile / 16) as f32 / 16.];
-    let quads = sprite_quads();
+    let pixels = sprite_pixels(mode == 16.);
+    let quads = sprite_quads(pixels, strips_seen(pixels, frame));
     mesh.vertices.reserve(quads.len() * 4);
     mesh.indices.reserve(quads.len() * 6);
-    for (points, uv) in quads {
+    for &(points, uv) in quads.iter() {
         let mut points = points.map(|p| frame.transform_point3(Vec3::from_array(p)));
-        let mut uv = uv.map(|[u, v]| {
-            [
-                corner[0] + u * (15.99 / 256.),
-                corner[1] + v * (15.99 / 256.),
-            ]
-        });
+        // The whole tile, where ItemRenderer stops 15.99 pixels across its 16: that leaves
+        // the picture's pixels out of step with their sides, by a hundredth of a pixel at
+        // the far edge and by a good part of one in an HD pack.
+        let mut uv = uv.map(|[u, v]| [corner[0] + u / 16., corner[1] + v / 16.]);
         if flipped {
             points.reverse();
             uv.reverse();
@@ -140,18 +140,94 @@ pub(crate) fn append_sprite(mesh: &mut Mesh, tile: u32, mode: f32, frame: Mat4, 
 /// A quad's corners in the sprite's own space, and where in its tile each draws from.
 type SpriteQuad = ([[f32; 3]; 4], [[f32; 2]; 4]);
 
-/// ItemRenderer.renderItemIn2D: the sprite's front and back, a sixteenth apart, and the 64
-/// strips between them that give each row and column of its pixels a side.
-fn sprite_quads() -> &'static [SpriteQuad] {
-    static QUADS: OnceLock<Vec<SpriteQuad>> = OnceLock::new();
-    QUADS.get_or_init(|| {
-        let mut quads = Vec::with_capacity(66);
-        sprite_quads_into(&mut |points, uv| quads.push((points, uv)));
-        quads
+/// The pixels across and down one sprite of the items sheet, then of the terrain atlas, as
+/// the textures in use have them: 16 unless a texture pack draws them finer.
+#[cfg(not(test))]
+static SPRITE_PIXELS: [std::sync::atomic::AtomicU32; 4] =
+    [const { std::sync::atomic::AtomicU32::new(16) }; 4];
+// A test chooses for itself alone: tests run side by side.
+#[cfg(test)]
+thread_local! {
+    static SPRITE_PIXELS: std::cell::Cell<[[u32; 2]; 2]> =
+        const { std::cell::Cell::new([[16; 2]; 2]) };
+}
+
+/// Tells the sprites how finely the textures in use are drawn: the pixels across and down
+/// one sprite of the items sheet, then of the terrain atlas. A sprite's sides are cut to
+/// them from now on, so that an HD pack's outline is closed all the way round.
+pub fn set_sprite_pixels(pixels: [[u32; 2]; 2]) {
+    // A UI sheet is 4096 pixels a side at most, sixteen sprites across.
+    let pixels = pixels.map(|sheet| sheet.map(|side| side.clamp(1, 256)));
+    #[cfg(not(test))]
+    for (kept, side) in SPRITE_PIXELS.iter().zip(pixels.as_flattened()) {
+        kept.store(*side, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    SPRITE_PIXELS.with(|kept| kept.set(pixels));
+}
+
+fn sprite_pixels(terrain: bool) -> [u32; 2] {
+    #[cfg(not(test))]
+    return [0, 1].map(|axis| {
+        SPRITE_PIXELS[usize::from(terrain) * 2 + axis].load(std::sync::atomic::Ordering::Relaxed)
+    });
+    #[cfg(test)]
+    SPRITE_PIXELS.with(|kept| kept.get()[usize::from(terrain)])
+}
+
+/// The strips across and up a sprite `pixels` across and down needs where `frame` puts it.
+/// Up close that is one for each pixel. A world's mesh is built about the viewer, so the
+/// sprite's place tells how far off it is, and from further off its pixels run together on
+/// the screen: the strips are halved for as long as each stays about a screen pixel wide,
+/// down to Beta's 16. A pile of drops across a room costs little more than it did. A model
+/// built about its own origin, as the inventory's is, stands close and keeps every strip.
+fn strips_seen(pixels: [u32; 2], frame: Mat4) -> [u32; 2] {
+    // Screen pixels to a radian, at 70 degrees over 1440 pixels, to which any other window
+    // is near enough.
+    const DETAIL: f32 = 1024.;
+    let across = frame
+        .transform_vector3(Vec3::X)
+        .length()
+        .max(frame.transform_vector3(Vec3::Y).length());
+    let away = frame
+        .transform_point3(Vec3::new(0.5, 0.5, -1. / 32.))
+        .length();
+    let wanted = across / away * DETAIL;
+    pixels.map(|pixels| {
+        let mut strips = pixels;
+        while strips.is_multiple_of(2) && strips / 2 >= 16 && (strips / 2) as f32 >= wanted {
+            strips /= 2;
+        }
+        strips
     })
 }
 
-fn sprite_quads_into(quad: &mut impl FnMut([[f32; 3]; 4], [[f32; 2]; 4])) {
+/// ItemRenderer.renderItemIn2D: the sprite's front and back, a sixteenth apart, and the
+/// strips between them that give its rows and columns of pixels their sides: 64 of them for
+/// Beta's 16 pixels (`sprite_quads_into`). Each shape is worked out once and kept.
+fn sprite_quads(pixels: [u32; 2], strips: [u32; 2]) -> Arc<[SpriteQuad]> {
+    type Kept = ([[u32; 2]; 2], Arc<[SpriteQuad]>);
+    static QUADS: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+    let mut kept = QUADS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, quads)) = kept.iter().find(|(shape, _)| *shape == [pixels, strips]) {
+        return quads.clone();
+    }
+    let mut quads = Vec::with_capacity(2 + 2 * (strips[0] + strips[1]) as usize);
+    sprite_quads_into(pixels, strips, &mut |points, uv| quads.push((points, uv)));
+    let quads: Arc<[SpriteQuad]> = quads.into();
+    kept.push(([pixels, strips], quads.clone()));
+    quads
+}
+
+/// The sprite's quads when it is `pixels` across and down and has `strips` strips across and
+/// up it. A strip is a whole number of pixels wide, and each of its two sides reads the row
+/// or column of pixels it stands against, so a side is never drawn where the picture beside
+/// it is clear.
+fn sprite_quads_into(
+    pixels: [u32; 2],
+    strips: [u32; 2],
+    quad: &mut impl FnMut([[f32; 3]; 4], [[f32; 2]; 4]),
+) {
     quad(
         [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
         [[1., 1.], [0., 1.], [0., 0.], [1., 0.]],
@@ -165,49 +241,66 @@ fn sprite_quads_into(quad: &mut impl FnMut([[f32; 3]; 4], [[f32; 2]; 4])) {
         ],
         [[1., 0.], [0., 0.], [0., 1.], [1., 1.]],
     );
-    // Entities draw without face culling, where Beta culls the strip faces turned away; each
-    // strip's sides sit a hair outward so the one facing the viewer wins the depth test.
-    const OUT: f32 = 1. / 512.;
-    for i in 0..16 {
-        let p = i as f32 / 16. - OUT;
-        let q = (i + 1) as f32 / 16. + OUT;
-        let t = 1. - (i as f32 + 0.5) / 16.;
-        quad(
-            [
-                [p, 0., -1. / 16.],
-                [p, 0., 0.],
-                [p, 1., 0.],
-                [p, 1., -1. / 16.],
-            ],
-            [[t, 1.], [t, 1.], [t, 0.], [t, 0.]],
-        );
-        quad(
-            [
-                [q, 1., -1. / 16.],
-                [q, 1., 0.],
-                [q, 0., 0.],
-                [q, 0., -1. / 16.],
-            ],
-            [[t, 0.], [t, 0.], [t, 1.], [t, 1.]],
-        );
-        quad(
-            [
-                [0., q, 0.],
-                [1., q, 0.],
-                [1., q, -1. / 16.],
-                [0., q, -1. / 16.],
-            ],
-            [[1., t], [0., t], [0., t], [1., t]],
-        );
-        quad(
-            [
-                [1., p, 0.],
-                [0., p, 0.],
-                [0., p, -1. / 16.],
-                [1., p, -1. / 16.],
-            ],
-            [[0., t], [1., t], [1., t], [0., t]],
-        );
+    // Where the two sides of strip `i` of an axis stand, and what they read. Entities draw
+    // without face culling, where Beta culls the strip faces turned away, and need none: a
+    // side shows only where its own pixels are solid, and where the pixels on both sides of
+    // an edge are solid the two sides there are inside the sprite, out of sight. Each side
+    // stands exactly on its pixels' edge, where the faces' own pixels end: set any way out
+    // from it, a side stands proud of the picture as a lip round every pixel, with a chink
+    // between it and the face for the world behind to show through.
+    let strip = |axis: usize, i: u32| {
+        let (pixels, strips) = (pixels[axis] as f32, strips[axis] as f32);
+        let wide = pixels / strips;
+        (
+            i as f32 / strips,
+            (i + 1) as f32 / strips,
+            1. - (i as f32 * wide + 0.5) / pixels,
+            1. - ((i + 1) as f32 * wide - 0.5) / pixels,
+        )
+    };
+    for i in 0..strips[0].max(strips[1]) {
+        if i < strips[0] {
+            let (p, q, tp, tq) = strip(0, i);
+            quad(
+                [
+                    [p, 0., -1. / 16.],
+                    [p, 0., 0.],
+                    [p, 1., 0.],
+                    [p, 1., -1. / 16.],
+                ],
+                [[tp, 1.], [tp, 1.], [tp, 0.], [tp, 0.]],
+            );
+            quad(
+                [
+                    [q, 1., -1. / 16.],
+                    [q, 1., 0.],
+                    [q, 0., 0.],
+                    [q, 0., -1. / 16.],
+                ],
+                [[tq, 0.], [tq, 0.], [tq, 1.], [tq, 1.]],
+            );
+        }
+        if i < strips[1] {
+            let (p, q, tp, tq) = strip(1, i);
+            quad(
+                [
+                    [0., q, 0.],
+                    [1., q, 0.],
+                    [1., q, -1. / 16.],
+                    [0., q, -1. / 16.],
+                ],
+                [[1., tq], [0., tq], [0., tq], [1., tq]],
+            );
+            quad(
+                [
+                    [1., p, 0.],
+                    [0., p, 0.],
+                    [0., p, -1. / 16.],
+                    [1., p, -1. / 16.],
+                ],
+                [[0., tp], [1., tp], [1., tp], [0., tp]],
+            );
+        }
     }
 }
 

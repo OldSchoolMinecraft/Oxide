@@ -335,11 +335,13 @@ singleplayer (Survival or Creative, and in the Nether) or playing multiplayer.
 **Options > Oxide Settings > Discord Status** is **ON**, **OFF** or **Detailed**; only
 Detailed names the world or the server's address.
 
-A presence is shown as a Discord application, whose name is the "Playing" title and whose
-icon is the picture. Oxide has its own, so there is nothing to set up. To show another, make
-one at <https://discord.com/developers/applications> and build with `OXIDE_DISCORD_APP_ID`
-set to its ID; the same variable at run time, or a `discord-app-id.txt` in the data folder
-holding the ID, overrides the build's. The file is looked for again every fifteen seconds.
+A presence is shown as a Discord application, whose name is the "Playing" title. The picture
+is the application's Rich Presence art asset named `oxide` (`assets/discord-presence.png`),
+or its icon if it has no asset of that name. Oxide has its own application, so there is
+nothing to set up. To show another, make one at <https://discord.com/developers/applications>
+and build with `OXIDE_DISCORD_APP_ID` set to its ID; the same variable at run time, or a
+`discord-app-id.txt` in the data folder holding the ID, overrides the build's. The file is
+looked for again every fifteen seconds.
 
 Discord itself must be running on the same computer, with sharing your activity turned on in
 its Activity Privacy settings. A build made with an empty ID and given none has nothing to

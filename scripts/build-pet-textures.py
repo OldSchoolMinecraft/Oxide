@@ -9,6 +9,8 @@ Mr Chonks's coat is Oxide's own: it is taken from assets/pets/mr_chonks.png in t
 repository, and not from the folder.
 Upload the two files it writes to
 https://os-mc.net/files/oxide/assets/ (see assets/README.md).
+pets.json is written to assets/pets/pets.json in this repository as well: the client compiles
+that copy in, and follows it when the server has no pets.json. Commit it with the upload.
 """
 import argparse
 import hashlib
@@ -56,6 +58,8 @@ TEXTURES = {
 # The textures that are Oxide's own, and where this repository keeps them: these are packed
 # from here, whatever the folder given has under their names.
 OWN = {"cat/mr_chonks.png": PROJECT / "assets/pets/mr_chonks.png"}
+# The copy of pets.json the client compiles in (BUILT_IN_JSON in entity/pet/download.rs).
+BUILT_IN = PROJECT / "assets/pets/pets.json"
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_TEXTURE = 4 * 1024 * 1024
 
@@ -117,7 +121,7 @@ def main():
             output.writestr(entry, data)
     digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
     manifest = args.output / "pets.json"
-    manifest.write_text(
+    text = (
         json.dumps(
             {
                 "purpose": "Pet textures: the cats' and Mr Chonks's, the Aether animals', the ender dragon's, the rabbits', the enderman's, the parrots' and Herobrine's skin",
@@ -129,8 +133,11 @@ def main():
         )
         + "\n"
     )
+    manifest.write_text(text)
+    BUILT_IN.write_text(text)
     print(f"{len(files)} textures in {bundle} ({bundle.stat().st_size} bytes)")
     print(f"bundle_sha256 {digest} in {manifest}")
+    print(f"and in {BUILT_IN}, which the client compiles in: commit it")
     for name in absent:
         print(f"warning: {name} is not there; that pet is drawn in plain colors", file=sys.stderr)
 

@@ -827,6 +827,7 @@ impl Renderer {
             atlas.ui.item_size.map(|side| side / 16),
             [atlas.pixels.width() / 16; 2],
         ];
+        crate::equipment::set_sprite_pixels(self.hand_sprite_sizes);
         self.atmosphere.texture_size = atlas.ui.cloud_size;
         self.water_texture_initialized = false;
         self.pack_animations = atlas.animations.clone();
