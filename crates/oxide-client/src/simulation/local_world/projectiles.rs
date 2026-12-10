@@ -6,8 +6,16 @@ impl LocalWorld {
     /// Entity.onEntityUpdate for an arrow, snowball or egg: the water's current and splash,
     /// and the void.
     pub(super) fn flight_start(&mut self, entity: &mut Entity) {
+        if let Some(splash) = Self::flight_enter(&self.terrain, entity) {
+            self.sound(splash);
+        }
+    }
+
+    /// `flight_start` on the terrain alone, for an entity still in the world's list. Returns
+    /// the splash it makes going into water.
+    fn flight_enter(terrain: &Terrain, entity: &mut Entity) -> Option<crate::sound_rules::Sound> {
         let (in_water, current) =
-            crate::movement_environment::water_current(&self.terrain, entity.bounds());
+            crate::movement_environment::water_current(terrain, entity.bounds());
         entity.motion.velocity += current;
         // 1 + width * 20 bubbles and splashes, five floats each.
         let draws = match entity.kind {
@@ -32,11 +40,6 @@ impl LocalWorld {
         }
         a.in_water = in_water;
         a.first_update = false;
-        if let Some((volume, pitch)) = splash {
-            let sound =
-                crate::sound_rules::Sound::new("random.splash", volume, pitch, entity.position);
-            self.sound(sound);
-        }
         if in_water {
             entity.fall_distance = 0.;
             entity.fire = 0;
@@ -44,6 +47,9 @@ impl LocalWorld {
         if entity.position.y < -64. {
             entity.dead = true;
         }
+        splash.map(|(volume, pitch)| {
+            crate::sound_rules::Sound::new("random.splash", volume, pitch, entity.position)
+        })
     }
 
     /// The nearest entity that canBeCollidedWith (mobs, falling blocks, TNT, fireballs and the
@@ -85,17 +91,15 @@ impl LocalWorld {
                 nearest = Some((target, d));
             }
         };
-        for (&other, e) in &self.entities {
-            let collides = matches!(
-                e.kind,
-                Kind::Mob(_)
-                    | Kind::Boat(_)
-                    | Kind::Minecart(_)
-                    | Kind::Falling { .. }
-                    | Kind::Tnt { .. }
-                    | Kind::Fireball { .. }
-                    | Kind::Painting { .. }
-            );
+        // Only the solid entities near its path are asked, in ID order: they are the ones
+        // that canBeCollidedWith.
+        let mut near = Vec::new();
+        self.entities.solid_near(sweep, &mut near);
+        for other in near {
+            let Some(e) = self.entities.get(&other) else {
+                continue;
+            };
+            let collides = entity_map::solid(&e.kind);
             let shooter = owner == Some(Target::Entity(other)) && air_ticks < grace;
             if collides && !e.dead && !shooter && e.bounds().intersects(sweep) {
                 consider(Target::Entity(other), reach(e.bounds()));
@@ -166,47 +170,19 @@ impl LocalWorld {
     /// it stops at the first block with a collision box or the nearest entity in its way (its
     /// shooter only after 5 ticks), hurting it by 4 or bouncing off; then drag and gravity.
     pub(super) fn tick_arrow(&mut self, id: i32) {
-        let mut entity = self.entities.remove(&id).expect("ticked by ID");
-        self.flight_start(&mut entity);
-        let v = entity.motion.velocity;
-        let degrees = 180. / f64::from(std::f32::consts::PI);
-        let a = entity.arrow_mut().expect("an arrow");
-        if a.previous_pitch == 0. && a.previous_yaw == 0. {
-            let across = f64::from((v.x * v.x + v.z * v.z).sqrt() as f32);
-            a.previous_yaw = (v.x.atan2(v.z) * degrees) as f32;
-            a.previous_pitch = (v.y.atan2(across) * degrees) as f32;
-            (entity.yaw, entity.pitch) = (a.previous_yaw, a.previous_pitch);
+        // Stuck in a block, its whole update happens where it is in the world's list: most
+        // of the arrows around skeletons are waiting like this.
+        let entity = self.entities.get_mut(&id).expect("ticked by ID");
+        let (splash, stuck) = Self::arrow_start(&self.terrain, entity);
+        if let Some(splash) = splash {
+            self.sound(splash);
         }
-        let position = entity.position;
-        let a = entity.arrow_mut().expect("an arrow");
-        let (id_at, meta_at) = self.terrain.block_state(a.tile);
-        if id_at > 0
-            && self
-                .terrain
-                .collision(a.tile)
-                .any(|b| (0..3).all(|i| position[i] > b.min[i] && position[i] < b.max[i]))
-        {
-            a.in_ground = true;
-        }
-        if a.shake > 0 {
-            a.shake -= 1;
-        }
-        if a.in_ground {
-            if (id_at, meta_at) == (a.in_tile, a.in_data) {
-                a.ground_ticks += 1;
-                if a.ground_ticks == 1200 {
-                    entity.dead = true;
-                }
-            } else {
-                a.in_ground = false;
-                let scale = [(); 3].map(|_| f64::from(a.rand.float() * 0.2));
-                a.ground_ticks = 0;
-                a.air_ticks = 0;
-                entity.motion.velocity *= DVec3::from_array(scale);
-            }
-            self.entities.insert(id, entity);
+        if stuck {
             return;
         }
+        let mut entity = self.entities.remove(&id).expect("ticked by ID");
+        let v = entity.motion.velocity;
+        let a = entity.arrow_mut().expect("an arrow");
         a.air_ticks += 1;
         let owner = a.owner;
         let from = entity.position;
@@ -266,6 +242,57 @@ impl LocalWorld {
         }
         self.flight_end(&mut entity);
         self.entities.insert(id, entity);
+    }
+
+    /// The start of EntityArrow.onUpdate, up to where a stuck arrow's ends: the water and the
+    /// void, the angles it starts with, and the block it is stuck in, where it waits until
+    /// that changes (or 1200 ticks). Returns its splash, and whether it was stuck, its update
+    /// over.
+    fn arrow_start(
+        terrain: &Terrain,
+        entity: &mut Entity,
+    ) -> (Option<crate::sound_rules::Sound>, bool) {
+        let splash = Self::flight_enter(terrain, entity);
+        let v = entity.motion.velocity;
+        let degrees = 180. / f64::from(std::f32::consts::PI);
+        let a = entity.arrow_mut().expect("an arrow");
+        if a.previous_pitch == 0. && a.previous_yaw == 0. {
+            let across = f64::from((v.x * v.x + v.z * v.z).sqrt() as f32);
+            a.previous_yaw = (v.x.atan2(v.z) * degrees) as f32;
+            a.previous_pitch = (v.y.atan2(across) * degrees) as f32;
+            (entity.yaw, entity.pitch) = (a.previous_yaw, a.previous_pitch);
+        }
+        let position = entity.position;
+        let a = entity.arrow_mut().expect("an arrow");
+        let (id_at, meta_at) = terrain.block_state(a.tile);
+        // An arrow already in the ground needn't be found in its block again.
+        if !a.in_ground
+            && id_at > 0
+            && terrain
+                .collision(a.tile)
+                .any(|b| (0..3).all(|i| position[i] > b.min[i] && position[i] < b.max[i]))
+        {
+            a.in_ground = true;
+        }
+        if a.shake > 0 {
+            a.shake -= 1;
+        }
+        if !a.in_ground {
+            return (splash, false);
+        }
+        if (id_at, meta_at) == (a.in_tile, a.in_data) {
+            a.ground_ticks += 1;
+            if a.ground_ticks == 1200 {
+                entity.dead = true;
+            }
+        } else {
+            a.in_ground = false;
+            let scale = [(); 3].map(|_| f64::from(a.rand.float() * 0.2));
+            a.ground_ticks = 0;
+            a.air_ticks = 0;
+            entity.motion.velocity *= DVec3::from_array(scale);
+        }
+        (splash, true)
     }
 
     /// EntitySnowball.onUpdate and EntityEgg.onUpdate: the first block or entity in its way

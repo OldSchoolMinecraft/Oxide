@@ -81,28 +81,30 @@ impl LocalWorld {
             self.player_box()
                 .inflate(DVec3::new(f64::from(0.2_f32), 0., f64::from(0.2_f32)));
         let feet = self.player.feet;
-        for mob in self.entities.values_mut() {
+        let mut touching = std::mem::take(&mut self.touching);
+        self.entities.solid_near(reach, &mut touching);
+        for &other in &touching {
             // Entity.applyEntityCollision leaves a rider and its mount be.
-            if matches!(mob.kind, Kind::Mob(_) | Kind::Boat(_))
-                && !mob.dead
-                && mob.rider != Some(Target::Player)
-                && mob.bounds().intersects(reach)
-            {
+            let touched = |mob: &Entity| {
+                matches!(mob.kind, Kind::Mob(_) | Kind::Boat(_) | Kind::Minecart(_))
+                    && !mob.dead
+                    && mob.rider != Some(Target::Player)
+                    && mob.bounds().intersects(reach)
+            };
+            let Some(mob) = self.entities.get_mut_if(other, touched) else {
+                continue;
+            };
+            if !matches!(mob.kind, Kind::Minecart(_)) {
                 let push = collision_push(mob.position, feet);
                 mob.motion.velocity += push;
                 self.push -= push;
-            }
-            // EntityMinecart.applyEntityCollision: the cart takes most of it.
-            if matches!(mob.kind, Kind::Minecart(_))
-                && !mob.dead
-                && mob.rider != Some(Target::Player)
-                && mob.bounds().intersects(reach)
-                && let Some(push) = minecarts::cart_apart(mob.position, feet)
-            {
+            } else if let Some(push) = minecarts::cart_apart(mob.position, feet) {
+                // EntityMinecart.applyEntityCollision: the cart takes most of it.
                 mob.motion.velocity -= push;
                 self.push += push / 4.;
             }
         }
+        self.touching = touching;
         self.pick_up();
         if let Some(v) = self.vehicle {
             self.position_rider(v, Target::Player);
@@ -399,7 +401,7 @@ impl LocalWorld {
         }
         // EntityLiving.kill, once posY (the eyes) is below -64.
         if self.eyes().y < -64. {
-            self.attack(4);
+            self.attack_unstoppably(None, 4);
         }
         if self.player.health > 0 && !self.player.sleeping && self.inside_opaque_block() {
             self.attack(1);
@@ -505,6 +507,14 @@ impl LocalWorld {
         }
     }
 
+    /// A hit that Creative mode does not stop: the void's, and the kill command's.
+    pub(super) fn attack_unstoppably(&mut self, by: Option<Attacker>, amount: i32) -> bool {
+        let before = std::mem::replace(&mut self.harms_creative, true);
+        let hit = self.attack_by(by, amount, false);
+        self.harms_creative = before;
+        hit
+    }
+
     /// EntityPlayer.attackEntityFrom with no attacker, then EntityLiving's: within the last
     /// fresh hit's invulnerability a hit only deals what it exceeds the last by, without the
     /// hurt. Returns whether it hit.
@@ -523,6 +533,12 @@ impl LocalWorld {
     ) -> bool {
         let from = by.map(|b| b.at);
         if self.player.health <= 0 {
+            return false;
+        }
+        // Release 1.6.4's EntityPlayer.attackEntityFrom: in Creative (capabilities.
+        // disableDamage) only what DamageSource.canHarmInCreative allows gets through, the
+        // void and the kill command.
+        if self.creative && !self.harms_creative {
             return false;
         }
         if self.player.sleeping {

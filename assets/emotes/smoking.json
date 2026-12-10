@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "name": "Smoking",
+  "length": 50,
+  "hold": true,
+  "replay": true,
+  "loop_start": 6.6667,
+  "fade_in": 3,
+  "fade_out": 4,
+  "cancel_on_move": false,
+  "first_person": true,
+  "head_follows_look": false,
+  "models": {
+    "Smoke": {"geometry":{"format_version":"1.12.0","minecraft:geometry":[{"bones":[{"name":"torso","pivot":[0.0,24.0,0.0]},{"name":"torso_bend","parent":"torso","pivot":[0.0,18.0,0.0]},{"name":"head","pivot":[0.0,24.0,0.0]},{"name":"right_arm","pivot":[-5.0,22.0,0.0]},{"name":"right_arm_bend","parent":"right_arm","pivot":[-5.0,18.0,0.0]},{"name":"right_item","parent":"right_arm_bend","pivot":[-6.0,12.0,-2.0]},{"name":"left_arm","pivot":[5.0,22.0,0.0]},{"name":"left_arm_bend","parent":"left_arm","pivot":[5.0,18.0,0.0]},{"name":"left_item","parent":"left_arm_bend","pivot":[6.0,12.0,-2.0]},{"name":"right_leg","pivot":[-2.0,12.0,0.0]},{"name":"right_leg_bend","parent":"right_leg","pivot":[-2.0,6.0,0.0]},{"name":"left_leg","pivot":[2.0,12.0,0.0]},{"name":"left_leg_bend","parent":"left_leg","pivot":[2.0,6.0,0.0]},{"cubes":[{"origin":[5.0,13.0,-5.0],"size":[1.0,1.0,5.0],"uv":[17.0,44.0]}],"name":"cigarette","pivot":[4.0,14.0,-2.0]}],"description":{"identifier":"geometry.oxide","texture_height":64.0,"texture_width":64.0}}]},"texture":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABqElEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1S/4/43g/zeC/98I/n8j+P+N4P83gv/fCP5/I/j/jeD/N4L/3wj+f6Pyv8xdn/cyBuD9foHrr78eAEni3wbxv4xtA9x9993wHW8GwA2f8Vfi34bK/0KSxH8Mgv/fqPwvc/fdd/MfiMr/Nt/xZvwHIvj/DfH/G8H/bwT/vxH8Cx7/Oq/jP/rkVzT/NyH+fyP4/43g/zeC/98I/n8j+P+N4P83gv/fCP5/I/j/jeD/N4L/3wj+fyP4/43g/zeC/98I/n8j+P+N4P83gv/fCP5/I/h3uuvzXsY8H3d93sv4rs97GfM/G8H/b4h/p7vuuss33HCDeC533XWXAW644QbxPxfi38m2JYnnYtsAksT/XAT/vyH+A9z1eS9jAN7vF7j++usBeMLrvi6P/s3fBODuu++G73gzAJ5x2PEqX/yn4n8GxP9vBP+/Efz/RvD/G8H/bwT/vxH8/0bw/xvB/28E/78R/P9G8P8bwf9vBP+/8Y+xWju68NJqaAAAAABJRU5ErkJggg=="}
+  },
+  "particles": [
+    {"kind": "smoke", "on": "Smoke.cigarette", "at": [5.5, 13.5, -5], "from": 6, "to": 50, "every": 6},
+    {"kind": "smoke", "on": "head", "at": [0, 25.5, -6.5], "from": 24, "to": 40, "every": 1, "velocity": [0, 0.2, -0.7]}
+  ],
+  "bones": {
+    "head": {
+      "rot": [
+        {"t": 0, "v": [0, 0, 0]},
+        {"t": 6.6667, "v": [7.5, -27.5, 0]},
+        {"t": 7.5, "v": [7.5, -27.5, 0]},
+        {"t": 22.5, "v": [2.5, -27.5, 0]},
+        {"t": 24.1667, "v": [5, -27.5, 0]},
+        {"t": 26.6667, "v": [4.4729, -7.5667, 1.7232]},
+        {"t": 30, "v": [-3.0037, -2.5736, 1.4592]},
+        {"t": 36.6667, "v": [-3.026, 7.4127, 0.9335]},
+        {"t": 43.3333, "v": [-3.026, 7.4127, 0.9335]},
+        {"t": 50, "v": [0, 0, 0]}
+      ]
+    },
+    "torso": {
+      "rot": [
+        {"t": 2.5, "v": [0, 0, 0]},
+        {"t": 7.5, "v": [0, -2.5, 0]}
+      ]
+    },
+    "left_arm": {
+      "rot": [
+        {"t": 0, "v": [0, 0, 0]},
+        {"t": 6.6667, "v": [-45.3151, 18.1548, -17.4861]},
+        {"t": 22.5, "v": [-45.32, 18.15, -17.49]}
+      ],
+      "bend": [
+        {"t": 0, "v": [0, 0, 0]},
+        {"t": 3.3333, "v": [82.5, 0, 0]},
+        {"t": 6.6667, "v": [97.5, 0, 0]},
+        {"t": 22.5, "v": [97.5, 0, 0]},
+        {"t": 30, "v": [67.5, 0, 0]}
+      ]
+    },
+    "left_leg": {
+      "rot": [
+        {"t": 2.5, "v": [0, 0, 0]},
+        {"t": 7.5, "v": [0, -10, 0]}
+      ]
+    },
+    "Smoke.cigarette": {
+      "rot": [
+        {"t": 0, "v": [0, 0, 0]},
+        {"t": 1.6667, "v": [147.1013, 8.4215, -5.4121]},
+        {"t": 5.8333, "v": [32.1013, 8.4215, -5.4121]},
+        {"t": 6.6667, "v": [10.19, -21.1523, -10.5424]},
+        {"t": 22.5, "v": [10.19, -21.15, -10.54]}
+      ],
+      "pos": [
+        {"t": 0, "v": [0, 0, 0]},
+        {"t": 1.6667, "v": [0, -2, -4]},
+        {"t": 2.5, "v": [-0.67, -4.34, -5.5]},
+        {"t": 3.3333, "v": [-0.89, -7.12, -5.33]},
+        {"t": 4.1667, "v": [-1.11, -8.9, -4.16]},
+        {"t": 5, "v": [-1.33, -9.67, -3]},
+        {"t": 5.8333, "v": [-2, -10, -4]},
+        {"t": 6.6667, "v": [-3, -11, -3]},
+        {"t": 22.5, "v": [-3, -11, -3]},
+        {"t": 30, "v": [-2, -9, -6]}
+      ],
+      "scale": [
+        {"t": 0, "v": [0, 0, 1]},
+        {"t": 0.8333, "v": [0, 0, 1]},
+        {"t": 1.6667, "v": 1}
+      ]
+    }
+  }
+}

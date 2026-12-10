@@ -37,7 +37,13 @@ impl Renderer {
             self.remove_section(key);
             return;
         }
-        self.water.insert(Some(key), prepared.water);
+        if !self.water.insert(Some(key), prepared.water) && !self.water_full_reported {
+            self.water_full_reported = true;
+            eprintln!(
+                "Water vertex buffer is full ({} MB); some water is not drawn.",
+                self.device.limits().max_buffer_size >> 20
+            );
+        }
         self.upload_water_source(Some(key));
         let packed = &prepared.packed;
         let previous = self.chunks.get(&key).and_then(|gpu| gpu.storage);
@@ -283,10 +289,18 @@ impl Renderer {
                     .map(|entry| entry.source.mesh.indices.as_slice()),
             );
         }
-        let required = u64::from(self.water.end) * std::mem::size_of::<Vertex>() as u64;
+        let stride = std::mem::size_of::<Vertex>() as u64;
+        let largest = self.device.limits().max_buffer_size;
+        self.water.limit = Some((largest / stride).min(u64::from(u32::MAX)) as u32);
+        let required = u64::from(self.water.end) * stride;
         if required == 0 {
             return;
         }
+        // Half as much again, so growth re-uploads the water rarely; never past the device's
+        // largest buffer, which `WaterBatch::limit` keeps `required` within.
+        let size = (required + required / 2)
+            .next_multiple_of(1 << 20)
+            .min(largest.max(required));
         if self
             .water_mesh
             .vertices
@@ -295,7 +309,7 @@ impl Renderer {
         {
             self.water_mesh.vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Persistent water vertices"),
-                size: required.next_power_of_two(),
+                size,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));

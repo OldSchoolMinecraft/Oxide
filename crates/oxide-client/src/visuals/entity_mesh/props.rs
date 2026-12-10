@@ -112,16 +112,40 @@ fn socket_bone(socket: Socket) -> crate::emote::Bone {
 
 /// Draws the models of the pose's emote. `slim` is whether the player's arms are.
 pub(super) fn models(b: &mut Builder<'_>, pose: &BipedPose, slim: bool) {
-    if pose.emote.models.is_empty() {
+    let emitting = b.emitters.is_some() && !pose.emote.emitters.is_empty();
+    if pose.emote.models.is_empty() && !emitting {
         return;
     }
     let sockets = sockets(pose, slim);
     let frame = b.java_frame();
+    // Where the emitters on the player's own bones have got to: the mouth's smoke, say.
+    if let Some(emitters) = &mut b.emitters {
+        use crate::emote::Bone;
+        for (index, (on, at, velocity)) in pose.emote.emitters.iter().enumerate() {
+            let Target::Bone(bone) = *on else {
+                continue;
+            };
+            let part = match bone {
+                Bone::Root => Mat4::IDENTITY,
+                Bone::Head => sockets[Socket::Head as usize],
+                Bone::Torso => sockets[Socket::Chest as usize],
+                Bone::RightArm => sockets[Socket::RightArm as usize],
+                Bone::LeftArm => sockets[Socket::LeftArm as usize],
+                Bone::RightLeg => sockets[Socket::RightLeg as usize],
+                Bone::LeftLeg => sockets[Socket::LeftLeg as usize],
+            };
+            let placed = frame * part;
+            emitters.push((
+                index,
+                placed.transform_point3(Vec3::from(*at)),
+                placed.transform_vector3(Vec3::from(*velocity)),
+            ));
+        }
+    }
     for (model_index, posed) in pose.emote.models.iter().enumerate() {
-        // Every texture layer is taken this frame: the model waits for one.
-        let Some(layer) = layers::layer(&posed.model.texture) else {
-            continue;
-        };
+        // Every texture layer is taken this frame: the model waits for one, placed but not
+        // drawn.
+        let layer = layers::layer(&posed.model.texture);
         let model = &posed.model;
         // The model as a whole turns and grows about its own middle.
         let whole = local(model.center, [0.; 3], &posed.pose.root);
@@ -148,13 +172,46 @@ pub(super) fn models(b: &mut Builder<'_>, pose: &BipedPose, slim: bool) {
                 ),
             };
             placed.push(matrix);
+            let Some(layer) = layer else {
+                continue;
+            };
             let start = b.mesh.vertices.len();
             for cube in &bone.cubes {
                 cube_faces(b, frame * matrix, cube, model.uv_size, layer);
             }
             b.pick(target, start);
         }
+        // Where the model's emitters have got to, for the particles they give off.
+        if let Some(emitters) = &mut b.emitters {
+            for (index, (on, at, velocity)) in pose.emote.emitters.iter().enumerate() {
+                let matrix = match *on {
+                    Target::ModelBone(model, bone) if model == model_index => placed.get(bone),
+                    // The model as a whole: its first loose bone carries the point.
+                    Target::Model(model) if model == model_index => model_root(posed, &placed),
+                    _ => None,
+                };
+                if let Some(matrix) = matrix {
+                    let placed = frame * *matrix;
+                    emitters.push((
+                        index,
+                        placed.transform_point3(Vec3::from(*at)),
+                        placed.transform_vector3(Vec3::from(*velocity)),
+                    ));
+                }
+            }
+        }
     }
+}
+
+/// The move of the first of a model's bones that is its own and has no parent: what the model
+/// as a whole goes by.
+fn model_root<'a>(posed: &crate::emote::PosedModel, placed: &'a [Mat4]) -> Option<&'a Mat4> {
+    let root = posed
+        .model
+        .bones
+        .iter()
+        .position(|bone| bone.bound.is_none() && bone.parent.is_none())?;
+    placed.get(root)
 }
 
 /// ModelBox's corners and faces (+X, -X, -Y, +Y, -Z, +Z), as `model_box::cuboid` has them, for
@@ -193,14 +250,16 @@ fn cube_faces(b: &mut Builder<'_>, transform: Mat4, cube: &Cube, uv_size: [f32; 
         [1, 0, 3, 2],
         [4, 5, 6, 7],
     ];
-    // Box UV counts whole texels of each side, as ModelBox does.
+    // Box UV counts whole texels of each side, as ModelBox does. The underside is read from
+    // its far row up, as Bedrock and Blockbench lay it out (and Java since 1.8, not Beta's
+    // ModelBox): its front edge is the row nearest the front face, as the top's is.
     let [w, h, d] = cube.size.map(f32::floor);
     let rects: [Option<[f32; 4]>; 6] = match cube.uv {
         CubeUv::Box([u, v]) => [
             [u + d + w, v + d, d, h],
             [u, v + d, d, h],
             [u + d, v, w, d],
-            [u + d + w, v, w, d],
+            [u + d + w, v + d, w, -d],
             [u + d, v + d, w, h],
             [u + d + w + d, v + d, w, h],
         ]

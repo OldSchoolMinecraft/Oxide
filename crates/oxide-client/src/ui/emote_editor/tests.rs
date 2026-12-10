@@ -365,6 +365,11 @@ fn models_are_added_placed_and_removed() {
     let mut editor = editor();
     // The list of models opens in place of the bones; choosing one asks for its file.
     click(&mut editor, "Model");
+    // Beside the way back, the models folder is a click away.
+    assert_eq!(
+        click(&mut editor, "Folder"),
+        Request::OpenFolder { models: true }
+    );
     assert_eq!(
         click(&mut editor, "sword"),
         Request::AttachModel("sword".into())
@@ -570,6 +575,11 @@ fn another_programs_animation_is_imported_and_made_to_loop() {
     editor.saved("mine");
     // The files there are to convert open in place of the bones; choosing one asks for it.
     click(&mut editor, "Import");
+    // From here the folder is the emotes folder, where such files go.
+    assert_eq!(
+        click(&mut editor, "Folder"),
+        Request::OpenFolder { models: false }
+    );
     assert_eq!(
         click(&mut editor, "dance.fbx"),
         Request::Import("dance.fbx".into())

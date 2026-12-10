@@ -114,6 +114,26 @@ impl App {
             self.remote.as_ref().and_then(|s| s.own_disguise),
             now,
         );
+        // The classic walk and the pet are this client's settings; a Hydra server tells the
+        // other players of each, while this one holds the permission for it.
+        let classic_walk = self.gui.options.classic_walk;
+        self.local_entities.set_local_classic_walk(classic_walk);
+        let pet_pose = self.pet.pose();
+        if let Some(session) = &mut self.remote {
+            let options = &self.gui.options;
+            session.share_status(
+                classic_walk,
+                (options.pet, options.pet_kitten),
+                &options.pet_name,
+            );
+            // And where the pet is, after which pet it is.
+            session.share_pet(
+                (options.pet, options.pet_kitten),
+                pet_pose,
+                self.player.feet,
+                now,
+            );
+        }
         self.hud.on_fire = self
             .remote
             .as_ref()
@@ -160,9 +180,17 @@ impl App {
         self.hud.advance(dt.min(0.1), health);
         self.hud.cursor = self.cursor;
         self.hud.third_person = self.perspective != camera::Perspective::FirstPerson;
+        // An emote whose body is seen in first person has the player's own arms in it.
+        self.hud.hand_hidden = self
+            .local_entities
+            .tracked
+            .get(&0)
+            .and_then(|local| local.emote.as_ref())
+            .is_some_and(|playing| playing.clip.first_person == emote::FirstPerson::Body);
         self.hud.fancy = self.gui.options.fancy;
         self.hud.flight_speed = (self.flight.active && self.gui.screen == gui::Screen::Game)
             .then_some(self.gui.options.flight_speed);
+        self.hud.creative = self.remote.as_ref().is_some_and(|s| s.creative());
         self.hud.show_debug = self.show_performance;
         self.hud.debug.hide_watermark = !self.gui.options.debug_watermark;
         self.hud.debug.performance = self.gui.options.debug_performance;
@@ -244,7 +272,7 @@ impl App {
             view.set_position(view.precise_position() - glam::DVec3::Y * drop);
             view
         } else {
-            self.camera.view(self.perspective, terrain)
+            self.emote_view(terrain)
         }
     }
 
@@ -385,20 +413,44 @@ impl App {
                     now,
                     terrain,
                     origin,
-                    Some(&self.appearances),
                 ));
             }
-            // The pet, which the emote editor's view of the player leaves out.
-            if self.emote_editor.is_none() {
-                entities_mesh.append(entity_mesh::build_world_appearance(
-                    &self.pet.entities,
-                    now,
-                    self.animation_start.elapsed().as_secs_f32(),
+            // In first person, what the player sees of an emote that is one to see so: the
+            // hand that holds the cigarette, and the cigarette.
+            if !self.hud.third_person
+                && !self.hud.sleeping
+                && !self.options.entity_preview
+                && let Some(local) = self.local_entities.tracked.get(&0)
+            {
+                entities_mesh.append(entity_mesh::first_person_emote(
+                    local,
                     terrain,
+                    now,
                     origin,
                     view.forward(),
-                    None,
+                    self.appearances.look(&self.options.username),
                 ));
+            }
+            // The pets, which the emote editor's view of the player leaves out: the player's
+            // own and then the other players'. A mini player is drawn in its owner's skin, so
+            // each is told whose that is before it is built.
+            if self.emote_editor.is_none() {
+                let own = self.appearances.look(&self.options.username);
+                let others = self.other_pets.drawn().map(|pet| (pet.entities, pet.look));
+                let pets = std::iter::once((&self.pet.entities, own)).chain(others);
+                for (pet, look) in pets {
+                    pet::upright::set_owner_look(look);
+                    entities_mesh.append(entity_mesh::build_world_appearance(
+                        pet,
+                        now,
+                        self.animation_start.elapsed().as_secs_f32(),
+                        terrain,
+                        origin,
+                        view.forward(),
+                        None,
+                    ));
+                }
+                pet::upright::set_owner_look(own);
             }
             let (ghost, labels) = if self.hud_visible {
                 entities.map_or_else(
@@ -410,6 +462,7 @@ impl App {
                             origin,
                             view.forward(),
                             &self.atlas.ui.glyph_widths,
+                            self.show_performance,
                         )
                     },
                 )
@@ -430,6 +483,20 @@ impl App {
                 );
                 ghost.append(faint);
                 labels.append(plain);
+                // The other players' pets' names, as their owners have them.
+                for pet in self.other_pets.drawn() {
+                    let (faint, plain) = nameplates::pet(
+                        pet.entities,
+                        pet.name,
+                        pet.lift,
+                        now,
+                        origin,
+                        view.forward(),
+                        &self.atlas.ui.glyph_widths,
+                    );
+                    ghost.append(faint);
+                    labels.append(plain);
+                }
             }
             renderer.replace_labels(&ghost, &labels);
             renderer.replace_relative_entities(&entities_mesh, origin);
@@ -460,13 +527,17 @@ impl App {
                 && self.emote_editor.is_none()
                 && let Some(terrain) = terrain
             {
-                shadows.append(entity_shadows::build(
-                    &self.pet.entities,
-                    terrain,
-                    now,
-                    origin,
-                    self.camera.precise_position(),
-                ));
+                let pets = std::iter::once(&self.pet.entities)
+                    .chain(self.other_pets.drawn().map(|pet| pet.entities));
+                for pet in pets {
+                    shadows.append(entity_shadows::build(
+                        pet,
+                        terrain,
+                        now,
+                        origin,
+                        self.camera.precise_position(),
+                    ));
+                }
             }
             renderer.replace_shadows(&shadows);
             renderer.stats.entities = entities.map_or(0, |e| e.tracked.len());
@@ -475,6 +546,8 @@ impl App {
                 * std::mem::size_of::<mesh::Vertex>()
                 + entities_mesh.indices.len() * std::mem::size_of::<u32>();
             renderer.stats.entity_mesh_ms = entity_started.elapsed().as_secs_f64() * 1000.;
+            // The next frame's entities are built in this one's buffers.
+            entity_mesh::recycle(entities_mesh);
         }
     }
 
@@ -728,13 +801,45 @@ impl App {
                 self.gui.screen,
                 gui::Screen::ItemsOptions | gui::Screen::ItemsControls | gui::Screen::ItemsTabs
             );
-            if !items_screen && self.items.viewer.is_none() {
+            // The Creative inventory stands in for the player's own, and for HowManyItems
+            // beside it.
+            let creative = self.creative.open
+                && self.gui.screen == gui::Screen::Game
+                && inventory.window.is_some();
+            if !items_screen && self.items.viewer.is_none() && !creative {
                 ui.append(window_ui);
             }
             let browser = self.gui.screen == gui::Screen::Game
+                && !creative
                 && (inventory.window.is_some() || self.items.viewer.is_some());
             let glyph_widths = &self.atlas.ui.glyph_widths;
             let mut tooltip = None;
+            let mut creative_tooltip = None;
+            if creative
+                && let Some((mesh, named)) = super::creative::build_screen(
+                    &self.creative,
+                    self.remote.as_ref(),
+                    &self.keys,
+                    self.cursor,
+                    size,
+                    glyph_widths,
+                )
+            {
+                ui.append(mesh);
+                creative_tooltip = named;
+                // Its inventory tab stands the player beside the armour.
+                let (scale, (w, h)) = hud::gui_size(size);
+                if let Some((feet, eyes, doll)) = self.creative.doll([w as i32, h as i32]) {
+                    ui.append(self.hud.doll(
+                        inventory,
+                        self.local_entities.tracked.get(&0),
+                        feet,
+                        eyes,
+                        doll,
+                        scale,
+                    ));
+                }
+            }
             if browser
                 && let Some(ctx) = super::items::context(
                     self.remote.as_ref(),
@@ -757,12 +862,24 @@ impl App {
             }
             // Utils.drawStoredToolTip: over the held item.
             if let Some((text, at)) = tooltip {
+                let (scale, (w, h)) = hud::gui_size(size);
                 let mut b = hud::Builder {
                     mesh: Mesh::default(),
-                    scale: hud::gui_size(size).0,
+                    scale,
                     glyph_widths,
                 };
-                item_browser::draw_tooltip(&mut b, &text, at);
+                item_browser::draw_tooltip(&mut b, &text, at, [w as i32, h as i32]);
+                ui.append(b.mesh);
+            }
+            // The Creative inventory's, in the style every tooltip is drawn in.
+            if let Some(tooltip) = creative_tooltip {
+                let (scale, (w, h)) = hud::gui_size(size);
+                let mut b = hud::Builder {
+                    mesh: Mesh::default(),
+                    scale,
+                    glyph_widths,
+                };
+                crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, [w as i32, h as i32]);
                 ui.append(b.mesh);
             }
             if let Some(wheel) = wheel_ui {

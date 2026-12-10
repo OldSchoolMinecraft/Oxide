@@ -43,6 +43,13 @@ const BUILT: usize = 17 * 17;
 const BUILT_RADIUS: i32 = 9;
 /// World.updateBlocksAndPlayCaveSounds ticks, and so loads, the chunks within 9.
 const TICKED: i32 = 9;
+/// More queued light boxes than this is a backlog: `light` works longer each frame.
+const LIGHT_BACKLOG: usize = 20_000;
+const LIGHT_CATCH_UP: Duration = Duration::from_millis(3);
+/// With this many queued, `stream` installs no more chunks until the light catches up. Beta
+/// throws the whole queue away at a million, leaving the terrain unlit, and the Far Lands'
+/// overhangs queue several times what other terrain does, more still as the light spreads.
+const LIGHT_STALL: usize = 300_000;
 
 pub struct LocalWorld {
     /// The session's terrain, held here while the world runs.
@@ -111,7 +118,18 @@ pub struct LocalWorld {
     /// The lightning bolts still flashing (World.weatherEffects).
     bolts: Vec<world_tick::Bolt>,
     /// World.loadedEntityList, by ID in the order they joined.
-    pub(crate) entities: BTreeMap<i32, Entity>,
+    pub(crate) entities: EntityMap,
+    /// The entities a mob or the player may be touching, kept between their searches so each
+    /// needn't allocate its own list.
+    touching: Vec<i32>,
+    /// The chunk areas found wholly loaded while World.updateEntities runs, each from its
+    /// lowest chunk to its highest, so the entities of a crowd don't each ask for the same
+    /// chunks. Emptied when the pass starts and whenever a chunk leaves.
+    loaded_areas: Vec<(ChunkKey, ChunkKey)>,
+    /// The boats' IDs while World.updateEntities runs, so each falling block, item and mob
+    /// asks only them what is solid rather than every entity. None outside the pass, and
+    /// from when a boat joins during it.
+    boat_ids: Option<Vec<i32>>,
     /// Entity.nextEntityID. The player is 1.
     next_entity: i32,
     /// Entities that left the world since the session last looked, and whether the player
@@ -210,6 +228,13 @@ pub struct LocalWorld {
     /// PlayerHelper.INV_BEFORE_DEATH: the armour and main inventory keepitems saved from a
     /// death, back on respawning.
     kept: Option<[Option<ItemStack>; 40]>,
+    /// Creative mode, as release 1.6.4 has it: the level's `GameType` is 1. Nothing hurts or
+    /// hunts the player, blocks break at once and drop nothing, and what is used is not used
+    /// up.
+    pub(crate) creative: bool,
+    /// The hit being dealt is one Creative mode does not stop (DamageSource.
+    /// canHarmInCreative).
+    harms_creative: bool,
 }
 
 /// What happened to the player since the session last looked.
@@ -526,7 +551,10 @@ impl LocalWorld {
             strikes: Vec::new(),
             bolts: Vec::new(),
             building: Vec::new(),
-            entities: BTreeMap::new(),
+            entities: EntityMap::default(),
+            touching: Vec::new(),
+            loaded_areas: Vec::new(),
+            boat_ids: None,
             next_entity: 2,
             gone: Vec::new(),
             statuses: Vec::new(),
@@ -577,6 +605,8 @@ impl LocalWorld {
             dir: dir.to_owned(),
             cheats: commands::Cheats::default(),
             kept: None,
+            creative: save.creative(),
+            harms_creative: false,
             save,
         };
         // World's constructor: the saved player's dimension picks the world that opens.
@@ -718,8 +748,15 @@ impl LocalWorld {
         self.terrain.block_state(p) != before
     }
 
+    /// World.updatingLighting, once a frame: at most 499 queued boxes. Chunks arrive here far
+    /// faster than Beta loaded them, so while a backlog waits the frame gives it `LIGHT_CATCH_UP`
+    /// more, a batch at a time.
     pub(crate) fn light(&mut self) {
-        light_queue::step(self, 500);
+        let started = Instant::now();
+        let mut more = light_queue::step(self, 500);
+        while more && self.lights.len() > LIGHT_BACKLOG && started.elapsed() < LIGHT_CATCH_UP {
+            more = light_queue::step(self, 65);
+        }
     }
 
     /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and
@@ -801,6 +838,12 @@ impl LocalWorld {
     /// WorldProvider.isHellWorld.
     pub(crate) fn in_nether(&self) -> bool {
         self.player.dimension == -1
+    }
+
+    /// Release 1.6.4's game mode, Survival or Creative, kept in level.dat as `GameType`.
+    pub(crate) fn set_creative(&mut self, creative: bool) {
+        self.creative = creative;
+        self.save.set_creative(creative);
     }
 
     /// Minecraft.func_6255_d a step at a time: builds the chunks around the player for up to
@@ -885,7 +928,9 @@ impl LocalWorld {
             self.changed.insert(key);
         }
         self.terrain.chunks.clear();
+        self.loaded_areas.clear();
         self.terrain.pistons.clear();
+        self.terrain.spawners.clear();
         self.gone
             .extend(self.entities.keys().map(|&id| (id, false)));
         self.entities.clear();
@@ -993,6 +1038,8 @@ mod chunks;
 mod clicks;
 mod commands;
 pub(crate) use commands::{Cheats, Class, Npcs};
+mod entity_map;
+pub(crate) use entity_map::EntityMap;
 mod entity_ticks;
 mod fishing;
 mod generating;

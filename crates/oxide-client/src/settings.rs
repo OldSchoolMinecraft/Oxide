@@ -120,9 +120,13 @@ pub enum Setting {
     DebugWatermark,
     DebugPerformance,
     DisableOsmCosmetics,
+    ClassicWalk,
+    ItemTooltips,
+    CreativeMenu,
+    DroppedItems,
     MenuLogo,
-    Pet,
     PetAge,
+    DiscordPresence,
     Renderer,
     Minimap,
     MapZoom,
@@ -226,11 +230,15 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 4] = [
+    /// The pet and its age are set on the Pets screen (`pets_menu`).
+    pub const OXIDE: [Self; 7] = [
         Self::MenuLogo,
         Self::DebugWatermark,
-        Self::Pet,
-        Self::PetAge,
+        Self::DiscordPresence,
+        Self::ClassicWalk,
+        Self::ItemTooltips,
+        Self::CreativeMenu,
+        Self::DroppedItems,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -456,6 +464,19 @@ pub struct Settings {
     /// Oxide's F3 performance panel and Shift+F3 breakdown. Off by default.
     pub debug_performance: bool,
     pub disable_osm_cosmetics: bool,
+    /// This player walks with the classic animation. A Hydra server passes it on, so other
+    /// Oxide players see it too.
+    pub classic_walk: bool,
+    /// The note that names the item under the pointer is release 1.6.4's, a dark box with a
+    /// purple edge, on every screen that has one; off, it is Beta's on every one (`tooltip`).
+    pub modern_tooltips: bool,
+    /// The Creative inventory is release 1.0's one list; off, it is release 1.6.4's, with its
+    /// tabs (`creative_inventory::Style`).
+    pub classic_creative: bool,
+    /// A dropped item that isn't a block is its sprite with a thickness, turning as blocks do,
+    /// as release 1.12 draws it; off, it is Beta's flat sprite facing the viewer
+    /// (`object_mesh::set_items_3d`).
+    pub dropped_items_3d: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
@@ -464,6 +485,11 @@ pub struct Settings {
     pub pet_kitten: bool,
     /// The pet's name as typed, `&` color codes and all; empty for none (`pet::name_text`).
     pub pet_name: String,
+    /// Whether Discord shows the game (`discord`): what is being played, with the world's
+    /// name or the server's address.
+    pub discord_presence: bool,
+    /// The language the screens are drawn in, by release 1.6.4's code (`lang`).
+    pub language: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
@@ -569,11 +595,17 @@ impl Default for Settings {
             debug_watermark: true,
             debug_performance: false,
             disable_osm_cosmetics: false,
+            classic_walk: false,
+            modern_tooltips: false,
+            classic_creative: false,
+            dropped_items_3d: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             pet: crate::pet::Pet::None,
             pet_kitten: false,
             pet_name: String::new(),
+            discord_presence: true,
+            language: crate::lang::ENGLISH.into(),
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
@@ -832,12 +864,33 @@ impl Settings {
             DisableOsmCosmetics => {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
+            ClassicWalk => format!("Classic Walk: {}", on(self.classic_walk)),
+            ItemTooltips => format!(
+                "Item Tooltips: {}",
+                if self.modern_tooltips {
+                    "Modern"
+                } else {
+                    "Classic"
+                }
+            ),
+            CreativeMenu => format!(
+                "Creative Menu: {}",
+                if self.classic_creative {
+                    "1.0"
+                } else {
+                    "1.6.4"
+                }
+            ),
+            DroppedItems => format!(
+                "Dropped Items: {}",
+                if self.dropped_items_3d { "3D" } else { "Flat" }
+            ),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
-            Pet => format!("Pet: {}", self.pet.label()),
             PetAge => format!(
                 "Pet Age: {}",
                 if self.pet_kitten { "Young" } else { "Adult" }
             ),
+            DiscordPresence => format!("Discord Status: {}", on(self.discord_presence)),
             DebugPerformance => format!("F3 Performance Panel: {}", on(self.debug_performance)),
             MenuLogo => format!(
                 "Logo: {}",
@@ -1046,9 +1099,13 @@ impl Settings {
                 }
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
+            ClassicWalk => self.classic_walk = !self.classic_walk,
+            ItemTooltips => self.modern_tooltips = !self.modern_tooltips,
+            CreativeMenu => self.classic_creative = !self.classic_creative,
+            DroppedItems => self.dropped_items_3d = !self.dropped_items_3d,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
-            Pet => self.pet = self.pet.next(),
             PetAge => self.pet_kitten = !self.pet_kitten,
+            DiscordPresence => self.discord_presence = !self.discord_presence,
             DebugPerformance => self.debug_performance = !self.debug_performance,
             MenuLogo => {
                 self.menu_logo = match self.menu_logo {
@@ -1247,6 +1304,10 @@ impl Settings {
         number!(map_coordinate_size, 2);
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
+        boolean!(classic_walk, "classic_walk");
+        boolean!(modern_tooltips, "modern_tooltips");
+        boolean!(classic_creative, "classic_creative");
+        boolean!(dropped_items_3d, "dropped_items_3d");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1257,6 +1318,16 @@ impl Settings {
             .and_then(|v| serde_json::from_str::<String>(v).ok())
         {
             s.pet_name = crate::pet::clean_name(&v);
+        }
+        // Once a level, 0 for nothing and 1 or 2 for how much was shown: either is on now.
+        if let Some(v) = values.get("discord_presence") {
+            let level = v.parse::<u8>().ok().map(|level| level > 0);
+            if let Some(shown) = v.parse().ok().or(level) {
+                s.discord_presence = shown;
+            }
+        }
+        if let Some(v) = values.get("lang").filter(|v| crate::lang::valid_code(v)) {
+            s.language = v.to_string();
         }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
@@ -1404,7 +1475,12 @@ impl Settings {
             debug_watermark,
             debug_performance,
             disable_osm_cosmetics,
-            flight_speed
+            classic_walk,
+            modern_tooltips,
+            classic_creative,
+            dropped_items_3d,
+            flight_speed,
+            discord_presence
         );
         values.insert("ao".into(), self.smooth_lighting.to_string());
         put!(
@@ -1457,6 +1533,7 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("lang".into(), self.language.clone());
         values.insert("pet".into(), self.pet.key().into());
         values.insert("pet_kitten".into(), self.pet_kitten.to_string());
         values.insert(

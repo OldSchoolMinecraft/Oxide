@@ -6,6 +6,7 @@
   "loop_start": 8,
   "fade_in": 2,
   "fade_out": 6,
+  "first_person": "body",
   "bones": {
     "root": {
       "pos": [

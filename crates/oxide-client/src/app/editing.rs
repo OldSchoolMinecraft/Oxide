@@ -273,6 +273,24 @@ impl App {
             Request::Import(file) => {
                 self.import_emote_file(&emotes::emote_folder().join(file));
             }
+            Request::OpenFolder { models } => {
+                let folder = emotes::emote_folder();
+                let folder = if models {
+                    emote::models_folder(&folder)
+                } else {
+                    folder
+                };
+                // Made if it is not there yet, so there is somewhere to put the first file.
+                let opened = crate::fs::create_dir_all(&folder)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| super::menu::open_folder(&folder));
+                if let Some(editor) = &mut self.emote_editor {
+                    editor.say(match opened {
+                        Ok(()) => format!("Opened {}", folder.display()),
+                        Err(error) => format!("Could not open {}: {error:#}", folder.display()),
+                    });
+                }
+            }
             Request::AttachModel(file) => {
                 let models = emote::ModelFolder::new(emote::models_folder(&emotes::emote_folder()));
                 let model = emote::ModelFiles::model(&models, &file);

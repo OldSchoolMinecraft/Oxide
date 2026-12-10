@@ -9,7 +9,7 @@ resolver = "2"
 wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [workspace.package]
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 publish = false
 

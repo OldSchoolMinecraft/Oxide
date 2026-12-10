@@ -42,6 +42,8 @@ pub struct Controller {
     awaiting: Option<(IVec3, (u8, u8), u8)>,
     /// Native singleplayer mines by PlayerControllerSP's rules instead.
     pub local: bool,
+    /// The singleplayer world is in Creative mode: blocks break at a click.
+    pub creative: bool,
     /// An Alpha 1.2.6 or Beta 1.1_02 server breaks the block itself, counting a dig packet
     /// a tick.
     pub alpha: bool,
@@ -98,9 +100,9 @@ impl Controller {
         // attack on that input event, while keeping held mining at 20 Hz.
         if std::mem::take(&mut self.attack_press)
             && input.attack
-            && (self.local || self.alpha || self.mining.is_none() && self.cooldown == 0)
+            && (self.local || self.alpha || self.mining.is_none())
         {
-            self.pressed = self.local || self.alpha;
+            self.pressed = true;
             self.accumulator = self.accumulator.max(0.05);
         }
         // Minecraft.runTick: every right-click press clicks at once and restarts the 5-tick repeat.
@@ -153,7 +155,9 @@ impl Controller {
         let cooling = self.cooldown > 0;
         self.cooldown = self.cooldown.saturating_sub(1);
         if input.use_item && self.use_delay == 0 {
-            self.use_delay = 5;
+            // Beta clicks again every 5 ticks held; release 1.6.4's rightClickDelayTimer,
+            // which Creative mode keeps, every 4.
+            self.use_delay = if self.creative { 4 } else { 5 };
             match input.target {
                 Some(Target::Entity(id)) => out.push(Command::Entity { id, attack: false }),
                 Some(Target::Block(h)) => out.push(Command::Use(Some(h))),
@@ -174,13 +178,15 @@ impl Controller {
         {
             return self.mine_local(h, input, terrain, cooling, out);
         }
-        self.pressed = false;
-        if cooling || !input.attack {
+        // Minecraft.clickMouse(0): a press clicks its block there and then. Only the held
+        // button waits, for blockHitDelay after mining a block and 5 ticks between clicks.
+        let pressed = std::mem::take(&mut self.pressed);
+        if !input.attack {
             return out;
         }
         match input.target {
             Some(Target::Entity(id)) => {
-                if self.entity_delay == 0 {
+                if !cooling && self.entity_delay == 0 {
                     out.push(Command::Entity { id, attack: true });
                     self.entity_delay = 5;
                 }
@@ -194,10 +200,16 @@ impl Controller {
                 }
                 let strength = registry::strength(tool, h.state.0, input.in_water, input.on_ground);
                 if self.mining.is_none() {
+                    if cooling && !pressed {
+                        return out;
+                    }
+                    // PlayerControllerMP.clickBlock: a block that gives way at once (tall
+                    // grass, a torch) breaks on every click, as fast as they come.
                     out.push(Command::Dig { status: 0, hit: h });
                     if strength >= 1. {
                         self.awaiting = Some((h.pos, h.state, 40));
-                        self.cooldown = 5;
+                        // Held, the next click is 5 ticks after this one.
+                        self.cooldown = 4;
                         return out;
                     } else {
                         self.mining = Some(Mining {
@@ -210,6 +222,10 @@ impl Controller {
                 }
                 // Minecraft processes clickBlock and sendBlockRemoving in the
                 // same input tick: the first mining hit must sound immediately.
+                // sendBlockRemoving itself waits out blockHitDelay.
+                if cooling {
+                    return out;
+                }
                 if let Some(m) = &mut self.mining {
                     m.hit = h;
                     m.progress += strength;
@@ -243,6 +259,23 @@ impl Controller {
         cooling: bool,
         mut out: Vec<Command>,
     ) -> Vec<Command> {
+        // Release 1.6.4's PlayerControllerMP in Creative: the click breaks the block, and
+        // held, another breaks every time blockHitDelay's five ticks run out. Nothing cracks.
+        if self.creative {
+            self.mining = None;
+            if std::mem::take(&mut self.pressed) {
+                // clickBlock sets blockHitDelay to 5, and the same tick's
+                // onPlayerDamageBlock takes one off: the next break is 5 ticks on.
+                out.push(Command::Dig { status: 0, hit: h });
+                self.cooldown = 4;
+            } else if !cooling {
+                // Held, onPlayerDamageBlock breaks when the delay has run out and sets
+                // it to 5 again, untouched that tick: 6 ticks to the one after.
+                out.push(Command::Dig { status: 0, hit: h });
+                self.cooldown = 5;
+            }
+            return out;
+        }
         if std::mem::take(&mut self.pressed) {
             out.push(Command::Dig { status: 0, hit: h });
         }
@@ -337,6 +370,22 @@ impl Controller {
         out
     }
 }
+/// Whether a dig command breaks its block there and then, so that the break's sound and
+/// debris are due (World.playAuxSFX 2001). `status` is 0 for the click and 2 for the last of
+/// the mining; `strength` is Block.blockStrength for the held tool, and `fire` says the click
+/// was on a face with fire against it.
+///
+/// Outside Creative the mining's end breaks it, and the click only a block that gives way at
+/// once. In Creative (release 1.6.4's clickBlockCreative) every click breaks its block,
+/// unless it put out fire instead or a sword is in the hand.
+pub fn breaks_now(creative: bool, status: u8, held: u16, strength: f32, fire: bool) -> bool {
+    if creative {
+        status == 0 && !fire && !matches!(held, 267 | 268 | 272 | 276 | 283)
+    } else {
+        status == 2 || status == 0 && strength >= 1.
+    }
+}
+
 /// Block.blockStrength. Alpha 1.2.6's gold tools dig like wood, and its shovels are no faster
 /// on farmland or soul sand.
 pub fn strength(alpha: bool, tool: u16, block: u8, in_water: bool, on_ground: bool) -> f32 {

@@ -275,3 +275,50 @@ fn keys_open_viewer_and_search() {
     browser.key(&mut config, &ctx, KeyCode::KeyO, Some("o"), false, false);
     assert!(!config.overlay && browser.dirty);
 }
+
+#[test]
+fn container_items_name_and_id_follow_the_tooltip_style() {
+    let mut config = Config {
+        item_ids: true,
+        ..Config::default()
+    };
+    let mut browser = ItemBrowser::new(&config);
+    let window = vec![None; 45];
+    // The pointer on a slot of the container that holds stone, clear of the overlay.
+    let ctx = Context {
+        mouse: [150, 100],
+        slot_item: Some(ItemStack {
+            id: 1,
+            count: 1,
+            damage: 0,
+        }),
+        ..context(Some((0, 4, &window)))
+    };
+    let widths = [6; 256];
+    let mut draw = |modern: bool| {
+        crate::tooltip::set_modern(modern);
+        let mut b = Builder {
+            mesh: crate::mesh::Mesh::default(),
+            scale: 1.,
+            glyph_widths: &widths,
+        };
+        let stored = browser.build(&mut config, &ctx, &mut b);
+        crate::tooltip::set_modern(false);
+        // The overlay keeps no tooltip of its own for a container's item.
+        assert_eq!(stored, None);
+        b.mesh
+    };
+    // The edge of release 1.6.4's box is purple at its top (0x505000FF).
+    let purple = |mesh: &crate::mesh::Mesh| {
+        mesh.vertices
+            .iter()
+            .filter(|v| v.tint == [80. / 255., 0., 1.])
+            .count()
+    };
+    let (classic, modern) = (draw(false), draw(true));
+    // Beta's has the ID on a box after the name; release 1.6.4's has it on a line under it,
+    // in the one box.
+    assert_eq!(purple(&classic), 0);
+    assert!(purple(&modern) > 0);
+    assert_ne!(classic.vertices.len(), modern.vertices.len());
+}

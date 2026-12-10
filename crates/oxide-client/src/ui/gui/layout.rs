@@ -94,14 +94,17 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
                 Action::CancelLogoText,
             );
         }
-        Screen::PetName => {
-            add([x, h - 52., 98., 20.], "Save", true, Action::SavePetName);
+        Screen::Pets => {
+            let layout = crate::pets_menu::Layout::new(w, h);
+            let age = Setting::PetAge;
+            // Nothing has an age to set while there is no pet.
             add(
-                [x + 102., h - 52., 98., 20.],
-                "Cancel",
-                true,
-                Action::CancelPetName,
+                layout.age(),
+                &gui.options.label(age),
+                gui.options.pet != crate::pet::Pet::None,
+                Action::Change(age),
             );
+            add(layout.done(), "Done", true, Action::PetsDone);
         }
         Screen::Controls => controls_buttons(gui, &mut add, w, h),
         Screen::ItemsOptions => item_options_buttons(gui, &mut add, w, h),
@@ -110,6 +113,13 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         // GuiSelectWorld.initButtons.
         Screen::Singleplayer => world_list_buttons(gui, &mut add, w, h),
         Screen::TexturePacks => texture_packs_buttons(&mut add, w, h),
+        // GuiLanguage: Done under the list.
+        Screen::Language => add(
+            [(w / 2.).floor() - 75., h - 38., 150., 20.],
+            "Done",
+            true,
+            Action::LanguageDone,
+        ),
         // GuiCreateWorld and GuiRenameWorld: the first button wants a name.
         Screen::CreateWorld | Screen::RenameWorld => world_form_buttons(gui, &mut add, w, h),
         // GuiYesNo's two GuiSmallButtons.
@@ -199,42 +209,56 @@ fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 
 fn server_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     for (i, top, _) in gui.server_layout(h) {
+        // The slot's box, as GuiSlot selects by it; the arrow that opens its description is
+        // between the box and the scroll bar.
         add(
-            [w / 2. - 150., top, 270., SERVER_ROW_HEIGHT - 1.],
+            [
+                w / 2. - SERVER_HALF_WIDTH,
+                top - 2.,
+                SERVER_HALF_WIDTH * 2.,
+                SERVER_ROW_HEIGHT,
+            ],
             "",
             true,
             Action::ServerSelect(i),
         );
         add(
-            [w / 2. + 122., top + 13., 18., 18.],
+            [w / 2. + SERVER_HALF_WIDTH + 1., top + 7., 12., 18.],
             "",
             true,
             Action::ServerDetails(i),
         );
         if gui.server_expanded == Some(i) {
             add(
-                [w / 2. + 38., top + gui.server_height(i) - 23., 100., 20.],
+                [
+                    w / 2. + SERVER_HALF_WIDTH - 104.,
+                    top + gui.server_height(i) - 26.,
+                    100.,
+                    20.,
+                ],
                 "Auto Login...",
                 true,
                 Action::LoginSettings(i),
             );
         }
     }
+    // GuiMultiplayer.initGuiControls: Join, Direct Connect and Add in a row 52 from the foot,
+    // then Edit, Delete, Refresh and Cancel 28 from it.
     add(
-        [w / 2. - 150., h - 46., 98., 20.],
+        [w / 2. - 154., h - 52., 100., 20.],
         "Join Server",
         gui.server_selected.is_some(),
         Action::ServerJoin,
     );
     add(
-        [w / 2. - 49., h - 46., 98., 20.],
+        [w / 2. - 50., h - 52., 100., 20.],
         "Direct Connect",
         true,
         Action::DirectConnect,
     );
     add(
-        [w / 2. + 52., h - 46., 98., 20.],
-        "Add Server",
+        [w / 2. + 54., h - 52., 100., 20.],
+        "Add server",
         true,
         Action::ServerAdd,
     );
@@ -243,25 +267,25 @@ fn server_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         .and_then(|i| gui.servers.saved_index(i))
         .is_some();
     add(
-        [w / 2. - 150., h - 22., 72., 20.],
+        [w / 2. - 154., h - 28., 70., 20.],
         "Edit",
         editable,
         Action::ServerEdit,
     );
     add(
-        [w / 2. - 74., h - 22., 72., 20.],
+        [w / 2. - 74., h - 28., 70., 20.],
         "Delete",
         editable,
         Action::ServerDelete,
     );
     add(
-        [w / 2. + 78., h - 22., 72., 20.],
+        [w / 2. + 80., h - 28., 75., 20.],
         "Cancel",
         true,
         Action::Main,
     );
     add(
-        [w / 2. + 2., h - 22., 72., 20.],
+        [w / 2. + 4., h - 28., 70., 20.],
         "Refresh",
         true,
         Action::ServerRefresh,
@@ -459,9 +483,10 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
-            // beside Credits, then the pet beside its age.
+            // beside Credits, the pets beside Discord, Classic Walk beside the item
+            // tooltips, then the Creative menu beside the dropped items.
+            Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
-            Screen::OxideSettings if i >= 2 => i + 4,
             _ => i,
         };
         let label = gui.options.label(*setting);
@@ -524,6 +549,13 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             true,
             Action::MultiplayerSettings,
         );
+        // Release 1.6.4's GuiOptions has it in the same corner.
+        add(
+            [w / 2. - 155., h / 6. + 144., 150., 20.],
+            "Language...",
+            true,
+            Action::Language,
+        );
     } else if screen == Screen::VideoSettings {
         // The row above Done: the debug-only button on the left, the
         // renderer notices on the right.
@@ -585,10 +617,10 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Action::Credits,
         );
         add(
-            [w / 2. - 155., h / 6. + 96., 150., 20.],
-            "Pet Name...",
+            [w / 2. - 155., h / 6. + 72., 150., 20.],
+            "Pets...",
             true,
-            Action::EditPetName,
+            Action::Pets,
         );
     }
     add(
@@ -879,13 +911,25 @@ fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
     let (left, top) = ((w / 2.).floor() - 100., (h / 4.).floor());
-    if screen == Screen::CreateWorld {
+    // Creating a world, release 1.6.4's Game Mode button comes first and the others move down.
+    let below = if screen == Screen::CreateWorld {
         add(
             [left, top + 108., 200., 20.],
+            if gui.world_creative {
+                "Game Mode: Creative"
+            } else {
+                "Game Mode: Survival"
+            },
+            true,
+            Action::WorldMode,
+        );
+        add(
+            [left, top + 132., 200., 20.],
             "Create New World",
             !gui.world_name.is_empty(),
             Action::CreateConfirm,
         );
+        24.
     } else {
         add(
             [left, top + 108., 200., 20.],
@@ -893,9 +937,10 @@ fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             !gui.world_name.trim().is_empty(),
             Action::RenameConfirm,
         );
-    }
+        0.
+    };
     add(
-        [left, top + 132., 200., 20.],
+        [left, top + 132. + below, 200., 20.],
         "Cancel",
         true,
         Action::Singleplayer,

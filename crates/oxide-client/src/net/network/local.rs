@@ -43,6 +43,11 @@ impl Session {
         self.local.is_some()
     }
 
+    /// The singleplayer world is in Creative mode.
+    pub fn creative(&self) -> bool {
+        self.local.as_ref().is_some_and(|world| world.creative)
+    }
+
     /// World.difficultySetting follows the options every tick in singleplayer.
     pub fn set_difficulty(&mut self, difficulty: u8) {
         if let Some(world) = &mut self.local {
@@ -166,74 +171,17 @@ impl Session {
             }
             self.entities.collect(id, 1, Instant::now());
         }
-        // Entity.isBurning, which DataWatcher 0's first bit carries in multiplayer.
-        for (&id, entity) in &world.entities {
-            if let Some(e) = self.entities.tracked.get_mut(&id) {
-                let flags = e.metadata.entry(0).or_default();
-                *flags = (*flags & !1) | u8::from(entity.fire > 0);
-            }
-        }
-        for (&id, entity) in &world.entities {
-            let at = (entity.previous, entity.position);
-            if let crate::world_entities::Kind::Arrow(a) = &entity.kind {
-                let yaw = (a.previous_yaw.to_radians(), entity.yaw.to_radians());
-                let pitch = (a.previous_pitch.to_radians(), entity.pitch.to_radians());
-                self.entities.mirror(id, entity.shown(), at, yaw.1, ticked);
-                self.entities.aim(id, yaw, pitch);
-                continue;
-            }
-            let Some(l) = entity.living() else {
-                // A painting faces its wall, as the multiplayer spawn turns it.
-                let turned = matches!(
-                    entity.kind,
-                    crate::world_entities::Kind::Painting { .. }
-                        | crate::world_entities::Kind::Boat(_)
-                        | crate::world_entities::Kind::Minecart(_)
-                );
-                let yaw = if turned {
-                    entity.yaw.to_radians()
-                } else {
-                    entity.yaw
-                };
-                self.entities.mirror(id, entity.shown(), at, yaw, ticked);
-                let rock = match &entity.kind {
-                    crate::world_entities::Kind::Boat(b) => (b.since_hit, b.damage, b.rock),
-                    crate::world_entities::Kind::Minecart(m) => (m.since_hit, m.damage, m.rock),
-                    _ => (0, 0, 1),
-                };
-                if let Some(e) = self.entities.tracked.get_mut(&id) {
-                    e.rock = rock;
-                }
-                continue;
-            };
-            self.entities
-                .mirror(id, entity.shown(), at, entity.yaw.to_radians(), ticked);
-            let pair = |a: f32, b: f32| (a.to_radians(), b.to_radians());
-            self.entities.pose(
-                id,
-                crate::entities::LivingPose {
-                    yaw: pair(l.previous_yaw, entity.yaw),
-                    pitch: pair(l.previous_pitch, entity.pitch),
-                    body_yaw: pair(l.previous_body_yaw, l.body_yaw),
-                    limb_phase: (l.previous_limb_phase, l.limb_phase),
-                    limb_amount: (l.previous_limb_amount, l.limb_amount),
-                    hurt: l.hurt_time.clamp(0, 255) as u8,
-                    death: (l.health <= 0).then_some(l.death_time.clamp(0, 255) as u8),
-                    flags: l.flags,
-                    health: l.health.clamp(0, 255) as u8,
-                    squish: (l.previous_squish, l.squish),
-                    squid: [l.squid.tentacle, l.squid.pitch, l.squid.roll],
-                    fuse: l.fuse,
-                    wolf: l.wolf_pose(),
-                    powered: l.powered,
-                },
-            );
-        }
-        // Riders sit on their mounts, the player too.
-        for (&id, entity) in &world.entities {
-            if let Some(e) = self.entities.tracked.get_mut(&id) {
-                e.riding = entity.riding;
-            }
+        // The world's entities change when it ticks or is acted on, not every frame: between
+        // those the store already shows them as they are.
+        let shown = (
+            world.entities.revision(),
+            ticked,
+            self.entities.tracked.len(),
+        );
+        if self.shown != Some(shown) {
+            mirror_entities(&mut self.entities, world, ticked);
+            // What the store holds now, should mirroring have added to it.
+            self.shown = Some((shown.0, shown.1, self.entities.tracked.len()));
         }
         self.vehicle = world
             .vehicle
@@ -434,25 +382,43 @@ impl Session {
     /// PlayerControllerSP: digging and using blocks act on the world at once.
     pub(super) fn interact_local(&mut self, command: crate::interactions::Command) {
         use crate::interactions::Command;
-        self.with_world(|session, world| match command {
-            Command::Dig { status, hit } => {
-                if let Some(broken) = world.dig(status, hit, &mut session.inventory)
-                    && session.changes.len() < 4096
-                {
-                    session.changes.push((hit.pos, broken, (0, 0)));
+        self.with_world(|session, world| {
+            // Release 1.6.4's PlayerControllerMP in Creative: the stack in the hand is put
+            // back as it was after it is used, so nothing is used up or worn.
+            let index = 36 + usize::from(session.inventory.selected);
+            let held = session.inventory.slots[index].filter(|_| world.creative);
+            match command {
+                Command::Dig { status, hit } => {
+                    if let Some(broken) = world.dig(status, hit, &mut session.inventory)
+                        && session.changes.len() < 4096
+                    {
+                        session.changes.push((hit.pos, broken, (0, 0)));
+                    }
                 }
+                Command::Use(Some(hit)) => world.place(hit, &mut session.inventory),
+                // Minecraft.clickMouse(1) at air: sendUseItem.
+                Command::Use(None) => world.use_item(&mut session.inventory),
+                // At an entity: PlayerController.interactWithEntity, then sendUseItem too.
+                Command::Entity { id, attack: false } => {
+                    world.use_on_entity(id, &mut session.inventory);
+                    world.use_item(&mut session.inventory);
+                }
+                Command::Entity { id, attack: true } => {
+                    world.attack_entity(id, &mut session.inventory)
+                }
+                Command::Hit(_) | Command::Mining(_) | Command::Release => {}
             }
-            Command::Use(Some(hit)) => world.place(hit, &mut session.inventory),
-            // Minecraft.clickMouse(1) at air: sendUseItem.
-            Command::Use(None) => world.use_item(&mut session.inventory),
-            // At an entity: PlayerController.interactWithEntity, then sendUseItem too.
-            Command::Entity { id, attack: false } => {
-                world.use_on_entity(id, &mut session.inventory);
-                world.use_item(&mut session.inventory);
+            if held.is_some() {
+                session.inventory.slots[index] = held;
             }
-            Command::Entity { id, attack: true } => world.attack_entity(id, &mut session.inventory),
-            Command::Hit(_) | Command::Mining(_) | Command::Release => {}
         });
+    }
+
+    /// Release 1.6.4's game mode in native singleplayer: Creative or Survival.
+    pub fn set_creative(&mut self, creative: bool) {
+        if let Some(world) = &mut self.local {
+            world.set_creative(creative);
+        }
     }
 
     /// World.saveWorld(true) when leaving a singleplayer world.
@@ -463,5 +429,79 @@ impl Session {
             world.save(true)
         })
         .unwrap_or(Ok(()))
+    }
+}
+
+/// The local world's entities into the entity store as its last tick left them, each drawn
+/// between its last two ticks: burning, where it is and how it is posed, and what it rides.
+fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ticked: Instant) {
+    for (&id, entity) in &world.entities {
+        let at = (entity.previous, entity.position);
+        if let crate::world_entities::Kind::Arrow(a) = &entity.kind {
+            let yaw = (a.previous_yaw.to_radians(), entity.yaw.to_radians());
+            let pitch = (a.previous_pitch.to_radians(), entity.pitch.to_radians());
+            store.mirror(id, entity.shown(), at, yaw.1, ticked);
+            store.aim(id, yaw, pitch);
+            continue;
+        }
+        let Some(l) = entity.living() else {
+            // A painting faces its wall, as the multiplayer spawn turns it.
+            let turned = matches!(
+                entity.kind,
+                crate::world_entities::Kind::Painting { .. }
+                    | crate::world_entities::Kind::Boat(_)
+                    | crate::world_entities::Kind::Minecart(_)
+            );
+            let yaw = if turned {
+                entity.yaw.to_radians()
+            } else {
+                entity.yaw
+            };
+            store.mirror(id, entity.shown(), at, yaw, ticked);
+            let rock = match &entity.kind {
+                crate::world_entities::Kind::Boat(b) => (b.since_hit, b.damage, b.rock),
+                crate::world_entities::Kind::Minecart(m) => (m.since_hit, m.damage, m.rock),
+                _ => (0, 0, 1),
+            };
+            if let Some(e) = store.tracked.get_mut(&id) {
+                e.rock = rock;
+            }
+            continue;
+        };
+        store.mirror(id, entity.shown(), at, entity.yaw.to_radians(), ticked);
+        let pair = |a: f32, b: f32| (a.to_radians(), b.to_radians());
+        store.pose(
+            id,
+            crate::entities::LivingPose {
+                yaw: pair(l.previous_yaw, entity.yaw),
+                pitch: pair(l.previous_pitch, entity.pitch),
+                body_yaw: pair(l.previous_body_yaw, l.body_yaw),
+                limb_phase: (l.previous_limb_phase, l.limb_phase),
+                limb_amount: (l.previous_limb_amount, l.limb_amount),
+                hurt: l.hurt_time.clamp(0, 255) as u8,
+                death: (l.health <= 0).then_some(l.death_time.clamp(0, 255) as u8),
+                flags: l.flags,
+                health: l.health.clamp(0, 255) as u8,
+                squish: (l.previous_squish, l.squish),
+                squid: [l.squid.tentacle, l.squid.pitch, l.squid.roll],
+                fuse: l.fuse,
+                wolf: l.wolf_pose(),
+                powered: l.powered,
+            },
+        );
+    }
+    // Entity.isBurning, which DataWatcher 0's first bit carries in multiplayer: set once the
+    // entity is in the store, so a new one burns from the first frame it is drawn.
+    for (&id, entity) in &world.entities {
+        if let Some(e) = store.tracked.get_mut(&id) {
+            let flags = e.metadata.entry(0).or_default();
+            *flags = (*flags & !1) | u8::from(entity.fire > 0);
+        }
+    }
+    // Riders sit on their mounts, the player too.
+    for (&id, entity) in &world.entities {
+        if let Some(e) = store.tracked.get_mut(&id) {
+            e.riding = entity.riding;
+        }
     }
 }

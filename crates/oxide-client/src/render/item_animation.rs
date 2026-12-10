@@ -14,6 +14,95 @@ impl Spring {
         self.angle += self.velocity;
     }
 }
+/// TextureWatchFX's mask: the magenta of the clock's face, where the dial is drawn, as bright
+/// as the magenta is.
+fn face(pixel: &image::Rgba<u8>) -> bool {
+    let [r, g, b, _] = pixel.0;
+    r == b && g == 0 && b > 0
+}
+
+/// A pack's clock with no face of its own is given the default clock's.
+///
+/// Beta draws the clock from its jar's own sprite whatever the pack, so the face is always
+/// there. Here the pack's sprite is used, and packs made for an HD patcher (Faithful among
+/// them) leave the face clear instead of magenta: with nowhere to draw the dial, the clock
+/// was an empty ring. Where such a clock is clear and the default clock has its face, here
+/// or a texel beside (an HD ring's inner edge is finer than the default's), the face is put
+/// in, as bright as the default's. A clock that draws its own face, or paints over it, is
+/// left as its pack made it.
+fn give_face(clock: &mut RgbaImage, default: &RgbaImage) {
+    if clock.pixels().any(face) || !default.pixels().any(face) {
+        return;
+    }
+    let (width, height) = clock.dimensions();
+    let (default_width, default_height) = default.dimensions();
+    // How bright the face is at each clear pixel that could be part of it.
+    let shades: Vec<Option<u8>> = clock
+        .enumerate_pixels()
+        .map(|(x, y, pixel)| {
+            // Clear is what the shader would not draw anyway.
+            if pixel[3] >= 26 {
+                return None;
+            }
+            let (cx, cy) = (
+                (x * default_width / width) as i32,
+                (y * default_height / height) as i32,
+            );
+            let at = |dx: i32, dy: i32| {
+                let (nx, ny) = (cx + dx, cy + dy);
+                (nx >= 0 && ny >= 0 && nx < default_width as i32 && ny < default_height as i32)
+                    .then(|| default.get_pixel(nx as u32, ny as u32))
+                    .filter(|p| face(p))
+                    .map(|p| p[0])
+            };
+            at(0, 0).or_else(|| {
+                (-1..=1)
+                    .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                    .find_map(|(dx, dy)| at(dx, dy))
+            })
+        })
+        .collect();
+    // The face is one enclosed area: the largest of those that touch. A clear pixel or two
+    // outside the ring, where its curve is finer than the default's corner, is not it.
+    let index = |x: u32, y: u32| (y * width + x) as usize;
+    let mut area = vec![0_u32; shades.len()];
+    let mut sizes = vec![0_usize];
+    for start in 0..shades.len() {
+        if shades[start].is_none() || area[start] != 0 {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut size = 0;
+        let mut open = vec![start];
+        area[start] = id;
+        while let Some(at) = open.pop() {
+            size += 1;
+            let (x, y) = (at as u32 % width, at as u32 / width);
+            let beside = [
+                (x > 0).then(|| index(x - 1, y)),
+                (x + 1 < width).then(|| index(x + 1, y)),
+                (y > 0).then(|| index(x, y - 1)),
+                (y + 1 < height).then(|| index(x, y + 1)),
+            ];
+            for next in beside.into_iter().flatten() {
+                if shades[next].is_some() && area[next] == 0 {
+                    area[next] = id;
+                    open.push(next);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    let Some(largest) = (1..sizes.len()).max_by_key(|&id| sizes[id]) else {
+        return;
+    };
+    for (i, pixel) in clock.pixels_mut().enumerate() {
+        if let Some(shade) = shades[i].filter(|_| area[i] == largest as u32) {
+            *pixel = image::Rgba([shade, 0, shade, 255]);
+        }
+    }
+}
+
 pub struct Instruments {
     compass: Spring,
     clock: Spring,
@@ -49,17 +138,12 @@ impl Instruments {
     /// The array layer has been upscaled to the largest UI image, so it is brought back to the
     /// native size first: HD needles stay as fine as the pack's own art, no finer.
     fn sprites(ui: &crate::assets::UiAssets) -> ([RgbaImage; 2], RgbaImage) {
-        use image::imageops::{FilterType, crop_imm, resize};
+        use image::imageops::{FilterType, resize};
         let side = (ui.item_size[0] / 16).max(16);
-        let items = &ui.layers[2];
-        let items = if items.dimensions() == (side * 16, side * 16) {
-            items.clone()
-        } else {
-            resize(items, side * 16, side * 16, FilterType::Nearest)
-        };
-        let base = [54, 70].map(|tile| {
-            crop_imm(&items, tile % 16 * side, tile / 16 * side, side, side).to_image()
-        });
+        let mut base = [54, 70].map(|tile| ui.item_sprite(tile));
+        if let Some(default) = &ui.default_clock {
+            give_face(&mut base[1], default);
+        }
         let dial = resize(&ui.layers[13], side, side, FilterType::Nearest);
         (base, dial)
     }

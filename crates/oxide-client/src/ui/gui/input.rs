@@ -146,7 +146,7 @@ impl Gui {
             24
         } else if self.screen == Screen::LogoText {
             20
-        } else if self.screen == Screen::PetName {
+        } else if self.screen == Screen::Pets {
             crate::pet::NAME_LENGTH
         } else if self.screen == Screen::LoginSettings {
             93
@@ -228,7 +228,7 @@ impl Gui {
                 | Screen::Sleep
                 | Screen::LoginSettings
                 | Screen::LogoText
-                | Screen::PetName
+                | Screen::Pets
                 | Screen::AddWaypoint
         ) {
             &mut self.input
@@ -342,6 +342,12 @@ impl Gui {
                     return Some(Action::Select(row));
                 }
             }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
+                if let Press::Slot(row, _) = self.list.press(&l, p) {
+                    return Some(Action::PickLanguage(row));
+                }
+            }
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 let tab = self.stats.tab;
@@ -356,7 +362,7 @@ impl Gui {
         }
         if self.screen == Screen::Multiplayer && self.server_max_scroll(h) > 0 {
             let (track, top, thumb) = self.server_bar(h);
-            if inside(p, [w / 2. + 144., SERVER_LIST_TOP, 7., track]) {
+            if inside(p, [w / 2. + SERVER_BAR_X, SERVER_LIST_TOP, 6., track]) {
                 self.server_scroll_grab = Some(if p[1] >= top && p[1] < top + thumb {
                     p[1] - top
                 } else {
@@ -368,6 +374,15 @@ impl Gui {
         }
         if self.screen == Screen::DirectConnect {
             self.focus(false);
+        }
+        if self.screen == Screen::Pets {
+            let layout = crate::pets_menu::Layout::new(w, h);
+            if let Some(pet) = layout.pet_at(p, self.options.pet) {
+                return Some(Action::PickPet(pet));
+            }
+            if let Some(code) = layout.color_at(p) {
+                return Some(Action::PetColor(code));
+            }
         }
         let (button, mouse) = buttons(self, w, h).into_iter().find_map(|button| {
             let mouse = if button.action == Action::Change(Setting::Sensitivity) {
@@ -419,6 +434,10 @@ impl Gui {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
                 self.list.drag(&l, p[1]);
             }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
+                self.list.drag(&l, p[1]);
+            }
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 self.stats.lists[self.stats.tab].drag(&l, p[1]);
@@ -445,6 +464,10 @@ impl Gui {
             }
             Screen::TexturePacks => {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
+                self.list.wheel(&l, notches);
+            }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
                 self.list.wheel(&l, notches);
             }
             Screen::Statistics => {

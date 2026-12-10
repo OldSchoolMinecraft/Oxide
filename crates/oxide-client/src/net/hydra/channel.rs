@@ -5,24 +5,65 @@
 //! payload, big-endian. A string is a u16 byte length and UTF-8; a text is a u32 byte length and
 //! UTF-8. Unknown frame types are skipped, so a later server can add messages.
 //!
-//! | type | name       | client → server   | server → client                          |
-//! |------|------------|-------------------|------------------------------------------|
-//! | 0x01 | HELLO      | string token      |                                          |
-//! | 0x02 | WELCOME    |                   | (empty): the token was accepted          |
-//! | 0x10 | EMOTE_PLAY | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
-//! | 0x11 | EMOTE_STOP | (empty)           | i32 entity                               |
+//! | type | name          | client → server      | server → client                          |
+//! |------|---------------|----------------------|------------------------------------------|
+//! | 0x01 | HELLO         | string token         |                                          |
+//! | 0x02 | WELCOME       |                      | (empty): the token was accepted          |
+//! | 0x03 | CLIENT_STATUS | string client, string version, i32 flags, string pet name | |
+//! | 0x04 | PLAYER_STATUS |                      | i32 entity, i32 flags, string pet name   |
+//! | 0x05 | PET_STATE     | i16 x, i16 y, i16 z, i8 yaw, i8 pitch, u8 bits | i32 entity, then the same |
+//! | 0x10 | EMOTE_PLAY    | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
+//! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
+//! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
+//!
+//! CLIENT_STATUS says what this client is and how it is set up; it goes out once the server has
+//! welcomed us and again whenever it changes. The server passes the flags other players may see
+//! on to their clients as PLAYER_STATUS. PERMISSIONS is this player's whole list of permission
+//! nodes that start with `oxide`, sent once welcomed and whenever it changes. A message may grow
+//! fields at its end in a later version; bytes past the ones known here are ignored.
+//!
+//! The status flags: bit 0 is the classic walk, bit 1 that the player's pet is a young one, and
+//! bits 8 to 15 are the pet itself (`pet::Pet::number`, 0 for none). The server tells the others
+//! of the walk only while the player holds `oxide.special.classicwalk`, and of the pet only
+//! while they hold `oxide.pets`.
+//!
+//! The pet's name follows the flags in both status messages, as it was typed (its `&` color
+//! codes too) and empty for none. It is at the messages' end because it came later: a status
+//! from an older peer simply ends before it. The server passes it on with the pet, and only if
+//! its chat filter lets the name by.
+//!
+//! PET_STATE is where this player's pet is and what it is doing (`pet::sync::Told`): how far
+//! it is from where the player stood a moment before, in 32nds of a block, where it looks in
+//! 256ths of a turn, and whether it sits, creeps, runs, dances or stays. It goes out as it
+//! changes, ten times a second at most. The server passes it on, with the pet, to the players
+//! near this one who can see them, and drops a pet further than 16 blocks from its owner.
 
 use std::{
     io::{self, Read},
     time::Duration,
 };
 
+use crate::pet::sync::Told;
+
 use anyhow::{Context, Result, bail, ensure};
 
 pub const HELLO: u8 = 0x01;
 pub const WELCOME: u8 = 0x02;
+pub const CLIENT_STATUS: u8 = 0x03;
+pub const PLAYER_STATUS: u8 = 0x04;
+pub const PET_STATE: u8 = 0x05;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
+pub const PERMISSIONS: u8 = 0x20;
+
+/// Status flag: the player walks with the classic animation.
+pub const FLAG_CLASSIC_WALK: u32 = 1;
+/// Status flag: the player's pet is a young one.
+pub const FLAG_PET_YOUNG: u32 = 2;
+/// The status flags' bits that hold the player's pet (`pet::Pet::number`; 0 is none), and how
+/// far up they are.
+pub const PET_MASK: u32 = 0xFF00;
+pub const PET_SHIFT: u32 = 8;
 
 /// Longest token, in bytes.
 pub const MAX_TOKEN: usize = 64;
@@ -30,6 +71,14 @@ pub const MAX_TOKEN: usize = 64;
 pub const MAX_EMOTE_ID: usize = 64;
 /// Largest clip JSON, in bytes.
 pub const MAX_CLIP: usize = 256 * 1024;
+/// Longest client name or version, in bytes.
+pub const MAX_CLIENT_STRING: usize = 64;
+/// Longest pet name, in bytes: `pet::NAME_LENGTH` characters of four bytes each.
+pub const MAX_PET_NAME: usize = 128;
+/// Longest permission node, in bytes.
+pub const MAX_PERMISSION: usize = 128;
+/// Most permission nodes in one PERMISSIONS message.
+pub const MAX_PERMISSIONS: usize = 256;
 /// Largest frame either side accepts.
 pub const MAX_FRAME: usize = MAX_CLIP + 1024;
 /// The WELCOME is empty; anything this big before it is not a Hydra server.
@@ -41,9 +90,59 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
-/// What the server tells this client about other players.
+/// What this client tells the server about itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientStatus<'a> {
+    /// The player turned the classic walking animation on.
+    pub classic_walk: bool,
+    /// The player's pet (`pet::Pet::number`); 0 without one.
+    pub pet: u8,
+    /// That pet is a young one.
+    pub pet_young: bool,
+    /// That pet's name as it was typed; empty for none.
+    pub pet_name: &'a str,
+}
+
+impl ClientStatus<'_> {
+    /// The pet's name as it is sent: none without a pet, and no more than the message holds.
+    pub fn sent_pet_name(&self) -> &str {
+        if self.pet == 0 {
+            return "";
+        }
+        let mut end = self.pet_name.len().min(MAX_PET_NAME);
+        while !self.pet_name.is_char_boundary(end) {
+            end -= 1;
+        }
+        &self.pet_name[..end]
+    }
+
+    pub fn flags(self) -> u32 {
+        let mut flags = (u32::from(self.pet) << PET_SHIFT) & PET_MASK;
+        if self.classic_walk {
+            flags |= FLAG_CLASSIC_WALK;
+        }
+        // Without a pet there is none to be young.
+        if self.pet_young && self.pet != 0 {
+            flags |= FLAG_PET_YOUNG;
+        }
+        flags
+    }
+}
+
+/// What the server tells this client about itself and the other players.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// This player's permission nodes that start with `oxide`, replacing any earlier list.
+    Permissions(Vec<String>),
+    /// The status flags (`FLAG_*`) of the player whose entity is `entity`, and their pet's
+    /// name as they typed it (empty for none, and from a server that sends none).
+    PlayerStatus {
+        entity: i32,
+        flags: u32,
+        pet_name: String,
+    },
+    /// Where the pet of the player whose entity is `entity` is, and what it is doing.
+    PetState { entity: i32, told: Told },
     /// The player whose entity is `entity` started `clip` (its JSON), `elapsed` ago.
     EmotePlayed {
         entity: i32,
@@ -97,7 +196,27 @@ impl Writer {
         }
     }
 
-    #[cfg(test)]
+    fn byte(mut self, value: u8) -> Self {
+        self.payload.push(value);
+        self
+    }
+
+    fn short(mut self, value: u16) -> Self {
+        self.payload.extend(value.to_be_bytes());
+        self
+    }
+
+    /// A pet's state, as PET_STATE has it.
+    fn told(self, told: Told) -> Self {
+        let [x, y, z] = told.offset.map(|offset| offset as u16);
+        self.short(x)
+            .short(y)
+            .short(z)
+            .byte(told.yaw as u8)
+            .byte(told.pitch as u8)
+            .byte(told.bits)
+    }
+
     fn int(mut self, value: i32) -> Self {
         self.payload.extend(value.to_be_bytes());
         self
@@ -149,8 +268,30 @@ impl Body<'_> {
         Ok(i32::from_be_bytes(self.take(4)?.try_into()?))
     }
 
+    fn short(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into()?))
+    }
+
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    /// A pet's state, as PET_STATE has it.
+    fn told(&mut self) -> Result<Told> {
+        Ok(Told {
+            offset: [
+                self.short()? as i16,
+                self.short()? as i16,
+                self.short()? as i16,
+            ],
+            yaw: self.byte()? as i8,
+            pitch: self.byte()? as i8,
+            bits: self.byte()?,
+        })
+    }
+
     fn string(&mut self, max: usize) -> Result<String> {
-        let length = usize::from(u16::from_be_bytes(self.take(2)?.try_into()?));
+        let length = usize::from(self.short()?);
         ensure!(
             length <= max,
             "string of {length} bytes is longer than {max}"
@@ -171,6 +312,21 @@ impl Body<'_> {
 
 pub fn hello(token: &str) -> Result<Vec<u8>> {
     Ok(Writer::new(HELLO).string(token, MAX_TOKEN)?.frame())
+}
+
+/// What this client is (`client`, `version`) and how it is set up.
+pub fn client_status(client: &str, version: &str, status: ClientStatus<'_>) -> Result<Vec<u8>> {
+    Ok(Writer::new(CLIENT_STATUS)
+        .string(client, MAX_CLIENT_STRING)?
+        .string(version, MAX_CLIENT_STRING)?
+        .int(status.flags() as i32)
+        .string(status.sent_pet_name(), MAX_PET_NAME)?
+        .frame())
+}
+
+/// Where this client's player's pet is and what it is doing.
+pub fn pet_state(told: Told) -> Vec<u8> {
+    Writer::new(PET_STATE).told(told).frame()
 }
 
 /// This client's player started an emote: its id and its clip's JSON.
@@ -204,8 +360,36 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
         EMOTE_STOP => Some(Event::EmoteStopped {
             entity: body.int()?,
         }),
+        PLAYER_STATUS => Some(Event::PlayerStatus {
+            entity: body.int()?,
+            flags: body.int()? as u32,
+            // An older server's status ends here.
+            pet_name: if body.0.is_empty() {
+                String::new()
+            } else {
+                body.string(MAX_PET_NAME)?
+            },
+        }),
+        PET_STATE => {
+            let (entity, told) = (body.int()?, body.told()?);
+            // Further from its owner than the server lets a pet be: not a state to draw by.
+            told.within_reach()
+                .then_some(Event::PetState { entity, told })
+        }
+        PERMISSIONS => {
+            let count = usize::from(body.short()?);
+            ensure!(
+                count <= MAX_PERMISSIONS,
+                "{count} permission nodes are more than {MAX_PERMISSIONS}"
+            );
+            let mut nodes = Vec::with_capacity(count);
+            for _ in 0..count {
+                nodes.push(body.string(MAX_PERMISSION)?);
+            }
+            Some(Event::Permissions(nodes))
+        }
         WELCOME => None,
-        HELLO => bail!("the server sent HELLO"),
+        HELLO | CLIENT_STATUS => bail!("the server sent a client's message {}", frame.kind),
         // A later server's message this client does not know.
         _ => None,
     })
@@ -231,6 +415,58 @@ pub mod server {
 
     pub fn emote_stopped(entity: i32) -> Vec<u8> {
         Writer::new(EMOTE_STOP).int(entity).frame()
+    }
+
+    pub fn player_status(entity: i32, flags: u32) -> Vec<u8> {
+        player_status_named(entity, flags, "").expect("no name is short enough")
+    }
+
+    /// A player's status with their pet's name.
+    pub fn player_status_named(entity: i32, flags: u32, pet_name: &str) -> Result<Vec<u8>> {
+        Ok(Writer::new(PLAYER_STATUS)
+            .int(entity)
+            .int(flags as i32)
+            .string(pet_name, MAX_PET_NAME)?
+            .frame())
+    }
+
+    /// Another player's pet's state.
+    pub fn pet_state_of(entity: i32, told: Told) -> Vec<u8> {
+        Writer::new(PET_STATE).int(entity).told(told).frame()
+    }
+
+    /// The state in a client's PET_STATE.
+    pub fn read_pet_state(frame: &Frame) -> Result<Told> {
+        ensure!(
+            frame.kind == PET_STATE,
+            "expected PET_STATE, got {}",
+            frame.kind
+        );
+        Body(&frame.payload).told()
+    }
+
+    pub fn permissions(nodes: &[&str]) -> Result<Vec<u8>> {
+        let mut writer = Writer::new(PERMISSIONS).short(nodes.len() as u16);
+        for node in nodes {
+            writer = writer.string(node, MAX_PERMISSION)?;
+        }
+        Ok(writer.frame())
+    }
+
+    /// The client name, version, flags and pet name of a client's CLIENT_STATUS.
+    pub fn read_client_status(frame: &Frame) -> Result<(String, String, u32, String)> {
+        ensure!(
+            frame.kind == CLIENT_STATUS,
+            "expected CLIENT_STATUS, got {}",
+            frame.kind
+        );
+        let mut body = Body(&frame.payload);
+        Ok((
+            body.string(MAX_CLIENT_STRING)?,
+            body.string(MAX_CLIENT_STRING)?,
+            body.int()? as u32,
+            body.string(MAX_PET_NAME)?,
+        ))
     }
 
     /// The token in a client's HELLO.

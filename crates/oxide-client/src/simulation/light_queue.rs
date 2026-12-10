@@ -50,6 +50,12 @@ impl Update {
 /// World.lightingToUpdate.
 #[derive(Default)]
 pub struct Queue(Vec<Update>);
+impl Queue {
+    /// How many boxes wait.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
 
 fn key(p: IVec3) -> ChunkKey {
     (p.x >> 4, p.z >> 4)

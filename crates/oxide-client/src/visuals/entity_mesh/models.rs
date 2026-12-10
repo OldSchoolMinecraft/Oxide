@@ -709,6 +709,19 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
     } else {
         (walk, swing(FRAC_PI_4))
     };
+    // Mr Chonks (`pet::Coat::Chonks`) is ModelOcelot grown broad: his body half as wide
+    // again, six pixels across and six deep; a thicker tail; and a head a little larger to
+    // go with them. His legs are as far out from his sides as a cat's are from its own: a
+    // pixel further apart on each side, as his body is a pixel wider there, so that they
+    // stand a tenth of a pixel proud of his flanks behind and a fifth before, and his front
+    // legs a fifth over his back. Each box keeps its place on the sheet, so any cat's coat
+    // fits him.
+    let chonk = crate::pet::Coat::from_index(entity.byte(18)) == crate::pet::Coat::Chonks;
+    let (head_size, body_size, tail_size, apart) = if chonk {
+        ([1.08; 3], [1.5, 1., 1.], [1.3, 1., 1.3], 1.)
+    } else {
+        ([1.; 3], [1.; 3], [1.; 3], 0.)
+    };
     // ModelOcelot.render: a kitten's head is three quarters the size, set lower and forward,
     // and the rest of it half the size.
     let kitten = entity.byte(12) != 0;
@@ -724,11 +737,9 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         ([1., -3., 0.], [1., 1., 2.], [6, 10]),
     ] {
         b.add(
-            Part::java([0., head[0], head[1]], min, size, uv).java_rotate(
-                b.angles.pitch,
-                b.angles.head_turn,
-                0.,
-            ),
+            Part::java([0., head[0], head[1]], min, size, uv)
+                .java_rotate(b.angles.pitch, b.angles.head_turn, 0.)
+                .scaled(head_size),
         );
     }
     if kitten {
@@ -741,26 +752,28 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
             [4., 16., 6.],
             [20, 0],
         )
-        .java_rotate(body_turn, 0., 0.),
+        .java_rotate(body_turn, 0., 0.)
+        .scaled(body_size),
     );
     for (pivot, turn, uv) in [(tail, tail_turn, [0, 15]), (tip, tip_turn, [4, 15])] {
         b.add(
             Part::java([0., pivot[0], pivot[1]], [-0.5, 0., 0.], [1., 8., 1.], uv)
-                .java_rotate(turn, 0., 0.),
+                .java_rotate(turn, 0., 0.)
+                .scaled(tail_size),
         );
     }
     for (i, turn) in legs.into_iter().enumerate() {
         let side = if i % 2 == 0 { 1. } else { -1. };
         let part = if i < 2 {
             Part::java(
-                [side * 1.1, back[0], back[1]],
+                [side * (1.1 + apart), back[0], back[1]],
                 [-1., 0., 1.],
                 [2., 6., 2.],
                 [8, 13],
             )
         } else {
             Part::java(
-                [side * 1.2, front[0], front[1]],
+                [side * (1.2 + apart), front[0], front[1]],
                 [-1., 0., 0.],
                 [2., 10., 2.],
                 [40, 0],
@@ -905,5 +918,80 @@ fn aerbunny(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
     ] {
         b.add(Part::java(pivot, min, size, uv).java_rotate(turn, 0., 0.));
     }
+    b.root = None;
+}
+
+/// Release 1.8.9's ModelRabbit, for a pet (`pet::rabbit`): twelve boxes, each about a point of
+/// its own. Its head follows its look, with an ear turned out to either side; its thighs, feet
+/// and arms stretch through a jump and fold again, by the sine of how far through it is. A
+/// young one keeps its head, set five pixels lower and two back, on a body half the size.
+pub(super) fn rabbit(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
+    let jump =
+        animation_sin(entity.mob_animation.hop(entity.partial_tick(now)) * std::f32::consts::PI);
+    let (pitch, turn) = (b.angles.pitch, b.angles.head_turn);
+    let young = entity.byte(12) != 0;
+    let java = java_mirror();
+    if young {
+        b.root = Some(java * Mat4::from_translation(Vec3::new(0., 5., 2.)) * java);
+    }
+    // The head, the right ear, the left ear and the nose.
+    for (min, size, uv, out) in [
+        ([-2.5, -4., -5.], [5., 4., 5.], [32, 0], 0.),
+        ([-2.5, -9., -1.], [2., 5., 1.], [52, 0], -0.2617994),
+        ([0.5, -9., -1.], [2., 5., 1.], [58, 0], 0.2617994),
+        ([-0.5, -2.5, -5.5], [1., 1., 1.], [32, 9], 0.),
+    ] {
+        b.add(Part::java([0., 16., -1.], min, size, uv).java_rotate(pitch, turn + out, 0.));
+    }
+    if young {
+        b.root = Some(
+            java * Mat4::from_scale(Vec3::splat(0.5))
+                * Mat4::from_translation(Vec3::new(0., 24., 0.))
+                * java,
+        );
+    }
+    let thigh = (jump * 50. - 21.).to_radians();
+    let foot = (jump * 50.).to_radians();
+    let arm = (jump * -40. - 11.).to_radians();
+    // Left then right: the foot, the thigh over it, and the arm.
+    for (side, foot_uv, thigh_uv, arm_uv) in [
+        (1., [26, 24], [30, 15], [8, 15]),
+        (-1., [8, 24], [16, 15], [0, 15]),
+    ] {
+        b.add(
+            Part::java(
+                [side * 3., 17.5, 3.7],
+                [-1., 5.5, -3.7],
+                [2., 1., 7.],
+                foot_uv,
+            )
+            .java_rotate(foot, 0., 0.),
+        );
+        b.add(
+            Part::java(
+                [side * 3., 17.5, 3.7],
+                [-1., 0., 0.],
+                [2., 4., 5.],
+                thigh_uv,
+            )
+            .java_rotate(thigh, 0., 0.),
+        );
+        b.add(
+            Part::java([side * 3., 17., -1.], [-1., 0., -1.], [2., 7., 2.], arm_uv)
+                .java_rotate(arm, 0., 0.),
+        );
+    }
+    // The body and the tail, tipped up a little behind.
+    b.add(
+        Part::java([0., 19., 8.], [-3., -2., -10.], [6., 5., 10.], [0, 0]).java_rotate(
+            -0.34906584,
+            0.,
+            0.,
+        ),
+    );
+    b.add(
+        Part::java([0., 20., 7.], [-1.5, -1.5, 0.], [3., 3., 2.], [52, 6])
+            .java_rotate(-0.3490659, 0., 0.),
+    );
     b.root = None;
 }

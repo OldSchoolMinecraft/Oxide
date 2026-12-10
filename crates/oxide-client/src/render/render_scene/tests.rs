@@ -142,19 +142,37 @@ fn frustum_rejects_outside() {
     }
 }
 #[test]
+fn water_stops_at_the_buffer_limit() {
+    let mut batch = WaterBatch {
+        limit: Some(128),
+        ..Default::default()
+    };
+    assert!(batch.insert(Some(((0, 0), 0)), triangle(-3.)));
+    assert!(batch.insert(Some(((1, 0), 0)), triangle(-4.)));
+    // A third slot would pass the limit: left out, and nothing else moves.
+    assert!(!batch.insert(Some(((2, 0), 0)), triangle(-5.)));
+    assert_eq!((batch.end, batch.entries.len()), (128, 2));
+    // Water that changes in place, and a freed slot, are still usable.
+    assert!(batch.insert(Some(((1, 0), 0)), triangle(-6.)));
+    batch.remove(Some(((0, 0), 0)));
+    assert!(batch.insert(Some(((2, 0), 0)), triangle(-5.)));
+    assert_eq!(batch.entries[&Some(((2, 0), 0))].base, 0);
+    assert_eq!(batch.end, 128);
+}
+#[test]
 fn water_keeps_global_order() {
     let mut batch = WaterBatch::default();
     batch.insert(Some(((0, 0), 0)), triangle(-3.));
     batch.insert(Some(((1, 0), 0)), triangle(-8.));
     assert!(batch.prepare(Vec3::ZERO, &view()));
-    assert_eq!(batch.indices, [4, 5, 6, 0, 1, 2]);
+    assert_eq!(batch.indices, [64, 65, 66, 0, 1, 2]);
     assert!(!batch.prepare(Vec3::ZERO, &view()));
     batch.remove(Some(((0, 0), 0)));
     batch.insert(Some(((2, 0), 0)), triangle(-6.));
     assert_eq!(batch.entries[&Some(((2, 0), 0))].base, 0);
-    assert_eq!(batch.end, 8);
+    assert_eq!(batch.end, 128);
     batch.remove(Some(((1, 0), 0)));
-    assert_eq!(batch.end, 4);
+    assert_eq!(batch.end, 64);
     batch.insert(Some(((2, 0), 0)), triangle(3.));
     assert!(batch.prepare(Vec3::ZERO, &view()));
     assert!(batch.indices.is_empty());

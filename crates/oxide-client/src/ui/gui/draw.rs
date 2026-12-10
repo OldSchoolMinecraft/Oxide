@@ -86,6 +86,8 @@ impl Gui {
         chat: Option<&VecDeque<(String, Instant)>>,
         local_look: Option<crate::player_appearance::Look>,
     ) -> (Mesh, Mesh) {
+        // The menus are drawn in the chosen language.
+        let _translating = crate::lang::translating();
         let (scale, (w, h)) = gui_size(size);
         let mut b = Builder {
             mesh: Mesh::default(),
@@ -103,6 +105,10 @@ impl Gui {
         };
         self.draw_buttons(&mut b, w, h, mouse, sensitivity_mouse);
         self.draw_item_screens_over(&mut b, w, h, mouse);
+        if self.screen == Screen::Pets {
+            let layout = crate::pets_menu::Layout::new(w, h);
+            crate::pets_menu::draw_note(&mut b, &layout, self.options.pet, mouse, [w, h]);
+        }
         if self.screen == Screen::Achievements {
             // Keyboard.getKeyName of the inventory key, for the first achievement's note.
             let key = format!("{:?}", self.options.bindings[6]);
@@ -124,10 +130,12 @@ impl Gui {
             };
             player_tooltip(&mut b, profile, scroll, mouse, w, h);
         }
-        if let Some(([x, y, width, height], lines)) = performance_hint_plate(self, &b, w, h, mouse)
-        {
-            b.solid([x - 1., y - 1., width + 2., height + 2.], [0.35, 0.3, 0.45]);
-            b.solid([x, y, width, height], [0.08, 0.04, 0.12]);
+        if self.screen == Screen::Multiplayer && self.settings_error.is_empty() {
+            self.draw_server_note(&mut b, w, h, mouse);
+        }
+        if let Some(([x, y, width, height], lines)) = hint_plate(self, &b, w, h, mouse) {
+            // The box every tooltip has, about the lines four pixels inside the plate.
+            crate::tooltip::frame(&mut b, [x + 4., y + 4., width - 8., height - 8.]);
             for (row, line) in lines.iter().enumerate() {
                 b.text(line, x + 4., y + 4. + row as f32 * 10., [1.; 3]);
             }
@@ -179,6 +187,7 @@ impl Gui {
                 | Screen::RenameWorld
                 | Screen::DeleteWorld
                 | Screen::TexturePacks
+                | Screen::Language
                 | Screen::Travelling
         ) || (self.screen.is_shaders() && !self.shows_world())
             || (self.screen.minimap_settings().is_some() && !self.shows_world())
@@ -192,7 +201,7 @@ impl Gui {
                     | Screen::OxideSettings
                     | Screen::Credits
                     | Screen::LogoText
-                    | Screen::PetName
+                    | Screen::Pets
                     | Screen::Performance
                     | Screen::Controls
             ) && self.options_parent == Screen::Main)
@@ -218,7 +227,7 @@ impl Gui {
                 | Screen::OxideSettings
                 | Screen::Credits
                 | Screen::LogoText
-                | Screen::PetName
+                | Screen::Pets
                 | Screen::Performance
                 | Screen::Controls
                 | Screen::Statistics
@@ -260,7 +269,7 @@ impl Gui {
             // GuiIngameMenu.drawScreen: the save notice pulses for the menu's first second.
             Screen::Pause => self.draw_pause(b, w, h),
             Screen::LogoText => self.draw_logo_text(b, w),
-            Screen::PetName => self.draw_pet_name(b, w),
+            Screen::Pets => self.draw_pets(b, w, h, mouse),
             Screen::Waypoints => self.draw_waypoints(b, w),
             Screen::AddWaypoint => {
                 b.center("Add Waypoint", w / 2., 48., [1.; 3]);
@@ -281,6 +290,7 @@ impl Gui {
             // GuiSelectWorld.
             Screen::Singleplayer => self.draw_world_list(b, w, h),
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
+            Screen::Language => self.draw_languages(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
             Screen::DeleteWorld => self.draw_delete_world(b, w),
             Screen::MissingTextures => self.draw_missing_textures(b, w, h),
@@ -431,110 +441,121 @@ impl Gui {
         b.center("Music by C418", x, 187., [1.; 3]);
     }
 
+    /// The server list, laid out as release 1.6.4's GuiMultiplayer and GuiSlotServer lay
+    /// theirs out: the title, slots 36 high in a list 220 wide between two bands of dirt, the
+    /// selected one in a grey box filled black, and in each a name, a line of description
+    /// with the player count at its right, and the address. What the Legacy Tracker adds is
+    /// kept in that shape: the server's icon at the slot's left, as later releases put it, a
+    /// star for a featured server, its version, and its connection drawn as GuiSlotServer's
+    /// bars.
     fn draw_server_list(&self, b: &mut Builder<'_>, w: f32, h: f32) {
-        crate::menus::browser_background(b, w, h, SERVER_LIST_TOP, h - 54.);
-        b.center(
-            &format!("Play Multiplayer ({})", self.servers.len()),
-            w / 2.,
-            8.,
-            [1.; 3],
-        );
-        for (i, top, height) in self.server_layout(h) {
+        let bottom = server_list_bottom(h);
+        crate::menus::browser_background(b, w, h, SERVER_LIST_TOP, bottom);
+        b.center("Play Multiplayer", w / 2., 20., [1.; 3]);
+        let grey = [128. / 255.; 3];
+        for (i, top, _) in self.server_layout(h) {
             let server = self.servers.entry(i).unwrap();
-            let y = top + 3.;
+            // GuiSlot.drawScreen: the slot's content begins two pixels inside its box.
+            let (left, x) = (w / 2. - SERVER_HALF_WIDTH, w / 2. - SERVER_HALF_WIDTH + 2.);
             if self.server_selected == Some(i) {
-                b.solid([w / 2. - 150., top, 292., height - 1.], [0.5; 3]);
-                b.alpha([w / 2. - 149., top + 1., 290., height - 3.], [0.; 3], 0.85);
-            } else {
-                b.alpha([w / 2. - 150., top, 292., height - 1.], [0.; 3], 0.2);
+                let width = SERVER_HALF_WIDTH * 2.;
+                b.solid([left, top - 2., width, SERVER_ROW_HEIGHT], grey);
+                b.solid(
+                    [left + 1., top - 1., width - 2., SERVER_ROW_HEIGHT - 2.],
+                    [0.; 3],
+                );
             }
-            let profile = match self.servers.statuses.get(i) {
+            let status = self.servers.statuses.get(i);
+            let profile = match status {
                 Some(crate::servers::Status::Profile(profile)) => Some(profile),
                 _ => None,
             };
-            let x = w / 2. - 144.;
             if profile.is_some_and(|p| p.icon.is_some()) {
                 b.quad(
-                    [x, y, 26., 26.],
+                    [x, top, 32., 32.],
                     [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
                     44.,
                     (crate::player_appearance::MAX_PLAYERS * 2 + i - self.server_scroll) as u32,
                     [1.; 3],
                 );
             } else {
-                b.solid([x, y, 26., 26.], [0.16, 0.19, 0.23]);
+                // No icon: a server's rack, drawn.
+                b.solid([x, top, 32., 32.], [0.16, 0.19, 0.23]);
                 for row in 0..3 {
-                    b.solid([x + 3., y + 5. + row as f32 * 6., 18., 3.], [0.5; 3]);
-                    b.solid([x + 18., y + 5. + row as f32 * 6., 2., 2.], [0.4, 0.9, 0.4]);
+                    b.solid([x + 4., top + 6. + row as f32 * 7., 22., 4.], [0.5; 3]);
+                    b.solid(
+                        [x + 22., top + 7. + row as f32 * 7., 2., 2.],
+                        [0.4, 0.9, 0.4],
+                    );
                 }
             }
-            let x = x + 30.;
+            // The text begins three pixels past the icon, and ends where vanilla's does.
+            let text = x + 35.;
+            let right = x + 215.;
+            let bars = x + 205.;
+            let featured = self.servers.is_featured(i);
+            if featured {
+                featured_star(b, text, top);
+            }
+            let name_x = text + if featured { 12. } else { 0. };
+            b.text(
+                &fit(&server.name, b, bars - 4. - name_x),
+                name_x,
+                top + 1.,
+                if featured { [1., 0.85, 0.3] } else { [1.; 3] },
+            );
+            // The second line: what the server says of itself, or how the tracker fares, and
+            // at its right the players.
             let count = profile
                 .map(|p| player_count(p))
                 .unwrap_or_else(|| "--".into());
-            let count_x = w / 2. + 136. - b.width(&count);
+            let count_x = right - b.width(&count);
+            let cached = profile.is_some_and(|p| p.cached);
             b.text(
                 &count,
                 count_x,
-                y,
-                if profile.is_some_and(|p| p.cached) {
-                    [0.55; 3]
-                } else {
-                    [0.8; 3]
-                },
+                top + 12.,
+                if cached { [0.4; 3] } else { grey },
             );
-            let version = profile
-                .map(|p| fit(&p.version, b, 110.))
-                .unwrap_or_default();
-            let version_x = w / 2. + 116. - b.width(&version);
-            b.text(&version, version_x, y + 10., [0.65; 3]);
-            let featured = self.servers.is_featured(i);
-            if featured {
-                featured_star(b, x, y - 1.);
-            }
-            let name_x = x + if featured { 12. } else { 0. };
-            b.text(
-                &fit(&server.name, b, count_x - name_x - 8.),
-                name_x,
-                y,
-                if featured { [1., 0.85, 0.3] } else { [1.; 3] },
-            );
-            let (details, description) = match self.servers.statuses.get(i) {
+            let (line, color) = match status {
                 Some(crate::servers::Status::Profile(p)) => (
-                    format!(
-                        "{}{}",
-                        server.address,
-                        if p.cached { " | Cached" } else { "" }
-                    ),
-                    p.description.as_str(),
+                    p.description.lines().next().unwrap_or_default().trim(),
+                    grey,
                 ),
-                Some(crate::servers::Status::Pending) => {
-                    (server.address.clone(), "Loading Legacy Tracker...")
-                }
-                Some(crate::servers::Status::NotListed) => {
-                    (server.address.clone(), "Not listed on Legacy Tracker")
-                }
-                _ => (server.address.clone(), "Legacy Tracker unavailable"),
+                Some(crate::servers::Status::Pending) => ("Loading Legacy Tracker...", grey),
+                Some(crate::servers::Status::NotListed) => ("Not listed on Legacy Tracker", grey),
+                // GuiSlotServer's "Can't reach server" is dark red.
+                _ => ("Legacy Tracker unavailable", [2. / 3., 0., 0.]),
             };
-            let details_width = if version.is_empty() {
-                230.
-            } else {
-                (version_x - x - 8.).max(0.)
-            };
-            b.text(&fit(&details, b, details_width), x, y + 10., [0.65; 3]);
-            if profile.is_none() {
-                b.text(&fit(description, b, 220.), x, y + 20., [0.8; 3]);
-            }
+            b.text(&fit(line, b, count_x - 6. - text), text, top + 12., color);
+            // The third line: the address, as dark as vanilla's, and the version at its right.
+            let version = profile.map(|p| fit(&p.version, b, 80.)).unwrap_or_default();
+            let version_x = right - b.width(&version);
+            b.text(&version, version_x, top + 23., [96. / 255.; 3]);
+            let address = format!(
+                "{}{}",
+                server.address,
+                if cached { " | Cached" } else { "" }
+            );
+            b.text(
+                &fit(&address, b, version_x - 6. - text),
+                text,
+                top + 23.,
+                [48. / 255.; 3],
+            );
+            let (lit, crossed) = self.server_signal(i);
+            signal_bars(b, bars, top, lit, crossed);
             if self.server_expanded == Some(i) {
                 let lines = self.server_detail_lines(i, b);
                 let start = self
                     .server_detail_scroll
                     .min(lines.len().saturating_sub(SERVER_DETAIL_LINES));
+                let panel = top + SERVER_ROW_HEIGHT - 2.;
                 b.alpha(
                     [
-                        w / 2. - 148.,
-                        top + SERVER_ROW_HEIGHT,
-                        288.,
+                        left + 2.,
+                        panel,
+                        SERVER_HALF_WIDTH * 2. - 4.,
                         SERVER_DETAILS_HEIGHT - 2.,
                     ],
                     [0.; 3],
@@ -546,12 +567,7 @@ impl Gui {
                     .take(SERVER_DETAIL_LINES)
                     .enumerate()
                 {
-                    b.text(
-                        line,
-                        w / 2. - 143.,
-                        top + SERVER_ROW_HEIGHT + 3. + row as f32 * 10.,
-                        [0.85; 3],
-                    );
+                    b.text(line, x + 4., panel + 3. + row as f32 * 10., [0.85; 3]);
                 }
                 let hint = if lines.len() > SERVER_DETAIL_LINES {
                     format!(
@@ -563,15 +579,37 @@ impl Gui {
                 } else {
                     String::new()
                 };
-                b.text(&hint, w / 2. - 143., top + height - 13., [0.6; 3]);
+                b.text(&hint, x + 4., panel + SERVER_DETAILS_HEIGHT - 15., [0.6; 3]);
             }
         }
         if self.server_max_scroll(h) > 0 {
+            // GuiSlot's scroll bar: black, with a grey thumb lit along its top and left.
             let (track, top, thumb) = self.server_bar(h);
-            b.solid([w / 2. + 145., SERVER_LIST_TOP, 5., track], [0.08; 3]);
-            b.solid([w / 2. + 145., top, 5., thumb], [0.55; 3]);
-            b.solid([w / 2. + 145., top, 4., thumb - 1.], [0.75; 3]);
+            let x = w / 2. + SERVER_BAR_X;
+            b.solid([x, SERVER_LIST_TOP, 6., track], [0.; 3]);
+            b.solid([x, top, 6., thumb], grey);
+            b.solid([x, top, 5., thumb - 1.], [192. / 255.; 3]);
         }
+    }
+
+    /// The note for the connection bars under the pointer, as GuiSlotServer's lag tooltip is:
+    /// how the Legacy Tracker fares for that server.
+    fn draw_server_note(&self, b: &mut Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) {
+        let Some(i) = self.server_layout(h).into_iter().find_map(|(i, top, _)| {
+            // Four pixels about the bars, as GuiSlotServer has it.
+            let bars = w / 2. - SERVER_HALF_WIDTH + 2. + 205.;
+            inside(mouse, [bars - 4., top - 4., 18., 16.]).then_some(i)
+        }) else {
+            return;
+        };
+        let note = match self.servers.statuses.get(i) {
+            Some(crate::servers::Status::Profile(p)) if p.cached => "Legacy Tracker's last answer",
+            Some(crate::servers::Status::Profile(_)) => "Listed on Legacy Tracker",
+            Some(crate::servers::Status::Pending) => "Polling..",
+            Some(crate::servers::Status::NotListed) => "Not listed on Legacy Tracker",
+            _ => "(no connection)",
+        };
+        crate::tooltip::draw(b, &[note], mouse.map(|v| v as i32), [w as i32, h as i32]);
     }
 
     fn draw_save_login(&self, b: &mut Builder<'_>, w: f32) {
@@ -747,34 +785,29 @@ impl Gui {
         b.center("Game menu", w / 2., 40., [1.; 3]);
     }
 
-    fn draw_pet_name(&self, b: &mut Builder<'_>, w: f32) {
-        b.center("Pet Name", w / 2., 20., [1.; 3]);
-        // The name as it will show over the pet.
-        let name = crate::pet::name_text(&self.input);
-        if name.is_empty() {
-            b.center("No name", w / 2., 60., [0.5; 3]);
-        } else {
-            let width = b.width(&name);
-            b.alpha(
-                [w / 2. - width / 2. - 2., 58., width + 4., 12.],
-                [0.; 3],
-                0.25,
-            );
-            b.center(&name, w / 2., 60., [1.; 3]);
-        }
-        b.text(
-            "Name (up to 32 characters; empty for none)",
-            w / 2. - 100.,
-            108.,
-            [0.75; 3],
+    /// The Pets screen under its buttons: `pets_menu` draws the pets and the colors, and the
+    /// name is typed in a text field as every name is.
+    fn draw_pets(&self, b: &mut Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) {
+        let layout = crate::pets_menu::Layout::new(w, h);
+        crate::pets_menu::draw(
+            b,
+            &layout,
+            &self.pet_showcase,
+            (self.options.pet, self.options.pet_kitten),
+            &crate::pet::name_text(&self.input),
+            mouse,
         );
-        self.text_field(b, w / 2. - 100., 124., &self.input, true);
-        b.center("Colors: & and one of these", w / 2., 152., [0.75; 3]);
-        let codes: String = "0123456789abcdef"
-            .chars()
-            .map(|code| format!("\u{a7}{code}{code} "))
-            .collect();
-        b.center(codes.trim_end(), w / 2., 164., [1.; 3]);
+        let [x, y] = layout.field();
+        self.text_field(b, x, y, &self.input, true);
+        if self.pet_unpermitted {
+            // On the name's caption line, after the caption.
+            b.text(
+                "Needs oxide.pets on this server",
+                x + 36.,
+                y - 12.,
+                [1., 0.66, 0.33],
+            );
+        }
     }
 
     fn draw_logo_text(&self, b: &mut Builder<'_>, w: f32) {
@@ -858,6 +891,23 @@ impl Gui {
             },
             [1.; 3],
         );
+        if self.screen == Screen::OxideSettings && self.discord_unconfigured {
+            // Under the last row of buttons, over Done.
+            for (row, line) in [
+                "Discord Status has nothing to show: no Discord application ID.",
+                "Put one in discord-app-id.txt in the data folder (see the README).",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                b.center(
+                    line,
+                    w / 2.,
+                    h / 6. + 141. + row as f32 * 10.,
+                    [1., 0.82, 0.4],
+                );
+            }
+        }
         if self.screen == Screen::MultiplayerSettings {
             b.center("Chat Settings", w / 2., h / 6. - 12., [1.; 3]);
             b.center("Player Appearance", w / 2., h / 6. + 124., [1.; 3]);
@@ -958,6 +1008,32 @@ impl Gui {
         if !self.settings_error.is_empty() {
             b.center(&self.settings_error, w / 2., h - 12., [1., 0.4, 0.4]);
         }
+    }
+
+    /// GuiLanguage: the list, its title, and the warning under it (or what is being
+    /// fetched).
+    fn draw_languages(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let l = crate::menus::Layout::languages(w, h, self.languages.len());
+        let code = crate::lang::active_code();
+        let chosen = self
+            .languages
+            .iter()
+            .position(|language| language.code == self.options.language)
+            .or_else(|| self.languages.iter().position(|l| l.code == code));
+        crate::menus::languages(b, &l, self.list.scrolled, &self.languages, chosen);
+        let middle = (w / 2.).floor();
+        b.center("Language...", middle, 16., [1.; 3]);
+        let note = if self.language_notice.is_empty() {
+            // options.languageWarning is a format string: its percent sign is doubled.
+            let warning = crate::lang::key("options.languageWarning").map_or_else(
+                || "Language translations may not be 100% accurate".to_owned(),
+                |warning| warning.replace("%%", "%"),
+            );
+            format!("({warning})")
+        } else {
+            self.language_notice.clone()
+        };
+        b.center(&note, middle, h - 56., [128. / 255.; 3]);
     }
 
     fn draw_delete_world(&self, b: &mut Builder<'_>, w: f32) {
@@ -1144,7 +1220,7 @@ impl Gui {
                         w / 2. - 150.,
                         SERVER_LIST_TOP,
                         300.,
-                        server_rows(h) as f32 * SERVER_ROW_HEIGHT,
+                        server_list_bottom(h) - SERVER_LIST_TOP,
                     ],
                     [0.04; 3],
                 );

@@ -3,15 +3,27 @@
 //! The first is the cat, as release 1.6.4 has it: EntityOcelot's four coats, its size and its
 //! speeds, drawn by `entity_mesh` as ModelOcelot and RenderOcelot draw it. The others are
 //! Beta's own farm animals: a pig, a sheep, a cow and a chicken. A pet is this client's own: it
-//! is chosen under Options > Oxide Settings, no server knows of it and, for now, nobody else
-//! sees it. It is an ordinary tracked entity all the same, moved through the updates a
-//! server's entities are moved through, so that a pet another client announces can later be
-//! shown the same way.
+//! is chosen under Options > Oxide Settings and no server moves it. It is an ordinary tracked
+//! entity all the same, moved through the updates a server's entities are moved through.
+//!
+//! In singleplayer there is always the pet that was chosen. On a server there is one only for
+//! a player who holds `oxide.pets` (`PERMISSION`), which a Hydra server alone can grant: the
+//! client tells that server which pet it is (`Pet::number`, in its status), the server tells
+//! the other players' clients, and each of them draws the pet beside its owner (`others`).
+//! This client also tells where the pet is and what it is doing as that changes, and the
+//! others draw it there, so that everyone sees the same pet in the same place (`sync`). A
+//! client that is told nothing of where a pet is has it follow its owner on its own, as this
+//! one has its own follow.
 //!
 //! A pet follows its owner as a tamed cat does (EntityAIFollowOwner): it walks after them,
 //! runs when they get ahead, swims, jumps up a block and, left far behind or stuck, appears
 //! beside them again. A cat creeps along beside a sneaking owner and sits beside one who stays
 //! put. A young pet is drawn as release 1.6.4's models draw a young animal.
+//!
+//! Beside an owner who stays, it does not only look at them: now and then it looks at a mob or
+//! another player nearby, as EntityAIWatchClosest has a mob look, or away at nothing, as
+//! EntityAILookIdle has it (`Body::look`). It takes a stroll or two about them as well, and
+//! then settles down, a cat on its haunches, until its owner goes far enough to be followed.
 //!
 //! The mini ghast is Beta's ghast at a fraction of its size. It does not walk: it flies after
 //! its owner and hovers beside them, bobbing, and rises over what is in its way.
@@ -19,16 +31,33 @@
 //! Four are the Aether mod's animals, drawn as its models draw them: the phyg (a flying pig)
 //! and the flying cow, which are mini and fly as the ghast does, the sheepuff and the
 //! aerbunny, which puff up and float down when they fall. Their textures are the mod's own and
-//! are read from `pets/aether` (`Sheet`), where `import_textures` copies them from its ZIP.
+//! are read from `pets/aether` (`Sheet`).
+//!
+//! Two are dragons: the mini ender dragon is release 1.6.4's EntityDragon at an eighth of its
+//! size, drawn as ModelDragon and RenderDragon draw it, and the red dragon is the same in red.
+//! They fly as the ghast does (`dragon`).
+//!
+//! Eight are rabbits, release 1.8.9's: one for each of its furs, drawn as ModelRabbit draws
+//! it and going in hops (`rabbit`).
+//!
+//! Three walk upright, all mini: the mini player, which is its owner over again in their own
+//! skin and plays whatever emote they play, in time with them (`Companion::mirror_emote`);
+//! Herobrine, the same model in a skin of its own; and release 1.6.4's enderman (`upright`).
+//! A young mini player or Herobrine is a baby, with a small body under a large head.
+//!
+//! Five are parrots, release 1.12's, which fly beside their owner and come down to dance
+//! while there is music to hear (`parrot`).
 //!
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
-//! Textures. Minecraft's own are not in the source tree. A coat is read from
+//! Textures. Neither Minecraft's nor the mod's are in the source tree. A coat is read from
 //! `pets/cat/{ocelot,black,red,siamese}.png` in the data folder: ModelOcelot's sheet, twice as
-//! wide as it is high. `import_textures` copies them out of a Minecraft jar or a resource pack,
-//! and the first time a pet is shown they are looked for in the launcher's installed versions.
-//! A coat without a file is drawn from a plain one made here.
+//! wide as it is high. Those the folder lacks are downloaded at start-up, as the default
+//! textures are (`download`). `import_textures` copies them out of a Minecraft jar, a resource
+//! pack or the Aether mod's ZIP instead, and the first time a pet is shown the cats' are looked
+//! for in the launcher's installed versions. A coat or a sheet without a file is drawn from a
+//! plain one made here.
 
 use crate::{
     emote::model::Texture,
@@ -44,8 +73,30 @@ use std::{
 };
 use web_time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod download;
+pub mod dragon;
+pub mod others;
+pub mod parrot;
+pub mod rabbit;
+pub mod sync;
+pub mod upright;
+#[cfg(not(target_arch = "wasm32"))]
+pub use download::start as download_textures;
+pub use others::{Others, Theirs};
+use parrot::Plumage;
+use rabbit::Fur;
+
+/// The permission a player needs on a server for there to be a pet with them, and for the
+/// other players to see it. Singleplayer asks for none.
+pub const PERMISSION: &str = "oxide.pets";
+
 /// EntityOcelot's entity id in the releases that have it.
 pub const CAT: u8 = 98;
+/// EntityRabbit's, likewise.
+pub const RABBIT: u8 = 101;
+/// And EntityParrot's.
+pub const PARROT: u8 = 105;
 /// The mini ghast's id: this client's own, which no Minecraft entity has. It is drawn as
 /// Beta's ghast is, a fraction of the size.
 pub const MINI_GHAST: u8 = 156;
@@ -55,6 +106,14 @@ pub const PHYG: u8 = 157;
 pub const FLYING_COW: u8 = 158;
 pub const SHEEPUFF: u8 = 159;
 pub const AERBUNNY: u8 = 160;
+/// The mini ender dragon and the red dragon, with ids that are this client's own as well.
+pub const ENDER_DRAGON: u8 = 161;
+pub const RED_DRAGON: u8 = 162;
+/// The mini Herobrine and the mini enderman, likewise.
+pub const HEROBRINE: u8 = 163;
+pub const ENDERMAN: u8 = 164;
+/// And the mini player.
+pub const MINI_PLAYER: u8 = 165;
 /// How large the phyg and the flying cow are drawn against the pig and the cow.
 pub const MINI: f32 = 0.5;
 
@@ -114,7 +173,8 @@ impl Sheet {
     }
 }
 
-/// A cat's coat, in EntityOcelot.getTameSkin's order: its number is DataWatcher 18.
+/// A cat's coat, in EntityOcelot.getTameSkin's order: its number is DataWatcher 18. After
+/// Minecraft's four comes Oxide's own cat, Mr Chonks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Coat {
     Ocelot,
@@ -122,26 +182,50 @@ pub enum Coat {
     Tuxedo,
     Tabby,
     Siamese,
+    /// Mr Chonks: white with blobs of ginger, a ginger and white striped tail and yellow
+    /// eyes, in a coat of Oxide's own (`chonks`), on a broader body than any other cat's.
+    Chonks,
 }
 
 impl Coat {
-    pub const ALL: [Self; 4] = [Self::Ocelot, Self::Tuxedo, Self::Tabby, Self::Siamese];
+    pub const ALL: [Self; 5] = [
+        Self::Ocelot,
+        Self::Tuxedo,
+        Self::Tabby,
+        Self::Siamese,
+        Self::Chonks,
+    ];
+    /// The coats that are Minecraft's, whose textures are its own and come from its jar.
+    pub const MOJANG: [Self; 4] = [Self::Ocelot, Self::Tuxedo, Self::Tabby, Self::Siamese];
 
     pub fn from_index(index: u8) -> Self {
         Self::ALL[usize::from(index) % Self::ALL.len()]
     }
 
     fn key(self) -> &'static str {
-        ["ocelot", "tuxedo", "tabby", "siamese"][self as usize]
+        ["ocelot", "tuxedo", "tabby", "siamese", "chonks"][self as usize]
     }
 
     fn label(self) -> &'static str {
-        ["Ocelot", "Tuxedo Cat", "Tabby Cat", "Siamese Cat"][self as usize]
+        [
+            "Ocelot",
+            "Tuxedo Cat",
+            "Tabby Cat",
+            "Siamese Cat",
+            "Mr Chonks",
+        ][self as usize]
     }
 
-    /// The texture's file name, as RenderOcelot names it.
+    /// The texture's file name, as RenderOcelot names it. Mr Chonks's is in no jar: it is
+    /// Oxide's own, and `pets.zip` brings it with the others'.
     fn file(self) -> &'static str {
-        ["ocelot.png", "black.png", "red.png", "siamese.png"][self as usize]
+        [
+            "ocelot.png",
+            "black.png",
+            "red.png",
+            "siamese.png",
+            "mr_chonks.png",
+        ][self as usize]
     }
 
     /// Where a jar or a resource pack keeps the texture: release 1.6 and later, then 1.2 to 1.5.
@@ -155,7 +239,8 @@ impl Coat {
                     "ozelot.png",
                     "cat_black.png",
                     "cat_red.png",
-                    "cat_siamese.png"
+                    "cat_siamese.png",
+                    "mr_chonks.png",
                 ][self as usize]
             ),
         ]
@@ -172,30 +257,57 @@ pub enum Pet {
     Sheep,
     Cow,
     Chicken,
+    Rabbit(Fur),
+    Parrot(Plumage),
+    /// Its owner, mini.
+    MiniPlayer,
+    Herobrine,
+    Enderman,
     Ghast,
     Phyg,
     FlyingCow,
     Sheepuff,
     Aerbunny,
+    EnderDragon,
+    RedDragon,
 }
 
 impl Pet {
-    /// The Pet button's cycle.
-    const CYCLE: [Self; 14] = [
+    /// Every choice, none first, each kind's together.
+    const CYCLE: [Self; 33] = [
         Self::None,
         Self::Cat(Coat::Tuxedo),
         Self::Cat(Coat::Tabby),
         Self::Cat(Coat::Siamese),
         Self::Cat(Coat::Ocelot),
+        Self::Cat(Coat::Chonks),
         Self::Pig,
         Self::Sheep,
         Self::Cow,
         Self::Chicken,
+        Self::Rabbit(Fur::Brown),
+        Self::Rabbit(Fur::White),
+        Self::Rabbit(Fur::Black),
+        Self::Rabbit(Fur::Splotched),
+        Self::Rabbit(Fur::Gold),
+        Self::Rabbit(Fur::Salt),
+        Self::Rabbit(Fur::Toast),
+        Self::Rabbit(Fur::Killer),
+        Self::Parrot(Plumage::Red),
+        Self::Parrot(Plumage::Blue),
+        Self::Parrot(Plumage::Green),
+        Self::Parrot(Plumage::Cyan),
+        Self::Parrot(Plumage::Grey),
+        Self::MiniPlayer,
+        Self::Herobrine,
+        Self::Enderman,
         Self::Ghast,
         Self::Phyg,
         Self::FlyingCow,
         Self::Sheepuff,
         Self::Aerbunny,
+        Self::EnderDragon,
+        Self::RedDragon,
     ];
 
     /// The name the options file keeps.
@@ -207,11 +319,18 @@ impl Pet {
             Self::Sheep => "sheep",
             Self::Cow => "cow",
             Self::Chicken => "chicken",
+            Self::Rabbit(fur) => fur.key(),
+            Self::Parrot(plumage) => plumage.key(),
+            Self::MiniPlayer => "mini_player",
+            Self::Herobrine => "herobrine",
+            Self::Enderman => "enderman",
             Self::Ghast => "ghast",
             Self::Phyg => "phyg",
             Self::FlyingCow => "flying_cow",
             Self::Sheepuff => "sheepuff",
             Self::Aerbunny => "aerbunny",
+            Self::EnderDragon => "ender_dragon",
+            Self::RedDragon => "red_dragon",
         }
     }
 
@@ -219,6 +338,41 @@ impl Pet {
         Self::CYCLE
             .into_iter()
             .find(|pet| pet.key() == key)
+            .unwrap_or_default()
+    }
+
+    /// The pet's number in the status a Hydra server passes on to the other players, where 0
+    /// is no pet. A number stays its pet's for good, for clients of different versions meet:
+    /// a new pet takes one that was never used, and each kind's are kept together with room
+    /// to grow (a cat's from 1, a rabbit's from 32, a parrot's from 48).
+    pub fn number(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Cat(coat) => 1 + coat as u8,
+            Self::Pig => 16,
+            Self::Sheep => 17,
+            Self::Cow => 18,
+            Self::Chicken => 19,
+            Self::Rabbit(fur) => 32 + fur as u8,
+            Self::Parrot(plumage) => 48 + plumage as u8,
+            Self::MiniPlayer => 64,
+            Self::Herobrine => 65,
+            Self::Enderman => 66,
+            Self::Ghast => 67,
+            Self::Phyg => 68,
+            Self::FlyingCow => 69,
+            Self::Sheepuff => 70,
+            Self::Aerbunny => 71,
+            Self::EnderDragon => 72,
+            Self::RedDragon => 73,
+        }
+    }
+
+    /// The pet a number is; none for one this client does not know, a later client's.
+    pub fn from_number(number: u8) -> Self {
+        Self::CYCLE
+            .into_iter()
+            .find(|pet| pet.number() == number)
             .unwrap_or_default()
     }
 
@@ -230,12 +384,97 @@ impl Pet {
             Self::Sheep => "Sheep",
             Self::Cow => "Cow",
             Self::Chicken => "Chicken",
+            Self::Rabbit(fur) => fur.label(),
+            Self::Parrot(plumage) => plumage.label(),
+            Self::MiniPlayer => "Mini Me",
+            Self::Herobrine => "Mini Herobrine",
+            Self::Enderman => "Mini Enderman",
             Self::Ghast => "Mini Ghast",
             Self::Phyg => "Flying Pig",
             Self::FlyingCow => "Flying Cow",
             Self::Sheepuff => "Sheepuff",
             Self::Aerbunny => "Aerbunny",
+            Self::EnderDragon => "Mini Ender Dragon",
+            Self::RedDragon => "Red Dragon",
         }
+    }
+
+    /// Every choice, in the order the Pets screen shows them: none first.
+    pub fn choices() -> &'static [Self] {
+        &Self::CYCLE
+    }
+
+    /// Whether two are the one kind of pet: the same animal, whatever its coat, fur or
+    /// plumage.
+    pub fn same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
+    /// One of each kind, none first: the Pets screen's grid. A cat, a rabbit and a parrot
+    /// stand for all of theirs.
+    pub fn kinds() -> Vec<Self> {
+        let mut kinds: Vec<Self> = Vec::new();
+        for pet in Self::CYCLE {
+            if !kinds.iter().any(|kind| kind.same_kind(pet)) {
+                kinds.push(pet);
+            }
+        }
+        kinds
+    }
+
+    /// Every choice of this one's kind: a cat's coats, a rabbit's furs, a parrot's plumages,
+    /// and of the others itself alone.
+    pub fn variants(self) -> Vec<Self> {
+        Self::CYCLE
+            .into_iter()
+            .filter(|pet| pet.same_kind(self))
+            .collect()
+    }
+
+    /// What its kind is called, where one stands for all of its kind.
+    pub fn kind_label(self) -> &'static str {
+        match self {
+            Self::None => "No pet",
+            Self::Cat(_) => "Cat",
+            Self::Rabbit(_) => "Rabbit",
+            Self::Parrot(_) => "Parrot",
+            _ => self.label(),
+        }
+    }
+
+    /// The entity that draws it standing still, for a menu to show: the mob and its data.
+    pub fn standing(self, young: bool) -> Option<(u8, Metadata)> {
+        Some((self.mob()?, self.metadata(young, 0, false)))
+    }
+
+    /// The data its entity carries: 12 is a young animal's age (anything but 0). A cat's 0
+    /// holds the sneaking (2) and sprinting (8) flags, its 16 sitting (1) and tamed (4), its
+    /// 18 the coat. The others' 16 is Beta's own: a sheep's is its wool, white and unshorn.
+    fn metadata(self, young: bool, gait: u8, sitting: bool) -> Metadata {
+        // A rabbit's 18 is its fur, as EntityRabbit's is its type.
+        let coat = match self {
+            Self::Cat(coat) => coat,
+            Self::Rabbit(fur) => {
+                return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, fur as u8)]);
+            }
+            // A parrot's 18 is its plumage, as EntityParrot's is its variant, and its 16 is 1
+            // while it dances.
+            Self::Parrot(plumage) => {
+                return Metadata::from([
+                    (0, 0),
+                    (12, u8::from(young)),
+                    (16, u8::from(sitting)),
+                    (18, plumage as u8),
+                ]);
+            }
+            _ => return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]),
+        };
+        Metadata::from([
+            (0, gait),
+            (12, u8::from(young)),
+            (16, 4 | u8::from(sitting)),
+            (18, coat as u8),
+        ])
     }
 
     /// The mob that draws it: EntityOcelot's id for a cat, Beta's own for the others.
@@ -247,17 +486,42 @@ impl Pet {
             Self::Sheep => 91,
             Self::Cow => 92,
             Self::Chicken => 93,
+            Self::Rabbit(_) => RABBIT,
+            Self::Parrot(_) => PARROT,
+            Self::MiniPlayer => MINI_PLAYER,
+            Self::Herobrine => HEROBRINE,
+            Self::Enderman => ENDERMAN,
             Self::Ghast => MINI_GHAST,
             Self::Phyg => PHYG,
             Self::FlyingCow => FLYING_COW,
             Self::Sheepuff => SHEEPUFF,
             Self::Aerbunny => AERBUNNY,
+            Self::EnderDragon => ENDER_DRAGON,
+            Self::RedDragon => RED_DRAGON,
         })
     }
 
     /// Whether it flies beside its owner rather than walking after them.
-    fn flies(self) -> bool {
-        matches!(self, Self::Ghast | Self::Phyg | Self::FlyingCow)
+    pub fn flies(self) -> bool {
+        matches!(
+            self,
+            Self::Ghast
+                | Self::Phyg
+                | Self::FlyingCow
+                | Self::EnderDragon
+                | Self::RedDragon
+                | Self::Parrot(_)
+        )
+    }
+
+    /// Whether it dances while there is music to hear: a parrot.
+    fn dances(self) -> bool {
+        matches!(self, Self::Parrot(_))
+    }
+
+    /// Whether it goes in hops rather than walking: a rabbit.
+    fn hops(self) -> bool {
+        matches!(self, Self::Rabbit(_))
     }
 
     /// Whether it floats down when it falls: EntityChicken's flutter, and the puffed-up
@@ -274,6 +538,13 @@ impl Pet {
             Self::Pig => (0.9, 0.9),
             Self::Sheep | Self::Cow => (0.9, 1.3),
             Self::Chicken => (0.3, 0.7),
+            // EntityRabbit.setSize in release 1.8.9.
+            Self::Rabbit(_) => (0.6, 0.7),
+            // EntityParrot's 0.5 across; its model is 9 pixels high.
+            Self::Parrot(_) => (0.5, 0.6),
+            // A player's 0.6 by 1.8 and an enderman's 0.6 by 2.9, at half the size.
+            Self::MiniPlayer | Self::Herobrine => (0.3, 0.9),
+            Self::Enderman => (0.3, 1.45),
             // Its body and what hangs under it, at `GHAST_SCALE`.
             Self::Ghast => (0.6, 0.9),
             // A pig and a cow at `MINI`.
@@ -281,6 +552,8 @@ impl Pet {
             Self::FlyingCow => (0.45, 0.7),
             Self::Sheepuff => (0.9, 1.3),
             Self::Aerbunny => (0.4, 0.5),
+            // Its body and legs at `dragon::SCALE`; its wings pass through what they meet.
+            Self::EnderDragon | Self::RedDragon => (0.8, 0.6),
         };
         let scale = if young { 0.5 } else { 1. };
         (width / 2. * scale, height * scale)
@@ -296,19 +569,25 @@ impl Pet {
             Self::Sheep => (22.6, 14.6),
             Self::Cow => (26., 18.),
             Self::Chicken => (15., 10.),
+            // The tips of its ears; a young one's head is as large, on half the body.
+            Self::Rabbit(_) => (17., 12.),
+            // The top of its crest.
+            Self::Parrot(_) => (12., 7.2),
+            // A player's 30 pixels at half the size; the baby's 12 of body and 8 of head, at
+            // `upright::BABY`.
+            Self::MiniPlayer | Self::Herobrine => (15., 9.),
+            // ModelEnderman's 45 pixels at `upright::ENDERMAN_SCALE`.
+            Self::Enderman => (22.5, 13.5),
             // 24 pixels of a model drawn at `GHAST_SCALE`.
             Self::Ghast => (14.4, 9.6),
             Self::Phyg => (10., 9.),
             Self::FlyingCow => (13., 10.),
             Self::Sheepuff => (22.6, 14.6),
             Self::Aerbunny => (14., 8.4),
+            // The scales on its back, 60 pixels up a model drawn at `dragon::SCALE`.
+            Self::EnderDragon | Self::RedDragon => (7.5, 5.1),
         };
         (if young { small } else { grown }) / 16. + 0.45
-    }
-
-    pub fn next(self) -> Self {
-        let at = Self::CYCLE.iter().position(|pet| *pet == self).unwrap_or(0);
-        Self::CYCLE[(at + 1) % Self::CYCLE.len()]
     }
 }
 
@@ -350,7 +629,7 @@ pub fn folder() -> PathBuf {
     crate::settings::root().join("pets")
 }
 
-static TEXTURES: Mutex<Option<[Arc<Texture>; 4]>> = Mutex::new(None);
+static TEXTURES: Mutex<Option<[Arc<Texture>; 5]>> = Mutex::new(None);
 
 /// A coat's texture, read the first time one is asked for.
 pub fn texture(coat: Coat) -> Arc<Texture> {
@@ -401,16 +680,21 @@ fn plain([r, g, b]: [u8; 3]) -> Arc<Texture> {
 fn reload_textures() {
     *TEXTURES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SHEETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    dragon::forget();
+    rabbit::forget();
+    parrot::forget();
+    upright::forget();
 }
 
-fn load_textures() -> [Arc<Texture>; 4] {
-    // Tests draw the coats made here: they neither read nor fill the player's data folder.
+fn load_textures() -> [Arc<Texture>; 5] {
+    // Tests draw the coats made here, and Mr Chonks in the one painted for him: they neither
+    // read nor fill the player's data folder.
     if cfg!(test) {
-        return Coat::ALL.map(drawn);
+        return Coat::ALL.map(standby);
     }
     let folder = folder().join("cat");
     #[cfg(not(target_arch = "wasm32"))]
-    if Coat::ALL
+    if Coat::MOJANG
         .iter()
         .any(|coat| !folder.join(coat.file()).is_file())
     {
@@ -419,13 +703,23 @@ fn load_textures() -> [Arc<Texture>; 4] {
     Coat::ALL.map(|coat| {
         let path = folder.join(coat.file());
         let Ok(bytes) = crate::fs::read(&path) else {
-            return drawn(coat);
+            return standby(coat);
         };
         wide_texture(&bytes).unwrap_or_else(|error| {
             eprintln!("Pet texture skipped ({}): {error:#}", path.display());
-            drawn(coat)
+            standby(coat)
         })
     })
+}
+
+/// The coat a cat wears while its file is not there: a plain one. Where nothing is downloaded,
+/// in tests and on the web, Mr Chonks keeps the coat painted for him.
+fn standby(coat: Coat) -> Arc<Texture> {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    if coat == Coat::Chonks {
+        return chonks();
+    }
+    drawn(coat)
 }
 
 /// A model's texture from a PNG: a sheet 64 by 32 or a multiple of it, as ModelOcelot's and
@@ -442,11 +736,28 @@ fn wide_texture(bytes: &[u8]) -> Result<Arc<Texture>> {
     Texture::from_png(bytes)
 }
 
+/// Whether a pixel of the plain Mr Chonks's body is in one of his ginger blobs, each three
+/// pixels square: one on either flank and two on his back, none on his belly.
+fn blob(x: u32, y: u32) -> bool {
+    [(22, 10), (33, 15), (38, 8), (37, 17)]
+        .iter()
+        .any(|&(bx, by)| x.abs_diff(bx) <= 1 && y.abs_diff(by) <= 1)
+}
+
 /// A plain coat for when the game's own texture is not there: each of ModelOcelot's boxes in
 /// the coat's colors, with eyes, a nose and the coat's markings.
 fn drawn(coat: Coat) -> Arc<Texture> {
     use image::{Rgba, RgbaImage};
     let [fur, marking, muzzle, socks, tail, eyes] = match coat {
+        // White, with ginger ears, blobs and tail tip.
+        Coat::Chonks => [
+            [246, 244, 238],
+            [222, 134, 52],
+            [250, 248, 244],
+            [246, 244, 238],
+            [222, 134, 52],
+            [222, 200, 64],
+        ],
         Coat::Ocelot => [
             [226, 186, 84],
             [98, 66, 30],
@@ -512,13 +823,15 @@ fn drawn(coat: Coat) -> Arc<Texture> {
         };
         fill(u, v, 2 * (w + d), d + h, color);
         match index {
-            // The body lies along its box's height: bands across the tabby, spots on the ocelot.
+            // The body lies along its box's height: bands across the tabby, spots on the ocelot,
+            // a few blobs on Mr Chonks.
             4 => {
                 for y in v..v + d + h {
                     for x in u..u + 2 * (w + d) {
                         let marked = match coat {
                             Coat::Tabby => y % 4 == 0,
                             Coat::Ocelot => (x * 7 + y * 13) % 11 == 0,
+                            Coat::Chonks => blob(x, y),
                             _ => false,
                         };
                         if marked {
@@ -543,9 +856,21 @@ fn drawn(coat: Coat) -> Arc<Texture> {
     Texture::from_png(&png).expect("a coat made here can be read")
 }
 
+/// Mr Chonks's coat, on ModelOcelot's sheet: white, with a few blobs of ginger on his back
+/// and flanks; a white head, ginger over the top of it and down to his yellow eyes, with a
+/// white blaze between; and a tail in rings of ginger and white. It is Oxide's own, painted
+/// by hand (`assets/pets/mr_chonks.png`), and `pets.zip` brings it with the other pets'
+/// textures: it is part of the client only where `standby` wants it.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn chonks() -> Arc<Texture> {
+    wide_texture(include_bytes!("../../../../assets/pets/mr_chonks.png"))
+        .expect("Mr Chonks's coat is a cat's sheet")
+}
+
 /// Copies the pets' textures out of an archive into the data folder, and has them read again:
-/// the cats' from a Minecraft jar (release 1.2 or later) or a resource pack, the Aether
-/// animals' from the Aether mod's ZIP or a jar it was put into. Returns how many it had.
+/// the cats', the rabbits' and the dragon's from a Minecraft jar (release 1.2 or later; the
+/// rabbits are in 1.8 and later) or a resource pack, the Aether animals' from the Aether mod's
+/// ZIP or a jar it was put into. Returns how many it had.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     let count = import_into(source, &folder())?;
@@ -553,8 +878,54 @@ pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     Ok(count)
 }
 
+/// Whether a file is a texture of its kind: a dragon's sheet and a parrot's are square,
+/// Herobrine's is a player's skin, and the others' are twice as wide as they are high.
+#[cfg(not(target_arch = "wasm32"))]
+fn valid_texture(kind: &str, bytes: &[u8]) -> Result<()> {
+    match kind {
+        "dragon" => dragon::check(bytes).map(|_| ()),
+        "parrot" => parrot::check(bytes).map(|_| ()),
+        "herobrine" => upright::check_skin(bytes).map(|_| ()),
+        _ => wide_texture(bytes).map(|_| ()),
+    }
+}
+
+/// Where a jar or a resource pack keeps one of the enderman's textures: release 1.6 and later,
+/// then 1.0 to 1.5.
+#[cfg(not(target_arch = "wasm32"))]
+fn enderman_archive_names(file: &str) -> [String; 2] {
+    [
+        format!("assets/minecraft/textures/entity/enderman/{file}"),
+        format!("mob/{file}"),
+    ]
+}
+
+/// Where a jar or a resource pack keeps one of the dragon's textures: release 1.6 and later,
+/// then 1.0 to 1.5.
+#[cfg(not(target_arch = "wasm32"))]
+fn dragon_archive_names(file: &str) -> [String; 2] {
+    let old = if file == "dragon.png" {
+        "ender.png"
+    } else {
+        "ender_eyes.png"
+    };
+    [
+        format!("assets/minecraft/textures/entity/enderdragon/{file}"),
+        format!("mob/enderdragon/{old}"),
+    ]
+}
+
+/// Where a jar or a resource pack keeps a rabbit's texture; there has only ever been the one
+/// place.
+#[cfg(not(target_arch = "wasm32"))]
+fn rabbit_archive_names(file: &str) -> [String; 2] {
+    let name = format!("assets/minecraft/textures/entity/rabbit/{file}");
+    [name.clone(), name]
+}
+
 /// `import_textures` into `folder`: the cats' into its `cat`, the Aether animals' into its
-/// `aether`.
+/// `aether`, the dragon's into its `dragon`, the rabbits' into its `rabbit`, the enderman's
+/// into its `enderman`. Herobrine's skin is in no jar.
 #[cfg(not(target_arch = "wasm32"))]
 fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usize> {
     use std::io::Read;
@@ -562,10 +933,18 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
         .with_context(|| format!("Could not open {}", source.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("{} is not a jar or a ZIP", source.display()))?;
-    let wanted = Coat::ALL
+    let wanted = Coat::MOJANG
         .map(|coat| ("cat", coat.file(), coat.archive_names()))
         .into_iter()
-        .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())));
+        .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())))
+        .chain(dragon::FILES.map(|file| ("dragon", file, dragon_archive_names(file))))
+        .chain(Fur::ALL.map(|fur| ("rabbit", fur.file(), rabbit_archive_names(fur.file()))))
+        .chain(upright::ENDERMAN_FILES.map(|file| ("enderman", file, enderman_archive_names(file))))
+        .chain(Plumage::ALL.map(|plumage| {
+            // There has only ever been the one place for a parrot's.
+            let name = format!("assets/minecraft/textures/entity/parrot/{}", plumage.file());
+            ("parrot", plumage.file(), [name.clone(), name])
+        }));
     let mut found = 0;
     for (kind, file, names) in wanted {
         for name in names {
@@ -574,7 +953,8 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
             };
             let mut bytes = Vec::new();
             // A sheet is a few kilobytes; nothing much larger is one.
-            if entry.take(4 << 20).read_to_end(&mut bytes).is_err() || wide_texture(&bytes).is_err()
+            if entry.take(4 << 20).read_to_end(&mut bytes).is_err()
+                || valid_texture(kind, &bytes).is_err()
             {
                 continue;
             }
@@ -587,7 +967,7 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
     }
     ensure!(
         found > 0,
-        "{} has no pet textures: the cats' are in Minecraft 1.2 and later, the Aether animals' in the Aether mod",
+        "{} has no pet textures: the cats' and the dragon's are in Minecraft 1.2 and later, the rabbits' in 1.8 and later, the Aether animals' in the Aether mod",
         source.display()
     );
     Ok(found)
@@ -626,7 +1006,7 @@ fn discover(pets: &std::path::Path) {
         .collect();
     jars.sort();
     for (_, jar) in jars {
-        if import_into(&jar, pets).is_ok_and(|count| count >= Coat::ALL.len()) {
+        if import_into(&jar, pets).is_ok_and(|count| count >= Coat::MOJANG.len()) {
             println!("Pet textures: copied from {}", jar.display());
             return;
         }
@@ -652,10 +1032,37 @@ const RUN_FROM: f64 = 7.;
 const RUN_TO: f64 = 4.5;
 /// EntityAIFollowOwner: 12 blocks behind, it appears beside the owner.
 const TELEPORT: f64 = 12.;
+/// A rabbit's hop and its bound: how fast it leaves the ground, along and up, in blocks a
+/// tick, and the ticks it then stays on the ground before the next.
+const HOP: (f64, f64, u8) = (0.5, 0.2, 1);
+const HOP_FAR: (f64, f64, u8) = (0.8, 0.3, 0);
 /// Ticks without getting anywhere before it appears beside the owner, and ticks at rest
 /// before it sits.
 const STUCK: u32 = 60;
 const SIT_AFTER: u32 = 120;
+/// The ticks it looks at its owner on coming to rest beside them, and each time it looks at
+/// them again; EntityAIWatchClosest's 40 to 80 at a mob or another player, who must be within
+/// its 8 blocks; and EntityAILookIdle's 20 to 40 away at nothing.
+const WATCH_FIRST: u32 = 40;
+const WATCH_OWNER: (u32, u32) = (60, 160);
+const WATCH: (u32, u32) = (40, 80);
+const LOOK_IDLE: (u32, u32) = (20, 40);
+const SIGHT: f64 = 8.;
+/// The strolls a pet takes beside an owner who stays before it settles down, the ticks it
+/// waits before each, and the ticks one may take before it is given up.
+const STROLLS: (u32, u32) = (1, 3);
+const STROLL_AFTER: (u32, u32) = (100, 240);
+const STROLL_FOR: u32 = 80;
+/// How far from its owner a stroll takes it: never so far that it must come after them.
+const STROLL_NEAR: (f64, f64) = (1.2, 2.6);
+/// A stroll's pace against a walk's, and a rabbit's hop on one: half the hop it follows in,
+/// and a longer wait on the ground after it.
+const AMBLE: f64 = 0.7;
+const HOP_SHORT: (f64, f64, u8) = (0.25, 0.2, 8);
+/// The ticks one that flies takes around its owner to another side of them, and how hard it
+/// is pushed that way each tick.
+const FLIT: (u32, u32) = (30, 70);
+const FLIT_PUSH: f64 = 0.012;
 
 /// The mini ghast's size against the 16-pixel block its model is made in (Beta's ghast is 4.5),
 /// grown and young.
@@ -666,13 +1073,87 @@ const HOVER: f64 = 1.3;
 const BOB: f64 = 0.15;
 const KEEP: f64 = 1.75;
 
-/// What a pet follows: the local player.
+/// What a pet follows: the local player, or for another player's pet that player.
 #[derive(Clone, Copy, Debug)]
 pub struct Owner {
     pub feet: DVec3,
     pub sneaking: bool,
+    /// There is music for them to hear: a record in a jukebox nearby, or the game's own.
+    pub music: bool,
 }
 
+/// A mob or a player near enough for a pet to look at: its entity's id and where its eyes are.
+pub type Sight = (i32, DVec3);
+
+/// The mobs and the other players within `SIGHT` and a little of `near`, for the pet there to
+/// look at: `Companion::sights`. The dying are not looked at.
+pub fn sights(entities: &Entities, near: DVec3, now: Instant) -> Vec<Sight> {
+    sights_within(entities, near, SIGHT + 4., now)
+}
+
+/// The mobs and the other players within `reach` of `near`, where their eyes are.
+pub fn sights_within(entities: &Entities, near: DVec3, reach: f64, now: Instant) -> Vec<Sight> {
+    let reach = reach * reach;
+    entities
+        .tracked
+        .iter()
+        .filter(|(id, entity)| {
+            matches!(entity.kind, Kind::Mob(_) | Kind::Player(_))
+                && entities.own_id != Some(**id)
+                && !entity.dying()
+        })
+        .filter_map(|(id, entity)| {
+            let (position, _) = entity.transform(now);
+            if position.distance_squared(near) > reach {
+                return None;
+            }
+            let bounds = crate::targeting::entity_bounds(&entity.kind, entity.byte(16), position)?;
+            Some((*id, position + DVec3::Y * bounds.size().y * 0.85))
+        })
+        .collect()
+}
+
+/// Numbers for what a pet does by chance. SplitMix64: any state will do, and a pet's whims
+/// and particles need no better.
+#[derive(Debug, Default)]
+struct Chance(u64);
+
+impl Chance {
+    /// A number from 0 up to 1, as Random.nextDouble gives one.
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// A whole number from `low` to `high`, either of them too.
+    fn between(&mut self, (low, high): (u32, u32)) -> u32 {
+        low + (self.next() * f64::from(high - low + 1)) as u32
+    }
+}
+
+/// What a pet that is going nowhere looks at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gaze {
+    Owner,
+    /// A mob or another player: its entity's id.
+    Other(i32),
+    /// Nothing: the yaw it looks along.
+    Away(f32),
+}
+
+/// A stroll beside an owner who stays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stroll {
+    /// On foot, to this place.
+    To(DVec3),
+    /// On the wing, around the owner: 1 one way, -1 the other.
+    Around(f64),
+}
+
+/// `Rest` is not being after its owner: it stands, sits or strolls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gait {
     Rest,
@@ -694,20 +1175,49 @@ struct Body {
     blocked: bool,
     gait: Gait,
     sitting: bool,
+    /// A parrot's: it has come down beside its owner to dance to the music.
+    dancing: bool,
     resting: u32,
     stuck: u32,
+    /// Ticks on the ground before a rabbit's next hop.
+    pause: u8,
+    /// What it looks at while it goes nowhere, and the ticks it still does.
+    gaze: Gaze,
+    gaze_for: u32,
+    /// The stroll it is on, and the ticks before it gives that up.
+    stroll: Option<Stroll>,
+    stroll_for: u32,
+    /// The strolls it still takes before it settles down, and the ticks until the next.
+    strolls: u8,
+    idle: u32,
+    /// It did not move in its last tick (`sync::stays`).
+    still: bool,
     /// Where the entity that draws it was last sent.
     sent: DVec3,
 }
 
-/// The local player's pet and the entities that draw it.
+/// A player's pet and the entities that draw it: the local player's, or one of the other
+/// players' (`Others`).
 #[derive(Default)]
 pub struct Companion {
     pub entities: Entities,
     body: Option<Body>,
     /// When the next tick is due.
     tick: Option<Instant>,
+    /// The portal particles an enderman has given off since the game last took them
+    /// (`take_particles`): where each ends, and how far from there it starts.
+    particles: Vec<(DVec3, DVec3)>,
+    /// What the particles' places are drawn from.
+    chance: Chance,
+    /// The mobs and the other players about, for the pet to look at now and then: the game
+    /// names them each frame (`sights`).
+    pub sights: Vec<Sight>,
+    /// What it looks at and where it strolls are drawn from this.
+    whim: Chance,
 }
+
+/// An enderman's particles that wait to be taken: more than a few ticks' worth are not kept.
+const PARTICLES_KEPT: usize = 64;
 
 fn bounds(position: DVec3, half: f64, height: f64) -> BoundingBox {
     BoundingBox {
@@ -783,6 +1293,70 @@ fn spot_near(
     best.map(|(_, position)| position)
 }
 
+/// The floor a pet at `at` would stand on, if it can stand there: one within a step of where
+/// `at` is, with room over it, and no liquid.
+fn footing(terrain: &Terrain, at: DVec3, half: f64, height: f64) -> Option<f64> {
+    let cell = at.floor().as_ivec3();
+    let floor = [cell - IVec3::Y, cell]
+        .into_iter()
+        .flat_map(|cell| terrain.collision(cell))
+        .map(|b| b.max.y)
+        .filter(|top| (top - at.y).abs() <= STEP + 1e-6)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if floor == f64::NEG_INFINITY {
+        return None;
+    }
+    let bb = bounds(DVec3::new(at.x, floor, at.z), half, height);
+    (terrain.area_loaded(bb.min, bb.max)
+        && !crate::movement_environment::any_liquid(terrain, bb)
+        && !obstacles(terrain, bb).iter().any(|b| b.intersects(bb)))
+    .then_some(floor)
+}
+
+/// Somewhere for a pet at `position` to stroll to: a place `STROLL_NEAR` from its owner and a
+/// block or more from itself, with floor all the way there that it can walk without a jump.
+/// A few are tried; among walls and holes there may be none.
+fn stroll_spot(
+    terrain: &Terrain,
+    position: DVec3,
+    feet: DVec3,
+    (half, height): (f64, f64),
+    whim: &mut Chance,
+) -> Option<DVec3> {
+    for _ in 0..4 {
+        let angle = whim.next() * std::f64::consts::TAU;
+        let reach = STROLL_NEAR.0 + (STROLL_NEAR.1 - STROLL_NEAR.0) * whim.next();
+        let way = DVec3::new(
+            feet.x + angle.cos() * reach - position.x,
+            0.,
+            feet.z + angle.sin() * reach - position.z,
+        );
+        let length = way.length();
+        if length < 1. {
+            continue;
+        }
+        let steps = (length * 2.).ceil();
+        let mut level = position.y;
+        let mut step = 0.;
+        let clear = loop {
+            if step >= steps {
+                break true;
+            }
+            step += 1.;
+            let at = position + way * (step / steps);
+            match footing(terrain, DVec3::new(at.x, level, at.z), half, height) {
+                Some(floor) => level = floor,
+                None => break false,
+            }
+        };
+        if clear {
+            let spot = position + way;
+            return Some(DVec3::new(spot.x, level, spot.z));
+        }
+    }
+    None
+}
+
 impl Body {
     fn new(position: DVec3, owner: Owner) -> Self {
         Self {
@@ -795,10 +1369,137 @@ impl Body {
             blocked: false,
             gait: Gait::Rest,
             sitting: false,
+            dancing: false,
             resting: 0,
             stuck: 0,
+            pause: 0,
+            gaze: Gaze::Owner,
+            gaze_for: WATCH_FIRST,
+            stroll: None,
+            stroll_for: 0,
+            strolls: 1,
+            idle: STROLL_AFTER.1,
+            still: false,
             sent: position,
         }
+    }
+
+    /// The pet as it is told to the other players' clients (`sync`).
+    fn pose(&self) -> sync::Pose {
+        sync::Pose {
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            sitting: self.sitting,
+            sneaking: self.gait == Gait::Sneak,
+            sprinting: self.gait == Gait::Sprint,
+            dancing: self.dancing,
+            still: self.still,
+        }
+    }
+
+    /// Another player's pet, put where its owner's client has it and doing what it does
+    /// there, in place of a tick of its own. True when that is so far from where it was that
+    /// it appears there rather than goes there. What it would do on its own waits: left to
+    /// itself again, it carries on from here.
+    fn lead(&mut self, pose: sync::Pose, owner: Owner) -> bool {
+        let leapt = self.position.distance_squared(pose.position) > sync::LEAP * sync::LEAP;
+        if leapt {
+            *self = Self::new(pose.position, owner);
+        }
+        self.position = pose.position;
+        self.velocity = DVec3::NEG_Y * 0.08;
+        self.yaw = pose.yaw;
+        self.pitch = pose.pitch;
+        self.gait = match pose {
+            sync::Pose { sneaking: true, .. } => Gait::Sneak,
+            sync::Pose {
+                sprinting: true, ..
+            } => Gait::Sprint,
+            sync::Pose { still: true, .. } => Gait::Rest,
+            _ => Gait::Walk,
+        };
+        self.sitting = pose.sitting;
+        self.dancing = pose.dancing;
+        self.still = pose.still;
+        self.stuck = 0;
+        leapt
+    }
+
+    /// Where a pet that is going nowhere looks, as a yaw and a pitch to turn to: at its owner
+    /// for a while, then perhaps at a mob or another player within `SIGHT`, or away at
+    /// nothing, and at its owner again. `eyes` are its own.
+    fn look(
+        &mut self,
+        eyes: DVec3,
+        owner: Owner,
+        sights: &[Sight],
+        whim: &mut Chance,
+    ) -> (f32, f32) {
+        let seen = |id: i32| {
+            sights
+                .iter()
+                .find(|(other, at)| *other == id && at.distance(eyes) < SIGHT + 2.)
+                .map(|(_, at)| *at)
+        };
+        if self.gaze_for == 0 || matches!(self.gaze, Gaze::Other(id) if seen(id).is_none()) {
+            let near: Vec<i32> = sights
+                .iter()
+                .filter(|(_, at)| (0.5..SIGHT).contains(&at.distance(eyes)))
+                .map(|(id, _)| *id)
+                .collect();
+            // From its owner it mostly looks elsewhere; from elsewhere, mostly back at them.
+            let (other, away) = if self.gaze == Gaze::Owner {
+                (0.5, 0.8)
+            } else {
+                (0.25, 0.4)
+            };
+            let roll = whim.next();
+            let (gaze, ticks) = if roll < other && !near.is_empty() {
+                let pick = (whim.next() * near.len() as f64) as usize;
+                (Gaze::Other(near[pick.min(near.len() - 1)]), WATCH)
+            } else if roll < away {
+                let yaw = (whim.next() * std::f64::consts::TAU) as f32;
+                (Gaze::Away(yaw), LOOK_IDLE)
+            } else {
+                (Gaze::Owner, WATCH_OWNER)
+            };
+            self.gaze = gaze;
+            self.gaze_for = whim.between(ticks);
+        }
+        self.gaze_for -= 1;
+        let at = match self.gaze {
+            // Their eyes.
+            Gaze::Owner => owner.feet + DVec3::Y * 1.62,
+            Gaze::Other(id) => seen(id).unwrap_or(eyes),
+            Gaze::Away(yaw) => return (yaw, 0.),
+        };
+        let to = at - eyes;
+        if to.x.hypot(to.z) < 1e-3 {
+            return (self.yaw, self.pitch);
+        }
+        (yaw_toward(to), -(to.y.atan2(to.x.hypot(to.z)) as f32))
+    }
+
+    /// Following is over: beside its owner again, it has its strolls to take before it
+    /// settles down.
+    fn arrive(&mut self, whim: &mut Chance) {
+        self.strolls = whim.between(STROLLS) as u8;
+        self.idle = whim.between(STROLL_AFTER);
+    }
+
+    /// Whether the next stroll is to begin this tick: it counts the ticks down to it.
+    fn stroll_due(&mut self, whim: &mut Chance) -> bool {
+        if self.strolls == 0 {
+            return false;
+        }
+        if self.idle > 0 {
+            self.idle -= 1;
+            return false;
+        }
+        self.strolls -= 1;
+        self.idle = whim.between(STROLL_AFTER);
+        true
     }
 
     /// One tick. Returns whether it appeared somewhere else rather than moving there.
@@ -806,11 +1507,23 @@ impl Body {
     /// owner, `KEEP` to their side at the height of their shoulder: it is drawn to that from
     /// further out and pushed back to it from nearer in, and it brakes as it arrives, so that
     /// it neither flies into its owner nor comes to rest over their head.
-    fn fly(&mut self, pet: Pet, young: bool, owner: Owner, terrain: &Terrain) -> bool {
+    fn fly(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Owner,
+        terrain: &Terrain,
+        sights: &[Sight],
+        whim: &mut Chance,
+    ) -> bool {
         let (half, height) = pet.size(young);
         let bb = bounds(self.position, half, height);
         let loaded = terrain.area_loaded(bb.min - DVec3::ONE, bb.max + DVec3::ONE);
-        let hover = owner.feet + DVec3::Y * HOVER;
+        // A parrot at rest beside an owner who hears music comes down to their feet, where it
+        // dances, as EntityParrot does by a jukebox; it flies up again to follow them, or when
+        // the music stops.
+        self.dancing = pet.dances() && owner.music && self.gait == Gait::Rest;
+        let hover = owner.feet + DVec3::Y * if self.dancing { 0. } else { HOVER };
         let to_owner = hover - self.position;
         let distance = to_owner.length();
         if !loaded || distance > TELEPORT || self.stuck > STUCK {
@@ -826,12 +1539,8 @@ impl Body {
         let across = to_owner.x.hypot(to_owner.z);
         // How far outside its place it is; inside it, less than nothing.
         let error = across - KEEP;
-        let follow = error
-            > if self.gait == Gait::Rest {
-                FOLLOW_FROM - KEEP
-            } else {
-                0.25
-            };
+        let followed = self.gait != Gait::Rest;
+        let follow = error > if followed { 0.25 } else { FOLLOW_FROM - KEEP };
         self.gait = if !follow {
             Gait::Rest
         } else if distance > RUN_FROM || (self.gait == Gait::Sprint && distance > RUN_TO) {
@@ -841,9 +1550,6 @@ impl Body {
         };
         // Its age, which the bob goes by.
         self.resting = self.resting.wrapping_add(1);
-        let turn = if follow { 30_f32 } else { 10. }.to_radians();
-        self.yaw += shortest_turn(self.yaw, yaw_toward(to_owner)).clamp(-turn, turn);
-        self.pitch = 0.;
         // The way to its owner; right over or under them, the way it faces.
         let inward = if across > 1e-3 {
             DVec3::new(to_owner.x, 0., to_owner.z) / across
@@ -851,6 +1557,42 @@ impl Body {
             let yaw = f64::from(self.yaw);
             DVec3::new(-yaw.sin(), 0., yaw.cos())
         };
+        // Beside an owner who stays it flits around them to another side now and then, and
+        // after a few of those keeps its place. One that dances stays where it dances.
+        if follow || self.dancing {
+            self.stroll = None;
+        } else if followed {
+            self.arrive(whim);
+        } else if self.stroll.is_some() {
+            self.stroll_for = self.stroll_for.saturating_sub(1);
+            if self.stroll_for == 0 {
+                self.stroll = None;
+            }
+        } else if self.stroll_due(whim) {
+            let side = if whim.next() < 0.5 { -1. } else { 1. };
+            self.stroll = Some(Stroll::Around(side));
+            self.stroll_for = whim.between(FLIT);
+        }
+        let around = match self.stroll {
+            Some(Stroll::Around(side)) => DVec3::new(-inward.z, 0., inward.x) * side,
+            _ => DVec3::ZERO,
+        };
+        // It looks at its owner while it follows them and along its way while it flits;
+        // otherwise where `look` has it look, and it turns there slowly: most of these turn
+        // with their whole body. None of them looks up or down.
+        let (yaw, turn) = if follow {
+            self.gaze = Gaze::Owner;
+            self.gaze_for = WATCH_FIRST;
+            (yaw_toward(to_owner), 30_f32)
+        } else if self.stroll.is_some() {
+            (yaw_toward(around), 10.)
+        } else {
+            let eyes = self.position + DVec3::Y * height * 0.8;
+            (self.look(eyes, owner, sights, whim).0, 4.)
+        };
+        let turn = turn.to_radians();
+        self.yaw += shortest_turn(self.yaw, yaw).clamp(-turn, turn);
+        self.pitch = 0.;
         // It is pulled as a weight on a spring is, no harder than lets it keep up with a
         // walking owner, or catch up when it is far behind; it is pushed away harder than
         // that, as fast as an owner walks into it.
@@ -864,9 +1606,13 @@ impl Body {
         } else {
             error * 0.02
         };
-        self.velocity += inward * pull.clamp(-0.08, limit);
+        self.velocity += inward * pull.clamp(-0.08, limit) + around * FLIT_PUSH;
         // It is drawn toward its height the same way, and over what stops it.
-        let bob = (f64::from(self.resting) * 0.1).sin() * BOB;
+        let bob = if self.dancing {
+            0.
+        } else {
+            (f64::from(self.resting) * 0.1).sin() * BOB
+        };
         self.velocity.y += ((to_owner.y + bob) * 0.02).clamp(-0.03, 0.03);
         if follow && self.blocked {
             self.velocity.y += 0.03;
@@ -893,9 +1639,17 @@ impl Body {
         false
     }
 
-    fn tick(&mut self, pet: Pet, young: bool, owner: Owner, terrain: &Terrain) -> bool {
+    fn tick(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Owner,
+        terrain: &Terrain,
+        sights: &[Sight],
+        whim: &mut Chance,
+    ) -> bool {
         if pet.flies() {
-            return self.fly(pet, young, owner, terrain);
+            return self.fly(pet, young, owner, terrain, sights, whim);
         }
         let (half, height) = pet.size(young);
         let cat = matches!(pet, Pet::Cat(_));
@@ -916,12 +1670,8 @@ impl Body {
             self.stuck = 0;
         }
         let wet = crate::movement_environment::water_current(terrain, bb).0;
-        let follow = distance
-            > if self.gait == Gait::Rest {
-                FOLLOW_FROM
-            } else {
-                FOLLOW_TO
-            };
+        let followed = self.gait != Gait::Rest;
+        let follow = distance > if followed { FOLLOW_TO } else { FOLLOW_FROM };
         self.gait = if !follow {
             Gait::Rest
         } else if distance > RUN_FROM || (self.gait == Gait::Sprint && distance > RUN_TO) {
@@ -931,41 +1681,108 @@ impl Body {
         } else {
             Gait::Walk
         };
-        if follow || wet || !self.grounded {
+        // Beside an owner who stays it takes a stroll now and then, as EntityAIWander has a
+        // mob wander, and after a few of those it stays where it is. A stroll is over when it
+        // is there, when it has taken too long, and in water.
+        if follow {
+            self.stroll = None;
+        } else if followed {
+            self.arrive(whim);
+        } else if let Some(Stroll::To(spot)) = self.stroll {
+            self.stroll_for = self.stroll_for.saturating_sub(1);
+            let left = (spot.x - self.position.x).hypot(spot.z - self.position.z);
+            if wet || self.stroll_for == 0 || left < 0.5 {
+                self.stroll = None;
+            }
+        } else if !wet && self.grounded && self.stroll_due(whim) {
+            self.stroll = stroll_spot(terrain, self.position, owner.feet, (half, height), whim)
+                .map(Stroll::To);
+            self.stroll_for = STROLL_FOR;
+        }
+        // Where it is going: after its owner, or to where it strolls.
+        let way = match self.stroll {
+            _ if follow => Some(to_owner),
+            Some(Stroll::To(spot)) => Some(spot - self.position),
+            _ => None,
+        };
+        if way.is_some() || wet || !self.grounded {
             self.sitting = false;
             self.resting = 0;
         } else {
             self.resting += 1;
-            self.sitting |= cat && self.resting > SIT_AFTER;
+            // A cat sits once it has had its strolls.
+            self.sitting |= cat && self.strolls == 0 && self.resting > SIT_AFTER;
         }
-        // It looks at its owner, and so along its way: EntityMoveHelper turns a mob 30 degrees
-        // a tick, EntityAIWatchClosest's look 10.
-        let turn = if follow { 30_f32 } else { 10. }.to_radians();
-        self.yaw += shortest_turn(self.yaw, yaw_toward(to_owner)).clamp(-turn, turn);
-        // The owner's eyes from its own, no further up or down than getVerticalFaceSpeed's 40.
-        let rise = to_owner.y + 1.62 - height * 0.8;
-        let pitch = -(rise.atan2(to_owner.x.hypot(to_owner.z)) as f32);
+        // It looks at its owner while it follows them, and so along its way, as it looks
+        // along the way it strolls: EntityMoveHelper turns a mob 30 degrees a tick,
+        // EntityAIWatchClosest's look 10. Going nowhere, it looks where `look` has it look.
+        // The owner's eyes are looked at from its own.
+        let eyes = self.position + DVec3::Y * height * 0.8;
+        let (yaw, pitch, turn) = if follow {
+            self.gaze = Gaze::Owner;
+            self.gaze_for = WATCH_FIRST;
+            let rise = to_owner.y + 1.62 - height * 0.8;
+            let pitch = -(rise.atan2(to_owner.x.hypot(to_owner.z)) as f32);
+            (yaw_toward(to_owner), pitch, 30_f32)
+        } else if let Some(way) = way {
+            (yaw_toward(way), 0., 30.)
+        } else {
+            let (yaw, pitch) = self.look(eyes, owner, sights, whim);
+            (yaw, pitch, 10.)
+        };
+        let turn = turn.to_radians();
+        self.yaw += shortest_turn(self.yaw, yaw).clamp(-turn, turn);
+        // No further up or down than getVerticalFaceSpeed's 40.
         self.pitch += (pitch.clamp(-40_f32.to_radians(), 40_f32.to_radians()) - self.pitch) * 0.3;
 
         // EntityLiving.moveEntityWithHeading, with the block under it as slippery as most.
         let friction = if self.grounded { 0.6 * 0.91 } else { 0.91 };
-        if follow {
+        let along = way.map_or(DVec3::ZERO, |way| {
+            DVec3::new(way.x, 0., way.z).normalize_or_zero()
+        });
+        if pet.hops() && !wet {
+            // EntityRabbit does not walk: from the ground it leaps the way it is going, and
+            // what carries it there is that leap. A hop is EnumMoveType's HOP, a fifth of a
+            // block a tick upward; left behind, it bounds further and at once, and with its
+            // way barred it leaps half a block a tick, as getJumpUpwardsMotion has it leap
+            // at what is above it. On a stroll its hops are short, and it stops at what bars
+            // its way.
+            if way.is_some() && self.grounded {
+                if self.pause > 0 {
+                    self.pause -= 1;
+                } else {
+                    let (out, up, pause) = if !follow {
+                        // No further than where it strolls to: a hop carries it about
+                        // three and a third times what it leaves the ground at.
+                        let left = way.map_or(0., |way| way.x.hypot(way.z));
+                        (HOP_SHORT.0.min(left / 3.3), HOP_SHORT.1, HOP_SHORT.2)
+                    } else if self.gait == Gait::Sprint {
+                        HOP_FAR
+                    } else {
+                        HOP
+                    };
+                    self.velocity = along * out;
+                    self.velocity.y = if self.blocked && follow { 0.5 } else { up };
+                    self.pause = pause;
+                }
+            }
+        } else if way.is_some() {
             let speed = SPEED
                 * match self.gait {
                     Gait::Sneak => SNEAK,
                     Gait::Sprint => SPRINT,
+                    _ if !follow => AMBLE,
                     _ => 1.,
                 };
             // moveFlying: its own speed on the ground, jumpMovementFactor in the air and in water.
             let push = if self.grounded && !wet { speed } else { 0.02 };
-            let along = DVec3::new(to_owner.x, 0., to_owner.z).normalize_or_zero();
             self.velocity += along * speed * push;
         }
         if wet {
             // EntityAISwimming keeps its head up.
             self.velocity.y += 0.04;
-        } else if self.grounded && follow && self.blocked {
-            // EntityLiving.jump.
+        } else if !pet.hops() && self.grounded && follow && self.blocked {
+            // EntityLiving.jump; a rabbit's hops are its jumps.
             self.velocity.y = 0.42;
         }
         let delta = self.velocity;
@@ -986,6 +1803,10 @@ impl Body {
         self.position += moved;
         self.blocked = moved.x != delta.x || moved.z != delta.z;
         self.grounded = delta.y < 0. && moved.y != delta.y;
+        // A stroll is not worth a jump: what bars its way ends it.
+        if self.blocked && !follow {
+            self.stroll = None;
+        }
         for axis in 0..3 {
             if moved[axis] != delta[axis] {
                 self.velocity[axis] = 0.;
@@ -1016,30 +1837,76 @@ impl Body {
     /// sitting (1) and tamed (4), its 18 the coat. The others' 16 is Beta's own: a sheep's is
     /// its wool, white and unshorn.
     fn metadata(&self, pet: Pet, young: bool) -> Metadata {
-        let Pet::Cat(coat) = pet else {
-            return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]);
-        };
         let gait = match self.gait {
             Gait::Sneak => 2,
             Gait::Sprint => 8,
             _ => 0,
         };
-        Metadata::from([
-            (0, gait),
-            (12, u8::from(young)),
-            (16, 4 | u8::from(self.sitting)),
-            (18, coat as u8),
-        ])
+        pet.metadata(young, gait, self.sitting || self.dancing)
     }
 }
 
 impl Companion {
+    /// A mini player does as its owner does: it plays the emote they are playing, begun when
+    /// theirs began, so that the two keep time, and stops when they stop. No other pet plays
+    /// one.
+    pub fn mirror_emote(&mut self, pet: Pet, emote: Option<&crate::emote::Playing>) {
+        if let Some(entity) = self.entities.tracked.get_mut(&ID) {
+            entity.emote = emote.filter(|_| pet == Pet::MiniPlayer).cloned();
+        }
+    }
+
     /// Takes the pet out of the world, as when the player leaves it or arrives in another.
     pub fn clear(&mut self) {
         if self.body.take().is_some() {
             self.entities.clear();
         }
         self.tick = None;
+        self.particles.clear();
+    }
+
+    /// The portal particles the pet gave off since this was last asked, for the game to
+    /// draw: each one's end and its start from there, as World.spawnParticle takes a
+    /// "portal" particle's place and motion.
+    pub fn take_particles(&mut self) -> Vec<(DVec3, DVec3)> {
+        std::mem::take(&mut self.particles)
+    }
+
+    /// A number from 0 up to 1, for the particles' places.
+    fn chance(&mut self) -> f64 {
+        self.chance.next()
+    }
+
+    /// EntityEnderman.onLivingUpdate's two portal particles a tick: each ends somewhere in
+    /// the enderman's box, a quarter of a block lower, and starts up to a block off to the
+    /// side and up to one above. A mini enderman's are as much nearer as it is smaller.
+    fn enderman_particles(&mut self, position: DVec3, young: bool) {
+        let (half, height) = Pet::Enderman.size(young);
+        let width = half * 2.;
+        let scale = height / 2.9;
+        for _ in 0..2 {
+            let end = position
+                + DVec3::new(
+                    (self.chance() - 0.5) * width,
+                    self.chance() * height - 0.25 * scale,
+                    (self.chance() - 0.5) * width,
+                );
+            let start = DVec3::new(
+                (self.chance() - 0.5) * 2.,
+                -self.chance(),
+                (self.chance() - 0.5) * 2.,
+            ) * scale;
+            if self.particles.len() < PARTICLES_KEPT {
+                self.particles.push((end, start));
+            }
+        }
+    }
+
+    /// The pet as it is now and when its last tick was, for the other players' clients to be
+    /// told (`sync::Sender`). None while there is no pet.
+    pub fn pose(&self) -> Option<(sync::Pose, Instant)> {
+        let (body, next) = (self.body.as_ref()?, self.tick?);
+        Some((body.pose(), next.checked_sub(TICK).unwrap_or(next)))
     }
 
     /// Each frame: the pet's ticks that are due, then the entity that draws it. Without a pet,
@@ -1049,6 +1916,32 @@ impl Companion {
         pet: Pet,
         young: bool,
         owner: Option<Owner>,
+        terrain: Option<&Terrain>,
+        now: Instant,
+    ) {
+        self.advance(pet, young, owner, None, terrain, now);
+    }
+
+    /// Each frame, for another player's pet that their client tells of: it is put where
+    /// `pose` has it (`sync::Follower::place`) rather than moved here.
+    pub fn update_led(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Owner,
+        pose: sync::Pose,
+        terrain: &Terrain,
+        now: Instant,
+    ) {
+        self.advance(pet, young, Some(owner), Some(pose), Some(terrain), now);
+    }
+
+    fn advance(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Option<Owner>,
+        led: Option<sync::Pose>,
         terrain: Option<&Terrain>,
         now: Instant,
     ) {
@@ -1062,7 +1955,7 @@ impl Companion {
             tick = now;
         }
         while tick <= now {
-            self.step(pet, mob, young, owner, terrain, tick);
+            self.step(pet, mob, young, owner, led, terrain, tick);
             tick += TICK;
         }
         self.tick = Some(tick);
@@ -1072,28 +1965,49 @@ impl Companion {
         self.entities.death_bursts.clear();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
         pet: Pet,
         mob: u8,
         young: bool,
         owner: Owner,
+        led: Option<sync::Pose>,
         terrain: &Terrain,
         now: Instant,
     ) {
-        let appeared = match &mut self.body {
-            Some(body) => body.tick(pet, young, owner, terrain),
-            None => {
+        let appeared = match (&mut self.body, led) {
+            (Some(body), Some(pose)) => body.lead(pose, owner),
+            (Some(body), None) => {
+                let from = body.position;
+                let appeared = body.tick(pet, young, owner, terrain, &self.sights, &mut self.whim);
+                body.still = !appeared && sync::stays(from, body.position);
+                appeared
+            }
+            (None, Some(pose)) => {
+                let mut body = Body::new(pose.position, owner);
+                body.lead(pose, owner);
+                self.body = Some(body);
+                true
+            }
+            (None, None) => {
                 let (half, height) = pet.size(young);
                 let flying = pet.flies();
                 let near = owner.feet + DVec3::Y * if flying { HOVER } else { 0. };
                 let Some(spot) = spot_near(terrain, near, half, height, flying) else {
                     return;
                 };
+                // Where it appears is as good a seed as any for what it then does.
+                self.whim.0 ^= spot.x.to_bits() ^ spot.z.to_bits().rotate_left(32);
                 self.body = Some(Body::new(spot, owner));
                 true
             }
         };
+        if pet == Pet::Enderman
+            && let Some(position) = self.body.as_ref().map(|body| body.position)
+        {
+            self.enderman_particles(position, young);
+        }
         let Some(body) = &mut self.body else {
             return;
         };

@@ -1,4 +1,5 @@
 use super::*;
+use std::f32::consts::TAU;
 use web_time::Duration;
 
 const CLIP: &str = r#"{
@@ -26,10 +27,15 @@ fn built_in_emotes_load() {
                 clip.sample(clip.length - 1e-3),
             );
             for (from, to) in start.iter().zip(&end) {
-                for (a, b) in [(from.rot, to.rot), (from.pos, to.pos)] {
+                // An angle may come round a whole turn on, which is the same pose.
+                for (a, b, turn) in [(from.rot, to.rot, TAU), (from.pos, to.pos, f32::MAX)] {
                     let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+                    let apart = |a: f32, b: f32| {
+                        let apart = (a - b).abs() % turn;
+                        apart.min(turn - apart)
+                    };
                     assert!(
-                        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02),
+                        a.iter().zip(b).all(|(a, b)| apart(*a, b) < 0.02),
                         "{} jumps where it loops",
                         clip.id
                     );
@@ -94,10 +100,80 @@ fn playing_fades_in_and_out() {
 }
 
 #[test]
+fn a_clip_that_strays_walks_its_player_back() {
+    // A dance that carries the player a block to the side and loops there and back.
+    let text = r#"{
+        "format": 1, "name": "Stray", "length": 40, "loop": true, "fade_in": 0, "fade_out": 4,
+        "bones": {"root": {"pos": [
+            {"t": 0, "v": [0, 0, 0]}, {"t": 20, "v": [16, 2, 0]}, {"t": 40, "v": [0, 0, 0]}
+        ]}}
+    }"#;
+    let clip = Arc::new(Clip::parse("stray", text).unwrap());
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    let root = |pose: &Pose| pose.bone(Bone::Root).pos.unwrap();
+    // Playing, the offset over the ground is the clip's own, and the legs are the clip's.
+    let mut playing = Playing::new(clip.clone(), start);
+    let pose = playing.pose(at(20.));
+    assert_eq!((pose.weight, pose.ground, pose.stride), (1., 1., 0.));
+    // Stopped a block away, the pose is let go over fade_out as ever, but the player comes
+    // back at a walk: the clip rests where it stopped, and the legs step.
+    playing.stop(at(20.));
+    let walk = 16. / WALK_PACE;
+    let mut ground = 1.;
+    let mut stepped = false;
+    for tick in 1..walk as usize {
+        let now = at(20. + tick as f32);
+        let pose = playing.pose(now);
+        assert_eq!(root(&pose), [16., 2., 0.], "the clip rests");
+        assert!(
+            pose.ground < ground && pose.ground > 0.,
+            "{tick}: {}",
+            pose.ground
+        );
+        assert!(pose.stride.abs() <= STRIDE_SWING);
+        stepped |= pose.stride.abs() > 0.3;
+        assert_eq!(pose.weight == 0., tick >= 4, "{tick}");
+        assert!(!playing.finished(now), "{tick}");
+        ground = pose.ground;
+    }
+    assert!(stepped);
+    assert!(playing.finished(at(20. + walk)));
+    let home = playing.pose(at(20. + walk));
+    assert!(
+        home.ground.abs() < 1e-6 && home.stride.abs() < 1e-3,
+        "{} {}",
+        home.ground,
+        home.stride
+    );
+    // Stopped near where it began, it fades straight back.
+    let mut near = Playing::new(clip, start);
+    near.stop(at(42.));
+    assert_eq!(near.pose(at(44.)).stride, 0.);
+    assert!((near.pose(at(44.)).ground - 0.5).abs() < 1e-3);
+    assert!(near.finished(at(46.1)));
+    // A one-shot clip that ends away plays to its end at full weight and walks back from it.
+    let text = text.replace(r#""loop": true, "#, "").replace(
+        r#"{"t": 40, "v": [0, 0, 0]}"#,
+        r#"{"t": 40, "v": [0, 0, -12]}"#,
+    );
+    let playing = Playing::new(Arc::new(Clip::parse("away", &text).unwrap()), start);
+    assert_eq!(playing.pose(at(39.)).weight, 1.);
+    assert!(!playing.finished(at(40.)));
+    let pose = playing.pose(at(44.));
+    assert!(pose.weight == 0. && pose.ground > 0.5 && pose.stride != 0.);
+    assert!(playing.finished(at(40. + 12. / WALK_PACE)));
+}
+
+#[test]
 fn bad_clips_are_refused() {
     for (text, reason) in [
         ("{", "not valid JSON"),
         (r#"{"bones": {}}"#, "no format"),
+        (
+            r#"{"format_version": "1.12.0", "minecraft:geometry": [{"bones": []}]}"#,
+            "a model, not an animation",
+        ),
         (r#"{"format": 2, "bones": {}}"#, "not supported"),
         (r#"{"format": 1, "bones": {"tail": {}}}"#, "moves no bone"),
         (
@@ -844,4 +920,375 @@ fn the_scuba_dance_ships_as_a_short_loop() {
     assert_eq!(keys(Bone::LeftArm), 1);
     assert!(keys(Bone::RightArm) > 1);
     assert!(dance.source.len() <= crate::hydra::channel::MAX_CLIP);
+}
+
+const PAL: &str = r#"{
+    "format_version": "1.8.0",
+    "animations": {"head_pop": {
+        "animation_length": 1.5,
+        "bones": {
+            "head": {"position": {"0": {"vector": [0, 0, 0]}, "0.5": {"vector": [-3, 4, -9]}}},
+            "rightArm": {
+                "rotation": {"0.25": [-90, 30, 10], "0": {"vector": [0, 0, 0]}},
+                "bend": {"0": {"post": 0}, "0.5": {"post": -80}}
+            },
+            "left_leg": {"bend": {"0": 0, "1.0": {"post": 40, "lerp_mode": "step"}}},
+            "torso": {"bend": -20, "scale": 2},
+            "body": {
+                "position": {"0": [0, 0, 0], "1": {"pre": [0, 8, 0], "post": [2, 0, 0]}},
+                "rotation": {
+                    "0": [0, 0, 0],
+                    "0.5": {"post": [0, 90, 0], "lerp_mode": "catmullrom"},
+                    "1.0": {"vector": [0, 0, 0], "easing": "easeInOutSine"}
+                }
+            },
+            "cape": {"rotation": {"0": [10, 0, 0]}},
+            "left_arm": {"rotation": {"0": ["math.sin(query.anim_time * 360) * 20", 0, 0]}}
+        }
+    }}
+}"#;
+
+#[test]
+fn player_animation_library_files_load_as_clips() {
+    let clip = Clip::parse("pop", PAL).unwrap();
+    assert_eq!((clip.name.as_str(), clip.length), ("Head pop", 30.));
+    assert!(!clip.looping && clip.head_follows_look);
+    let value =
+        |bone: Bone, channel: Channel, tick: f32| clip.value_at(Target::Bone(bone), channel, tick);
+    // Seconds are ticks here, twenty to one, whatever order the file has them in; rotations
+    // are the model's own, and a position's Y, up there, is down here.
+    assert_eq!(value(Bone::RightArm, Channel::Rot, 5.), [-90., 30., 10.]);
+    assert_eq!(value(Bone::RightArm, Channel::Rot, 2.5), [-45., 15., 5.]);
+    assert_eq!(value(Bone::Head, Channel::Pos, 10.), [-3., -4., -9.]);
+    // An elbow folds with a negative angle there and a knee with a positive one; here both
+    // are positive, and so is the torso bowing forward. A step holds until its keyframe.
+    assert_eq!(value(Bone::RightArm, Channel::Bend, 10.), [80., 0., 0.]);
+    assert_eq!(value(Bone::LeftLeg, Channel::Bend, 19.), [0.; 3]);
+    assert_eq!(value(Bone::LeftLeg, Channel::Bend, 20.), [40., 0., 0.]);
+    assert_eq!(value(Bone::Torso, Channel::Bend, 7.), [20., 0., 0.]);
+    // The torso has no scale here; the body is the root, and a `pre` value is what it comes
+    // to just before its keyframe.
+    assert!(
+        clip.track(Target::Bone(Bone::Torso), Channel::Scale)
+            .is_none()
+    );
+    let before = value(Bone::Root, Channel::Pos, 19.98);
+    assert!((before[1] + 8.).abs() < 1e-3, "{before:?}");
+    assert_eq!(value(Bone::Root, Channel::Pos, 20.), [2., 0., 0.]);
+    // A smooth keyframe's way is laid as a curve: past the straight line's middle on the way
+    // up, with keys about a tick apart, and through the keyframe itself.
+    let turn = clip.track(Target::Bone(Bone::Root), Channel::Rot).unwrap();
+    assert!(turn.keys().len() > 15, "{}", turn.keys().len());
+    assert_eq!(value(Bone::Root, Channel::Rot, 10.), [0., 90., 0.]);
+    let rising = value(Bone::Root, Channel::Rot, 5.)[1];
+    assert!(rising > 45. && rising < 90., "{rising}");
+    // The cape has no bone here. A value in Molang moves with the clip's time, in seconds,
+    // so its channel is laid out a tick at a time: a sine of 20 degrees, round once a second.
+    let swing = clip
+        .track(Target::Bone(Bone::LeftArm), Channel::Rot)
+        .unwrap();
+    assert_eq!(swing.keys().len(), 31);
+    assert!((value(Bone::LeftArm, Channel::Rot, 5.)[0] - 20.).abs() < 1e-3);
+    assert!((value(Bone::LeftArm, Channel::Rot, 15.)[0] + 20.).abs() < 1e-3);
+    assert_eq!(clip.tracks().len(), 8);
+    // It goes to other players as a clip of this client's own, which reads back the same.
+    let sent = Clip::parse("pop", &clip.source).unwrap();
+    assert_eq!(sent.tracks().len(), 8);
+    assert!(sent.source.contains("\"format\": 1"));
+
+    // A loop comes back to its loopTick; a keyed head no longer follows the look; the file
+    // may name the animation itself.
+    let looped = PAL
+        .replace(
+            r#""animation_length": 1.5,"#,
+            r#""loop": true, "loopTick": 0.5,"#,
+        )
+        .replace(r#""head": {"position""#, r#""head": {"rotation""#)
+        .replace(
+            r#""format_version": "1.8.0","#,
+            r#""player_animation_library": {"name": "Pop!"},"#,
+        );
+    let clip = Clip::parse("pop", &looped).unwrap();
+    assert_eq!((clip.name.as_str(), clip.length), ("Pop!", 20.));
+    assert!(clip.looping && !clip.head_follows_look);
+    assert_eq!(clip.loop_start, 10.);
+    // One with nothing this client can move is refused, and says whose file it was.
+    let error = Clip::parse("bad", r#"{"animations": {"a": {"bones": {"cape": {}}}}}"#);
+    let error = format!("{:#}", error.unwrap_err());
+    assert!(error.contains("Player Animation Library") && error.contains("moves no part"));
+}
+
+#[test]
+fn player_animation_library_files_hold_bend_curve_and_bring_every_animation() {
+    let text = r#"{"animations": {
+        "carry": {
+            "loop": "hold_on_last_frame", "animation_length": 1,
+            "bones": {
+                "right_arm": {
+                    "rotation": {"0": [0, 0, 0], "0.5": [-90, 0, 0]},
+                    "bend": {"0": [0, 0, 0], "0.5": [-30, 20, 40]}
+                },
+                "left_leg": {"bend": {"0": [30, 20, 0]}}
+            }
+        },
+        "curve it": {
+            "bones": {"head": {"position": {
+                "0": {"post": [0, 0, 0], "lerp_mode": "bezier",
+                      "bezier_right_time": [0.5, 0.5, 0.5], "bezier_right_value": [0, 0, 0]},
+                "1": {"post": [0, 10, 0], "lerp_mode": "bezier",
+                      "bezier_left_time": [-0.5, -0.5, -0.5], "bezier_left_value": [0, 0, 0]}
+            }}}
+        },
+        "nothing": {"bones": {"cape": {"rotation": [1, 2, 3]}}}
+    }}"#;
+    // Each animation the file has that moves the player is a clip: the first by the file's
+    // name, the rest with their own after it.
+    let clips = Clip::parse_all("pack", text, &Bundled).unwrap();
+    let ids: Vec<_> = clips
+        .iter()
+        .map(|clip| (clip.id.as_str(), clip.name.as_str()))
+        .collect();
+    assert_eq!(ids, [("pack", "Carry"), ("pack_curve_it", "Curve it")]);
+    assert!(clips.iter().all(|clip| valid_name(&clip.id)));
+    // One that holds its last frame holds here, and is walked about with.
+    let carry = &clips[0];
+    assert!(carry.hold && !carry.looping && !carry.cancel_on_move);
+    // A bend's other numbers lean the fold to the side and twist the lower half.
+    let [fold, turn, twist] = carry.value_at(Target::Bone(Bone::RightArm), Channel::Bend, 10.);
+    assert!((fold - 50.).abs() < 1e-3 && (turn - 53.13).abs() < 0.01 && twist == -20.);
+    assert_eq!(
+        carry.value_at(Target::Bone(Bone::LeftLeg), Channel::Bend, 0.),
+        [30., 0., 20.]
+    );
+    // A Bezier keyframe's handles shape the way: slow out of the first and into the last,
+    // halfway at the middle, and laid out a tick at a time.
+    let curve = &clips[1];
+    let y = |tick: f32| -curve.value_at(Target::Bone(Bone::Head), Channel::Pos, tick)[1];
+    assert!((y(10.) - 5.).abs() < 0.01, "{}", y(10.));
+    assert!(y(4.) < 1.5 && y(16.) > 8.5, "{} {}", y(4.), y(16.));
+    assert_eq!(curve.tracks()[0].keys().len(), 21);
+
+    // Held, a clip plays through and rests on its last pose, at full weight, until stopped.
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    let mut playing = Playing::new(Arc::new(carry.clone()), start);
+    assert!(!playing.resting(at(19.)) && playing.resting(at(20.)));
+    let pose = playing.pose(at(500.));
+    assert_eq!(pose.weight, 1.);
+    assert!((pose.bone(Bone::RightArm).rot.unwrap()[0] + 90_f32.to_radians()).abs() < 1e-5);
+    assert!(!playing.finished(at(500.)));
+    // Let go, it plays back the way it came, from its last key (not from where it rested
+    // past it) to its start, fading out as it faded in.
+    playing.stop(at(500.));
+    let arm = |ticks: f32| playing.pose(at(ticks)).bone(Bone::RightArm).rot.unwrap()[0];
+    assert!((arm(500.) + 90_f32.to_radians()).abs() < 1e-5);
+    assert!((arm(505.) + 45_f32.to_radians()).abs() < 1e-4);
+    assert_eq!(playing.pose(at(505.)).weight, 1.);
+    assert!(playing.pose(at(509.)).weight < 0.3);
+    assert!(!playing.finished(at(509.)) && playing.finished(at(510.1)));
+    // Let go on its way out, it turns round where it had got to.
+    let mut early = Playing::new(Arc::new(carry.clone()), start);
+    early.stop(at(6.));
+    assert!(!early.finished(at(11.)) && early.finished(at(12.1)));
+    // This client's own clips say so with `hold`, and write it back.
+    let own = Clip::parse("held", &carry.to_json(false)).unwrap();
+    assert!(own.hold && carry.to_json(false).contains("\"hold\": true"));
+}
+
+#[test]
+fn molang_is_read_and_worked_out() {
+    let value = |text: &str, seconds: f32| pal::molang::parse(text).map(|e| e.eval(seconds));
+    for (text, seconds, expected) in [
+        ("1.5", 0., 1.5),
+        ("-2 + 3 * 4", 0., 10.),
+        ("(1 + 2) * -3", 0., -9.),
+        ("Math.sin(query.anim_time * 90) * 10", 1., 10.),
+        ("math.cos(q.life_time*180)", 1., -1.),
+        ("q.anim_time > 0.5 ? 4 : 2", 1., 4.),
+        ("q.anim_time > 0.5 ? 4 : 2", 0.25, 2.),
+        ("math.clamp(q.anim_time * 10, 2, 5)", 1., 5.),
+        (
+            "math.lerp(10, 20, 0.25) + math.pow(2, 3) + math.mod(7, 4)",
+            0.,
+            23.5,
+        ),
+        ("variable.speed * 3 + 1", 0., 1.),
+        ("1 / 0", 0., 0.),
+        ("2 >= 2 && !(1 == 2) || false", 0., 1.),
+        ("math.pi", 0., std::f32::consts::PI),
+    ] {
+        let got = value(text, seconds).unwrap_or_else(|| panic!("{text} was not read"));
+        assert!((got - expected).abs() < 1e-4, "{text}: {got}");
+    }
+    for text in [
+        "",
+        "1 +",
+        "(2",
+        "v.x = 3; return v.x;",
+        "math.nothing(1)",
+        "sin(3)",
+    ] {
+        assert_eq!(value(text, 0.), None, "{text}");
+    }
+}
+
+/// One model, as a models folder would hold it.
+struct OneModel(&'static str, Arc<Model>);
+impl ModelFiles for OneModel {
+    fn names(&self) -> Vec<String> {
+        vec![self.0.to_owned()]
+    }
+    fn model(&self, file: &str) -> Result<Arc<Model>> {
+        ensure!(file == self.0, "no such model");
+        Ok(self.1.clone())
+    }
+}
+
+#[test]
+fn a_player_animation_library_animation_brings_the_model_it_moves() {
+    // A cigarette made over the library's bending player: the player's own halves, the guide
+    // where a held item goes, and the cigarette in the left hand.
+    let face = |u: u32| serde_json::json!({"uv": [u, 0], "uv_size": [1, 1]});
+    let faces = serde_json::json!({
+        "north": face(0), "south": face(1), "east": face(2),
+        "west": face(3), "up": face(4), "down": face(5)
+    });
+    let blank = serde_json::json!({"north": {"uv": [3, 4], "uv_size": [0, 0]}});
+    let geometry = serde_json::json!({"minecraft:geometry": [{
+        "description": {"texture_width": 16, "texture_height": 16},
+        "bones": [
+            {"name": "torso", "pivot": [0, 24, 0],
+             "cubes": [{"origin": [-4, 12, -2], "size": [8, 6, 4], "uv": faces}]},
+            {"name": "torso_bend", "parent": "torso", "pivot": [0, 18, 0],
+             "cubes": [{"origin": [-4, 18, -2], "size": [8, 6, 4], "uv": faces}]},
+            {"name": "left_arm", "pivot": [5, 22, 0],
+             "cubes": [{"origin": [4, 18, -2], "size": [4, 6, 4], "uv": faces}]},
+            {"name": "left_arm_bend", "parent": "left_arm", "pivot": [5, 18, 0],
+             "cubes": [{"origin": [4, 12, -2], "size": [4, 6, 4], "uv": faces}]},
+            {"name": "left_item", "parent": "left_arm_bend", "pivot": [6, 12, -2],
+             "cubes": [{"origin": [6, 12.25, -11], "size": [0, 4, 11], "uv": blank}]},
+            {"name": "cigarette", "parent": "left_arm_bend", "pivot": [6, 12, -2],
+             "cubes": [{"origin": [5.5, 12, -5], "size": [1, 1, 3], "uv": faces}]}
+        ]
+    }]});
+    let texture = Texture::from_png(&model::tests::png(16, 16, [1, 2, 3, 255])).unwrap();
+    let model = Arc::new(Model::parse(&geometry, texture).unwrap());
+    // The player's halves ride the player's own and are the player's to draw; the guide is
+    // not drawn; only the cigarette is left.
+    let bound = |name: &str| model.bones[model.bone(name).unwrap()].bound;
+    assert_eq!(bound("torso_bend"), Some(Socket::Chest));
+    assert_eq!(bound("left_arm_bend"), Some(Socket::LeftForearm));
+    assert_eq!(bound("cigarette"), None);
+    let drawn: Vec<_> = model
+        .bones
+        .iter()
+        .filter(|bone| !bone.cubes.is_empty())
+        .map(|bone| bone.name.as_str())
+        .collect();
+    assert_eq!(drawn, ["cigarette"]);
+
+    let animation = r#"{"animations": {"Smoking": {"animation_length": 1, "bones": {
+        "left_arm": {"rotation": {"0": [0, 0, 0], "0.5": [-45, 0, 0]}},
+        "Cigarette": {
+            "position": {"0": [0, 0, 0], "0.5": [-2, 10, -3]},
+            "rotation": {"0.5": [10, -20, 5]},
+            "scale": {"0": [0, 0, 1], "0.25": [1, 1, 1]}
+        },
+        "pipe": {"rotation": {"0": [1, 2, 3]}}
+    }}}}"#;
+    // The model that has the bone the animation moves comes with the clip, and the bone is
+    // keyed; a bone no model has is left out.
+    let files = OneModel("smoke", model);
+    let clip = Clip::parse_with("smoke_anim", animation, &files).unwrap();
+    assert_eq!(clip.models.len(), 1);
+    assert_eq!(clip.models[0].file.as_deref(), Some("smoke"));
+    let bone = clip.models[0].model.bone("cigarette").unwrap();
+    let target = Target::ModelBone(0, bone);
+    assert_eq!(clip.value_at(target, Channel::Pos, 10.), [-2., -10., -3.]);
+    assert_eq!(clip.value_at(target, Channel::Rot, 10.), [10., -20., 5.]);
+    assert_eq!(clip.value_at(target, Channel::Scale, 0.), [0., 0., 1.]);
+    assert_eq!(clip.tracks().len(), 4);
+    // It goes to other players with the model inside it, and reads back there with none of
+    // the files.
+    let sent = Clip::parse("smoke_anim", &clip.source).unwrap();
+    assert_eq!(sent.models.len(), 1);
+    assert_eq!(sent.tracks().len(), 4);
+    assert!(
+        clip.tracks()
+            .iter()
+            .all(|track| sent.tracks().contains(track))
+    );
+    // Without the model the player's own bones still play.
+    let bare = Clip::parse("smoke_anim", animation).unwrap();
+    assert!(bare.models.is_empty() && bare.tracks().len() == 1);
+}
+
+#[test]
+fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
+    let clip = Library::built_in().find("smoking").unwrap().clone();
+    assert!(clip.hold && clip.replay && !clip.cancel_on_move);
+    assert_eq!(clip.models.len(), 1);
+    // The cigarette's lit end, and the mouth the smoke is breathed out of.
+    let [smoke, breath] = clip.particles[..] else {
+        panic!("two emitters");
+    };
+    assert_eq!(breath.on, Target::Bone(Bone::Head));
+    assert_eq!(smoke.particle, Particle::Smoke);
+    let cigarette = clip.models[0].model.bone("cigarette").unwrap();
+    assert_eq!(smoke.on, Target::ModelBone(0, cigarette));
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    let mut playing = Playing::new(clip.clone(), start);
+    // No smoke before the cigarette is out; then a wisp each `every` ticks, held or not.
+    assert!(playing.particles(at(0.), at(5.)).is_empty());
+    let given = |playing: &Playing, emitter: usize, from: usize, to: usize| {
+        (from..to)
+            .flat_map(|tick| playing.particles(at(tick as f32), at(tick as f32 + 1.)))
+            .filter(|index| *index == emitter)
+            .count()
+    };
+    let wisps = |playing: &Playing, from: usize, to: usize| given(playing, 0, from, to);
+    assert_eq!(wisps(&playing, 6, 48), 7);
+    assert_eq!(wisps(&playing, 200, 260), 10);
+    // The breath comes as the hand goes back down from the mouth, and not while it is
+    // held; puffed again, it comes again.
+    assert_eq!(given(&playing, 1, 0, 23), 0);
+    assert_eq!(given(&playing, 1, 23, 41), 17);
+    assert_eq!(given(&playing, 1, 41, 300), 0);
+    // Held, the cigarette is out, lowered; chosen again it is puffed again: from the pose
+    // it held, over a few ticks, to the mouth, and through the clip from there.
+    let pos = |playing: &Playing, ticks: f32| {
+        playing.pose(at(ticks)).models[0].pose.bones[cigarette]
+            .pos
+            .unwrap()
+    };
+    assert!(playing.resting(at(300.)));
+    assert_eq!(pos(&playing, 300.), [-2., -9., -6.]);
+    assert!(playing.replay(at(300.)));
+    assert!(!playing.resting(at(301.)));
+    assert_eq!(pos(&playing, 300.), [-2., -9., -6.]);
+    let halfway = pos(&playing, 302.);
+    assert!(halfway[1] < -9. && halfway[1] > -11., "{halfway:?}");
+    assert_eq!(pos(&playing, 305.), [-3., -11., -3.]);
+    assert!(given(&playing, 1, 300, 360) >= 16);
+    assert!(playing.resting(at(300. + 50.)));
+    // Let go, it goes back the way it came, the cigarette away to nothing, and gives off
+    // no more smoke; it is not puffed again from there.
+    playing.stop(at(400.));
+    assert!(wisps(&playing, 400, 430) == 0 && !playing.replay(at(401.)));
+    assert_eq!(given(&playing, 1, 400, 460), 0);
+    let scale = |ticks: f32| {
+        playing.pose(at(ticks)).models[0].pose.bones[cigarette]
+            .scale
+            .unwrap()
+    };
+    assert_eq!(scale(400.), [1.; 3]);
+    assert_eq!(scale(449.5)[0], 0.);
+    assert!(!playing.finished(at(449.)) && playing.finished(at(450.1)));
+    // A clip that only holds is not replayed.
+    let head = Library::built_in().find("head_pop").unwrap().clone();
+    assert!(!Playing::new(head, start).replay(at(100.)));
+    // The emitter is written out and read back.
+    let again = Clip::parse("smoking", &clip.to_json(true)).unwrap();
+    assert_eq!(again.particles, clip.particles);
 }

@@ -15,8 +15,16 @@ fn labels_obey_visibility_rules() -> anyhow::Result<()> {
         },
         now,
     )?;
-    let build_at =
-        |entities: &Entities, z| build(entities, now, DVec3::new(0., 0., z), -Vec3::Z, &[6; 256]);
+    let build_at = |entities: &Entities, z| {
+        build(
+            entities,
+            now,
+            DVec3::new(0., 0., z),
+            -Vec3::Z,
+            &[6; 256],
+            false,
+        )
+    };
     let (ghost, visible) = build_at(&entities, 4.);
     assert!(!ghost.indices.is_empty() && !visible.indices.is_empty());
     assert_eq!(ghost.indices.len(), visible.indices.len() + 6);
@@ -46,6 +54,43 @@ fn labels_obey_visibility_rules() -> anyhow::Result<()> {
         .metadata
         .insert(0, 0x20);
     assert!(build_at(&entities, 4.).1.indices.is_empty());
+    Ok(())
+}
+
+/// RenderLiving.passSpecialRender: only with the debug screen up, and only on mobs.
+#[test]
+fn debug_screen_tags_mobs_with_their_ids() -> anyhow::Result<()> {
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    for (id, kind) in [(1234, Kind::Mob(90)), (7, Kind::Player("Test".into()))] {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind,
+                position: DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+    }
+    let build_at = |z, debug| {
+        build(
+            &entities,
+            now,
+            DVec3::new(0., 0., z),
+            -Vec3::Z,
+            &[6; 256],
+            debug,
+        )
+        .1
+    };
+    let glyphs = |mesh: &Mesh| mesh.vertices.iter().filter(|v| v.mode == 13.).count() / 4;
+    // "Test" alone, then "1234" beside it.
+    assert_eq!(glyphs(&build_at(4., false)), 4);
+    assert_eq!(glyphs(&build_at(4., true)), 8);
+    assert_eq!(glyphs(&build_at(65., true)), 0);
     Ok(())
 }
 

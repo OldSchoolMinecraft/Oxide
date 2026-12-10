@@ -24,6 +24,13 @@ pub fn font_glyph(c: char) -> Option<u8> {
         .filter(|&g| g < 256)
         .map(|g| g as u8)
 }
+/// FontRenderer's unicodeFlag: in a language written in the Unicode font, every character
+/// that font has is drawn in it, so a line is all of one hand. A space stays Beta's.
+fn unicode_first(c: char) -> Option<crate::lang::Glyph> {
+    (c != ' ' && crate::lang::unicode())
+        .then(|| crate::lang::glyph(c))
+        .flatten()
+}
 /// Tessellator.setNormal: (byte)(x * 128), (byte)(y * 127), (byte)(z * 127),
 /// sign-extended and ORed into one word that GL reads back as three bytes.
 /// x = +1 wraps to -128, so Beta lights the +X face as if it faced -X.
@@ -156,12 +163,16 @@ pub struct Hud {
     pub cursor: [f32; 2],
     pub look: Option<crate::player_appearance::Look>,
     pub third_person: bool,
+    /// The first-person hand is not drawn: the player sees their own body there (sitting).
+    pub hand_hidden: bool,
     pub sleeping: bool,
     /// EntityPlayer.sleepTimer, which darkens the screen.
     pub sleep_timer: i32,
     pub air: Option<i16>,
     pub show_debug: bool,
     pub flight_speed: Option<u16>,
+    /// The singleplayer world is in Creative mode.
+    pub creative: bool,
     pub debug: crate::debug_overlay::DebugOverlay,
     /// How far into a portal the player is, this frame.
     pub portal: f32,
@@ -225,6 +236,41 @@ impl Hud {
         (hud, crosshair)
     }
 
+    /// GuiInventory's player (func_110423_a in release 1.6.4): standing with its feet at
+    /// `feet`, `size` GUI pixels to a block, looking at the pointer from the height `eyes`.
+    /// The Creative inventory stands a smaller one on its own tab.
+    pub fn doll(
+        &self,
+        inventory: &Inventory,
+        player: Option<&crate::entities::Entity>,
+        feet: [f32; 2],
+        eyes: f32,
+        size: f32,
+        scale: f32,
+    ) -> Mesh {
+        let pose = crate::entity_mesh::PortraitPose::from_cursor(
+            feet[0] - (self.cursor[0] / scale).floor(),
+            eyes - (self.cursor[1] / scale).floor(),
+        );
+        let mut doll = crate::entity_mesh::portrait_with_fire(
+            inventory,
+            self.look,
+            pose,
+            self.on_fire,
+            player,
+        );
+        doll.indices = far_to_near(&doll);
+        for v in &mut doll.vertices {
+            let p = glam::Vec3::from_array(v.position);
+            v.position = [
+                (feet[0] + p.x * size) * scale,
+                (feet[1] - p.y * size) * scale,
+                p.z,
+            ];
+        }
+        doll
+    }
+
     /// Vanilla draws GuiIngame (including chat) before the current GuiScreen.
     /// `player` is the local player's entity, which the inventory draws.
     pub fn build_layers(
@@ -234,6 +280,8 @@ impl Hud {
         glyph_widths: &[u8; 256],
         player: Option<&crate::entities::Entity>,
     ) -> (Mesh, Mesh, Mesh) {
+        // The containers' titles are drawn in the chosen language.
+        let _translating = crate::lang::translating();
         let scale = gui_size(size).0 as u32;
         let (w, h) = (
             (size.0 as f32 / scale as f32).ceil(),
@@ -296,7 +344,10 @@ impl Hud {
             4.,
         );
         let blink = self.flash > 0.5 && ((self.flash * 20.) as u32 / 3) % 2 == 1;
-        for heart in 0..10 {
+        // Release 1.6.4's PlayerControllerMP.shouldDrawHUD: Creative has no health, air or
+        // armour to show.
+        let bars = !self.creative;
+        for heart in (0..10).filter(|_| bars) {
             let jitter = if self.health <= 4 {
                 (((self.time * 20.) as u32)
                     .wrapping_mul(312871)
@@ -333,8 +384,8 @@ impl Hud {
                 );
             }
         }
-        let armor = inventory.armor();
-        if let Some(air) = self.air {
+        let armor = if bars { inventory.armor() } else { 0 };
+        if let Some(air) = self.air.filter(|_| bars) {
             let full = ((f32::from(air) - 2.) * 10. / 300.).ceil().max(0.) as u32;
             let total = (f32::from(air) * 10. / 300.).ceil().max(0.) as u32;
             for i in 0..total.min(10) {
@@ -497,27 +548,14 @@ impl Hud {
                 );
             }
             if window.kind == 4 {
-                let pose = crate::entity_mesh::PortraitPose::from_cursor(
-                    left + 51. - (self.cursor[0] / scale as f32).floor(),
-                    top + 25. - (self.cursor[1] / scale as f32).floor(),
-                );
-                let mut doll = crate::entity_mesh::portrait_with_fire(
+                b.mesh.append(self.doll(
                     inventory,
-                    self.look,
-                    pose,
-                    self.on_fire,
                     player,
-                );
-                doll.indices = far_to_near(&doll);
-                for v in &mut doll.vertices {
-                    let p = glam::Vec3::from_array(v.position);
-                    v.position = [
-                        (left + 51. + p.x * 30.) * scale as f32,
-                        (top + 75. - p.y * 30.) * scale as f32,
-                        p.z,
-                    ];
-                }
-                b.mesh.append(doll);
+                    [left + 51., top + 75.],
+                    top + 25.,
+                    30.,
+                    scale as f32,
+                ));
             }
             for (slot, stack) in window.slots.iter().enumerate() {
                 let [x, y] = slot_position(window, slot, (w, h));
@@ -535,11 +573,9 @@ impl Hud {
                     && let Some(stack) = window.slots[hovered as usize]
                     && let Some(name) = crate::item_names::name(stack)
                 {
-                    let x = (self.cursor[0] / scale as f32).floor() + 12.;
-                    let y = (self.cursor[1] / scale as f32).floor() - 12.;
-                    let width = b.width(name);
-                    b.alpha([x - 3., y - 3., width + 6., 14.], [0.; 3], 192. / 255.);
-                    b.text(name, x, y, [1.; 3]);
+                    // GuiContainer.drawScreen's item name, or release 1.6.4's (`tooltip`).
+                    let mouse = self.cursor.map(|v| (v / scale as f32).floor() as i32);
+                    crate::tooltip::name(&mut b, name, mouse, [w as i32, h as i32]);
                 }
             }
             cross.mesh = Mesh::default();
@@ -616,7 +652,11 @@ fn furnace_progress(progress: [i16; 3]) -> Vec<([f32; 4], [f32; 4])> {
     result.push(([79., 34., width, 16.], [176., 14., width, 16.]));
     result
 }
-fn slot_position(window: &crate::inventory::Window, slot: usize, size: (f32, f32)) -> [f32; 2] {
+pub(crate) fn slot_position(
+    window: &crate::inventory::Window,
+    slot: usize,
+    size: (f32, f32),
+) -> [f32; 2] {
     let rows = window_rows(window);
     let left = ((size.0 - 176.) / 2.).floor();
     let top = ((size.1 - window_height(window)) / 2.).floor();
@@ -806,27 +846,37 @@ impl Builder<'_> {
             vertex.position = [x * self.scale, y * self.scale, 0.];
         }
     }
+    /// The width of `text` as it is drawn: in the chosen language on a screen (`lang`).
     pub fn width(&self, text: &str) -> f32 {
+        self.shown_width(&crate::lang::shown(text))
+    }
+    fn shown_width(&self, text: &str) -> f32 {
         let mut chars = text.chars();
         let mut width = 0.;
         while let Some(c) = chars.next() {
             if c == '§' {
                 chars.next();
+            } else if let Some(glyph) = unicode_first(c) {
+                width += glyph.advance();
             } else if let Some(glyph) = font_glyph(c) {
                 width += f32::from(self.glyph_widths[glyph as usize]);
+            } else if let Some(glyph) = crate::lang::glyph(c) {
+                width += glyph.advance();
             }
         }
         width
     }
     pub fn center(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
         // Gui.drawCenteredString: whole numbers, so an odd width leans right.
-        self.text(text, x.floor() - (self.width(text) / 2.).floor(), y, color);
+        let text = crate::lang::shown(text);
+        let left = x.floor() - (self.shown_width(&text) / 2.).floor();
+        self.text_impl(&text, left, y, color, true);
     }
     pub fn text(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
-        self.text_impl(text, x, y, color, true);
+        self.text_impl(&crate::lang::shown(text), x, y, color, true);
     }
     pub fn text_plain(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
-        self.text_impl(text, x, y, color, false);
+        self.text_impl(&crate::lang::shown(text), x, y, color, false);
     }
     fn text_impl(&mut self, text: &str, x: f32, y: f32, color: [f32; 3], shadow: bool) {
         // Java FontRenderer takes integer GUI coordinates, including centered text.
@@ -847,7 +897,21 @@ impl Builder<'_> {
                     }
                     continue;
                 }
-                let Some(c) = font_glyph(c) else {
+                let Some(c) = font_glyph(c).filter(|_| unicode_first(c).is_none()) else {
+                    // Release 1.6.4's FontRenderer.renderUnicodeChar, for a letter Beta's
+                    // font lacks: half the size of its 16 pixel page, from the page's layer.
+                    if let Some(glyph) = crate::lang::glyph(c) {
+                        let (u, v, w) = (glyph.x / 256., glyph.y / 256., glyph.width / 256.);
+                        let h = 15.98 / 256.;
+                        self.quad(
+                            [x, y + offset, glyph.width / 2., 7.99],
+                            [[u, v + h], [u + w, v + h], [u + w, v], [u, v]],
+                            55.,
+                            glyph.layer,
+                            tint,
+                        );
+                        x += glyph.advance();
+                    }
                     continue;
                 };
                 let (u, v) = (f32::from(c % 16) * 16., f32::from(c / 16) * 16.);

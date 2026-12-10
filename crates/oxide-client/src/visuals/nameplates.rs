@@ -1,4 +1,5 @@
-//! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label.
+//! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label. With F3's
+//! debug screen up, every mob wears its entity ID the same way.
 use crate::{
     entities::{Entities, Kind},
     mesh::Mesh,
@@ -11,13 +12,31 @@ pub fn build(
     origin: DVec3,
     forward: Vec3,
     widths: &[u8; 256],
+    debug: bool,
 ) -> (Mesh, Mesh) {
     let mut ghost = Mesh::default();
     let mut visible = Mesh::default();
     let right = forward.cross(Vec3::Y).normalize_or_zero();
     let up = right.cross(forward).normalize_or_zero();
-    for entity in entities.tracked.values() {
+    for (id, entity) in &entities.tracked {
         if entity.dying() {
+            continue;
+        }
+        // RenderLiving.passSpecialRender: with the debug screen up, a mob's entity ID 2.3
+        // over its feet, out to 64 blocks. RenderPlayer's own keeps a player's name.
+        if debug && matches!(entity.kind, Kind::Mob(_)) && *id != crate::pet::ID {
+            let position = entity.transform(now).0;
+            if position.distance_squared(origin) <= 64. * 64. {
+                label(
+                    (&mut ghost, &mut visible),
+                    &id.to_string(),
+                    (position - origin).as_vec3() + Vec3::Y * 2.3,
+                    (right, up, forward),
+                    false,
+                    1.,
+                    widths,
+                );
+            }
             continue;
         }
         let Kind::Player(name) = &entity.kind else {

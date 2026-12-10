@@ -61,6 +61,10 @@ pub struct UiAssets {
     pub cloud_size: [u32; 2],
     pub layers: Vec<RgbaImage>,
     pub glyph_widths: [u8; 256],
+    /// The clock as the textures under a texture pack have it, kept when a pack is laid over
+    /// them: its magenta face says where the dial shows, which a pack's own clock may not
+    /// (`item_animation`).
+    pub default_clock: Option<RgbaImage>,
 }
 
 impl Default for UiAssets {
@@ -188,6 +192,7 @@ impl Default for UiAssets {
             item_size: [256; 2],
             cloud_size: [256; 2],
             glyph_widths,
+            default_clock: None,
         }
     }
 }
@@ -292,6 +297,22 @@ const FALLBACK_FONT: &[(u8, [u8; 8])] = &[
 ];
 
 impl UiAssets {
+    /// One item's sprite at the items sheet's own resolution. The array layer has been
+    /// upscaled to the largest UI image, so it is brought back to the native size first.
+    pub fn item_sprite(&self, tile: u32) -> RgbaImage {
+        use image::imageops::{FilterType, crop_imm, resize};
+        let side = (self.item_size[0] / 16).max(16);
+        let items = &self.layers[2];
+        let resized;
+        let items = if items.dimensions() == (side * 16, side * 16) {
+            items
+        } else {
+            resized = resize(items, side * 16, side * 16, FilterType::Nearest);
+            &resized
+        };
+        crop_imm(items, tile % 16 * side, tile / 16 * side, side, side).to_image()
+    }
+
     fn normalize(&mut self) {
         let side = self
             .layers
@@ -682,6 +703,10 @@ impl Atlas {
             Ok(archive) => archive,
             Err(_) => return Ok(self),
         };
+        // The clock under the pack, whose face the pack's own may leave out.
+        if self.ui.default_clock.is_none() {
+            self.ui.default_clock = Some(self.ui.item_sprite(70));
+        }
         let mut pack_font = false;
         let (terrain, _) = self.apply_images(|name| {
             let pixels = read_archive_image(&mut archive, name)?;

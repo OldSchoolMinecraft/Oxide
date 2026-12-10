@@ -33,3 +33,32 @@ fn furnace_smelts_and_round_trips() {
     assert_eq!(p, IVec3::new(1, 2, 3));
     assert_eq!(back.items(), tile.items());
 }
+
+#[test]
+fn spawner_defaults_to_pig_and_round_trips() {
+    // BlockMobSpawner.getBlockEntity: a placed spawner is a pig's, 20 ticks from its first.
+    let Some(Tile::Spawner(placed)) = Tile::new(block::SPAWNER) else {
+        panic!("a spawner block has a tile entity");
+    };
+    assert_eq!((placed.mob.as_str(), placed.delay), ("Pig", 20));
+    let tile = Tile::Spawner(Spawner {
+        mob: "Zombie".into(),
+        delay: 345,
+        yaw: 90.,
+        last_yaw: 80.,
+    });
+    let tag = tile.to_nbt(IVec3::new(-7, 20, 9));
+    assert_eq!(tag.string("id"), "MobSpawner");
+    assert_eq!(tag.string("EntityId"), "Zombie");
+    assert_eq!(tag.short("Delay"), 345);
+    let (p, back) = Tile::from_nbt(&tag).unwrap();
+    assert_eq!(p, IVec3::new(-7, 20, 9));
+    // The turn of the mob in the cage isn't saved.
+    let Tile::Spawner(back) = back else {
+        panic!("a MobSpawner loads as a spawner");
+    };
+    assert_eq!(
+        (back.mob.as_str(), back.delay, back.yaw),
+        ("Zombie", 345, 0.)
+    );
+}

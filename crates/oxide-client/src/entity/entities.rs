@@ -122,10 +122,18 @@ pub struct Entity {
     in_water: Option<bool>,
     /// Native singleplayer's world moves it; the store only draws it.
     mirrored: bool,
+    /// The tick on which `Entities::advance` last looked at the water and ground around it
+    /// while it stood still: until the next tick, or until it moves, they are as it found them.
+    settled: Option<Instant>,
     /// How a dropped item is drawn among others of its kind (`Entities::group_items`).
     pub item_group: ItemGroup,
+    /// What an arrow's renderer keeps between frames; nothing until it is first drawn.
+    pub(crate) arrow_look: std::cell::RefCell<Option<Box<crate::object_mesh::ArrowLook>>>,
     /// The emote a player is playing over its vanilla animation.
     pub emote: Option<crate::emote::Playing>,
+    /// The player walks with the classic animation: this client's own setting for its player,
+    /// and what a Hydra server passes on for the others.
+    pub classic_walk: bool,
 }
 
 /// Oxide draws dropped items of one kind lying together as one stack, as later releases
@@ -206,6 +214,11 @@ impl Entity {
                 .lerp(self.position, f64::from(partial)),
             self.previous_yaw + shortest_turn(self.previous_yaw, self.yaw) * partial,
         )
+    }
+
+    /// When the tick it is drawn from happened: it has been as it is since then.
+    pub(crate) fn animation_tick(&self) -> Instant {
+        self.animation_tick
     }
 
     pub(crate) fn partial_tick(&self, now: Instant) -> f32 {
@@ -382,6 +395,19 @@ impl Entity {
             if matches!(self.kind, Kind::Mob(50)) {
                 self.mob_animation.tick_fuse(self.byte(16) as i8);
             }
+            if matches!(self.kind, Kind::Mob(crate::pet::RABBIT)) {
+                self.mob_animation.tick_rabbit(self.airborne);
+            }
+            if matches!(self.kind, Kind::Mob(crate::pet::PARROT)) {
+                self.mob_animation.tick_parrot(self.airborne);
+            }
+            if matches!(
+                self.kind,
+                Kind::Mob(crate::pet::ENDER_DRAGON | crate::pet::RED_DRAGON)
+            ) {
+                self.mob_animation
+                    .tick_dragon(self.yaw.to_degrees(), self.position.y, delta);
+            }
             if matches!(self.kind, Kind::Mob(95)) && !self.mirrored {
                 let wet = terrain
                     .is_some_and(|t| matches!(t.block(self.position.floor().as_ivec3()), 8 | 9));
@@ -459,7 +485,13 @@ pub struct Entities {
     pub water_entries: Vec<crate::visual_effects::WaterEntry>,
     pub pickups: Vec<Pickup>,
     pending_player_removals: BTreeMap<i32, Instant>,
+    /// The items `group_items` last grouped.
+    grouped: Vec<GroupedItem>,
 }
+
+/// A dropped item as `Entities::group_items` saw it: its ID, when it appeared, where it lay,
+/// and its item ID, damage and count.
+type GroupedItem = (i32, Instant, DVec3, (i16, i16, u8));
 
 pub struct Pickup {
     pub entity: Entity,
@@ -530,6 +562,12 @@ impl Entities {
             self.tracked
                 .get(&pickup.collector)
                 .map_or(pickup.last_target, |entity| entity.transform(now).0)
+        }
+    }
+    /// Whether this client's own player walks with the classic animation (its setting).
+    pub fn set_local_classic_walk(&mut self, classic: bool) {
+        if let Some(local) = self.tracked.get_mut(&0) {
+            local.classic_walk = classic;
         }
     }
     pub fn set_local_held(&mut self, stack: Option<crate::inventory::ItemStack>) {
@@ -697,6 +735,13 @@ impl Entities {
         let boats = self.vehicle_boxes();
         for e in self.tracked.values_mut() {
             e.animate_world(now, Some(terrain), &boats);
+            // What stands still is looked at once a tick, not every frame: most of a crowd of
+            // skeletons' entities are arrows stuck in the ground.
+            let still = e.previous_position == e.position && e.local_pose.is_none();
+            if still && e.settled == Some(e.animation_tick) {
+                continue;
+            }
+            e.settled = still.then_some(e.animation_tick);
             let pos = e.transform(now).0;
             if let Some(bounds) = crate::targeting::entity_bounds(&e.kind, e.byte(16), e.position)
                 .or_else(|| {
@@ -760,37 +805,43 @@ impl Entities {
     /// items of its kind whose boxes touch its own widened by half a block, while together
     /// they fit in one stack. Unstackable items stay apart.
     fn group_items(&mut self) {
-        let mut cells: std::collections::HashMap<_, Vec<(i32, DVec3, u8)>> = Default::default();
-        for (&id, e) in &mut self.tracked {
-            e.item_group = ItemGroup::Alone;
-            if let Kind::Item {
-                id: item,
-                damage,
-                count,
-            } = e.kind
-                && item > 0
-                && count > 0
-                && crate::registry::max_stack(item as u16) > 1
-            {
-                let cell = e.position.floor().as_ivec3();
-                cells
-                    .entry((item, damage, cell))
-                    .or_default()
-                    .push((id, e.position, count));
-            }
-        }
-        if cells.values().map(Vec::len).sum::<usize>() < 2 {
-            return;
-        }
-        let mut items: Vec<_> = cells
+        // The items that can be grouped, in ID order. While they are the ones last grouped,
+        // each where it was, the groups stand: lying items aren't sorted again every frame.
+        let items: Vec<GroupedItem> = self
+            .tracked
             .iter()
-            .flat_map(|(&(item, damage, cell), list)| {
-                list.iter().map(move |&entry| (entry, item, damage, cell))
+            .filter_map(|(&id, e)| match e.kind {
+                Kind::Item {
+                    id: item,
+                    damage,
+                    count,
+                } if item > 0 && count > 0 && crate::registry::max_stack(item as u16) > 1 => {
+                    Some((id, e.created, e.position, (item, damage, count)))
+                }
+                _ => None,
             })
             .collect();
-        items.sort_unstable_by_key(|((id, ..), ..)| *id);
+        if items == self.grouped {
+            return;
+        }
+        self.grouped = items;
+        for e in self.tracked.values_mut() {
+            e.item_group = ItemGroup::Alone;
+        }
+        if self.grouped.len() < 2 {
+            return;
+        }
+        let mut cells: std::collections::HashMap<_, Vec<(i32, DVec3, u8)>> = Default::default();
+        for &(id, _, at, (item, damage, count)) in &self.grouped {
+            let cell = at.floor().as_ivec3();
+            cells
+                .entry((item, damage, cell))
+                .or_default()
+                .push((id, at, count));
+        }
         let mut grouped = std::collections::HashMap::new();
-        for ((leader, at, count), item, damage, cell) in items {
+        for &(leader, _, at, (item, damage, count)) in &self.grouped {
+            let cell = at.floor().as_ivec3();
             if grouped.contains_key(&leader) {
                 continue;
             }
@@ -981,8 +1032,11 @@ impl Entities {
                         local_swing: None,
                         in_water: None,
                         mirrored: false,
+                        settled: None,
                         item_group: ItemGroup::Alone,
+                        arrow_look: Default::default(),
                         emote: None,
+                        classic_walk: false,
                     },
                 );
             }

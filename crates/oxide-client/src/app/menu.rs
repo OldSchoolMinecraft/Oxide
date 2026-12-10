@@ -72,6 +72,9 @@ impl App {
             singleplayer::level_dir(&world).display()
         ));
         let name = self.options.username.clone();
+        self.playing_world = world.name.clone();
+        // A world just made in Creative mode: its level says so from its first save.
+        let creative = std::mem::take(&mut self.new_world_creative);
         let native = jar.is_none();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -98,6 +101,10 @@ impl App {
                         &cancel,
                     )?;
                     world.username = name.clone();
+                    if creative {
+                        world.set_creative(true);
+                        world.save(false)?;
+                    }
                     return Ok((network::Session::singleplayer(world), None));
                 };
                 let server = singleplayer::LocalServer::start(
@@ -446,12 +453,13 @@ impl App {
                 self.persist_options();
             }
             Action::CancelLogoText => self.gui.finish_logo_text(false),
-            Action::EditPetName => self.gui.edit_pet_name(),
-            Action::SavePetName => {
-                self.gui.finish_pet_name(true);
+            Action::Pets => self.gui.open_pets(),
+            Action::PetsDone => {
+                self.gui.close_pets();
                 self.persist_options();
             }
-            Action::CancelPetName => self.gui.finish_pet_name(false),
+            Action::PickPet(pet) => self.gui.options.pet = pet,
+            Action::PetColor(code) => self.gui.text(&format!("&{code}")),
             Action::ClearAppearanceCache => {
                 self.gui.appearance_cache_notice.clear();
                 let wake = self.wake.clone();
@@ -650,9 +658,11 @@ impl App {
             Action::CreateWorld => {
                 self.gui.world_name = "New World".into();
                 self.gui.world_seed.clear();
+                self.gui.world_creative = false;
                 self.gui.screen = Screen::CreateWorld;
                 self.gui.focus(true);
             }
+            Action::WorldMode => self.gui.world_creative = !self.gui.world_creative,
             Action::CreateConfirm => {
                 let world = singleplayer::create(
                     &singleplayer::worlds_root(),
@@ -660,6 +670,7 @@ impl App {
                     &self.gui.world_seed,
                 )?;
                 self.statistics.add(1001, 1);
+                self.new_world_creative = self.gui.world_creative;
                 self.play_world(world)?;
             }
             Action::PlayWorld => {
@@ -719,6 +730,9 @@ impl App {
             Action::UseLegacyPack => self.use_bundled_pack(&assets::bundled_packs::LEGACYPACK)?,
             #[cfg(target_arch = "wasm32")]
             Action::UseLegacyPack => {}
+            Action::Language => self.open_languages(),
+            Action::PickLanguage(row) => self.pick_language(row),
+            Action::LanguageDone => self.gui.screen = Screen::Options,
             Action::PackDone => {
                 self.select_texture_pack(self.gui.selected.unwrap_or(0))?;
                 self.gui.close_texture_packs();
@@ -1086,7 +1100,7 @@ impl App {
                 | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::AddWaypoint => self.menu_action(Action::CancelWaypoint, event_loop),
                 Screen::LogoText => self.menu_action(Action::CancelLogoText, event_loop),
-                Screen::PetName => self.menu_action(Action::CancelPetName, event_loop),
+                Screen::Pets => self.menu_action(Action::PetsDone, event_loop),
                 Screen::LoginSettings => self.menu_action(Action::LoginBack, event_loop),
                 Screen::SaveLogin => self.menu_action(Action::LoginDecline, event_loop),
                 // GuiScreen.keyTyped: Escape closes the options to the game, or to the title.
@@ -1125,6 +1139,7 @@ impl App {
                     self.menu_action(Action::Main, event_loop)
                 }
                 Screen::TexturePacks => self.gui.close_texture_packs(),
+                Screen::Language => self.gui.screen = Screen::Options,
                 Screen::Singleplayer => self.menu_action(Action::Main, event_loop),
                 Screen::Credits => self.menu_action(Action::CreditsDone, event_loop),
                 Screen::Multiplayer | Screen::Error => self.menu_action(Action::Main, event_loop),
@@ -1174,8 +1189,8 @@ impl App {
                     self.menu_action(Action::SaveWaypoint, event_loop);
                 } else if self.gui.screen == Screen::LogoText {
                     self.menu_action(Action::SaveLogoText, event_loop);
-                } else if self.gui.screen == Screen::PetName {
-                    self.menu_action(Action::SavePetName, event_loop);
+                } else if self.gui.screen == Screen::Pets {
+                    self.menu_action(Action::PetsDone, event_loop);
                 } else if self.gui.screen == Screen::LoginSettings {
                     self.menu_action(Action::LoginSave, event_loop);
                 } else if self.gui.screen == Screen::CreateWorld {

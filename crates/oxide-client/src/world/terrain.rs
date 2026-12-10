@@ -152,6 +152,9 @@ fn sign_chunk((x, _, z): SignPos) -> ChunkPos {
 /// Shared chunk data for networking, collision, and immutable meshing snapshots.
 pub struct Terrain {
     pub pistons: BTreeMap<(i32, i32, i32), crate::pistons::Moving>,
+    /// Singleplayer's spawners, as their tile entities have them. A spawner block with none
+    /// here (every one in multiplayer) is drawn as Beta's client assumes: a pig.
+    pub spawners: BTreeMap<(i32, i32, i32), crate::spawners::Caged>,
     signs: BTreeMap<ChunkPos, BTreeMap<SignPos, [String; 4]>>,
     pub sign_revisions: BTreeMap<ChunkPos, u64>,
     pub(crate) sign_revision: u64,
@@ -165,6 +168,7 @@ impl Terrain {
     pub fn empty() -> Self {
         Self {
             pistons: BTreeMap::new(),
+            spawners: BTreeMap::new(),
             signs: BTreeMap::new(),
             sign_revisions: BTreeMap::new(),
             sign_revision: 0,
@@ -213,6 +217,7 @@ impl Terrain {
             .unwrap_or(64);
         Self {
             pistons: BTreeMap::new(),
+            spawners: BTreeMap::new(),
             signs: BTreeMap::new(),
             sign_revisions: BTreeMap::new(),
             sign_revision: 0,
@@ -310,6 +315,7 @@ impl Terrain {
             return false;
         }
         self.pistons.remove(&sign);
+        self.spawners.remove(&sign);
         Arc::make_mut(chunk).set_block(pos, id, state);
         let was_sign = matches!(before.0, block::SIGN | block::WALL_SIGN);
         if was_sign && before.0 != id {

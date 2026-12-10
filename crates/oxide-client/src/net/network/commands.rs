@@ -299,6 +299,26 @@ impl Session {
                 spc.say("Player healed");
             }
             "time" => self.time_command(spc, split, line),
+            // Release 1.6.4's CommandGameMode, by name, first letter or number.
+            "gamemode" => {
+                let creative = match split.get(1).map(|mode| mode.to_ascii_lowercase()) {
+                    None => !self.creative(),
+                    Some(mode) => match mode.as_str() {
+                        "survival" | "s" | "0" => false,
+                        "creative" | "c" | "1" => true,
+                        _ => {
+                            spc.error("Unknown game mode. Use survival or creative.");
+                            return;
+                        }
+                    },
+                };
+                self.set_creative(creative);
+                spc.say(if creative {
+                    "Your game mode has been updated to Creative Mode"
+                } else {
+                    "Your game mode has been updated to Survival Mode"
+                });
+            }
             "diff" | "difficulty" => {
                 if split.len() < 2 {
                     spc.error(PARAM);

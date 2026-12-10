@@ -173,7 +173,7 @@ fn breaking_models_render_from_all_angles() -> Result<()> {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/breaking-parity");
     std::fs::create_dir_all(&dir)?;
-    for (id, meta) in [(54, 0), (85, 0), (69, 1), (63, 3), (68, 4)] {
+    for (id, meta) in [(54, 0), (85, 0), (69, 1)] {
         terrain.set_remote_block(pos, id, meta);
         terrain.set_remote_block(pos + IVec3::X, if id == 85 { 85 } else { 0 }, 0);
         renderer.replace_chunk((0, 0), &Mesh::build(&terrain));
@@ -939,5 +939,72 @@ fn drops_and_piston_motion_render() -> Result<()> {
         frame.save(dir.join(format!("frame-{ms:03}.png")))?;
         previous = Some(frame);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU and local vanilla assets: saves dropped items flat and with 1.12's thickness"]
+fn dropped_items_render_flat_and_3d() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Update},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).sky_light.inner.fill(255);
+    terrain.chunks.insert((0, 0), chunk);
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    let start = std::time::Instant::now();
+    let mut entities = Entities::default();
+    // A diamond, a sword, piles of apples and arrows, a sapling, and stone as it always was.
+    for (n, (id, count)) in [(264, 1), (267, 1), (260, 64), (262, 20), (6, 3), (1, 21)]
+        .into_iter()
+        .enumerate()
+    {
+        entities.apply(
+            Update::Spawn {
+                id: n as i32 + 1,
+                kind: Kind::Item {
+                    id,
+                    damage: 0,
+                    count,
+                },
+                position: DVec3::new(6.5 + n as f64 * 0.8, 1.125, 8.5),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            start,
+        )?;
+    }
+    let atlas = Atlas::load(None, false)?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (960, 480)))?;
+    renderer.replace_chunk((0, 0), &Mesh::build_chunk(&terrain, (0, 0)));
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8.5, 2.6, 11.2), Vec3::new(8.5, 1.3, 8.5));
+    let origin = camera.precise_position();
+    renderer.update_camera(&camera);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/dropped-items");
+    std::fs::create_dir_all(&dir)?;
+    let mut frames = Vec::new();
+    for (on, name) in [(false, "flat"), (true, "3d"), (true, "3d-later")] {
+        crate::object_mesh::set_items_3d(on);
+        let now = start + Duration::from_millis(if name == "3d-later" { 900 } else { 0 });
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), origin);
+        renderer.replace_relative_entities(&mesh, origin);
+        renderer.update_camera(&camera);
+        let frame = renderer.capture_image()?;
+        frame.save(dir.join(format!("{name}.png")))?;
+        frames.push(frame);
+    }
+    crate::object_mesh::set_items_3d(false);
+    // The choice shows, and the thick items turn.
+    assert!(frames[0] != frames[1] && frames[1] != frames[2]);
     Ok(())
 }

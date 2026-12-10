@@ -209,7 +209,6 @@ fn inventory_player_draws_armour() {
         cape: false,
         modern: false,
         slim: false,
-        classic: false,
     };
     let doll = crate::entity_mesh::portrait_with_fire(&inventory, Some(look), pose, false, None);
     let order = far_to_near(&doll);
@@ -417,4 +416,43 @@ fn font_mapping_includes_accents() {
     assert_eq!(super::font_glyph('⌂'), Some(127));
     assert_eq!(super::font_glyph('`'), None);
     assert_eq!(super::font_glyph('§'), None);
+}
+
+#[test]
+fn item_name_is_drawn_in_the_tooltip_style_chosen() {
+    let mut inv = Inventory::default();
+    inv.slots[9] = Some(ItemStack {
+        id: 1,
+        count: 1,
+        damage: 0,
+    });
+    inv.open_player();
+    let window = inv.window.as_ref().unwrap();
+    let [x, y] = slot_position(window, 9, (320., 240.));
+    let widths = [6; 256];
+    let mut hud = Hud::new(20);
+    let screen = |hud: &Hud| hud.build_layers(&inv, (320, 240), &widths, None).2;
+    // The edge of release 1.6.4's box is purple at its top (0x505000FF).
+    let purple = |mesh: &Mesh| {
+        mesh.vertices
+            .iter()
+            .filter(|v| v.tint == [80. / 255., 0., 1.])
+            .count()
+    };
+    hud.cursor = [x + 4., y + 4.];
+    crate::tooltip::set_modern(false);
+    let classic = screen(&hud);
+    crate::tooltip::set_modern(true);
+    let modern = screen(&hud);
+    // Beta's box is one quad and release 1.6.4's is nine, about the same name.
+    assert_eq!(modern.vertices.len(), classic.vertices.len() + 8 * 4);
+    assert_eq!(purple(&classic), 0);
+    assert!(purple(&modern) > 0);
+    // Off the item there is no name in either.
+    hud.cursor = [1., 1.];
+    let away = screen(&hud);
+    assert_eq!(purple(&away), 0);
+    assert!(away.vertices.len() < classic.vertices.len());
+    crate::tooltip::set_modern(false);
+    assert_eq!(screen(&hud).vertices.len(), away.vertices.len());
 }

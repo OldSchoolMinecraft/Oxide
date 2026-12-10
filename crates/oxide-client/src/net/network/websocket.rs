@@ -244,7 +244,7 @@ impl Connection {
                     self.retry(protocol::Version::Beta11);
                     return Ok(());
                 }
-                Packet::Disconnect(reason) => bail!("Server disconnected: {reason}"),
+                Packet::Disconnect(reason) => bail!("{reason}"),
                 packet => {
                     ensure!(socket.logged_in, "World data arrived before login");
                     socket.events.send(packet)?;

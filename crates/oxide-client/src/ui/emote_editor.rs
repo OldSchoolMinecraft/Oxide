@@ -49,6 +49,11 @@ pub enum Request {
     AttachModel(String),
     /// Convert this animation file of the emotes folder and `load` it.
     Import(String),
+    /// Show the folder the open list reads in the file manager: the models folder, or the
+    /// emotes folder that animations to import go in.
+    OpenFolder {
+        models: bool,
+    },
 }
 
 /// The keys held with the mouse or a key.
@@ -91,6 +96,7 @@ enum Act {
     Attach(usize),
     ImportMenu,
     Import(usize),
+    OpenFolder,
     CloseLoop,
     NextSocket,
     RemoveModel,
@@ -652,6 +658,11 @@ impl Editor {
                     return Request::Import(file.clone());
                 }
             }
+            Act::OpenFolder => {
+                return Request::OpenFolder {
+                    models: self.model_menu,
+                };
+            }
             Act::CloseLoop => {
                 self.checkpoint();
                 self.edit().close_loop(8.);
@@ -662,7 +673,8 @@ impl Editor {
                 self.import_menu = false;
                 self.scroll = 0;
                 if self.model_menu && library.models.is_empty() {
-                    self.status = "Put a .geo.json and its .png in emotes/models".into();
+                    self.status =
+                        "Put a .geo.json and its .png in emotes/models: Folder opens it".into();
                 }
             }
             Act::Attach(index) => {
@@ -936,20 +948,28 @@ impl Editor {
             (2., half, "Model", Act::ModelMenu, self.model_menu),
             (4. + half, half, "Import", Act::ImportMenu, self.import_menu),
         ] {
-            // An open list has one way back, across both.
+            // An open list has its way back in the place of the two.
             if listing && !lit {
                 continue;
             }
             out.push(Widget {
-                rect: if listing {
-                    [2., bottom - 12., LEFT - 4., 10.]
-                } else {
-                    [x, bottom - 12., width, 10.]
-                },
+                rect: [if listing { 2. } else { x }, bottom - 12., width, 10.],
                 label: if listing { "Back".into() } else { label.into() },
                 kind: Kind::Button {
                     act,
                     lit,
+                    row: None,
+                },
+            });
+        }
+        // Beside it, the folder the list's files go in.
+        if listing {
+            out.push(Widget {
+                rect: [4. + half, bottom - 12., half, 10.],
+                label: "Folder".into(),
+                kind: Kind::Button {
+                    act: Act::OpenFolder,
+                    lit: false,
                     row: None,
                 },
             });

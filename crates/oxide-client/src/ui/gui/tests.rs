@@ -88,36 +88,99 @@ fn minimap_controls_rebind_and_fit() {
 }
 
 #[test]
-fn pet_name_is_typed_with_its_color_codes() {
+fn pets_screen_picks_a_pet_and_names_it() {
     use super::*;
+    use crate::pet::{Coat, Pet};
+    let size = (320, 240);
     let mut gui = Gui::new(true);
     gui.screen = Screen::OxideSettings;
-    let name = buttons(&gui, 320., 240.)
-        .into_iter()
-        .find(|button| button.label == "Pet Name...")
-        .expect("Oxide Settings names the pet");
-    assert_eq!(name.action, Action::EditPetName);
-    gui.edit_pet_name();
-    assert_eq!(gui.screen, Screen::PetName);
-    gui.text("&6Sir &bTom");
+    let all = buttons(&gui, 320., 240.);
+    let open = all
+        .iter()
+        .find(|button| button.label == "Pets...")
+        .expect("Oxide Settings opens the pets");
+    assert_eq!(open.action, Action::Pets);
+    // The pet, its age and its name are set there, not by buttons of their own here.
+    assert!(!all.iter().any(|button| button.label.starts_with("Pet ")));
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            let apart = a.rect[0] + a.rect[2] <= b.rect[0]
+                || b.rect[0] + b.rect[2] <= a.rect[0]
+                || a.rect[1] + a.rect[3] <= b.rect[1]
+                || b.rect[1] + b.rect[3] <= a.rect[1];
+            assert!(apart, "{} and {} overlap", a.label, b.label);
+        }
+    }
+
+    gui.options.pet_name = "&6Sir".into();
+    gui.open_pets();
+    assert_eq!((gui.screen, gui.input.as_str()), (Screen::Pets, "&6Sir"));
+    assert!(gui.screen.accepts_text());
+    let layout = crate::pets_menu::Layout::new(320., 240.);
+    let middle = |[x, y, w, h]: [f32; 4]| [x + w / 2., y + h / 2.];
+    // Its buttons are the age, which waits for a pet, and Done.
+    let rows = buttons(&gui, 320., 240.);
+    let actions: Vec<_> = rows.iter().map(|button| button.action).collect();
+    assert_eq!(actions, [Action::Change(Setting::PetAge), Action::PetsDone]);
+    assert_eq!((rows[0].rect, rows[1].rect), (layout.age(), layout.done()));
+    assert!(!rows[0].enabled && rows[1].enabled);
+    assert_eq!(gui.click(middle(layout.age()), size), None);
+
+    // A click on a kind's square picks that kind, and one on the row under the grid picks
+    // which of the kind: the cats' second square is the tabby's.
+    let tabby = Pet::Cat(Coat::Tabby);
+    let kinds = Pet::kinds();
+    let cats = kinds.iter().position(|kind| kind.same_kind(tabby)).unwrap();
+    assert_eq!(
+        gui.click(middle(layout.tile(cats)), size),
+        Some(Action::PickPet(kinds[cats]))
+    );
+    // With no cat chosen yet, the row under the grid is empty.
+    assert_eq!(gui.click(middle(layout.variant(1)), size), None);
+    gui.options.pet = kinds[cats];
+    assert_eq!(
+        gui.click(middle(layout.variant(1)), size),
+        Some(Action::PickPet(tabby))
+    );
+    gui.options.pet = tabby;
+    // The kind's own square keeps the cat there is.
+    assert_eq!(
+        gui.click(middle(layout.tile(cats)), size),
+        Some(Action::PickPet(tabby))
+    );
+    assert_eq!(
+        gui.click(middle(layout.age()), size),
+        Some(Action::Change(Setting::PetAge))
+    );
+    assert_eq!(
+        gui.click(middle(layout.tile(0)), size),
+        Some(Action::PickPet(Pet::None))
+    );
+
+    // A click on a color is that color's code, which is typed where the cursor is.
+    assert_eq!(
+        gui.click(middle(layout.swatch(11)), size),
+        Some(Action::PetColor('b'))
+    );
+    gui.text(" ");
+    gui.text("&b");
+    gui.text("Tom");
+    assert_eq!(gui.input, "&6Sir &bTom");
     gui.text(&"!".repeat(60));
     assert_eq!(gui.input.chars().count(), crate::pet::NAME_LENGTH);
-    let labels: Vec<_> = buttons(&gui, 320., 240.)
-        .into_iter()
-        .map(|button| button.action)
-        .collect();
-    assert_eq!(labels, [Action::SavePetName, Action::CancelPetName]);
-    // Cancel keeps the old name, Save the new one as typed.
-    gui.finish_pet_name(false);
+
+    // The screen draws at the smallest size a GUI has, with the pointer on a pet.
+    let mesh = gui.build(size, middle(layout.tile(3)), &[8; 256], None);
+    assert!(!mesh.indices.is_empty());
+
+    // Leaving keeps the name as typed, color codes and all.
+    gui.input = "&6Sir &bTom  ".into();
+    gui.close_pets();
     assert_eq!(
         (gui.screen, gui.options.pet_name.as_str()),
-        (Screen::OxideSettings, "")
+        (Screen::OxideSettings, "&6Sir &bTom")
     );
-    gui.edit_pet_name();
-    gui.text("&6Sir &bTom");
-    gui.finish_pet_name(true);
-    assert_eq!(gui.options.pet_name, "&6Sir &bTom");
-    gui.edit_pet_name();
+    gui.open_pets();
     assert_eq!(gui.input, "&6Sir &bTom");
 }
 
@@ -479,8 +542,9 @@ fn login_chat_history_hides_passwords() {
     );
     gui.screen = Screen::Multiplayer;
     gui.server_action(Action::ServerDetails(0)).unwrap();
+    // Auto Login is at the foot of the opened description, at the slot's right.
     assert_eq!(
-        gui.click([250., 139.], (320, 240)),
+        gui.click([216., 128.], (320, 240)),
         Some(Action::LoginSettings(0))
     );
 }
@@ -503,11 +567,13 @@ fn server_dropdown_never_joins() {
             players: vec!["Alice".into(), "Bob".into()],
         },
     ))];
-    assert_eq!(gui.click([290., 50.], (320, 240)), None);
+    // The arrow that opens a description is between the slot's box and the scroll bar.
+    assert_eq!(gui.click([277., 50.], (320, 240)), None);
     assert_eq!(gui.server_expanded, Some(0));
     assert_eq!(gui.server_selected, None);
+    // The first slot begins at 36; opened it is 36 and 72 high, and one more fits under it.
     assert_eq!(gui.server_visible_rows((320, 240)), 2);
-    assert_eq!(gui.server_layout(240.)[1].1, 151.);
+    assert_eq!(gui.server_layout(240.)[1].1, 144.);
     assert_eq!(gui.click([160., 100.], (320, 240)), None);
     assert!(gui.scroll_server_players([160., 100.], (320, 240), -1., &[6; 256]));
     assert_eq!(gui.server_detail_scroll, 3);
@@ -526,17 +592,19 @@ fn server_dropdown_never_joins() {
         || line.contains("cached")
         || line.contains("Address:")));
     assert!(lines[0].starts_with("A long description"));
-    assert_eq!(gui.click([290., 50.], (320, 240)), None);
+    assert_eq!(gui.click([277., 50.], (320, 240)), None);
     assert_eq!(gui.server_expanded, None);
     assert_eq!(gui.server_detail_scroll, 0);
-    assert_eq!(gui.server_visible_rows((320, 240)), 5);
+    // Four slots of 36 fill the list from 32 to 176.
+    assert_eq!(gui.server_visible_rows((320, 240)), 4);
     gui.reveal_server(9, (320, 240));
     let top = gui.server_layout(240.).last().unwrap().1;
-    gui.click([290., top + 22.], (320, 240));
+    gui.click([277., top + 16.], (320, 240));
     assert_eq!(gui.server_expanded, Some(9));
     assert!(gui.server_layout(240.).iter().any(|r| r.0 == 9));
+    // No slot is drawn past the list's bottom: all but a slot's last four pixels are drawn.
     for (i, top, height) in gui.server_layout(240.) {
-        assert!(top + height <= 194.);
+        assert!(top >= 36. && top + height - 4. <= 176.);
         assert!(i < gui.servers.len());
     }
     gui.servers.statuses = vec![crate::servers::Status::NotListed];
@@ -569,12 +637,22 @@ fn server_background_and_refresh() {
         Action::ServerRefresh,
         Action::Main,
     ] {
+        // GuiMultiplayer's second row: 28 from the foot, 70 wide, and Cancel 75.
         let b = buttons.iter().find(|b| b.action == action).unwrap();
-        assert_eq!(b.rect[1], 218.);
-        assert_eq!(b.rect[2], 72.);
+        assert_eq!(b.rect[1], 212.);
+        assert_eq!(b.rect[2], if action == Action::Main { 75. } else { 70. });
+    }
+    // And its first: 52 from the foot and 100 wide.
+    for (action, x) in [
+        (Action::ServerJoin, 6.),
+        (Action::DirectConnect, 110.),
+        (Action::ServerAdd, 214.),
+    ] {
+        let b = buttons.iter().find(|b| b.action == action).unwrap();
+        assert_eq!(b.rect, [x, 188., 100., 20.]);
     }
     assert_eq!(
-        gui.click([200., 228.], (320, 240)),
+        gui.click([200., 222.], (320, 240)),
         Some(Action::ServerRefresh)
     );
 }
@@ -587,24 +665,26 @@ fn scroll_bounds_and_drag() {
     gui.servers.saved = (0..8)
         .map(|i| crate::servers::Server::new(&format!("Saved {i}"), "localhost"))
         .collect();
+    // Ten servers, four of them in view: the list scrolls six.
     gui.scroll_servers(100, (320, 240));
-    assert_eq!(gui.server_scroll, 5);
+    assert_eq!(gui.server_scroll, 6);
     assert_eq!(
         gui.click([160., 45.], (320, 240)),
-        Some(Action::ServerSelect(5))
+        Some(Action::ServerSelect(6))
     );
     gui.reveal_server(0, (320, 240));
     assert_eq!(gui.server_scroll, 0);
     gui.reveal_server(9, (320, 240));
-    assert_eq!(gui.server_scroll, 5);
+    assert_eq!(gui.server_scroll, 6);
     gui.scroll_servers(-100, (320, 240));
     assert_eq!(gui.server_scroll, 0);
-    assert_eq!(gui.click([307., 180.], (320, 240)), None);
-    assert_eq!(gui.server_scroll, 5);
-    assert!(gui.drag_server_list([307., 36.], (320, 240)));
+    // GuiSlot's scroll bar is 124 right of the middle, the list's whole height.
+    assert_eq!(gui.click([287., 172.], (320, 240)), None);
+    assert_eq!(gui.server_scroll, 6);
+    assert!(gui.drag_server_list([287., 36.], (320, 240)));
     assert_eq!(gui.server_scroll, 0);
     gui.release_server_scroll();
-    assert!(!gui.drag_server_list([307., 180.], (320, 240)));
+    assert!(!gui.drag_server_list([287., 172.], (320, 240)));
     gui.servers.saved.clear();
     gui.clamp_server_scroll((320, 240));
     assert_eq!(gui.server_scroll, 0);
@@ -625,18 +705,20 @@ fn player_count_hover_scrolls_names() {
             players: (0..50).map(|i| format!("Player_{i:02}")).collect(),
         },
     ))];
-    assert!(gui.scroll_server_players([280., 40.], (320, 240), -1., &[6; 256]));
+    // The count is on the slot's second line, ending 215 pixels into it.
+    assert!(gui.scroll_server_players([250., 50.], (320, 240), -1., &[6; 256]));
+    assert!(!gui.scroll_server_players([250., 40.], (320, 240), -1., &[6; 256]));
     assert_eq!(gui.player_list_row, Some(0));
     assert_eq!(gui.player_list_scroll, 3);
     assert_eq!(gui.server_scroll, 0);
     assert!(!gui.scroll_server_players([55., 95.], (320, 240), -1., &[6; 256]));
     assert_eq!(gui.player_list_scroll, 3);
     for _ in 0..100 {
-        gui.scroll_server_players([280., 40.], (320, 240), -1., &[6; 256]);
+        gui.scroll_server_players([250., 50.], (320, 240), -1., &[6; 256]);
     }
     assert_eq!(gui.player_list_scroll, 50 - player_rows(240.) * 2);
     for _ in 0..100 {
-        gui.scroll_server_players([280., 40.], (320, 240), 1., &[6; 256]);
+        gui.scroll_server_players([250., 50.], (320, 240), 1., &[6; 256]);
     }
     assert_eq!(gui.player_list_scroll, 0);
     assert_eq!(gui.server_scroll, 0);
@@ -728,23 +810,31 @@ fn server_browser_merges_featured() {
 }
 
 #[test]
-fn server_list_has_five_rows() {
+fn server_list_has_four_slots_at_the_smallest_size() {
     use super::*;
     let mut gui = Gui::new(true);
     gui.screen = Screen::Multiplayer;
     gui.servers.saved = (0..7)
         .map(|i| crate::servers::Server::new(&format!("Server {i}"), "localhost"))
         .collect();
-    assert_eq!(gui.server_visible_rows((320, 240)), 5);
-    for offset in 0..=4 {
+    // GuiSlotServer's slots are 36 high in a list from 32 to 64 from the foot.
+    assert_eq!(gui.server_visible_rows((320, 240)), 4);
+    for offset in 0..=5 {
         gui.server_scroll = offset;
         let bs = buttons(&gui, 320., 240.);
         assert_eq!(
             bs.iter()
                 .filter(|b| matches!(b.action, Action::ServerSelect(_)))
                 .count(),
-            5
+            4
         );
+        // A slot's box is 220 wide about the middle, as GuiSlot selects by it.
+        for slot in bs
+            .iter()
+            .filter(|b| matches!(b.action, Action::ServerSelect(_)))
+        {
+            assert_eq!((slot.rect[0], slot.rect[2], slot.rect[3]), (50., 220., 36.));
+        }
         assert!(
             !bs.iter()
                 .any(|b| matches!(b.action, Action::OpenPackFolder))
@@ -951,6 +1041,15 @@ fn settings_menus_fit() {
                 assert_eq!(gui.click([x + 75., y + 10.], (320, 240)), Some(action));
             }
         }
+        if screen == Screen::OxideSettings {
+            // The dropped items' choice is beside the Creative menu's, in the last row.
+            let rect = |setting| {
+                let action = Action::Change(setting);
+                controls.iter().find(|b| b.action == action).unwrap().rect
+            };
+            assert_eq!(rect(Setting::CreativeMenu), [5., 160., 150., 20.]);
+            assert_eq!(rect(Setting::DroppedItems), [165., 160., 150., 20.]);
+        }
         for (index, button) in controls.iter().enumerate() {
             let [x, y, width, height] = button.rect;
             assert!(x >= 0. && y >= 0. && x + width <= 320. && y + height <= 240.);
@@ -1000,6 +1099,7 @@ fn settings_menus_fit() {
             (Setting::SmoothZoom, Screen::VideoSettings),
             (Setting::DebugPerformance, Screen::Performance),
             (Setting::DebugWatermark, Screen::OxideSettings),
+            (Setting::DroppedItems, Screen::OxideSettings),
             (Setting::Fov, Screen::Options),
             (Setting::VSync, Screen::VideoSettings),
         ] {
@@ -1260,56 +1360,143 @@ fn performance_controls_fit() {
 }
 
 #[test]
-fn performance_hover_hints() {
+fn performance_and_video_hover_hints() {
     use crate::settings::Setting;
     let mut gui = Gui::new(true);
-    gui.screen = Screen::Performance;
     let widths = [6; 256];
     let b = Builder {
         mesh: Mesh::default(),
         scale: 1.,
         glyph_widths: &widths,
     };
-    let over = |gui: &Gui, setting, w, h| {
+    let over = |gui: &Gui, action: Action, w, h| {
         let [x, y, _, _] = buttons(gui, w, h)
             .iter()
-            .find(|entry| entry.action == Action::Change(setting))
-            .unwrap()
+            .find(|entry| entry.action == action)
+            .unwrap_or_else(|| panic!("{action:?} has no button"))
             .rect;
         [x + 3., y + 3.]
     };
-    for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
-        for setting in Setting::PERFORMANCE
-            .into_iter()
-            .chain([Setting::GraphicsQuality])
-        {
-            let mouse = over(&gui, setting, w, h);
-            let ([x, y, width, height], lines) =
-                performance_hint_plate(&gui, &b, w, h, mouse).unwrap();
-            assert!(!lines.is_empty() && lines.iter().all(|line| b.width(line) <= 192.));
-            assert!(x >= 0. && y >= 0. && x + width <= w && y + height <= h);
-            // The plate leaves the button it describes readable.
-            assert!(y > mouse[1] + 17. || y + height < mouse[1] - 3.);
+    // Every option of the Performance screen and of Video Settings says what it does, and the
+    // Performance button says where it leads. Smooth Lighting is a button of its own kind.
+    let performance = Setting::PERFORMANCE
+        .into_iter()
+        .chain([Setting::GraphicsQuality])
+        .map(Action::Change);
+    let video = Setting::VIDEO
+        .into_iter()
+        .map(|setting| match setting {
+            Setting::SmoothLighting => Action::ToggleSmoothLighting,
+            setting => Action::Change(setting),
+        })
+        .chain([Action::Performance]);
+    let screens = [
+        (Screen::Performance, performance.collect::<Vec<_>>()),
+        (Screen::VideoSettings, video.collect()),
+    ];
+    for (screen, actions) in &screens {
+        gui.screen = *screen;
+        for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
+            for action in actions {
+                let mouse = over(&gui, *action, w, h);
+                let ([x, y, width, height], lines) = hint_plate(&gui, &b, w, h, mouse)
+                    .unwrap_or_else(|| panic!("{action:?} has no hint"));
+                assert!(!lines.is_empty() && lines.iter().all(|line| b.width(line) <= 192.));
+                assert!(x >= 0. && y >= 0. && x + width <= w && y + height <= h);
+                // The plate leaves the button it describes readable.
+                assert!(y > mouse[1] + 17. || y + height < mouse[1] - 3.);
+            }
         }
     }
+    // The two screens that share Render Distance say the same of it.
+    assert_eq!(
+        button_hint(
+            Screen::VideoSettings,
+            Action::Change(Setting::RenderDistance)
+        ),
+        button_hint(Screen::Performance, Action::Change(Setting::RenderDistance))
+    );
+    gui.screen = Screen::Performance;
     let size = (320, 240);
-    let hovered = over(&gui, Setting::RenderScale, 320., 240.);
+    let hovered = over(&gui, Action::Change(Setting::RenderScale), 320., 240.);
     let plain = gui.build(size, [1., 1.], &widths, None).vertices.len();
     assert!(gui.build(size, hovered, &widths, None).vertices.len() > plain);
-    assert!(performance_hint_plate(&gui, &b, 320., 240., [1., 1.]).is_none());
-    let done = buttons(&gui, 320., 240.)
-        .iter()
-        .find(|entry| entry.action == Action::SettingsDone)
-        .unwrap()
-        .rect;
-    assert!(performance_hint_plate(&gui, &b, 320., 240., [done[0] + 3., done[1] + 3.]).is_none());
+    assert!(hint_plate(&gui, &b, 320., 240., [1., 1.]).is_none());
+    let done = over(&gui, Action::SettingsDone, 320., 240.);
+    assert!(hint_plate(&gui, &b, 320., 240., done).is_none());
+    // The hint is drawn in the box every tooltip has: release 1.6.4's has a purple edge.
+    let purple = |gui: &Gui| {
+        gui.build(size, hovered, &widths, None)
+            .vertices
+            .iter()
+            .filter(|v| v.tint == [80. / 255., 0., 1.])
+            .count()
+    };
+    assert_eq!(purple(&gui), 0);
+    crate::tooltip::set_modern(true);
+    assert!(purple(&gui) > 0);
+    crate::tooltip::set_modern(false);
     // Dragging the quality slider across the grid shows no hints.
-    gui.click(over(&gui, Setting::GraphicsQuality, 320., 240.), size);
-    assert!(performance_hint_plate(&gui, &b, 320., 240., hovered).is_none());
+    gui.click(
+        over(&gui, Action::Change(Setting::GraphicsQuality), 320., 240.),
+        size,
+    );
+    assert!(hint_plate(&gui, &b, 320., 240., hovered).is_none());
     gui.release_slider();
-    gui.screen = Screen::VideoSettings;
-    let distance = over(&gui, Setting::RenderDistance, 320., 240.);
-    assert!(performance_hint_plate(&gui, &b, 320., 240., distance).is_none());
+    // The other screens' buttons have none: the same option on Options says nothing.
+    gui.screen = Screen::Options;
+    for button in buttons(&gui, 320., 240.) {
+        let [x, y, ..] = button.rect;
+        assert!(hint_plate(&gui, &b, 320., 240., [x + 3., y + 3.]).is_none());
+        assert_eq!(button_hint(Screen::Options, button.action), None);
+    }
+}
+
+#[test]
+fn player_list_is_drawn_in_the_tooltips_box() {
+    let widths = [6; 256];
+    let profile = crate::server_directory::Profile {
+        description: String::new(),
+        version: String::new(),
+        online: 3,
+        max: 20,
+        cached: false,
+        players: vec!["Notch".into(), "jeb_".into(), "Dinnerbone".into()],
+        icon: None,
+    };
+    let draw = |modern: bool| {
+        crate::tooltip::set_modern(modern);
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale: 1.,
+            glyph_widths: &widths,
+        };
+        player_tooltip(&mut b, &profile, 0, [100., 100.], 427., 240.);
+        crate::tooltip::set_modern(false);
+        b.mesh
+    };
+    let (classic, modern) = (draw(false), draw(true));
+    // Beta's box is one quad, black and three quarters opaque, about the names.
+    let quad = &classic.vertices[0..4];
+    assert!(quad.iter().all(|v| v.tint == [0.; 3]));
+    assert!(quad.iter().all(|v| (v.shade - 192. / 255.).abs() < 1e-6));
+    let (left, top) = (quad[3].position[0], quad[3].position[1]);
+    let (right, bottom) = (quad[1].position[0], quad[1].position[1]);
+    // The names begin four pixels inside the list's own box, eight right of the pointer and
+    // twelve under it: the tooltip's box is three pixels about them.
+    assert_eq!((left, top), (100. + 8. + 4. - 3., 100. + 12. + 4. - 3.));
+    // The list is 76 by 38: "Dinnerbone", the widest name at 60, with eight about its column and
+    // eight about the list, and three lines of ten with eight about them. The tooltip's box
+    // is a pixel inside that all round.
+    assert_eq!((right - left, bottom - top), (76. - 2., 38. - 2.));
+    // Release 1.6.4's is nine quads with a purple edge, about the same names.
+    assert_eq!(modern.vertices.len(), classic.vertices.len() + 8 * 4);
+    assert!(
+        modern
+            .vertices
+            .iter()
+            .any(|v| v.tint == [80. / 255., 0., 1.])
+    );
 }
 
 #[test]
@@ -1675,4 +1862,107 @@ fn missing_textures_buttons_fit_and_offer_legacypack() {
             );
         }
     }
+}
+
+#[test]
+fn server_connection_bars_say_how_the_tracker_fares() {
+    use super::*;
+    let profile = |cached| {
+        crate::servers::Status::Profile(std::sync::Arc::new(crate::server_directory::Profile {
+            description: "A server".into(),
+            version: "Beta 1.7.3".into(),
+            online: 1,
+            max: 20,
+            cached,
+            icon: None,
+            players: vec!["Alice".into()],
+        }))
+    };
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Multiplayer;
+    gui.servers.saved = (0..2)
+        .map(|i| crate::servers::Server::new(&format!("Saved {i}"), "localhost"))
+        .collect();
+    gui.servers.statuses = vec![
+        profile(false),
+        profile(true),
+        crate::servers::Status::NotListed,
+        crate::servers::Status::Pending,
+    ];
+    // All five bars for a server the tracker lists, three for its answer from before, none
+    // for one it does not list.
+    assert_eq!(gui.server_signal(0), (5, false));
+    assert_eq!(gui.server_signal(1), (3, false));
+    assert_eq!(gui.server_signal(2), (0, false));
+    // While it is asked, between one and five; with no answer at all, crossed out.
+    let (polling, crossed) = gui.server_signal(3);
+    assert!((1..=5).contains(&polling) && !crossed);
+    assert_eq!(gui.server_signal(9), (0, true));
+    // The bars are ten pixels by eight at the slot's top right: 205 into it. Over them, and
+    // four pixels about them, a note says which it is; elsewhere there is none.
+    let widths = [6; 256];
+    let size = (320, 240);
+    let plain = gui.build(size, [1., 1.], &widths, None).vertices.len();
+    for row in 0..4 {
+        let top = 36. + row as f32 * 36.;
+        let over = gui.build(size, [50. + 2. + 208., top + 3.], &widths, None);
+        assert!(over.vertices.len() > plain, "slot {row} has no note");
+        let near = gui.build(size, [50. + 2. + 202., top - 3.], &widths, None);
+        assert!(near.vertices.len() > plain);
+    }
+    let name = gui.build(size, [120., 40.], &widths, None).vertices.len();
+    assert_eq!(name, plain);
+    // The title is GuiMultiplayer's, and the list's bands of dirt are GuiSlot's.
+    let mesh = gui.build(size, [1., 1.], &widths, None);
+    assert!(
+        mesh.vertices
+            .iter()
+            .any(|v| v.mode == 24. && v.tint == [32. / 255.; 3])
+    );
+}
+
+#[test]
+fn oxide_settings_says_when_discord_has_nothing_to_show() {
+    use super::*;
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::OxideSettings;
+    let widths = [6; 256];
+    let quiet = gui
+        .build((320, 240), [1., 1.], &widths, None)
+        .vertices
+        .len();
+    // With no Discord application to show a status as, two lines under the buttons say so.
+    gui.discord_unconfigured = true;
+    let said = gui.build((320, 240), [1., 1.], &widths, None);
+    assert!(said.vertices.len() > quiet);
+    // They are clear of every button: under the last row and over Done.
+    let rows = buttons(&gui, 320., 240.);
+    let done = rows
+        .iter()
+        .find(|button| button.action == Action::SettingsDone)
+        .unwrap();
+    let lowest = rows
+        .iter()
+        .filter(|button| button.action != Action::SettingsDone)
+        .map(|button| button.rect[1] + button.rect[3])
+        .fold(0., f32::max);
+    let (first, last) = (240. / 6. + 141., 240. / 6. + 151. + 8.);
+    assert!(
+        first >= lowest && last <= done.rect[1],
+        "{lowest} {first} {last} {}",
+        done.rect[1]
+    );
+    // On another screen it says nothing.
+    gui.screen = Screen::VideoSettings;
+    let video = gui
+        .build((320, 240), [1., 1.], &widths, None)
+        .vertices
+        .len();
+    gui.discord_unconfigured = false;
+    assert_eq!(
+        gui.build((320, 240), [1., 1.], &widths, None)
+            .vertices
+            .len(),
+        video
+    );
 }

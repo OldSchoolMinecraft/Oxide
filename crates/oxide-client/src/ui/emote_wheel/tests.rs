@@ -150,7 +150,10 @@ fn a_new_wheel_has_the_default_page_and_every_other_emote_after_it() {
     slots.sync(&built_in);
     let saved = slots.saved();
     assert_eq!(&saved[..SLOTS], DEFAULT_WHEEL);
-    assert_eq!(&saved[SLOTS..], ["tip_hat", "scuba_dance"]);
+    // The rest follow in the library's order: the two older ones, then the others by name.
+    assert_eq!(&saved[SLOTS..SLOTS + 2], ["tip_hat", "scuba_dance"]);
+    assert_eq!(saved.len(), built_in.clips.len());
+    assert!(saved[SLOTS + 2..].is_sorted());
     assert!(DEFAULT_WHEEL.iter().all(|id| built_in.find(id).is_some()));
     // An arranged wheel keeps its first page as it is, gap and all; emotes new to it go to
     // the pages after, into the first free slot there.
@@ -228,7 +231,11 @@ fn the_wheel_draws_its_emotes_and_says_which_page_it_is_on() {
             assert!((INNER - 0.01..=OUTER + 0.01).contains(&radius), "{radius}");
         }
         // Each emote of the page is drawn as a player in its skin (mode 3 without a look).
-        let emotes = if page == 0 { SLOTS } else { 1 };
+        let emotes = if page == 0 {
+            SLOTS
+        } else {
+            library.clips.len() - SLOTS
+        };
         let players = b.mesh.vertices.iter().filter(|v| v.mode == 3.).count();
         assert!(players >= emotes * 6 * 4, "page {page}: {players}");
         // The page marks in the middle: one a page, the page shown in yellow. Solid quads
@@ -244,4 +251,35 @@ fn the_wheel_draws_its_emotes_and_says_which_page_it_is_on() {
         marks.push(yellow.iter().copied().fold(f32::MAX, f32::min));
     }
     assert!(marks[1] > marks[0], "the lit mark moves on with the page");
+}
+
+#[test]
+fn a_name_cut_short_is_written_in_full_when_pointed_at() {
+    let widths = [6; 256];
+    let long = "A Very Long Name For An Emote";
+    let text = format!(
+        r#"{{"format": 1, "name": "{long}", "length": 10, "bones": {{"head": {{"rot": [{{"t": 0, "v": [10, 0, 0]}}]}}}}}}"#
+    );
+    let mut library = Library::built_in();
+    library.clips.push(std::sync::Arc::new(
+        crate::emote::Clip::parse("long", &text).unwrap(),
+    ));
+    // The long one to the right (slot 2), a short one at the top.
+    let slots = layout(&["wave", "", "long"]);
+    let glyphs = |wheel: &Wheel| {
+        let mut b = Builder {
+            mesh: Default::default(),
+            scale: 2.,
+            glyph_widths: &widths,
+        };
+        wheel.build(&mut b, (427., 240.), &slots, &library, None, Instant::now());
+        let plates = b.mesh.vertices.iter().filter(|v| v.mode == 12.).count() / 4 - SLOTS * 6;
+        (b.mesh.vertices.len(), plates)
+    };
+    // Pointing at the short name, which fits, the long one is cut to its slot; pointed at,
+    // all of it is there on a plate.
+    let (away, no_plate) = glyphs(&pointed(0., -60.));
+    let (over, plate) = glyphs(&pointed(60., 0.));
+    assert_eq!((no_plate, plate), (0, 1));
+    assert!(over > away, "{over} {away}");
 }

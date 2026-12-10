@@ -1372,6 +1372,64 @@ fn collect_animation_and_fire_metadata() -> Result<()> {
     Ok(())
 }
 
+/// ItemBow.onItemRightClick runs on the client too: the arrow leaves its own inventory at
+/// once, hotbar first, and a block that ignores the click passes it on to the bow.
+#[test]
+fn bow_takes_an_arrow_before_the_server_says_so() -> Result<()> {
+    use crate::{interactions::Command, inventory::ItemStack};
+    let (mut s, _, sent, _peer) = packet_session()?;
+    let stack = |id, count| {
+        Some(ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    s.inventory.selected = 0;
+    s.inventory.slots[36] = stack(261, 1);
+    s.inventory.slots[9] = stack(262, 5);
+    s.inventory.slots[38] = stack(262, 1);
+    s.interact(Command::Use(None))?;
+    assert_eq!(s.inventory.slots[38], None, "the hotbar's arrows go first");
+    assert_eq!(s.inventory.slots[9], stack(262, 5));
+    assert_eq!(sent.try_recv()?[0], 15);
+    assert!(sent.try_recv().is_err());
+
+    s.terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    let hit = |s: &mut Session, id| {
+        let pos = IVec3::new(8, 63, 8);
+        s.terrain.set_remote_block(pos, id, 0);
+        crate::targeting::BlockHit {
+            pos,
+            face: 1,
+            state: (id, 0),
+            bounds: crate::shapes::selection(pos, id, 0).unwrap(),
+            distance: 2.,
+        }
+    };
+    // Stone does nothing with the click: Packet15 at it, then another at the air.
+    let stone = hit(&mut s, 1);
+    s.interact(Command::Use(Some(stone)))?;
+    assert_eq!(s.inventory.slots[9], stack(262, 4));
+    assert_eq!(sent.try_recv()?[10], 1);
+    assert_eq!(sent.try_recv()?[10], 255);
+    // A chest opens instead, and the bow stays drawn.
+    let chest = hit(&mut s, crate::block::CHEST);
+    s.interact(Command::Use(Some(chest)))?;
+    assert_eq!(s.inventory.slots[9], stack(262, 4));
+    assert_eq!(sent.try_recv()?[10], 1);
+    assert!(sent.try_recv().is_err());
+
+    // No arrows, no change; and nothing but a bow takes one.
+    s.inventory.slots[9] = None;
+    s.interact(Command::Use(None))?;
+    s.inventory.slots[9] = stack(262, 2);
+    s.inventory.slots[36] = stack(280, 1);
+    s.interact(Command::Use(None))?;
+    assert_eq!(s.inventory.slots[9], stack(262, 2));
+    Ok(())
+}
+
 #[test]
 fn inventory_pipeline_retries_full_queue() -> Result<()> {
     let (mut session, _, sent, _peer) = packet_session()?;
@@ -3515,8 +3573,9 @@ fn accept_hydra_client(
 }
 
 /// A Hydra server sees the login's dimension marker and offers the channel before its own
-/// Packet1Login; the client connects, presents the offer's token and, once welcomed, emotes
-/// travel both ways. A second offer is ignored.
+/// Packet1Login; the client connects, presents the offer's token and, once welcomed, says how
+/// it is set up, is told its permissions and the other players' status, and emotes travel both
+/// ways. A second offer is ignored.
 #[test]
 fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     use crate::{hydra::channel, wire::ReadJavaExt};
@@ -3526,7 +3585,19 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let channel_port = i32::from(channel_listener.local_addr()?.port());
     let wave = built_in_emote("wave");
     let server_wave = wave.source.to_string();
-    let server = thread::spawn(move || -> Result<(String, String)> {
+    type Seen = (
+        (String, String),
+        Vec<(String, String, u32, String)>,
+        crate::pet::sync::Told,
+    );
+    // Where the other player's mini player is: half a block behind them, running.
+    let mini_told = crate::pet::sync::Told {
+        offset: [0, 0, -16],
+        yaw: 0,
+        pitch: 0,
+        bits: crate::pet::sync::SPRINTING,
+    };
+    let server = thread::spawn(move || -> Result<Seen> {
         let (mut peer, _) = game.accept()?;
         peer.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut read = std::io::BufReader::new(peer.try_clone()?);
@@ -3559,6 +3630,27 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         peer.write_all(&bytes)?;
 
         let (mux, stream) = accept_hydra_client(&channel_listener, "tok-1")?;
+        // The client says what it is, that its player walks classic and which pet they have.
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
+        let mut statuses = vec![channel::server::read_client_status(&frame)?];
+        // And where that pet is: once, though the game says it every frame.
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no PET_STATE")?;
+        let pet_told = channel::server::read_pet_state(&frame)?;
+        // It is staff, bar one node; another player (entity 8) walks classic too, and has a
+        // mini player with them.
+        (&stream).write_all(&channel::server::permissions(&[
+            "-oxide.staff.vanish",
+            "oxide.staff.*",
+        ])?)?;
+        (&stream).write_all(&channel::server::player_status_named(
+            8,
+            channel::FLAG_CLASSIC_WALK
+                | u32::from(crate::pet::Pet::MiniPlayer.number()) << channel::PET_SHIFT,
+            "&bMini",
+        )?)?;
+        (&stream).write_all(&channel::server::pet_state_of(8, mini_told))?;
         // Another player (entity 8) is already waving; then stops.
         (&stream).write_all(&channel::server::emote_played(
             8,
@@ -3567,6 +3659,11 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             &server_wave,
         )?)?;
         (&stream).flush()?;
+        // The player turns the classic walk off and the pet away: one more status, not one
+        // per frame.
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
+        statuses.push(channel::server::read_client_status(&frame)?);
         // The client's own emote arrives with its clip.
         let frame =
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no EMOTE_PLAY")?;
@@ -3575,6 +3672,9 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no EMOTE_STOP")?;
         ensure!(frame.kind == channel::EMOTE_STOP, "expected EMOTE_STOP");
         (&stream).write_all(&channel::server::emote_stopped(8))?;
+        // The permissions are taken back and the other player's walk is the usual one again.
+        (&stream).write_all(&channel::server::permissions(&[])?)?;
+        (&stream).write_all(&channel::server::player_status(8, 0))?;
         (&stream).flush()?;
         // Only one channel: a second connection attempt would show up here.
         channel_listener.set_nonblocking(true)?;
@@ -3585,7 +3685,7 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             thread::sleep(Duration::from_millis(10));
         }
         ensure!(!mux.is_open(), "channel outlived the game connection");
-        Ok(played)
+        Ok((played, statuses, pet_told))
     });
     let connection = Connection::connect(
         &game_address.to_string(),
@@ -3608,6 +3708,29 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     session.entities.own_id = Some(1);
     spawn_player(&mut session, 8, "Waver", Instant::now())?;
     assert!(session.hydra_open());
+    assert!(
+        !session.permitted("oxide.staff.flight"),
+        "nothing is permitted before the server's list arrives"
+    );
+    // The game says this every frame; the server hears it once.
+    let kitten = (crate::pet::Pet::Cat(crate::pet::Coat::Tabby), true);
+    session.share_status(true, kitten, "&6Tibbles");
+    session.share_status(true, kitten, "&6Tibbles");
+    // The kitten sits a block east of the player and two north.
+    let feet = glam::DVec3::new(8.5, 64., 8.5);
+    let pose = crate::pet::sync::Pose {
+        position: feet + glam::DVec3::new(1., 0., -2.),
+        yaw: 0.,
+        pitch: 0.,
+        sitting: true,
+        sneaking: false,
+        sprinting: false,
+        dancing: false,
+        still: true,
+    };
+    let frame_time = Instant::now();
+    session.share_pet(kitten, Some((pose, frame_time)), feet, frame_time);
+    session.share_pet(kitten, Some((pose, frame_time)), feet, frame_time);
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -3624,6 +3747,23 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let playing = session.entities.tracked[&8].emote.clone().unwrap();
     assert_eq!(playing.clip.id, "wave");
     assert_eq!(playing.clip.length, wave.length);
+    // The permissions and the other player's status came before the emote.
+    assert!(session.permitted("oxide.staff.flight"));
+    assert!(!session.permitted("oxide.staff.vanish"));
+    assert!(!session.permitted("oxide.cosmetic.cape"));
+    assert!(session.entities.tracked[&8].classic_walk);
+    let pets: Vec<_> = session.player_pets().collect();
+    assert_eq!(pets.len(), 1);
+    assert_eq!(
+        (pets[0].owner, pets[0].pet, pets[0].young),
+        (8, crate::pet::Pet::MiniPlayer, false)
+    );
+    assert_eq!(pets[0].name, "&bMini");
+    assert_eq!(pets[0].told, Some(mini_told), "where the mini player is");
+
+    // No pet: there is nothing to be young or to have the name, and nowhere for it to be.
+    session.share_status(false, (crate::pet::Pet::None, true), "&6Tibbles");
+    session.share_pet((crate::pet::Pet::None, true), None, feet, Instant::now());
 
     let clap = built_in_emote("clap");
     assert!(session.share_emote(&clap));
@@ -3631,7 +3771,10 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         session.advance_remote_emotes(Instant::now());
-        if session.remote_emote(8).is_none_or(|p| p.stopping()) {
+        if session.remote_emote(8).is_none_or(|p| p.stopping())
+            && !session.entities.tracked[&8].classic_walk
+            && session.player_pets().next().is_none()
+        {
             break;
         }
         ensure!(
@@ -3640,10 +3783,33 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(
+        !session.permitted("oxide.staff.flight"),
+        "an empty list takes the permissions back"
+    );
     drop(session);
-    let (id, clip) = server.join().unwrap()?;
+    let ((id, clip), statuses, pet_told) = server.join().unwrap()?;
+    assert_eq!(pet_told.offset, [32, 0, -64]);
+    assert_eq!(
+        pet_told.bits,
+        crate::pet::sync::SITTING | crate::pet::sync::STILL
+    );
     assert_eq!(id, "clap");
     assert_eq!(clip, &*clap.source);
+    let version = crate::hydra::CLIENT_VERSION.to_owned();
+    assert_eq!(
+        statuses,
+        [
+            // A young tabby is pet 3.
+            (
+                "Oxide".to_owned(),
+                version.clone(),
+                channel::FLAG_CLASSIC_WALK | channel::FLAG_PET_YOUNG | 3 << channel::PET_SHIFT,
+                "&6Tibbles".to_owned()
+            ),
+            ("Oxide".to_owned(), version, 0, String::new())
+        ]
+    );
     Ok(())
 }
 
@@ -3724,6 +3890,158 @@ fn remote_emotes_pose_only_other_players() -> Result<()> {
         session.entities.tracked[&12].emote.is_none(),
         "only players emote"
     );
+    Ok(())
+}
+
+/// The classic walk a Hydra server reports is drawn on that player alone, whenever its entity
+/// arrives, until the server says otherwise.
+#[test]
+fn player_status_marks_only_other_players() -> Result<()> {
+    use crate::hydra::channel::FLAG_CLASSIC_WALK;
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    spawn_player(&mut session, 7, "Me", now)?;
+    spawn_player(&mut session, 8, "Other", now)?;
+    session.entities.apply(
+        crate::entities::Update::Spawn {
+            id: 12,
+            kind: crate::entities::Kind::Mob(90),
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    // Entity 9 is not in view yet; 0x40 is a flag this client does not know.
+    for entity in [7, 8, 9, 12] {
+        session.hydra_player_status(entity, FLAG_CLASSIC_WALK | 0x40, "");
+    }
+    session.hydra_player_status(10, 0x40, "");
+    session.advance_remote_emotes(now);
+    // The session does not track its own player's entity.
+    let classic = |session: &Session, id: i32| {
+        session
+            .entities
+            .tracked
+            .get(&id)
+            .is_some_and(|entity| entity.classic_walk)
+    };
+    assert!(classic(&session, 8));
+    assert!(
+        !classic(&session, 7),
+        "our own walk is this client's setting"
+    );
+    assert!(!classic(&session, 12), "only players walk classic");
+    spawn_player(&mut session, 9, "Late", now)?;
+    spawn_player(&mut session, 10, "Usual", now)?;
+    session.advance_remote_emotes(now);
+    assert!(classic(&session, 9), "the status waited for its player");
+    assert!(!classic(&session, 10));
+
+    session.hydra_player_status(8, 0, "");
+    session.advance_remote_emotes(now);
+    assert!(!classic(&session, 8) && classic(&session, 9));
+
+    // Permissions count only while the server's channel is there to take them back.
+    session.hydra_permissions(vec!["oxide.*".into()]);
+    assert!(!session.hydra_open());
+    assert!(!session.permitted("oxide.staff.flight"));
+    Ok(())
+}
+
+/// The pet a Hydra server reports is its player's, by entity: which pet and whether it is a
+/// young one, out of the status flags. This client's own is not among them, nor is a pet it
+/// does not know.
+#[test]
+fn player_status_names_the_other_players_pets() -> Result<()> {
+    use crate::hydra::channel::{FLAG_CLASSIC_WALK, FLAG_PET_YOUNG, PET_MASK, PET_SHIFT};
+    use crate::pet::{Coat, Pet};
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    session.entities.own_id = Some(7);
+    let flags = |pet: Pet| u32::from(pet.number()) << PET_SHIFT;
+    let pets = |session: &Session| -> Vec<(i32, Pet, bool)> {
+        session
+            .player_pets()
+            .map(|pet| (pet.owner, pet.pet, pet.young))
+            .collect()
+    };
+    let names =
+        |session: &Session| -> Vec<String> { session.player_pets().map(|pet| pet.name).collect() };
+    assert!(pets(&session).is_empty());
+    session.hydra_player_status(7, flags(Pet::Pig), "");
+    session.hydra_player_status(8, flags(Pet::Cat(Coat::Chonks)) | FLAG_PET_YOUNG, "");
+    session.hydra_player_status(9, flags(Pet::MiniPlayer) | FLAG_CLASSIC_WALK | 0x40, "");
+    // No pet: the classic walk alone, a young nothing, and a number no pet has yet.
+    session.hydra_player_status(10, FLAG_CLASSIC_WALK, "");
+    session.hydra_player_status(11, FLAG_PET_YOUNG, "");
+    session.hydra_player_status(12, PET_MASK, "");
+    assert_eq!(
+        pets(&session),
+        [
+            (8, Pet::Cat(Coat::Chonks), true),
+            (9, Pet::MiniPlayer, false)
+        ]
+    );
+    assert_eq!(names(&session), ["", ""]);
+    // The pet is changed and named, and the other put away.
+    session.hydra_player_status(8, flags(Pet::RedDragon), "&cEmber");
+    session.hydra_player_status(9, FLAG_CLASSIC_WALK, "");
+    assert_eq!(pets(&session), [(8, Pet::RedDragon, false)]);
+    assert_eq!(names(&session), ["&cEmber"]);
+    // The name is taken back: the pet stays.
+    session.hydra_player_status(8, flags(Pet::RedDragon), "");
+    assert_eq!(pets(&session), [(8, Pet::RedDragon, false)]);
+    assert_eq!(names(&session), [""]);
+    session.hydra_player_status(8, 0, "");
+    assert!(pets(&session).is_empty());
+    Ok(())
+}
+
+/// Where another player's pet is comes after the pet, and stays known while it is the same
+/// pet: a new name or the classic walk does not lose it, another pet does.
+#[test]
+fn pet_states_are_kept_with_the_pet_they_are_of() -> Result<()> {
+    use crate::hydra::channel::{FLAG_CLASSIC_WALK, FLAG_PET_YOUNG, PET_SHIFT};
+    use crate::pet::{Pet, sync::Told};
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    session.entities.own_id = Some(7);
+    let flags = |pet: Pet| u32::from(pet.number()) << PET_SHIFT;
+    let told = |x: i16| Told {
+        offset: [x, 0, 0],
+        yaw: 0,
+        pitch: 0,
+        bits: 0,
+    };
+    let where_is = |session: &Session| -> Vec<(i32, Option<Told>)> {
+        session
+            .player_pets()
+            .map(|pet| (pet.owner, pet.told))
+            .collect()
+    };
+    // A place for a pet nobody told of, for a player without one, and for this player's own.
+    session.hydra_player_status(9, FLAG_CLASSIC_WALK, "");
+    session.hydra_pet_state(8, told(1));
+    session.hydra_pet_state(9, told(1));
+    session.hydra_pet_state(7, told(1));
+    assert!(where_is(&session).is_empty());
+    session.hydra_player_status(8, flags(Pet::Pig), "");
+    assert_eq!(where_is(&session), [(8, None)], "nowhere until it is said");
+    session.hydra_pet_state(8, told(2));
+    session.hydra_pet_state(8, told(3));
+    assert_eq!(where_is(&session), [(8, Some(told(3)))]);
+    // Named, and its owner walks classic: the same pig, in the same place.
+    session.hydra_player_status(8, flags(Pet::Pig) | FLAG_CLASSIC_WALK, "Hamlet");
+    assert_eq!(where_is(&session), [(8, Some(told(3)))]);
+    // Another pet is nowhere until its owner's client says, and so is one that was put away
+    // and taken out again.
+    session.hydra_player_status(8, flags(Pet::Cow) | FLAG_PET_YOUNG, "");
+    assert_eq!(where_is(&session), [(8, None)]);
+    session.hydra_pet_state(8, told(4));
+    session.hydra_player_status(8, 0, "");
+    session.hydra_player_status(8, flags(Pet::Cow) | FLAG_PET_YOUNG, "");
+    assert_eq!(where_is(&session), [(8, None)]);
     Ok(())
 }
 
@@ -3910,5 +4228,81 @@ fn live_hydra_server_relays_emotes_between_clients() -> Result<()> {
         );
         pump(&mut [&mut alice, &mut carol])?;
     }
+    Ok(())
+}
+
+#[test]
+fn unchanged_local_world_is_not_shown_again() -> Result<()> {
+    use super::*;
+    use crate::world_entities::Entity;
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("oxide-shown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Shown", "173", 2, &AtomicBool::new(false))?;
+    world.entities.clear();
+    let at = world.player.feet + DVec3::new(2., 0.5, 0.);
+    world.entities.insert(900, Entity::loose_arrow(at, 1));
+    // One that joins already burning.
+    let mut burning = Entity::loose_arrow(at + DVec3::X, 2);
+    burning.fire = 40;
+    world.entities.insert(901, burning);
+    let mut session = Session::singleplayer(world);
+    session.show_entities();
+    assert_eq!(session.entities.tracked.len(), 2);
+    // It shows its fire from the first frame it is drawn.
+    assert_eq!(session.entities.tracked[&901].byte(0) & 1, 1);
+    assert_eq!(session.entities.tracked[&900].byte(0) & 1, 0);
+    // A frame in which the world's entities weren't touched copies nothing over: a mark left
+    // on the store's arrow is still there after.
+    let mark = |session: &mut Session| session.entities.tracked.get_mut(&900).unwrap().pitch = 9.;
+    let marked = |session: &Session| session.entities.tracked[&900].pitch == 9.;
+    mark(&mut session);
+    for _ in 0..3 {
+        session.show_entities();
+    }
+    assert!(marked(&session));
+    // Reading the world's entities is not touching them.
+    let world = session.local.as_mut().unwrap();
+    assert!(!world.entities[&900].dead && world.entities.len() == 2);
+    session.show_entities();
+    assert!(marked(&session));
+    // An entity handed out to be changed, as each is when the world ticks, and they are all
+    // shown anew.
+    let world = session.local.as_mut().unwrap();
+    world.entities.get_mut(&900).unwrap().fire = 20;
+    session.show_entities();
+    assert!(!marked(&session));
+    assert_eq!(session.entities.tracked[&900].byte(0) & 1, 1);
+    // So are they when the tick they are drawn from moves on, as it does while paused...
+    mark(&mut session);
+    session.next_tick += Duration::from_millis(50);
+    session.show_entities();
+    assert!(!marked(&session));
+    // ...when one of them is missing from the store...
+    mark(&mut session);
+    session.entities.tracked.remove(&901);
+    session.show_entities();
+    assert!(!marked(&session));
+    assert!(session.entities.tracked.contains_key(&901));
+    // ...and when one joins or leaves the world.
+    mark(&mut session);
+    let world = session.local.as_mut().unwrap();
+    world.entities.insert(902, Entity::loose_arrow(at, 3));
+    session.show_entities();
+    assert!(!marked(&session) && session.entities.tracked.len() == 3);
+    mark(&mut session);
+    let world = session.local.as_mut().unwrap();
+    world.entities.remove(&902);
+    world.gone.push((902, false));
+    session.show_entities();
+    assert!(!marked(&session) && session.entities.tracked.len() == 2);
+    // A real frame with no tick due leaves them be as well.
+    session.next_tick = Instant::now() + Duration::from_secs(60);
+    session.poll()?;
+    mark(&mut session);
+    session.poll()?;
+    assert!(marked(&session));
+    drop(session);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
