@@ -195,8 +195,9 @@ digit where the cursor is, as chat colors are written, so `&6Sir &bTom` shows a 
 an aqua "Tom", and `&r` goes back to white. The digits are `0` to `9` and `a` to `f`. The
 picture shows the name as it will look over the pet while you type. Leave it empty for none.
 
-A pet is drawn by your own client only. No server knows of it, it cannot be hurt and, for now,
-other players do not see it.
+A pet cannot be hurt, and it is your own client that moves it. On servers that run
+HydraProtocol other Oxide players see it beside you, with its name; on any other server only
+you do.
 
 **Textures.** The cats', the rabbits', the enderman's and the dragon's textures are Minecraft's
 and the Aether animals' are the Aether mod's; none is part of Oxide, and nor is Herobrine's
