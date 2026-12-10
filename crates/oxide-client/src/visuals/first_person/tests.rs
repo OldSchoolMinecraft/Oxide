@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn slim_arm_is_three_pixels() {
     let hand = FirstPerson::default();
-    let slim = hand.build_with_model(true, [[16; 2]; 2]);
+    let slim = hand.build_with_model(true, false, [[16; 2]; 2]);
     let classic = hand.build();
     assert!(slim.vertices.iter().any(|v| (v.tile >> 17) & 63 == 3));
     assert!(classic.vertices.iter().all(|v| (v.tile >> 17) & 63 == 4));
@@ -12,6 +12,65 @@ fn slim_arm_is_three_pixels() {
             .iter()
             .zip(&classic.vertices)
             .any(|(slim, classic)| slim.position != classic.position)
+    );
+}
+#[test]
+fn a_modern_skins_arm_wears_its_sleeve() {
+    let hand = FirstPerson::default();
+    let bare = hand.build();
+    for slim in [false, true] {
+        let arm = hand.build_with_model(slim, false, [[16; 2]; 2]);
+        let worn = hand.build_with_model(slim, true, [[16; 2]; 2]);
+        // The arm as it was, then the sleeve's six faces after it.
+        assert_eq!(worn.vertices.len(), 48);
+        assert_eq!(worn.indices.len(), 72);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&worn.vertices[..24]),
+            bytemuck::cast_slice::<_, u8>(&arm.vertices)
+        );
+        // Every face of the sleeve is the arm's own, sixteen rows down the skin: the second
+        // layer's right sleeve, where the local player's skin is drawn from.
+        let rows = |tile: u32| (tile >> 11) & 63;
+        for (under, over) in arm.vertices.iter().zip(&worn.vertices[24..]) {
+            assert_eq!(over.mode, 3.);
+            assert_eq!(rows(over.tile), rows(under.tile) + 16);
+            assert_eq!(over.tile & !(63 << 11), under.tile & !(63 << 11));
+            assert_eq!(over.uv, under.uv);
+            assert!((over.shade - under.shade).abs() < 1e-5);
+        }
+        // It stands a quarter of a pixel off the arm all round.
+        let middle = |mesh: &[Vertex]| {
+            mesh.iter()
+                .map(|v| Vec3::from_array(v.position))
+                .sum::<Vec3>()
+                / mesh.len() as f32
+        };
+        let (centre, over) = (middle(&arm.vertices), &worn.vertices[24..]);
+        assert!((middle(over) - centre).length() < 1e-5);
+        let reach = |mesh: &[Vertex]| {
+            mesh.iter()
+                .map(|v| (Vec3::from_array(v.position) - centre).length())
+                .fold(0., f32::max)
+        };
+        assert!(reach(over) > reach(&arm.vertices) + 0.2 / 16.);
+    }
+    // A skin of one layer, and whatever is held, have none.
+    assert_eq!(bare.vertices.len(), 24);
+    let mut holding = FirstPerson::default();
+    let stack = Some(ItemStack {
+        id: 257,
+        count: 1,
+        damage: 0,
+    });
+    for _ in 0..10 {
+        holding.advance(0.05, Vec3::ZERO, false, stack);
+    }
+    assert!(
+        holding
+            .build_with_model(false, true, [[16; 2]; 2])
+            .vertices
+            .iter()
+            .all(|v| v.mode == 6.)
     );
 }
 #[test]

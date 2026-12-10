@@ -42,7 +42,7 @@ fn hd_sprite_and_cloud_side_walls() -> Result<()> {
     }
     let mut counts = Vec::new();
     for (name, sizes) in [("coarse", [[16; 2]; 2]), ("hd", renderer.hand_sprite_sizes)] {
-        let mut mesh = hand.build_with_model(false, sizes);
+        let mut mesh = hand.build_with_model(false, false, sizes);
         // View directly along the sprite's X axis, exposing its thickness.
         let origin = Vec3::from_array(mesh.vertices[0].position);
         let x = Vec3::from_array(mesh.vertices[1].position) - origin;
@@ -395,7 +395,7 @@ fn purebdcraft_pack_round_trip() -> Result<()> {
             &renderer.device,
             &renderer.queue,
             &mut renderer.hand,
-            &hand.build_with_model(false, sizes),
+            &hand.build_with_model(false, false, sizes),
         );
         renderer.atmosphere.texture_size = cloud_size;
         renderer.atmosphere.update(

@@ -250,14 +250,16 @@ fn cube_faces(b: &mut Builder<'_>, transform: Mat4, cube: &Cube, uv_size: [f32; 
         [1, 0, 3, 2],
         [4, 5, 6, 7],
     ];
-    // Box UV counts whole texels of each side, as ModelBox does.
+    // Box UV counts whole texels of each side, as ModelBox does. The underside is read from
+    // its far row up, as Bedrock and Blockbench lay it out (and Java since 1.8, not Beta's
+    // ModelBox): its front edge is the row nearest the front face, as the top's is.
     let [w, h, d] = cube.size.map(f32::floor);
     let rects: [Option<[f32; 4]>; 6] = match cube.uv {
         CubeUv::Box([u, v]) => [
             [u + d + w, v + d, d, h],
             [u, v + d, d, h],
             [u + d, v, w, d],
-            [u + d + w, v, w, d],
+            [u + d + w, v + d, w, -d],
             [u + d, v + d, w, h],
             [u + d + w + d, v + d, w, h],
         ]

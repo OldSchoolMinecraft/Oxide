@@ -362,6 +362,7 @@ impl Renderer {
         } else {
             hand.build_with_model(
                 self.local_look.is_some_and(|look| look.slim),
+                self.local_look.is_some_and(|look| look.modern),
                 self.hand_sprite_sizes,
             )
         };

@@ -1062,6 +1062,46 @@ fn a_model_sits_where_it_was_made_on_a_player_at_rest() {
 }
 
 #[test]
+fn a_box_mapped_cube_has_its_underside_the_way_round_its_top_is() {
+    // A stick lying front to back, as a cigarette does: box UV puts its top at (5, 0) and its
+    // underside at (6, 0), each a texel wide and five long, the front end in the last row of
+    // both.
+    let stick = r#"[{"name": "stick", "pivot": [0, 34, 0],
+        "cubes": [{"origin": [0, 33, -3], "size": [1, 1, 5], "uv": [0, 0]}]}]"#;
+    let mesh = emoting(&prop_clip(stick, "root", ""));
+    let own: Vec<_> = mesh
+        .vertices
+        .iter()
+        .filter(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+        .collect();
+    // The two faces that lie flat, each a quad of one height.
+    let flat: Vec<_> = own
+        .chunks(4)
+        .filter(|quad| {
+            quad.iter()
+                .all(|v| (v.position[1] - quad[0].position[1]).abs() < 1e-6)
+        })
+        .collect();
+    assert_eq!(flat.len(), 2);
+    let mut columns = Vec::new();
+    for quad in flat {
+        // The test's player faces +Z in the world: the stick's front end is its greatest Z.
+        let middle = quad.iter().map(|v| v.position[2]).sum::<f32>() / 4.;
+        for vertex in quad {
+            let row = vertex.uv[1] * 16.;
+            let front = vertex.position[2] > middle;
+            assert!(
+                (row - if front { 5. } else { 0. }).abs() < 0.1,
+                "front {front}: row {row}"
+            );
+        }
+        columns.push((quad.iter().map(|v| v.uv[0]).sum::<f32>() / 4. * 16.).floor());
+    }
+    columns.sort_by(f32::total_cmp);
+    assert_eq!(columns, [5., 6.]);
+}
+
+#[test]
 fn a_model_follows_the_part_it_rides() {
     let cube = r#"[{"name": "gem", "pivot": [0, 34, 0],
         "cubes": [{"origin": [-1, 33, -1], "size": [2, 2, 2], "uv": [0, 0]}]}]"#;

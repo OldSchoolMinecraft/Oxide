@@ -169,40 +169,36 @@ fn application_id_must_be_a_snowflake() {
 }
 
 #[test]
-fn activity_names_places_only_when_detailed() {
+fn activity_names_the_world_and_the_server() {
     let world = Place::Singleplayer {
         world: " My World ",
         nether: true,
         creative: true,
     };
-    let plain = Activity::of(world, false, 10);
-    assert_eq!(plain.details, "Playing singleplayer");
-    assert_eq!(plain.state, "Creative, in the Nether");
-    assert_eq!(plain.start, 10);
-    assert_eq!(
-        Activity::of(world, true, 10).state,
-        "My World (Creative, in the Nether)"
-    );
+    let named = Activity::of(world, 10);
+    assert_eq!(named.details, "Playing singleplayer");
+    assert_eq!(named.state, "My World (Creative, in the Nether)");
+    assert_eq!(named.start, 10);
     let survival = Place::Singleplayer {
         world: "",
         nether: false,
         creative: false,
     };
-    assert_eq!(Activity::of(survival, true, 0).state, "Survival");
-    // A server's address is shown only when asked for.
+    // A world with no name has only how it is played.
+    assert_eq!(Activity::of(survival, 0).state, "Survival");
     let server = Place::Multiplayer {
-        server: "play.example.net:25565",
+        server: " play.example.net:25565 ",
     };
-    let hidden = Activity::of(server, false, 0);
+    let shown = Activity::of(server, 0);
     assert_eq!(
-        (hidden.details.as_str(), hidden.state.as_str()),
-        ("Playing multiplayer", "")
+        (shown.details.as_str(), shown.state.as_str()),
+        ("Playing multiplayer", "play.example.net:25565")
     );
+    let menus = Activity::of(Place::Menus, 0);
     assert_eq!(
-        Activity::of(server, true, 0).state,
-        "play.example.net:25565"
+        (menus.details.as_str(), menus.state.as_str()),
+        ("In the menus", "")
     );
-    assert_eq!(Activity::of(Place::Menus, true, 0).details, "In the menus");
 }
 
 /// With Discord running: its pipe opens, and an application it has never heard of is turned
@@ -240,7 +236,7 @@ fn presence_says_when_it_has_no_application_and_looks_again() {
     // and has none in its data folder. (The real lookup would start talking to Discord.)
     let mut presence = Presence::of(|| None);
     assert!(!presence.needs_application());
-    let activity = Activity::of(Place::Menus, false, 0);
+    let activity = Activity::of(Place::Menus, 0);
     // Something to show and nothing to show it as: no thread, and it says so.
     presence.set(Some(activity.clone()));
     assert!(presence.thread.is_none());

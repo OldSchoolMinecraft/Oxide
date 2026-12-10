@@ -1,5 +1,5 @@
 //! What Discord is told the player is doing (`discord`), as Options > Oxide Settings >
-//! Discord Status allows: nothing, that the game is being played, or where as well.
+//! Discord Status allows: nothing, or what is being played and where.
 
 use super::*;
 
@@ -11,9 +11,8 @@ impl App {
             return;
         }
         self.presence_checked = Instant::now();
-        let level = self.gui.options.discord_presence;
         // A benchmark run is not play.
-        if level == 0 || self.benchmark.is_some() {
+        if !self.gui.options.discord_presence || self.benchmark.is_some() {
             self.presence.set(None);
             self.gui.discord_unconfigured = false;
             return;
@@ -30,7 +29,7 @@ impl App {
             Some(_) => discord::Place::Multiplayer { server },
             None => discord::Place::Menus,
         };
-        let mut activity = discord::Activity::of(place, level > 1, 0);
+        let mut activity = discord::Activity::of(place, 0);
         // "Elapsed" counts from when this kind of play began, not from each change of world
         // or dimension within it.
         if self.presence_since.0 != activity.details {

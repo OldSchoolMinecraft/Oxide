@@ -75,9 +75,10 @@ pub enum Place<'a> {
 }
 
 impl Activity {
-    /// The activity for `place`, begun at `start`. Only `detailed` names the world or the
-    /// server: an address is not everyone's to see.
-    pub fn of(place: Place<'_>, detailed: bool, start: u64) -> Self {
+    /// The activity for `place`, begun at `start`: what is being played, and the world's
+    /// name or the server's address. There is no plainer one; a player who would rather not
+    /// show those turns the status off.
+    pub fn of(place: Place<'_>, start: u64) -> Self {
         let (details, state) = match place {
             Place::Menus => ("In the menus".to_owned(), String::new()),
             Place::Singleplayer {
@@ -87,20 +88,15 @@ impl Activity {
             } => {
                 let mode = if creative { "Creative" } else { "Survival" };
                 let realm = if nether { ", in the Nether" } else { "" };
-                let state = if detailed && !world.trim().is_empty() {
-                    format!("{} ({mode}{realm})", world.trim())
-                } else {
+                let state = if world.trim().is_empty() {
                     format!("{mode}{realm}")
+                } else {
+                    format!("{} ({mode}{realm})", world.trim())
                 };
                 ("Playing singleplayer".to_owned(), state)
             }
             Place::Multiplayer { server } => {
-                let state = if detailed {
-                    server.trim().to_owned()
-                } else {
-                    String::new()
-                };
-                ("Playing multiplayer".to_owned(), state)
+                ("Playing multiplayer".to_owned(), server.trim().to_owned())
             }
         };
         Self {

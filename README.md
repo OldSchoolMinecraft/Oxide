@@ -332,8 +332,8 @@ letters joined.
 
 Oxide tells the Discord app on the same computer what you are doing: in the menus, playing
 singleplayer (Survival or Creative, and in the Nether) or playing multiplayer.
-**Options > Oxide Settings > Discord Status** is **ON**, **OFF** or **Detailed**; only
-Detailed names the world or the server's address.
+**Options > Oxide Settings > Discord Status** is **ON** or **OFF**. On, it also names the
+world or the server's address; turn it off to show nothing.
 
 A presence is shown as a Discord application, whose name is the "Playing" title. The picture
 is the application's Rich Presence art asset named `oxide` (`assets/discord-presence.png`),

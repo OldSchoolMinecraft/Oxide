@@ -337,6 +337,35 @@ fn classic_walk_toggle_persists() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+/// Discord Status is on or off: there is no plainer status between the two, and a file saved
+/// when there was (0 off, 1 on, 2 detailed) reads as on unless it was off.
+#[test]
+fn discord_status_is_on_or_off() -> Result<()> {
+    let path =
+        std::env::temp_dir().join(format!("oxide-discord-options-{}.txt", std::process::id()));
+    let mut options = Settings::load(&path);
+    assert!(options.discord_presence);
+    assert_eq!(
+        options.label(Setting::DiscordPresence),
+        "Discord Status: ON"
+    );
+    options.change(Setting::DiscordPresence);
+    assert_eq!(
+        options.label(Setting::DiscordPresence),
+        "Discord Status: OFF"
+    );
+    options.save(&path)?;
+    assert!(!Settings::load(&path).discord_presence);
+    options.change(Setting::DiscordPresence);
+    options.save(&path)?;
+    assert!(Settings::load(&path).discord_presence);
+    for (saved, shown) in [("0", false), ("1", true), ("2", true), ("nonsense", true)] {
+        std::fs::write(&path, format!("discord_presence:{saved}\n"))?;
+        assert_eq!(Settings::load(&path).discord_presence, shown, "{saved}");
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
 #[test]
 fn f3_panel_defaults_off() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-f3-options-{}.txt", std::process::id()));
