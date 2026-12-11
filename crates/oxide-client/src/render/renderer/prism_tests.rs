@@ -683,6 +683,54 @@ fn debug_shader_zip_follows_settings() -> Result<()> {
 /// coordinate has left the range, so walking back and forth across one
 /// boundary does not move it again.
 #[test]
+fn native_entity_triangles_say_why() {
+    use crate::mesh::Vertex;
+    let vertex = |mode: f32, tile: u32, uv: [f32; 2], low: f32| Vertex {
+        prism: Default::default(),
+        position_low: [low, 0., 0.],
+        position: [0.; 3],
+        uv,
+        tint: [1.; 3],
+        shade: 1.,
+        mode,
+        tile,
+    };
+    let mut vertices = Vec::new();
+    for corner in [
+        vertex(0., 3, [0.5; 2], 0.),
+        vertex(0., 3, [2.; 2], 0.),
+        vertex(0., 3, [0.5; 2], 0.25),
+        vertex(45., 0, [0.5; 2], 0.),
+    ] {
+        vertices.extend([corner; 3]);
+    }
+    let indices: Vec<u32> = (0..12).collect();
+    let prepared = prism_entities::prepare(
+        &mut vertices,
+        &indices,
+        64,
+        None,
+        prism_entities::Overlays::Dropped,
+        [1.; 3],
+        false,
+    );
+    assert_eq!(prepared.native.len(), 9);
+    let reasons: Vec<_> = prepared
+        .reasons
+        .iter()
+        .map(|(reason, count)| (reason.as_str(), *count))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("a low position part", 1),
+            ("a tile that repeats across a face (mode 0)", 1),
+            ("mode 45 has no single image", 1),
+        ]
+    );
+}
+
+#[test]
 fn shadow_rotation_faces_the_light() {
     use glam::{Mat3, Vec3};
     for rotation in [0f32, -40., 25.] {

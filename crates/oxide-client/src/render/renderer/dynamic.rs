@@ -54,6 +54,13 @@ impl Renderer {
                 )
             })
             .and_then(|prepared| {
+                prism_entities::report_native(
+                    match mesh {
+                        PackMesh::Entities { .. } => "entity",
+                        _ => "hand or particle",
+                    },
+                    &prepared.reasons,
+                );
                 let bound = pipeline
                     .bind_entity_sheets(
                         self,

@@ -55,6 +55,56 @@ pub(super) struct Prepared {
     /// A spider's eyes by skin layer, after `native`, for the program on the
     /// pack's `gbuffers_spidereyes` hook. Empty unless `prepare` was asked.
     pub eyes: Vec<(Sheet, Range<u32>)>,
+    /// How many of the `native` triangles there are, by why the pack's
+    /// program could not draw them.
+    pub reasons: BTreeMap<String, u32>,
+}
+
+/// Says once, per reason, that a mesh left triangles to the native shader.
+/// No source of repeating tiles or low position parts was found by reading
+/// the mesh builders, so the running client reports what it meets.
+pub(super) fn report_native(what: &str, reasons: &BTreeMap<String, u32>) {
+    static SEEN: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Ok(mut seen) = SEEN.lock() else {
+        return;
+    };
+    for (reason, count) in reasons {
+        if seen.insert(format!("{what}: {reason}")) {
+            eprintln!(
+                "Shader pack: {count} {what} triangles stay with the native shader: {reason}"
+            );
+        }
+    }
+}
+
+/// Why `prepare` leaves a triangle with this corner to the native shader.
+fn native_reason(vertex: Option<&Vertex>, overlays: Overlays, skin_side: u32) -> Option<String> {
+    let Some(vertex) = vertex else {
+        return Some("an index past the vertices".into());
+    };
+    if vertex.position_low != [0.; 3] {
+        return Some("a low position part".into());
+    }
+    if vertex.shade < 0. {
+        return Some("light samples packed in the tile".into());
+    }
+    let (mode, overlay) = overlay(vertex);
+    if overlays == Overlays::Native && overlay != [0; 4] {
+        return Some("a hurt or flash overlay the program cannot show".into());
+    }
+    if sheet_uv(mode, vertex.tile, vertex.uv, skin_side).is_some() {
+        return None;
+    }
+    Some(
+        if matches!(mode, 0. | 1.) || (mode == 11. && vertex.tile == 206) {
+            format!("a tile that repeats across a face (mode {mode})")
+        } else if matches!(mode, 3. | 35.) {
+            format!("an empty skin rectangle (mode {mode})")
+        } else {
+            format!("mode {mode} has no single image")
+        },
+    )
 }
 
 /// RenderSpider's second pass: the eyes' texture over the whole model.
@@ -187,6 +237,7 @@ pub(super) fn prepare(
     let mut groups = BTreeMap::<(Sheet, Overlay), [Vec<u32>; 2]>::new();
     let mut distinct = std::collections::BTreeSet::<Overlay>::new();
     let mut native = [Vec::<u32>::new(), Vec::new()];
+    let mut reasons = BTreeMap::<String, u32>::new();
     // A grass side's vertex, and the copy of it that draws the overlay.
     let mut overlay_copies = BTreeMap::<usize, u32>::new();
     for triangle in indices.as_chunks::<3>().0 {
@@ -249,6 +300,11 @@ pub(super) fn prepare(
             Some(((sheet, overlay, mode == 1.), uv))
         });
         let [Some((group, a)), Some((second, b)), Some((third, c))] = mapped else {
+            let reason = corners
+                .iter()
+                .find_map(|&corner| native_reason(vertices.get(corner), overlays, skin_side))
+                .unwrap_or_else(|| "unknown".into());
+            *reasons.entry(reason).or_default() += 1;
             native[far].extend(triangle);
             continue;
         };
@@ -259,6 +315,12 @@ pub(super) fn prepare(
             _ => false,
         };
         if group != second || group != third || full {
+            let reason = if full {
+                "more distinct overlays than the program has copies"
+            } else {
+                "corners in different images or overlays"
+            };
+            *reasons.entry(reason.into()).or_default() += 1;
             native[far].extend(triangle);
             continue;
         }
@@ -364,6 +426,7 @@ pub(super) fn prepare(
         casters,
         native_casters,
         eyes,
+        reasons,
     }
 }
 
