@@ -200,6 +200,9 @@ pub(crate) struct Pack {
     pub loaded_outputs: BTreeMap<String, String>,
     /// False when the pack's `clouds` property turns vanilla clouds off.
     pub native_clouds: bool,
+    /// The pack's `clouds=fancy` (true) or `clouds=fast`, which takes the
+    /// place of the player's own setting.
+    pub fancy_clouds: Option<bool>,
     pub shadow: Shadow,
     pub noise_size: u32,
     pub smoothing: Smoothing,
@@ -277,6 +280,7 @@ impl Pack {
             smoothing,
             loaded_outputs,
             native_clouds,
+            fancy_clouds,
         } = contract(&report, dimension, options)?;
         let spec = work.join("import.json");
         std::fs::write(&spec, serde_json::to_vec(&manifest)?)?;
@@ -331,6 +335,7 @@ impl Pack {
             formats: serde_json::from_value(reflection["attachments"].clone())?,
             loaded_outputs,
             native_clouds,
+            fancy_clouds,
             shadow,
             noise_size,
             smoothing,
@@ -380,6 +385,7 @@ struct Contract {
     smoothing: Smoothing,
     loaded_outputs: BTreeMap<String, String>,
     native_clouds: bool,
+    fancy_clouds: Option<bool>,
 }
 
 fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Contract> {
@@ -831,5 +837,10 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         // OptiFine's `clouds=off` removes vanilla clouds; packs that set it
         // draw their own or none.
         native_clouds: report["properties"]["clouds"] != "off",
+        fancy_clouds: match report["properties"]["clouds"].as_str() {
+            Some("fancy") => Some(true),
+            Some("fast") => Some(false),
+            _ => None,
+        },
     })
 }

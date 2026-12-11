@@ -813,6 +813,16 @@ impl Renderer {
         self.fog_color = [fog[0], fog[1], fog[2], 1.];
         self.atmosphere.enabled = lighting.dimension != -1;
         self.atmosphere.fancy = lighting.fancy;
+        self.atmosphere.fancy_clouds = lighting.fancy;
+        // A shader pack's `clouds=fast` or `clouds=fancy` decides instead.
+        #[cfg(debug_assertions)]
+        if let Some(fancy) = self
+            .prism_terrain
+            .as_ref()
+            .and_then(|pipeline| pipeline.pack.fancy_clouds)
+        {
+            self.atmosphere.fancy_clouds = fancy;
+        }
         self.atmosphere.color = crate::sky::cloud_color(time, rain, thunder);
         self.atmosphere.angle =
             crate::lighting::celestial_angle(time, lighting.dimension) * std::f32::consts::TAU;
@@ -1269,6 +1279,8 @@ struct Atmosphere {
     started: web_time::Instant,
     enabled: bool,
     fancy: bool,
+    /// Fancy clouds: `fancy`, unless a shader pack says otherwise.
+    fancy_clouds: bool,
     height: f32,
     angle: f32,
     brightness: f32,

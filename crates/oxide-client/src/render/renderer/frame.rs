@@ -229,7 +229,7 @@ impl Renderer {
         }
         if self.atmosphere.enabled && self.atmosphere.show_clouds {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
-            if self.atmosphere.fancy {
+            if self.atmosphere.fancy_clouds {
                 pass.set_pipeline(&self.atmosphere.cloud_depth);
                 draw_dynamic(&mut pass, &self.atmosphere.clouds);
             }
@@ -409,7 +409,7 @@ impl Renderer {
             }
             if clouds {
                 pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
-                if self.atmosphere.fancy {
+                if self.atmosphere.fancy_clouds {
                     pass.set_pipeline(&self.atmosphere.cloud_depth);
                     draw_dynamic(&mut pass, &self.atmosphere.clouds);
                 }

@@ -153,6 +153,7 @@ impl Atmosphere {
             texture_size: [256; 2],
             enabled: false,
             fancy: true,
+            fancy_clouds: true,
             height: 108.,
             angle: 0.,
             brightness: 0.,
@@ -174,7 +175,7 @@ impl Atmosphere {
         let clouds = crate::sky::CloudPlacement::new(
             camera.position,
             ticks,
-            self.fancy,
+            self.fancy_clouds,
             self.height,
             self.texture_size,
         );

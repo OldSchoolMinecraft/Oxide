@@ -416,6 +416,31 @@ fn seus_sky_weather_and_particles() -> Result<()> {
         cloud_pixels > 200,
         "Allowed clouds should draw: {cloud_pixels}"
     );
+    // `clouds=fast` and `clouds=fancy` take the place of the player's setting.
+    assert!(terrain.lighting.fancy && renderer.atmosphere.fancy_clouds);
+    // The pack's image moves on with every camera update, so the cloud
+    // mesh is compared, not the picture: the flat layer has fewer triangles.
+    let mut mode = |renderer: &mut Renderer, fancy| {
+        let pipeline = renderer.prism_terrain.as_mut().unwrap();
+        std::sync::Arc::get_mut(&mut pipeline.pack)
+            .expect("Sole pack owner")
+            .fancy_clouds = fancy;
+        renderer.set_environment(&terrain, 6000, 0., up.position);
+        renderer.update_camera(&up);
+        (
+            renderer.atmosphere.fancy_clouds,
+            renderer.atmosphere.clouds.count,
+        )
+    };
+    let thick = renderer.atmosphere.clouds.count;
+    let (fancy, flat) = mode(&mut renderer, Some(false));
+    assert!(!fancy && renderer.atmosphere.fancy && flat > 0 && flat < thick);
+    renderer
+        .capture_image()?
+        .save(evidence.join("seus-clouds-fast.png"))?;
+    assert_eq!(mode(&mut renderer, Some(true)), (true, thick));
+    assert_eq!(mode(&mut renderer, None), (true, thick));
+    println!("SEUS clouds: {thick} indices fancy, {flat} with clouds=fast");
     renderer.set_clouds(false);
 
     // Without gbuffers_skybasic the hook falls back to gbuffers_basic, which
