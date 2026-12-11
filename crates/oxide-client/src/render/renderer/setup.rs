@@ -494,6 +494,8 @@ impl Renderer {
             #[cfg(debug_assertions)]
             prism_label_mesh: DynamicMesh::default(),
             #[cfg(debug_assertions)]
+            prism_lightning_mesh: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
             prism_skins: skins.clone(),
             #[cfg(debug_assertions)]
             prism_sheets: [paintings.clone(), particles.clone()],

@@ -212,6 +212,57 @@ impl Renderer {
         self.upload_entities(mesh, Some(origin));
     }
     pub fn replace_lightning(&mut self, mesh: &Mesh) {
+        // A shader pack's lightning program draws the bolts (mode 43). A
+        // charged creeper's glow (mode 45) stays with the native pipeline.
+        #[cfg(debug_assertions)]
+        if self
+            .prism_terrain
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.runs_lightning_program())
+        {
+            let bolt = |triangle: &[u32; 3]| mesh.vertices[triangle[0] as usize].mode == 43.;
+            let (bolts, rest): (Vec<_>, Vec<_>) = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .partition(|t| bolt(t));
+            let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+            let vertices: Vec<_> = mesh
+                .vertices
+                .iter()
+                .map(|vertex| {
+                    let mut vertex = *vertex;
+                    // RenderLightningBolt: no texture and no lighting, so
+                    // the colour alone at full light.
+                    vertex.prism.atlas_uv = [0.; 2];
+                    vertex.prism.normal = [0, 127, 0, 0];
+                    vertex.prism.color = [
+                        byte(vertex.tint[0]),
+                        byte(vertex.tint[1]),
+                        byte(vertex.tint[2]),
+                        byte(vertex.shade),
+                    ];
+                    vertex.prism.light = [248, 248];
+                    vertex
+                })
+                .collect();
+            upload_mesh_parts(
+                &self.device,
+                &self.queue,
+                &mut self.prism_lightning_mesh,
+                &vertices,
+                bolts.as_flattened(),
+            );
+            upload_mesh_parts(
+                &self.device,
+                &self.queue,
+                &mut self.lightning_mesh,
+                &mesh.vertices,
+                rest.as_flattened(),
+            );
+            return;
+        }
         upload_mesh(&self.device, &self.queue, &mut self.lightning_mesh, mesh);
     }
     pub fn sync_server_icons(

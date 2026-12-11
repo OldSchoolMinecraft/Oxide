@@ -463,6 +463,10 @@ pub struct Renderer {
     prism_labels: Option<[std::ops::Range<u32>; 4]>,
     #[cfg(debug_assertions)]
     prism_label_mesh: DynamicMesh,
+    /// Lightning bolts for a pack's lightning program. `lightning_mesh` then
+    /// holds only what is left: a charged creeper's glow.
+    #[cfg(debug_assertions)]
+    prism_lightning_mesh: DynamicMesh,
     #[cfg(debug_assertions)]
     prism_weather_indices: Option<wgpu::Buffer>,
     /// The skin array and the painting and particle sheets, which the native
@@ -1175,6 +1179,7 @@ impl Renderer {
         self.prism_particle_batches = None;
         self.prism_weather = None;
         self.prism_labels = None;
+        self.prism_lightning_mesh = DynamicMesh::default();
         self.prism_final = None;
     }
 

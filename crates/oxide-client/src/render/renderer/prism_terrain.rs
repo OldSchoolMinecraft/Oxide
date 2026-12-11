@@ -3,9 +3,9 @@ use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic, draw_dynamic_rang
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
-        CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LINES, LINES_EARLY,
-        OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SIGN_TEXT,
-        SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
+        CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LIGHTNING, LINES,
+        LINES_EARLY, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW,
+        SIGN_TEXT, SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
@@ -169,7 +169,8 @@ impl Frame {
             ),
             // Particles share the entity mesh's origin.
             // Name tags are built around it too.
-            ENTITIES | SPIDER_EYES | PARTICLES | LABELS_GHOST | LABELS_BACK | LABELS => (
+            ENTITIES | SPIDER_EYES | PARTICLES | LABELS_GHOST | LABELS_BACK | LABELS
+            | LIGHTNING => (
                 view * Mat4::from_translation(self.entity_offset),
                 projection,
             ),
@@ -360,6 +361,25 @@ impl RenderState {
             // culling off.
             // RenderGlobal.drawSelectionBox blends the outline the same way.
             // RenderLiving.renderLivingLabel blends name tags the same way.
+            // RenderLightningBolt: GL_SRC_ALPHA, GL_ONE, lighting and texture
+            // off. Its faces are wound to be seen from outside the bolt, but
+            // Beta leaves culling as the entity pass has it; the native
+            // pipeline draws both faces and so does this.
+            LIGHTNING => Self {
+                cull: None,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+            },
             "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES | LINES | LINES_EARLY
             | LABELS_GHOST | LABELS_BACK | LABELS => Self {
                 cull: None,
@@ -451,6 +471,7 @@ impl Clear {
                 | LABELS_BACK
                 | LABELS
                 | SIGN_TEXT
+                | LIGHTNING
         );
         if shared && attachment.starts_with("color0_") {
             Self::Fog
@@ -630,6 +651,7 @@ impl Pass {
                             | LABELS_BACK
                             | LABELS
                             | SIGN_TEXT
+                            | LIGHTNING
                     )
                 {
                     attachment.depth_ops.as_mut().unwrap().load = wgpu::LoadOp::Load;
@@ -675,6 +697,9 @@ pub(super) struct Pipeline {
     hand_program: Option<EntityProgram>,
     /// Each name tag pass's program bound to opaque white, then to the font.
     label_groups: BTreeMap<String, [Vec<wgpu::BindGroup>; 2]>,
+    /// The lightning hook's program bound to opaque white: bolts have no
+    /// texture.
+    lightning_groups: Option<Vec<wgpu::BindGroup>>,
     /// The block-entity hook's program, bound to the font for sign text.
     sign_text: Option<SignText>,
     /// The program on the spider-eyes hook, bound per skin layer.
@@ -890,6 +915,7 @@ impl Pipeline {
         let mut entity_program = None;
         let mut hand_program = None;
         let mut label_groups = BTreeMap::new();
+        let mut lightning_groups = None;
         let mut sign_text = None;
         let mut eyes_program = None;
         let mut particle_program = None;
@@ -938,6 +964,7 @@ impl Pipeline {
                     | LABELS_GHOST
                     | LABELS_BACK
                     | LABELS
+                    | LIGHTNING
                     | PARTICLES
                     | HAND
                     | WEATHER
@@ -1011,7 +1038,8 @@ impl Pipeline {
                     // sneaking player's name background.
                     // TileEntitySignRenderer draws the text with
                     // glDepthMask(false) too.
-                    depth_write: !matches!(name, WEATHER | LABELS_BACK | SIGN_TEXT) && !lines,
+                    depth_write: !matches!(name, WEATHER | LABELS_BACK | SIGN_TEXT | LIGHTNING)
+                        && !lines,
                     blend: state.blend,
                     cull: state.cull,
                     front_face: PACK_FRONT_FACE,
@@ -1255,7 +1283,7 @@ impl Pipeline {
                     slots: Vec::new(),
                 });
             }
-            if matches!(name, LABELS_GHOST | LABELS_BACK | LABELS) {
+            if matches!(name, LABELS_GHOST | LABELS_BACK | LABELS | LIGHTNING) {
                 // Glyphs read the font sheet. A background has no texture:
                 // the program is bound to opaque white for it.
                 let font = crate::assets::UI_FILES
@@ -1280,7 +1308,11 @@ impl Pipeline {
                         None,
                     )
                 };
-                label_groups.insert(name.to_owned(), [bind(&white)?, bind(&font)?]);
+                if name == LIGHTNING {
+                    lightning_groups = Some(bind(&white)?);
+                } else {
+                    label_groups.insert(name.to_owned(), [bind(&white)?, bind(&font)?]);
+                }
             }
             if matches!(name, ENTITIES | SPIDER_EYES | HAND | PARTICLES) {
                 let program = Some(EntityProgram {
@@ -1345,6 +1377,7 @@ impl Pipeline {
             entity_program,
             hand_program,
             label_groups,
+            lightning_groups,
             sign_text,
             eyes_program,
             particle_program,
@@ -1891,6 +1924,11 @@ impl Pipeline {
             .is_some_and(|sign_text| sign_text.matrix.is_some())
     }
 
+    /// The pack has a program for lightning bolts.
+    pub(super) fn runs_lightning_program(&self) -> bool {
+        self.lightning_groups.is_some()
+    }
+
     /// The pack's entity program draws name tags.
     pub(super) fn runs_label_program(&self) -> bool {
         self.label_groups.len() == 3
@@ -2213,6 +2251,24 @@ impl Pipeline {
                             }
                             draw_dynamic(&mut draw, &renderer.sign_text[key].mesh);
                         }
+                    }
+                }
+                LIGHTNING => {
+                    let mut draw = pass.begin(
+                        encoder,
+                        view,
+                        Some(&self.terrain_depth),
+                        false,
+                        fog_color(renderer),
+                    );
+                    if let (Some(groups), true) = (
+                        &self.lightning_groups,
+                        renderer.prism_lightning_mesh.count > 0,
+                    ) {
+                        for (group_index, group) in groups.iter().enumerate() {
+                            draw.set_bind_group(group_index as u32, group, &[]);
+                        }
+                        draw_dynamic(&mut draw, &renderer.prism_lightning_mesh);
                     }
                 }
                 name @ (LABELS_GHOST | LABELS_BACK | LABELS) => {

@@ -31,6 +31,9 @@ pub const LABELS_GHOST: &str = "labels_ghost";
 pub const LABELS_BACK: &str = "labels_back";
 /// The plain glyphs: depth tested and written.
 pub const LABELS: &str = "labels";
+/// Lightning bolts, on the `gbuffers_lightning` hook, which falls back to
+/// the entity program.
+pub const LIGHTNING: &str = "lightning";
 /// The first-person arm and held item, on the `gbuffers_hand` hook.
 pub const HAND: &str = "hand";
 /// Particles. OptiFine draws them with `gbuffers_textured`; a pack that ships
@@ -66,7 +69,7 @@ const fn slot(name: &'static str, required: bool, gbuffer: bool) -> Slot {
     }
 }
 
-const SLOTS: [Slot; 23] = [
+const SLOTS: [Slot; 24] = [
     slot("shadow", true, false),
     Slot {
         name: SKY,
@@ -126,6 +129,12 @@ const SLOTS: [Slot; 23] = [
     Slot {
         name: LABELS,
         hook: Some("gbuffers_entities"),
+        required: false,
+        gbuffer: true,
+    },
+    Slot {
+        name: LIGHTNING,
+        hook: Some("gbuffers_lightning"),
         required: false,
         gbuffer: true,
     },

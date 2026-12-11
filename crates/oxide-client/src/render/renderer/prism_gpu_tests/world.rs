@@ -3716,6 +3716,29 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
     renderer.replace_labels(&Mesh::default(), &Mesh::default());
     assert_eq!(baseline, renderer.capture_image()?);
 
+    // A lightning bolt in front of the pillar. SEUS V11 has no
+    // gbuffers_lightning: the hook falls to the entity program, which draws
+    // the bolt additively, so it can only brighten the albedo it writes.
+    assert_eq!(
+        pass_program(&candidate, crate::debug_shaders::terrain_pack::LIGHTNING),
+        Some("gbuffers_entities")
+    );
+    let mut bolt = Mesh::default();
+    crate::lightning::Strike::new(DVec3::new(7., 60., 4.), 7, now).append(&mut bolt, origin);
+    assert!(!bolt.indices.is_empty());
+    renderer.replace_lightning(&bolt);
+    assert!(
+        renderer.prism_lightning_mesh.count > 0 && renderer.lightning_mesh.count == 0,
+        "The pack's program draws the whole bolt"
+    );
+    let struck = renderer.capture_image()?;
+    struck.save(evidence.join("seus-lightning.png"))?;
+    let bolt_pixels = changed(&baseline, &struck);
+    assert!(bolt_pixels > 100, "Expected the bolt: {bolt_pixels} pixels");
+    println!("SEUS lightning: {bolt_pixels} pixels changed");
+    renderer.replace_lightning(&Mesh::default());
+    assert_eq!(baseline, renderer.capture_image()?);
+
     // A wall sign on the pillar's near face, and the same sign on a block
     // behind the pillar.
     let lines = || {
