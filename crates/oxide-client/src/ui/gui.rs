@@ -2,13 +2,22 @@
 use crate::{
     hud::{Builder, fit, gui_size},
     mesh::Mesh,
+    settings::Setting,
 };
 use std::collections::VecDeque;
 use web_time::Instant;
-const SERVER_LIST_TOP: f32 = 28.;
-const SERVER_ROW_HEIGHT: f32 = 33.;
-const SERVER_DETAILS_HEIGHT: f32 = 90.;
-const SERVER_DETAIL_LINES: usize = 6;
+/// GuiMultiplayer's list, as release 1.6.4's GuiSlotServer has it: from 32 pixels down to 64
+/// from the foot, slots 36 high of which 32 are drawn, in a list 220 wide with its scroll bar
+/// 124 right of the middle.
+const SERVER_LIST_TOP: f32 = 32.;
+const SERVER_LIST_FOOT: f32 = 64.;
+const SERVER_ROW_HEIGHT: f32 = 36.;
+const SERVER_HALF_WIDTH: f32 = 110.;
+const SERVER_BAR_X: f32 = 124.;
+/// A server's description, opened under its slot: four lines of it, so that at the smallest
+/// size the slot above or below stays in view.
+const SERVER_DETAILS_HEIGHT: f32 = 72.;
+const SERVER_DETAIL_LINES: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Game,
@@ -35,11 +44,16 @@ pub enum Screen {
     Waypoints,
     AddWaypoint,
     LogoText,
+    /// Oxide's Pets screen: the pets to pick from, and the chosen one's name and age
+    /// (`pets_menu`).
+    Pets,
     LoginSettings,
     SaveLogin,
     Performance,
     Controls,
     TexturePacks,
+    /// Release 1.6.4's GuiLanguage.
+    Language,
     Singleplayer,
     CreateWorld,
     RenameWorld,
@@ -100,6 +114,7 @@ impl Screen {
                 | Self::RenameWorld
                 | Self::LoginSettings
                 | Self::LogoText
+                | Self::Pets
                 | Self::AddWaypoint
         )
     }
@@ -116,7 +131,7 @@ pub enum ChatLink {
     /// A saved screenshot's name: the screenshots folder.
     Screenshots,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     OpenChatLink,
     CancelChatLink,
@@ -175,6 +190,12 @@ pub enum Action {
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
+    /// Opens the Pets screen, and leaves it, keeping the name typed there.
+    Pets,
+    PetsDone,
+    PickPet(crate::pet::Pet),
+    /// A click on a color under the pet's name: the digit that follows its `&`.
+    PetColor(char),
     SettingsDone,
     ClearAppearanceCache,
     LoginSettings(usize),
@@ -187,7 +208,7 @@ pub enum Action {
     ToggleSmoothLighting,
     Change(crate::settings::Setting),
     PreviousPlayerMarker(crate::settings::Setting),
-    SetSlider(crate::settings::Setting, u16),
+    SetSlider(Setting, f32),
     Performance,
     Controls,
     Rebind(usize),
@@ -202,6 +223,12 @@ pub enum Action {
     ImportWorld,
     CreateWorld,
     CreateConfirm,
+    /// The Create New World screen's Game Mode button: Survival or Creative.
+    WorldMode,
+    /// Options > Language..., a language of its list, and its Done.
+    Language,
+    PickLanguage(usize),
+    LanguageDone,
     DeleteWorld,
     DeleteConfirm,
     PlayWorld,
@@ -237,6 +264,8 @@ pub struct Gui {
     #[cfg(debug_assertions)]
     pub debug_shaders: crate::debug_shaders::Menu,
     pub pending_link: Option<String>,
+    /// The pets the Pets screen draws.
+    pub pet_showcase: crate::pets_menu::Showcase,
     /// File names of the screenshots chat has announced: only these lines link to the folder,
     /// so a server's look-alike message stays plain text.
     pub screenshots: Vec<String>,
@@ -294,6 +323,11 @@ pub struct Gui {
     pub pending_binding: Option<usize>,
     pub world_name: String,
     pub world_seed: String,
+    /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
+    pub world_creative: bool,
+    /// The Language screen's list, and what it says under it while a language is fetched.
+    pub languages: Vec<crate::lang::Language>,
+    pub language_notice: String,
     /// GuiSelectWorld's list and its scrolling.
     pub importing_world: bool,
     pub world_rows: Vec<crate::menus::WorldRow>,
@@ -303,6 +337,12 @@ pub struct Gui {
     /// The world behind the pause menu is this client's own, not a server's.
     pub own_world: bool,
     pub settings_error: String,
+    /// Discord Status is on but this build has no Discord application to show it as
+    /// (`discord::Presence::needs_application`): Oxide Settings says so.
+    pub discord_unconfigured: bool,
+    /// The player is on a server that has not given them `oxide.pets`, so there is no pet with
+    /// them there: the Pets screen says so.
+    pub pet_unpermitted: bool,
     /// Why the default textures are missing, for the missing-textures screen.
     pub textures_problem: String,
     pub login_server: String,
@@ -313,7 +353,7 @@ pub struct Gui {
     pub login_return: Screen,
     pub appearance_cache_busy: bool,
     pub appearance_cache_notice: String,
-    active_slider: Option<(crate::settings::Setting, [f32; 4])>,
+    active_slider: Option<(Setting, [f32; 4])>,
     history: Vec<String>,
     history_index: usize,
     edit_cursor: usize,
@@ -365,7 +405,9 @@ impl Gui {
             | Screen::OxideSettings
             | Screen::Credits
             | Screen::LogoText
+            | Screen::Pets
             | Screen::Performance
+            | Screen::Language
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
         }
@@ -404,6 +446,22 @@ impl Gui {
         self.input = self.options.classic_logo_text.clone();
         self.focus(false);
     }
+    /// Opens the Pets screen, with the pet's name for typing as it was typed: its color
+    /// codes too.
+    pub fn open_pets(&mut self) {
+        self.screen = Screen::Pets;
+        self.input = self.options.pet_name.clone();
+        self.pet_showcase.reset();
+        self.focus(false);
+    }
+    /// Leaves the Pets screen for Oxide Settings, keeping the name typed there. The pet and
+    /// its age were set as they were chosen.
+    pub fn close_pets(&mut self) {
+        self.options.pet_name = crate::pet::clean_name(&self.input);
+        self.input.clear();
+        self.screen = Screen::OxideSettings;
+        self.focus(false);
+    }
     pub fn finish_logo_text(&mut self, save: bool) {
         if save {
             self.options.classic_logo_text = crate::settings::logo_text(&self.input);
@@ -417,6 +475,7 @@ impl Gui {
             #[cfg(debug_assertions)]
             debug_shaders: Default::default(),
             pending_link: None,
+            pet_showcase: Default::default(),
             screenshots: Vec::new(),
             chat_link_hits: Default::default(),
             chat_max_scroll: Default::default(),
@@ -467,6 +526,9 @@ impl Gui {
             pending_binding: None,
             world_name: "New World".into(),
             world_seed: String::new(),
+            world_creative: false,
+            languages: Vec::new(),
+            language_notice: String::new(),
             importing_world: false,
             world_rows: Vec::new(),
             list: Default::default(),
@@ -474,6 +536,8 @@ impl Gui {
             map: crate::menus::Map::new([false; 16]),
             own_world: false,
             settings_error: String::new(),
+            discord_unconfigured: false,
+            pet_unpermitted: false,
             textures_problem: String::new(),
             login_server: String::new(),
             login_username: String::new(),
@@ -538,7 +602,13 @@ fn draw_button(
         4.,
     );
     if let Some(value) = slider {
-        let knob = x + value * (bw - 8.);
+        let offset = value * (bw - 8.);
+        // GuiSlider.mouseDragged: truncate the thumb's offset to a GUI pixel.
+        let knob = x + if button.action == Action::Change(Setting::Sensitivity) {
+            offset.trunc()
+        } else {
+            offset
+        };
         b.sprite([knob, y, 4., bh], [0., 66., 4., 20.], 4.);
         b.sprite([knob + 4., y, 4., bh], [196., 66., 4., 20.], 4.);
     }
@@ -925,11 +995,32 @@ fn wrap_words(text: &str, b: &Builder<'_>, width: f32) -> Vec<String> {
     }
     lines
 }
-fn server_rows(h: f32) -> usize {
-    (((h - 46. - SERVER_LIST_TOP) / SERVER_ROW_HEIGHT)
-        .floor()
-        .max(1.) as usize)
-        .min(crate::servers::SERVER_ICON_SLOTS)
+/// Where the list ends: GuiSlotServer's bottom.
+fn server_list_bottom(h: f32) -> f32 {
+    h - SERVER_LIST_FOOT
+}
+/// GuiSlotServer's connection icon, drawn here: Beta's icons.png has no place for it. Five
+/// bars rising to the right, ten pixels by eight, `lit` of them green, and crossed out in red
+/// where there is no connection.
+fn signal_bars(b: &mut Builder<'_>, x: f32, y: f32, lit: usize, crossed: bool) {
+    for bar in 0..5 {
+        let height = 3. + bar as f32;
+        let (color, shade) = if bar < lit {
+            ([0., 1., 0.13], [0., 0.35, 0.05])
+        } else {
+            ([0.33; 3], [0.13; 3])
+        };
+        let (left, top) = (x + bar as f32 * 2., y + 8. - height);
+        b.solid([left + 1., top, 1., height], shade);
+        b.solid([left, top, 1., height], color);
+    }
+    if crossed {
+        for step in 0..5 {
+            let step = step as f32;
+            b.solid([x + 2. + step, y + 1. + step, 1., 1.], [1., 0.2, 0.2]);
+            b.solid([x + 6. - step, y + 1. + step, 1., 1.], [1., 0.2, 0.2]);
+        }
+    }
 }
 fn player_count(profile: &crate::server_directory::Profile) -> String {
     format!("{}/{}", profile.online, profile.max)
@@ -969,7 +1060,8 @@ fn player_tooltip(
     let height = body_rows as f32 * 10. + 8.;
     let left = (mouse[0] + 8.).min(w - width - 4.).max(4.);
     let top = (mouse[1] + 12.).min(h - height - 4.).max(4.);
-    b.solid([left, top, width, height], [0.08, 0.04, 0.12]);
+    // The box every tooltip has, about the names four pixels inside this one.
+    crate::tooltip::frame(b, [left + 4., top + 4., width - 8., height - 8.]);
     if shown.is_empty() {
         b.text(empty, left + 4., top + 4., [0.8; 3]);
     }
@@ -1023,6 +1115,19 @@ fn featured_star(b: &mut Builder<'_>, x: f32, y: f32) {
 fn inside(p: [f32; 2], r: [f32; 4]) -> bool {
     p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
 }
+
+fn sensitivity_pointer(cursor: [f32; 2], size: (u32, u32), (w, h): (f32, f32)) -> [f32; 2] {
+    // GuiScreen.handleMouseInput: scale integer window pixels using the rounded-up GUI size.
+    let width = i64::from(size.0.max(1));
+    let height = i64::from(size.1.max(1));
+    let [x, y] = cursor.map(|v| i64::from(v as i32));
+    let y_from_bottom = height - 1 - y;
+    [
+        (x * w as i64 / width) as f32,
+        (h as i64 - 1 - y_from_bottom * h as i64 / height) as f32,
+    ]
+}
+
 struct Button {
     rect: [f32; 4],
     label: String,
@@ -1210,26 +1315,92 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
     })
 }
 
-/// Where the hovered Performance button's hint goes: under the button, or over
-/// it when the screen ends first. Returns the plate and its lines.
-fn performance_hint_plate(
+/// What each Video Settings option does, for the button under the pointer.
+fn video_hint(setting: Setting) -> Option<&'static str> {
+    use Setting::*;
+    Some(match setting {
+        CloudHeight => {
+            "How high the clouds are drawn. 108 is where Beta has them; higher keeps \
+             them clear of tall builds."
+        }
+        HandFov => {
+            "Field of view of your own hand and the item in it, apart from the world's. \
+             Higher makes them look smaller and further away."
+        }
+        Brightness => {
+            "Lightens what is dark. Moody is Beta's own lighting; Bright makes caves and \
+             night easier to see."
+        }
+        SmoothZoom => {
+            "While you hold the zoom key, the view glides after the mouse rather than \
+             following it exactly."
+        }
+        Renderer => {
+            "The graphics API the game draws with. Auto picks the best your system has; \
+             try another if you see glitches. Restart to apply."
+        }
+        Graphics => {
+            "Fancy has see-through leaves, thick clouds and darkened screen edges. Fast \
+             is plainer and quicker."
+        }
+        RenderDistance => return performance_hint(RenderDistance),
+        SmoothLighting => {
+            "Shades blocks softly where they meet. OFF lights each block evenly, and is \
+             a little quicker while terrain loads."
+        }
+        Anaglyph => "Draws the world for red and cyan 3D glasses. Leave it OFF without them.",
+        ViewBobbing => "Sways the view and your hand as you walk. OFF keeps them still.",
+        GuiScale => {
+            "The size of menus, the HUD and text. Auto is the largest that fits the \
+             window."
+        }
+        Fullscreen => "Fills the whole screen with the game. F11 switches it too.",
+        VSync => {
+            "Draws each frame in step with your monitor. It stops tearing, but holds FPS \
+             to the monitor's rate and can delay input a little."
+        }
+        _ => return None,
+    })
+}
+
+/// What a button of the Performance screen or of Video Settings says of itself while the
+/// pointer is on it.
+fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
+    match (screen, action) {
+        (Screen::Performance, Action::Change(setting)) => performance_hint(setting),
+        (Screen::VideoSettings, Action::Change(setting)) => video_hint(setting),
+        (Screen::VideoSettings, Action::ToggleSmoothLighting) => {
+            video_hint(Setting::SmoothLighting)
+        }
+        (Screen::VideoSettings, Action::Performance) => Some(
+            "Options that trade looks for speed: world resolution, chunk loading, \
+             particles and more, with a note on each.",
+        ),
+        _ => None,
+    }
+}
+
+/// Where the hint of the button under the pointer goes, on the Performance screen and in
+/// Video Settings: under the button, or over it when the screen ends first. Returns the
+/// plate and its lines; `tooltip::frame` draws its box.
+fn hint_plate(
     gui: &Gui,
     b: &Builder<'_>,
     w: f32,
     h: f32,
     mouse: [f32; 2],
 ) -> Option<([f32; 4], Vec<String>)> {
-    if gui.screen != Screen::Performance || gui.active_slider.is_some() {
+    if !matches!(gui.screen, Screen::Performance | Screen::VideoSettings)
+        || gui.active_slider.is_some()
+    {
         return None;
     }
-    let (rect, hint) = buttons(gui, w, h)
-        .into_iter()
-        .find_map(|button| match button.action {
-            Action::Change(setting) if inside(mouse, button.rect) => {
-                performance_hint(setting).map(|hint| (button.rect, hint))
-            }
-            _ => None,
-        })?;
+    let (rect, hint) = buttons(gui, w, h).into_iter().find_map(|button| {
+        if !inside(mouse, button.rect) {
+            return None;
+        }
+        button_hint(gui.screen, button.action).map(|hint| (button.rect, hint))
+    })?;
     let lines = wrap_words(hint, b, 192.);
     let width = lines.iter().map(|line| b.width(line)).fold(0., f32::max) + 8.;
     let height = lines.len() as f32 * 10. + 6.;

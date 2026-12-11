@@ -33,6 +33,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                self.gui.cancel_sensitivity_drag();
                 let was_drawable = self.drawable();
                 self.surface_sized = size.width > 0 && size.height > 0;
                 if let Some(renderer) = &mut self.renderer {
@@ -79,9 +80,32 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => self.right_button(state),
+            // Creative mode's middle button: a stack off its inventory's list, or in the
+            // game the block looked at.
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Middle,
+                ..
+            } => {
+                if self.creative_screen_active() {
+                    self.creative_press(2);
+                } else if self.captured && self.gui.screen == gui::Screen::Game {
+                    self.pick_block();
+                }
+            }
             // A file dropped on the emote editor is an animation to convert.
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::EmoteEditor => {
                 self.import_emote_file(&path);
+            }
+            // A jar dropped on Oxide Settings or on the Pets screen has the pets' textures.
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::DroppedFile(path)
+                if matches!(
+                    self.gui.screen,
+                    gui::Screen::OxideSettings | gui::Screen::Pets
+                ) =>
+            {
+                self.import_pet_textures(&path);
             }
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::Singleplayer => {
                 if let Err(error) = self.start_world_import(Some(path)) {
@@ -119,6 +143,10 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.update_pad(event_loop);
+        self.update_presence();
+        self.sync_creative_screen();
+        self.poll_creative_textures();
+        self.poll_language();
         #[cfg(target_arch = "wasm32")]
         {
             self.poll_web_renderer(event_loop);

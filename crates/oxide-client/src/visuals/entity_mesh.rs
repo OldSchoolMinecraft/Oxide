@@ -167,6 +167,24 @@ enum Material {
         modern: bool,
         slim: bool,
     },
+    /// A texture layer beside the players' skins holding a sheet twice as wide as it is high
+    /// (64 by 32), stretched to the square layer: a pet's.
+    Wide(u32),
+    /// A sheet smaller than such a layer, as it is, with its corner at `origin` of the
+    /// layer's pixels: a pet rabbit's, two furs to a layer one over the other (`pet::rabbit`),
+    /// the enderman's over its eyes, which `glow` draws unlit, and a parrot's, four to a
+    /// layer.
+    Region {
+        layer: u32,
+        origin: [u8; 2],
+        glow: bool,
+    },
+    /// A pet dragon's sheet, 256 pixels square, kept as layers beside the players' skins
+    /// (`pet::dragon::Tiles`). A tile without a layer is not drawn. `unlit` is its eyes' glow.
+    Tiles {
+        layers: [Option<u32>; crate::pet::dragon::TILES * crate::pet::dragon::TILES],
+        unlit: bool,
+    },
     Color,
 }
 struct Builder<'a> {
@@ -185,6 +203,10 @@ struct Builder<'a> {
     waist: Option<Mat4>,
     /// For the emote editor: which vertices belong to which bone, when it asks.
     picks: Option<Vec<Pick>>,
+    /// Where the emote's emitters have got to, by their place in the clip, about the mesh's
+    /// origin, and the way their particles set off (blocks a tick): kept when particles are
+    /// to be given off from them.
+    emitters: Option<Vec<(usize, Vec3, Vec3)>>,
 }
 impl Builder<'_> {
     /// Notes that the vertices added since `start` are `target`'s, when picks are kept.
@@ -206,22 +228,52 @@ impl Builder<'_> {
         self.waist = pose.emote.waist_matrix(pose.body_y);
     }
 
-    fn add(&mut self, part: Part) {
-        let java_min = Vec3::new(part.min.x, -part.min.y - part.size.y, part.min.z);
+    /// Where a point of `part`'s box is drawn: Java box coordinates, about its pivot, to the
+    /// mesh's own.
+    fn place(&self, part: &Part) -> impl Fn(Vec3) -> Vec3 + use<> {
         let (rotation, stretch, scale, root) = (self.rotation, self.stretch, self.scale, self.root);
         let waist = self.waist.filter(|_| part.upper);
-        let place = |p: Vec3| {
-            let p = p * part.scale;
-            let local = part.pivot + part.rotation * Vec3::new(p.x, -p.y, p.z);
+        let (pivot, turn, grow) = (part.pivot, part.rotation, part.scale);
+        move |p: Vec3| {
+            let p = p * grow;
+            let local = pivot + turn * Vec3::new(p.x, -p.y, p.z);
             let local = waist.map_or(local, |waist| waist.transform_point3(local));
             let local = root.map_or(local, |root| root.transform_point3(local));
             let local = crate::model_box::living_basis(Vec3::new(local.x, -local.y, local.z));
             rotation * (local * stretch) * scale
+        }
+    }
+
+    /// Whether the root turns the model inside out, as ModelDragon's glScalef(-1, 1, 1) does
+    /// for its right side: a face's corners then run the other way round.
+    fn mirrored(&self) -> bool {
+        self.root.is_some_and(|root| root.determinant() < 0.)
+    }
+
+    /// A flat sheet in `part`'s space, as a ModelBox with no height has two of: its corners in
+    /// Java box coordinates in a TexturedQuad's order, drawn from `rect` of the texture.
+    fn sheet(&mut self, part: &Part, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4], rect: [u8; 4]) {
+        let place = self.place(part);
+        let mut face = crate::model_box::Face {
+            corners: corners.map(|corner| place(corner.into())),
+            uv,
+            rect,
         };
+        if self.mirrored() {
+            face.corners.reverse();
+            face.uv.reverse();
+        }
+        self.face(face);
+    }
+
+    fn add(&mut self, part: Part) {
+        let java_min = Vec3::new(part.min.x, -part.min.y - part.size.y, part.min.z);
+        let place = self.place(&part);
         let Some(bend) = part.bend else {
+            let mirrored = self.mirrored();
             // Transform the eight shared corners before duplicating them for face UVs and
             // lighting.
-            for face in crate::model_box::cuboid_transformed(
+            for mut face in crate::model_box::cuboid_transformed(
                 java_min,
                 part.size,
                 part.uv,
@@ -229,6 +281,10 @@ impl Builder<'_> {
                 part.mirror,
                 place,
             ) {
+                if mirrored {
+                    face.corners.reverse();
+                    face.uv.reverse();
+                }
                 self.face(face);
             }
             return;
@@ -296,26 +352,91 @@ impl Builder<'_> {
             Material::Power(_) => (Skin::Power as u32, 45.),
             Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
             Material::Color => (0, 2.),
-            Material::Player { layer, .. } => (layer, 15.),
+            Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
+            // Mode 15 is a model's texture lit, 44 the same unlit.
+            Material::Region { layer, glow, .. } => (layer, if glow { 44. } else { 15. }),
+            Material::Tiles { layers, unlit } => return self.tiles(face, layers, unlit),
         };
-        let local_positions = face.corners;
-        let normal = (local_positions[1] - local_positions[0])
-            .cross(local_positions[2] - local_positions[0])
-            .normalize();
-        let shade = crate::lighting::model_light(normal);
-        let base = self.mesh.vertices.len() as u32;
-        for (local_position, mut uv) in local_positions.into_iter().zip(face.uv) {
-            if matches!(self.material, Material::Player { .. }) {
+        let material = self.material;
+        let uv = face.uv.map(|mut uv| {
+            if matches!(material, Material::Player { .. }) {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 64.];
             }
-            if let Material::Power(scroll) = self.material {
+            if let Material::Wide(_) = material {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 32.];
+            }
+            if let Material::Region { origin, .. } = material {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                let [left, top] = origin.map(f32::from);
+                uv = [(left + u + uv[0] * w) / 64., (top + v + uv[1] * h) / 64.];
+            }
+            if let Material::Power(scroll) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [
                     (u + uv[0] * w) / 64. + scroll,
                     (v + uv[1] * h) / 32. + scroll,
                 ];
             }
+            uv
+        });
+        self.quad(face.corners, uv, tile, mode);
+    }
+
+    /// A face of a sheet kept as tiles, each in a layer of its own: the face is cut along the
+    /// tiles' edges and every piece is drawn from its tile's layer. Mode 15 is a model's
+    /// texture lit, 44 the same unlit.
+    fn tiles(
+        &mut self,
+        face: crate::model_box::Face,
+        layers: [Option<u32>; crate::pet::dragon::TILES * crate::pet::dragon::TILES],
+        unlit: bool,
+    ) {
+        use crate::pet::dragon::{SHEET, TILES};
+        let [u, v, w, h] = face.rect.map(f32::from);
+        if w == 0. || h == 0. {
+            return;
+        }
+        // Where each corner is on the sheet. A box's face lies square on it, so of the first
+        // corner's two neighbors one is along the sheet's width and the other along its height.
+        let at = face.uv.map(|uv| [u + uv[0] * w, v + uv[1] * h]);
+        let (across, down) = if at[1][0] != at[0][0] { (1, 3) } else { (3, 1) };
+        let origin = face.corners[0];
+        let step_u = (face.corners[across] - origin) / (at[across][0] - at[0][0]);
+        let step_v = (face.corners[down] - origin) / (at[down][1] - at[0][1]);
+        let point = |p: [f32; 2]| origin + step_u * (p[0] - at[0][0]) + step_v * (p[1] - at[0][1]);
+        let side = SHEET as f32 / TILES as f32;
+        let mode = if unlit { 44. } else { 15. };
+        for (index, layer) in layers.into_iter().enumerate() {
+            let Some(layer) = layer else {
+                continue;
+            };
+            let left = (index % TILES) as f32 * side;
+            let top = (index / TILES) as f32 * side;
+            let (u0, u1) = (u.max(left), (u + w).min(left + side));
+            let (v0, v1) = (v.max(top), (v + h).min(top + side));
+            if u0 >= u1 || v0 >= v1 {
+                continue;
+            }
+            let piece = at.map(|p| [p[0].clamp(u0, u1), p[1].clamp(v0, v1)]);
+            self.quad(
+                piece.map(point),
+                piece.map(|p| [(p[0] - left) / side, (p[1] - top) / side]),
+                layer,
+                mode,
+            );
+        }
+    }
+
+    /// Four corners, in the mesh's own space about its base, drawn from `tile` in `mode`.
+    fn quad(&mut self, local_positions: [Vec3; 4], uvs: [[f32; 2]; 4], tile: u32, mode: f32) {
+        let normal = (local_positions[1] - local_positions[0])
+            .cross(local_positions[2] - local_positions[0])
+            .normalize();
+        let shade = crate::lighting::model_light(normal);
+        let base = self.mesh.vertices.len() as u32;
+        for (local_position, uv) in local_positions.into_iter().zip(uvs) {
             let position = self.base + local_position;
             self.mesh.vertices.push(Vertex {
                 #[cfg(debug_assertions)]
@@ -391,6 +512,8 @@ struct EmotePose {
     root: Option<([f32; 3], [f32; 3], [f32; 3])>,
     /// The models the emote brings, as they stand at this moment.
     models: Vec<crate::emote::PosedModel>,
+    /// The points of them that give particles off.
+    emitters: Vec<(crate::emote::Target, [f32; 3], [f32; 3])>,
 }
 impl Default for EmotePose {
     fn default() -> Self {
@@ -405,6 +528,7 @@ impl Default for EmotePose {
             leg_scales: [[1.; 3]; 2],
             root: None,
             models: Vec::new(),
+            emitters: Vec::new(),
         }
     }
 }
@@ -444,7 +568,7 @@ const ARM_JOINT: Vec3 = Vec3::new(-1., 4., 0.);
 fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     use crate::emote::Bone;
     let w = emote.weight;
-    if w <= 0. {
+    if w <= 0. && emote.ground <= 0. {
         return;
     }
     let turn = |angles: &mut [f32; 3], bone: Bone| {
@@ -475,6 +599,14 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     };
     for (i, bone) in [Bone::RightArm, Bone::LeftArm].into_iter().enumerate() {
         turn(&mut pose.arms[i], bone);
+        // An arm the clip turns is the clip's: the other arm's swing, at a block hit or
+        // placed, twists the shoulders and would carry it along. It stays at its own.
+        if emote.bone(bone).rot.is_some() {
+            let rest = [[-5., 0.], [5., 0.]][i];
+            let pivot = &mut pose.arm_pivots[i];
+            pivot[0] += (rest[0] - pivot[0]) * w;
+            pivot[2] += (rest[1] - pivot[2]) * w;
+        }
         shift(&mut pose.arm_pivots[i], bone);
         pose.emote.arm_bends[i] = bend(bone);
         pose.emote.arm_scales[i] = scale(bone);
@@ -484,6 +616,8 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
         shift(&mut pose.leg_pivots[i], bone);
         pose.emote.leg_bends[i] = bend(bone);
         pose.emote.leg_scales[i] = scale(bone);
+        // Walking back from where the clip left the player, the legs step.
+        pose.legs[i][0] += emote.stride * [1., -1.][i];
     }
     turn(&mut pose.body, Bone::Torso);
     if let Some([_, y, _]) = emote.bone(Bone::Torso).pos {
@@ -508,14 +642,17 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
     pose.emote.head_scale = scale(Bone::Head);
     let root = emote.bone(Bone::Root);
     if root.rot.is_some() || root.pos.is_some() || root.scale.is_some() {
+        // Over the ground the offset goes at the pace of the walk back, when there is one.
+        let [x, y, z] = root.pos.unwrap_or_default();
         pose.emote.root = Some((
-            root.pos.unwrap_or_default().map(|v| v * w),
+            [x * emote.ground, y * w, z * emote.ground],
             root.rot.unwrap_or_default().map(|v| v * w),
             scale(Bone::Root),
         ));
     }
     // A model has no vanilla pose to blend from: it is there for as long as the emote is.
     pose.emote.models = emote.models;
+    pose.emote.emitters = emote.emitters;
 }
 
 #[cfg(test)]
@@ -639,7 +776,8 @@ pub fn build_visible_world(
         visible += usize::from(keep);
         keep
     });
-    let mut mesh = build_filtered(
+    let mut mesh = build_filtered_into(
+        spare(),
         filtered,
         now,
         time,
@@ -658,6 +796,33 @@ pub fn build_visible_world(
     (mesh, visible)
 }
 
+thread_local! {
+    /// The buffers of the last world's worth of entities drawn, emptied (`recycle`).
+    static SPARE: std::cell::RefCell<Mesh> = std::cell::RefCell::default();
+}
+
+/// An empty mesh with the room the last frame's entities needed, when that was given back.
+fn spare() -> Mesh {
+    SPARE.with(|spare| std::mem::take(&mut *spare.borrow_mut()))
+}
+
+/// Gives back the mesh `build_visible_world` made, once it is uploaded, for the next frame to
+/// fill. A crowd's mesh is megabytes: built in a new buffer every frame, it is grown from
+/// nothing through fresh memory each time, which costs more than working out its vertices.
+/// A buffer many times larger than this frame needed is let go instead.
+pub fn recycle(mut mesh: Mesh) {
+    const SMALL: usize = 4096;
+    let roomy = |used: usize, capacity: usize| capacity > SMALL && capacity / 8 > used;
+    if roomy(mesh.vertices.len(), mesh.vertices.capacity())
+        || roomy(mesh.indices.len(), mesh.indices.capacity())
+    {
+        return;
+    }
+    mesh.vertices.clear();
+    mesh.indices.clear();
+    SPARE.with(|spare| *spare.borrow_mut() = mesh);
+}
+
 fn build_filtered<'a>(
     entities: impl Iterator<Item = &'a Entity>,
     now: Instant,
@@ -667,7 +832,31 @@ fn build_filtered<'a>(
     view: Vec3,
     appearances: Option<&crate::player_appearance::Appearances>,
 ) -> Mesh {
-    let mut mesh = Mesh::default();
+    let mesh = Mesh::default();
+    build_filtered_into(
+        mesh,
+        entities,
+        now,
+        time,
+        terrain,
+        origin,
+        view,
+        appearances,
+    )
+}
+
+/// `build_filtered` after what `mesh` holds.
+#[allow(clippy::too_many_arguments)]
+fn build_filtered_into<'a>(
+    mut mesh: Mesh,
+    entities: impl Iterator<Item = &'a Entity>,
+    now: Instant,
+    time: f32,
+    terrain: Option<&crate::terrain::Terrain>,
+    origin: glam::DVec3,
+    view: Vec3,
+    appearances: Option<&crate::player_appearance::Appearances>,
+) -> Mesh {
     for entity in entities {
         if entity.byte(0) & 0x20 != 0
             || entity.projectile.hidden
@@ -690,7 +879,8 @@ fn build_filtered<'a>(
                 52 => Skin::Spider,
                 53 | 54 => Skin::Zombie,
                 55 => Skin::Slime,
-                56 => {
+                // 156 is a pet's mini ghast (`pet::MINI_GHAST`).
+                56 | 156 => {
                     if entity.byte(16) != 0 {
                         Skin::GhastFire
                     } else {
@@ -723,13 +913,7 @@ fn build_filtered<'a>(
         tint = tint.map(|c| c * brightness);
         let start = mesh.vertices.len();
         let mut b = Builder {
-            classic: if let Kind::Player(name) = &entity.kind {
-                appearances
-                    .and_then(|a| a.look(name))
-                    .is_some_and(|look| look.classic)
-            } else {
-                false
-            },
+            classic: entity.classic_walk && matches!(entity.kind, Kind::Player(_)),
             mesh: &mut mesh,
             base,
             rotation,
@@ -751,6 +935,7 @@ fn build_filtered<'a>(
             root: None,
             waist: None,
             picks: None,
+            emitters: None,
         };
         let swing = entity.swing_pair(now);
         match &entity.kind {
@@ -794,7 +979,28 @@ fn build_filtered<'a>(
                 }
                 biped(&mut b, entity, swing, true, false, now);
             }
-            Kind::Mob(id @ 90..=92) => quadruped(&mut b, entity, swing, *id),
+            Kind::Mob(id @ 90..=92) => quadruped(
+                &mut b,
+                entity,
+                swing,
+                *id,
+                Material::Skin(Skin::SheepFur),
+                false,
+            ),
+            // The Aether's animals (`pet::PHYG` to `pet::AERBUNNY`); one whose texture has no
+            // layer this frame waits for one.
+            Kind::Mob(id @ 157..=160) => {
+                if aether(&mut b, entity, swing, *id, now).is_none() {
+                    continue;
+                }
+            }
+            // The pet dragons; one whose texture has no layer this frame waits for one too.
+            Kind::Mob(id @ (crate::pet::ENDER_DRAGON | crate::pet::RED_DRAGON)) => {
+                let red = *id == crate::pet::RED_DRAGON;
+                if dragon::dragon(&mut b, entity, red, now).is_none() {
+                    continue;
+                }
+            }
             Kind::Mob(50) => {
                 // RenderCreeper.updateCreeperScale: it bulges as the fuse burns, with a tremble.
                 let flash = entity.mob_animation.flash(entity.partial_tick(now));
@@ -818,6 +1024,59 @@ fn build_filtered<'a>(
             Kind::Mob(52) => spider(&mut b, entity, now),
             Kind::Mob(93) => chicken(&mut b, entity, swing, time),
             Kind::Mob(95) => wolf(&mut b, entity, swing, now),
+            Kind::Mob(crate::pet::CAT) => {
+                // Every texture layer is taken this frame: the cat waits for one.
+                let coat = crate::pet::Coat::from_index(entity.byte(18));
+                let Some(layer) = crate::emote::model::layers::layer(&crate::pet::texture(coat))
+                else {
+                    continue;
+                };
+                b.material = Material::Wide(layer);
+                cat(&mut b, entity, now);
+            }
+            Kind::Mob(crate::pet::RABBIT) => {
+                // A rabbit waits for a layer as the cat does.
+                let fur = crate::pet::rabbit::Fur::from_index(entity.byte(18));
+                let (texture, lower) = crate::pet::rabbit::texture(fur);
+                let Some(layer) = crate::emote::model::layers::layer(&texture) else {
+                    continue;
+                };
+                b.material = Material::Region {
+                    layer,
+                    origin: [0, if lower { 32 } else { 0 }],
+                    glow: false,
+                };
+                rabbit(&mut b, entity, now);
+            }
+            Kind::Mob(crate::pet::PARROT) => {
+                // A parrot waits for a layer too.
+                let plumage = crate::pet::parrot::Plumage::from_index(entity.byte(18));
+                let (texture, origin) = crate::pet::parrot::texture(plumage);
+                let Some(layer) = crate::emote::model::layers::layer(&texture) else {
+                    continue;
+                };
+                b.material = Material::Region {
+                    layer,
+                    origin,
+                    glow: false,
+                };
+                parrot::parrot(&mut b, entity, swing, now);
+            }
+            // The mini player is drawn from its owner's own layer.
+            Kind::Mob(crate::pet::MINI_PLAYER) => upright::mini_player(&mut b, entity, swing, now),
+            // The mini Herobrine and the mini enderman wait for a layer too.
+            Kind::Mob(crate::pet::HEROBRINE) => {
+                if upright::herobrine(&mut b, entity, swing, now).is_none() {
+                    continue;
+                }
+            }
+            Kind::Mob(crate::pet::ENDERMAN) => {
+                let texture = crate::pet::upright::enderman();
+                let Some(layer) = crate::emote::model::layers::layer(&texture) else {
+                    continue;
+                };
+                upright::enderman(&mut b, entity, swing, layer, now);
+            }
             Kind::Mob(55) => {
                 let size = f32::from(entity.byte(16).max(1));
                 let squish =
@@ -832,8 +1091,14 @@ fn build_filtered<'a>(
                 b.material = Material::SlimeShell;
                 b.add(Part::java([0.; 3], [-4., 16., -4.], [8.; 3], [0, 0]));
             }
-            Kind::Mob(56) => {
-                b.scale *= 4.5; // RenderGhast with the multiplayer attack counter at zero.
+            Kind::Mob(id @ (56 | crate::pet::MINI_GHAST)) => {
+                // RenderGhast with the multiplayer attack counter at zero; a pet's mini ghast
+                // (`pet`) is the same model small, and smaller still when young.
+                b.scale *= match (*id, entity.byte(12)) {
+                    (56, _) => 4.5,
+                    (_, 0) => crate::pet::GHAST_SCALE.0,
+                    _ => crate::pet::GHAST_SCALE.1,
+                };
                 b.add(Part::java(
                     [0., 8., 0.],
                     [-8., -8., -8.],
@@ -1255,10 +1520,131 @@ pub fn emote_portrait(
         root: None,
         waist: None,
         picks: None,
+        emitters: None,
     };
     biped(&mut b, entity, [0.; 2], false, false, now);
     gui_relight(&mut mesh);
     mesh
+}
+
+/// The turn, about the eyes, that takes what a player's body holds in front of it to where
+/// the player looks along `view`: round to the way the head is turned, then up or down with
+/// it. What is seen of an emote in first person is turned so, to stay in view as the other
+/// hand does.
+pub fn first_person_turn(entity: &Entity, now: Instant, view: Vec3) -> Quat {
+    let (_, rotation) = crate::entity_pose::frame(entity, None, now, glam::DVec3::ZERO);
+    // The model's face looks along -Z.
+    let flat = |v: Vec3| Vec3::new(v.x, 0., v.z).normalize_or_zero();
+    let (body, level) = (flat(rotation * Vec3::NEG_Z), flat(view));
+    if body == Vec3::ZERO || level == Vec3::ZERO {
+        return Quat::IDENTITY;
+    }
+    Quat::from_rotation_arc(level, view.normalize()) * Quat::from_rotation_arc(body, level)
+}
+
+/// What a player sees of their own emote in first person, when its clip is one to see so
+/// (`Clip::first_person`), about the eyes at `origin` and lit as the player is: the arms the
+/// clip moves and the models it brings, turned with the `view` (`first_person_turn`), or the
+/// body below the head, where it is. Empty for any other clip, or none.
+pub fn first_person_emote(
+    entity: &Entity,
+    terrain: Option<&crate::terrain::Terrain>,
+    now: Instant,
+    origin: glam::DVec3,
+    view: Vec3,
+    look: Option<crate::player_appearance::Look>,
+) -> Mesh {
+    use crate::emote::{Bone, FirstPerson, Target};
+    let Some(clip) = entity
+        .emote
+        .as_ref()
+        .map(|playing| &playing.clip)
+        .filter(|clip| clip.first_person != FirstPerson::No)
+    else {
+        return Mesh::default();
+    };
+    let body = clip.first_person == FirstPerson::Body;
+    let moved = |bone: Bone| {
+        clip.tracks()
+            .iter()
+            .any(|track| track.target == Target::Bone(bone))
+    };
+    let (whole, picks) = player_picks(entity, now, origin, look);
+    // The body stays where it is: only what is held in view turns with it.
+    let turn = if body {
+        Quat::IDENTITY
+    } else {
+        first_person_turn(entity, now, view)
+    };
+    let brightness = terrain.map_or(1., |terrain| {
+        crate::lighting::entity_brightness(terrain, entity)
+    });
+    let mut mesh = Mesh::default();
+    for pick in picks {
+        let shown = match pick.target {
+            // The eyes are in the head: all but it.
+            Target::Bone(bone) if body => bone != Bone::Head,
+            Target::Bone(bone @ (Bone::RightArm | Bone::LeftArm)) => moved(bone),
+            Target::Bone(_) => false,
+            Target::Model(_) | Target::ModelBone(..) => true,
+        };
+        if !shown {
+            continue;
+        }
+        // The vertices of one bone, with the faces drawn among them.
+        let base = mesh.vertices.len() as u32;
+        let (start, end) = (pick.vertices.start as u32, pick.vertices.end as u32);
+        mesh.vertices
+            .extend(whole.vertices[pick.vertices.clone()].iter().map(|vertex| {
+                let mut vertex = *vertex;
+                vertex.tint = vertex.tint.map(|c| c * brightness);
+                vertex.position = (turn * Vec3::from(vertex.position)).to_array();
+                vertex
+            }));
+        mesh.indices.extend(
+            whole
+                .indices
+                .chunks_exact(3)
+                .filter(|face| face.iter().all(|index| (start..end).contains(index)))
+                .flatten()
+                .map(|index| index - start + base),
+        );
+    }
+    mesh
+}
+
+/// Where in the world each emitter of the player's emote is just now, by its place in the
+/// clip's `particles`, and the way its particles set off, in blocks a tick. The player is posed as it is drawn, into a mesh that is thrown away.
+pub fn emote_emitters(
+    entity: &Entity,
+    terrain: Option<&crate::terrain::Terrain>,
+    now: Instant,
+) -> Vec<(usize, glam::DVec3, glam::DVec3)> {
+    let origin = entity.transform(now).0;
+    let (base, rotation) = crate::entity_pose::frame(entity, terrain, now, origin);
+    let mut mesh = Mesh::default();
+    let mut b = Builder {
+        classic: entity.classic_walk,
+        mesh: &mut mesh,
+        base,
+        rotation,
+        scale: 1. / 16.,
+        stretch: Vec3::ONE,
+        material: player_material(None),
+        tint: [1.; 3],
+        angles: entity.model_angles(now),
+        root: None,
+        waist: None,
+        picks: None,
+        emitters: Some(Vec::new()),
+    };
+    biped(&mut b, entity, entity.swing_pair(now), false, false, now);
+    b.emitters
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(index, point, velocity)| (index, origin + point.as_dvec3(), velocity.as_dvec3()))
+        .collect()
 }
 
 /// A player's body and its emote's models as the world draws them about `origin`, with which
@@ -1272,7 +1658,7 @@ pub fn player_picks(
     let (base, rotation) = crate::entity_pose::frame(entity, None, now, origin);
     let mut mesh = Mesh::default();
     let mut b = Builder {
-        classic: look.is_some_and(|look| look.classic),
+        classic: entity.classic_walk,
         mesh: &mut mesh,
         base,
         rotation,
@@ -1284,6 +1670,7 @@ pub fn player_picks(
         root: None,
         waist: None,
         picks: Some(Vec::new()),
+        emitters: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     let picks = b.picks.take().unwrap_or_default();
@@ -1314,7 +1701,7 @@ pub fn portrait_with_fire(
     let entity = player.unwrap_or(&entities.tracked[&0]);
     let mut mesh = Mesh::default();
     let mut b = Builder {
-        classic: look.is_some_and(|look| look.classic),
+        classic: entity.classic_walk,
         mesh: &mut mesh,
         base: Vec3::ZERO,
         rotation: Quat::from_rotation_x(pose.pitch)
@@ -1331,6 +1718,7 @@ pub fn portrait_with_fire(
         root: None,
         waist: None,
         picks: None,
+        emitters: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     held_equipment(&mut b, entity, now);
@@ -1353,6 +1741,27 @@ pub fn portrait_with_fire(
             .to_array();
         }
     }
+    mesh
+}
+
+/// One entity's model by itself, for a menu to show: about its own feet, turned by `view` and
+/// lit as GuiInventory lights its player. It faces the viewer, who looks along -Z, when its
+/// yaw and `view` are nothing. Empty when its texture has no layer to be drawn from this frame.
+pub fn showcase(entity: &Entity, now: Instant, view: Quat) -> Mesh {
+    let origin = entity.transform(now).0;
+    let mut mesh = build_filtered(
+        std::iter::once(entity),
+        now,
+        0.,
+        None,
+        origin,
+        Vec3::NEG_Z,
+        None,
+    );
+    for vertex in &mut mesh.vertices {
+        vertex.position = (view * Vec3::from_array(vertex.position)).to_array();
+    }
+    gui_relight(&mut mesh);
     mesh
 }
 
@@ -1380,7 +1789,6 @@ pub fn local_armor(
     now: Instant,
     terrain: Option<&crate::terrain::Terrain>,
     origin: glam::DVec3,
-    appearances: Option<&crate::player_appearance::Appearances>,
 ) -> Mesh {
     let mut mesh = Mesh::default();
     if let Some(entity) = entities.tracked.get(&0)
@@ -1390,13 +1798,7 @@ pub fn local_armor(
         let brightness = terrain.map_or(1., |t| crate::lighting::entity_brightness(t, entity));
         let (base, rotation) = crate::entity_pose::frame(entity, terrain, now, origin);
         let mut b = Builder {
-            classic: if let Kind::Player(name) = &entity.kind {
-                appearances
-                    .and_then(|a| a.look(name))
-                    .is_some_and(|look| look.classic)
-            } else {
-                false
-            },
+            classic: entity.classic_walk,
             mesh: &mut mesh,
             base,
             rotation,
@@ -1408,6 +1810,7 @@ pub fn local_armor(
             root: None,
             waist: None,
             picks: None,
+            emitters: None,
         };
         armor(&mut b, &inventory.slots[5..9], entity, now);
     }
@@ -1444,6 +1847,7 @@ pub(crate) fn cuboid_reference_mesh(case: &serde_json::Value) -> Mesh {
         root: None,
         waist: None,
         picks: None,
+        emitters: None,
     }
     .add(part);
     mesh
@@ -1503,12 +1907,174 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
+    // The pets (`pet`): a cat of each coat, one of them sitting and one young.
+    for (index, coat) in crate::pet::Coat::MOJANG.into_iter().enumerate() {
+        let metadata = Metadata::from([
+            (12, u8::from(index == 2)),
+            (16, 4 | u8::from(index == 1)),
+            (18, coat as u8),
+        ]);
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 12 + index as i32,
+                    kind: Kind::Mob(crate::pet::CAT),
+                    position: glam::DVec3::new(3.75 + index as f64 * 3.5, 1., 14.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata,
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // And the young of the farm animals a pet can be.
+    for (index, id) in [90, 91, 92, 93].into_iter().enumerate() {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 16 + index as i32,
+                    kind: Kind::Mob(id),
+                    position: glam::DVec3::new(3.75 + index as f64 * 3.5, 1., 9.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, 1)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // The Aether's animals, the two that fly in the air.
+    for (index, (id, height)) in [(157, 2.5), (158, 2.5), (159, 1.), (160, 1.)]
+        .into_iter()
+        .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 22 + index as i32,
+                    kind: Kind::Mob(id),
+                    position: glam::DVec3::new(5.5 + index as f64 * 3., height, 4.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::new(),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // And the mini ghast, grown and young, in the air as it keeps.
+    for (index, young) in [0, 1].into_iter().enumerate() {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 20 + index as i32,
+                    kind: Kind::Mob(crate::pet::MINI_GHAST),
+                    position: glam::DVec3::new(0.75, 2.5, 12. - index as f64 * 2.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // The parrots, one of each plumage in the air, and one of them dancing on the ground.
+    for index in 0..6_u8 {
+        let dancing = index == 5;
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 60 + i32::from(index),
+                    kind: Kind::Mob(crate::pet::PARROT),
+                    position: glam::DVec3::new(
+                        2.5 + f64::from(index) * 1.4,
+                        if dancing { 1. } else { 2.2 },
+                        3.,
+                    ),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(16, u8::from(dancing)), (18, index % 5)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // The mini player, Herobrine and the enderman, each grown and young.
+    for (index, (kind, young)) in [
+        (crate::pet::MINI_PLAYER, 0),
+        (crate::pet::MINI_PLAYER, 1),
+        (crate::pet::HEROBRINE, 0),
+        (crate::pet::HEROBRINE, 1),
+        (crate::pet::ENDERMAN, 0),
+        (crate::pet::ENDERMAN, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 50 + index as i32,
+                    kind: Kind::Mob(kind),
+                    position: glam::DVec3::new(3.5 + index as f64 * 1.5, 1., 6.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // The rabbits, one of each fur, and a young one.
+    for index in 0..9_u8 {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 40 + i32::from(index),
+                    kind: Kind::Mob(crate::pet::RABBIT),
+                    position: glam::DVec3::new(2.5 + f64::from(index) * 1.4, 1., 12.),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, u8::from(index == 8)), (18, index % 8)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // And the dragons, the ender dragon and the red one, each grown and young.
+    for (index, (kind, young)) in [
+        (crate::pet::ENDER_DRAGON, 0),
+        (crate::pet::RED_DRAGON, 0),
+        (crate::pet::ENDER_DRAGON, 1),
+        (crate::pet::RED_DRAGON, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 30 + index as i32,
+                    kind: Kind::Mob(kind),
+                    position: glam::DVec3::new(4.5 + index as f64 * 3., 3.6, 12.),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
     (terrain, entities)
 }
 
+mod dragon;
 mod models;
+mod parrot;
 mod props;
-use models::{biped, biped_pose, chicken, creeper, quadruped, spider, wolf};
+mod upright;
+use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};
 #[cfg(test)]
 use models::{classic_idle, classic_pose};
 

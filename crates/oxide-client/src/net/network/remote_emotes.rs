@@ -72,7 +72,8 @@ impl Session {
         }
     }
 
-    /// Each frame: takes what the channel brought and poses the other players.
+    /// Each frame: takes what the channel brought (emotes, and the permissions and player status
+    /// `hydra_status` keeps) and poses the other players.
     pub fn advance_remote_emotes(&mut self, now: Instant) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -92,10 +93,20 @@ impl Session {
                     crate::hydra::Event::EmoteStopped { entity } => {
                         self.remote_emote_stopped(entity, now)
                     }
+                    crate::hydra::Event::Permissions(nodes) => self.hydra_permissions(nodes),
+                    crate::hydra::Event::PlayerStatus {
+                        entity,
+                        flags,
+                        pet_name,
+                    } => self.hydra_player_status(entity, flags, &pet_name),
+                    crate::hydra::Event::PetState { entity, told } => {
+                        self.hydra_pet_state(entity, told)
+                    }
                 }
             }
         }
         self.pose_remote_players(now);
+        self.apply_player_status();
     }
 
     /// Another player started an emote `elapsed` ago. A clip this client cannot read is skipped.
@@ -109,6 +120,13 @@ impl Session {
         now: Instant,
     ) {
         if Some(entity) == self.entities.own_id {
+            return;
+        }
+        // The held emote the player has, played again: another puff, from where it replays.
+        if let Some(held) = self.remote_emotes.playing.get_mut(&entity)
+            && held.clip.id == id
+            && held.replay(now)
+        {
             return;
         }
         let clip = match emote::Clip::parse(id, clip) {

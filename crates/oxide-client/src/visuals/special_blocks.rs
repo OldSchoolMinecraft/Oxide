@@ -183,19 +183,21 @@ pub(crate) fn shape(id: u8, meta: u8, variant: usize) -> Option<&'static Mesh> {
 }
 pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
     if inventory_bounds(id).is_some() {
+        // One for each damage value, which picks a slab's texture.
         static ITEMS: OnceLock<Vec<Mesh>> = OnceLock::new();
-        let index = [53, 67, 77, 78].iter().position(|&i| i == id).unwrap();
+        let index = BOUNDED.iter().position(|&i| i == id).unwrap();
         return Some(
             &ITEMS.get_or_init(|| {
-                [53, 67, 77, 78]
+                BOUNDED
                     .into_iter()
-                    .map(|id| {
+                    .flat_map(|id| (0..16).map(move |meta| (id, meta)))
+                    .map(|(id, meta)| {
                         let mut mesh = Mesh::default();
                         for bounds in inventory_bounds(id).unwrap() {
                             let min = Vec3::from_slice(&bounds[..3]);
                             let max = Vec3::from_slice(&bounds[3..]);
                             for face in &crate::mesh::FACES {
-                                let (tile, tint, mode) = crate::mesh::material(id, 0, face);
+                                let (tile, tint, mode) = crate::mesh::material(id, meta, face);
                                 let base = mesh.vertices.len() as u32;
                                 for corner in face.corners {
                                     let p = min + Vec3::from_array(corner) * (max - min);
@@ -224,7 +226,7 @@ pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
                         mesh
                     })
                     .collect()
-            })[index],
+            })[index * 16 + usize::from(meta & 15)],
         );
     }
     if id != 85 {
@@ -265,13 +267,21 @@ pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
     }))
 }
 
-/// RenderBlocks.renderBlockOnInventory and BlockButton's item bounds.
+/// The blocks `inventory_bounds` has boxes for.
+const BOUNDED: [u8; 8] = [44, 53, 67, 70, 72, 77, 78, 96];
+
+/// RenderBlocks.renderBlockOnInventory's stair boxes, and the bounds it draws (the block's
+/// own, or Block.setBlockBoundsForItemRender's)
+/// for the blocks that are not a whole cube as an item: a slab is its lower half.
 /// These are independent of placement metadata and world neighbour state.
 pub fn inventory_bounds(id: u8) -> Option<&'static [[f32; 6]]> {
     match id {
+        44 => Some(&[[0., 0., 0., 1., 0.5, 1.]]),
         53 | 67 => Some(&[[0., 0., 0., 1., 1., 0.5], [0., 0., 0.5, 1., 0.5, 1.]]),
+        70 | 72 => Some(&[[0., 0.375, 0., 1., 0.625, 1.]]),
         77 => Some(&[[0.3125, 0.375, 0.375, 0.6875, 0.625, 0.625]]),
         78 => Some(&[[0., 0., 0., 1., 0.125, 1.]]),
+        96 => Some(&[[0., 0.40625, 0., 1., 0.59375, 1.]]),
         _ => None,
     }
 }
@@ -304,6 +314,7 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
         }
         let axis = normal.abs().max_element();
         let mut light_pos = pos;
+        let mut boundary = false;
         if axis > 0.999 {
             let n = normal.round().as_ivec3();
             let edge = if n.element_sum() > 0 { 1. } else { 0. };
@@ -319,14 +330,25 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
                     continue;
                 }
                 light_pos += n;
+                boundary = true;
             }
         }
         let base = mesh.vertices.len() as u32;
-        let sample = terrain.brightness_sample(light_pos, id);
-        for v in quad {
+        let light = if id == 85 && axis > 0.999 {
+            // RenderBlocks.renderBlockFence draws its post and rails with
+            // renderStandardBlock, so each face is lit as a cube's is: from the cell it
+            // faces, with smooth lighting's corners, whatever the box's bounds.
+            let min = p.into_iter().reduce(Vec3::min).unwrap();
+            let size = (p.into_iter().reduce(Vec3::max).unwrap() - min).max(Vec3::splat(1e-6));
+            let corners = p.map(|p| ((p - min) / size).to_array());
+            terrain.face_light_corners(pos, id, normal.round().as_ivec3(), &corners, !boundary)
+        } else {
+            [[terrain.brightness_sample(light_pos, id); 4]; 4]
+        };
+        for (v, samples) in quad.iter().zip(light) {
             let mut v = *v;
             v.position = (pos.as_vec3() + Vec3::from_array(v.position)).to_array();
-            (v.shade, v.tile) = crate::mesh::Vertex::gpu_lit(1., [sample; 4], v.tile);
+            (v.shade, v.tile) = crate::mesh::Vertex::gpu_lit(1., samples, v.tile);
             if id == 90 {
                 v.mode = 19.;
             }

@@ -539,11 +539,12 @@ impl Renderer {
             self.hand.count = 0;
             return;
         }
-        let mut mesh = if hud.third_person || hud.sleeping {
+        let mut mesh = if hud.third_person || hud.sleeping || hud.hand_hidden {
             Mesh::default()
         } else {
             hand.build_with_model(
                 self.local_look.is_some_and(|look| look.slim),
+                self.local_look.is_some_and(|look| look.modern),
                 self.hand_sprite_sizes,
             )
         };

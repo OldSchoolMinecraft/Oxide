@@ -121,10 +121,12 @@ impl FirstPerson {
 
     #[cfg(test)]
     pub fn build(&self) -> Mesh {
-        self.build_with_model(false, [[16; 2]; 2])
+        self.build_with_model(false, false, [[16; 2]; 2])
     }
 
-    pub fn build_with_model(&self, slim: bool, sprite_sizes: [[u32; 2]; 2]) -> Mesh {
+    /// The hand's mesh: what it holds, or the bare arm. `slim` is a three pixel arm; `modern`
+    /// a skin with a second layer, whose sleeve is drawn over the arm.
+    pub fn build_with_model(&self, slim: bool, modern: bool, sprite_sizes: [[u32; 2]; 2]) -> Mesh {
         let mut mesh = Mesh::default();
         let progress = self.swing_progress();
         let equip = self.previous_equip
@@ -274,31 +276,36 @@ impl FirstPerson {
         }
         let transform = arm_transform(progress, equip);
         let arm_pose = Mat4::from_translation(Vec3::new(-5., 2., 0.)) * Mat4::from_rotation_z(0.1);
-        for face in crate::model_box::cuboid(
-            Vec3::new(if slim { -2. } else { -3. }, -2., -2.),
-            Vec3::new(if slim { 3. } else { 4. }, 12., 4.),
-            [40, 16],
-            0.,
-            false,
-        ) {
-            let corners = face.corners.map(|p| arm_pose.transform_point3(p) / 16.);
-            let normal = (corners[1] - corners[0])
-                .cross(corners[2] - corners[0])
-                .normalize();
-            let shade = normal.y.max(0.)
-                + (-normal.y).max(0.) * 0.5
-                + normal.x.abs() * 0.6
-                + normal.z.abs() * 0.8;
-            add_face(
-                &mut mesh,
-                transform,
-                corners,
-                face.uv,
-                skin_rectangle(Skin::Player, face.rect),
-                3.,
-                [1.; 3],
-                shade.min(1.),
-            );
+        // The arm, and over it the sleeve of a skin that has one: the same box from the skin's
+        // second layer, a quarter of a pixel out, as the world's player wears it.
+        let sleeve = modern.then_some(([40, 32], 0.25));
+        for (texture, inflation) in std::iter::once(([40, 16], 0.)).chain(sleeve) {
+            for face in crate::model_box::cuboid(
+                Vec3::new(if slim { -2. } else { -3. }, -2., -2.),
+                Vec3::new(if slim { 3. } else { 4. }, 12., 4.),
+                texture,
+                inflation,
+                false,
+            ) {
+                let corners = face.corners.map(|p| arm_pose.transform_point3(p) / 16.);
+                let normal = (corners[1] - corners[0])
+                    .cross(corners[2] - corners[0])
+                    .normalize();
+                let shade = normal.y.max(0.)
+                    + (-normal.y).max(0.) * 0.5
+                    + normal.x.abs() * 0.6
+                    + normal.z.abs() * 0.8;
+                add_face(
+                    &mut mesh,
+                    transform,
+                    corners,
+                    face.uv,
+                    skin_rectangle(Skin::Player, face.rect),
+                    3.,
+                    [1.; 3],
+                    shade.min(1.),
+                );
+            }
         }
         mesh
     }

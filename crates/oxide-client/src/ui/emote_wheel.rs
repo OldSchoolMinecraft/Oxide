@@ -261,6 +261,8 @@ impl Wheel {
         };
         let slot_turn = 1. / SLOTS as f32;
         let clip = |slot: usize| layout.get(slot).and_then(|id| library.find(id));
+        // The name of the emote pointed at, when its slot has no room for all of it.
+        let mut cut_short = None;
         for slot in 0..SLOTS {
             let index = page * SLOTS + slot;
             let chosen = hovered == Some(index);
@@ -298,11 +300,25 @@ impl Wheel {
             // The held emote travels with the pointer instead.
             if let Some(clip) = clip(index).filter(|_| !held) {
                 let at = point(slot as f32 * slot_turn, (INNER + OUTER) / 2.);
-                self.draw_emote(b, clip, at, chosen, look, now);
+                cut_short = self
+                    .draw_emote(b, clip, at, chosen, look, now)
+                    .or(cut_short);
             }
         }
         if let Some(clip) = self.grabbed.and_then(clip) {
-            self.draw_emote(b, clip, center + self.pointer, true, look, now);
+            let at = center + self.pointer;
+            cut_short = self.draw_emote(b, clip, at, true, look, now);
+        }
+        // Written in full over its neighbours, on a dark plate, and kept on the screen.
+        if let Some((name, at)) = cut_short {
+            let width = b.width(&name);
+            let x = at.x.min(w - width / 2. - 3.).max(width / 2. + 3.).floor();
+            b.alpha(
+                [x - width / 2. - 3., at.y - 2., width + 5., 12.],
+                [0.; 3],
+                0.8,
+            );
+            b.center(&name, x, at.y, [1., 1., 0.63]);
         }
         // The middle says which page this is, in words and as a row of marks, one a page.
         if library.clips.is_empty() {
@@ -349,7 +365,8 @@ impl Wheel {
         }
     }
 
-    /// One emote, playing, with its name under it, about `at`.
+    /// One emote, playing, with its name under it, about `at`. The name of the `chosen` one
+    /// that does not fit is left for the caller to write in full, and returned with its place.
     fn draw_emote(
         &self,
         b: &mut Builder<'_>,
@@ -358,7 +375,7 @@ impl Wheel {
         chosen: bool,
         look: Option<crate::player_appearance::Look>,
         now: Instant,
-    ) {
+    ) -> Option<(String, Vec2)> {
         let playing = Playing::preview(clip.clone(), self.opened.unwrap_or(now));
         let mut doll = crate::entity_mesh::emote_portrait(look, playing, now);
         doll.indices = far_to_near(&doll);
@@ -373,8 +390,12 @@ impl Wheel {
         }
         b.mesh.append(doll);
         let text = crate::hud::fit(&clip.name, b, 58.);
+        if chosen && text != clip.name {
+            return Some((clip.name.clone(), Vec2::new(at.x, feet.y + 2.)));
+        }
         let color = if chosen { [1., 1., 0.63] } else { [1.; 3] };
         b.center(&text, at.x, feet.y + 2., color);
+        None
     }
 }
 

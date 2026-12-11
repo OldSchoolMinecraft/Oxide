@@ -227,6 +227,11 @@ pub(crate) trait Surroundings {
     fn rained_on(&mut self, p: IVec3) -> bool;
     /// The player in World.playerEntities: posX, posY (at the eyes), posZ.
     fn player(&self) -> Option<DVec3>;
+    /// World.getClosestVulnerablePlayerToEntity, as release 1.6.4 has it: the player, unless
+    /// in Creative mode, where nothing hunts it.
+    fn prey(&self) -> Option<DVec3> {
+        self.player()
+    }
     fn sound(&mut self, sound: crate::sound_rules::Sound);
     /// World.spawnParticle.
     fn particle(&mut self, kind: crate::ambient_particles::Spawned, at: DVec3, velocity: DVec3);
@@ -949,7 +954,7 @@ impl Entity {
     fn hop(&mut self, world: &mut impl Surroundings) {
         self.despawn(world.player());
         let near = world
-            .player()
+            .prey()
             .filter(|p| (*p - self.position).length_squared() < 256.)
             .and_then(|_| world.body(Target::Player));
         if let Some(body) = &near {

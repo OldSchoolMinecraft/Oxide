@@ -17,9 +17,43 @@ fn rejected_break_retries_after_cooldown() {
     let start = vec![Command::Dig { status: 0, hit }];
     assert_eq!(controller.advance(0.05, input, &terrain), start);
     controller.break_predicted(hit);
-    // The server restored the original block before the next input tick.
-    assert!(controller.advance(0.25, input, &terrain).is_empty());
+    // The server restored the original block before the next input tick. Minecraft.runTick
+    // clicks again for a held button 5 ticks after the last click.
+    assert!(controller.advance(0.2, input, &terrain).is_empty());
     assert_eq!(controller.advance(0.05, input, &terrain), start);
+}
+
+/// PlayerControllerMP.clickBlock breaks a block that gives way at once on the click itself,
+/// whatever blockHitDelay says: tall grass goes as fast as the button is pressed.
+#[test]
+fn every_click_breaks_tall_grass() {
+    let (mut terrain, hit) = fixture();
+    let mut controller = Controller::default();
+    for x in 0..6 {
+        let mut hit = hit;
+        hit.pos.x += x;
+        hit.state = (crate::block::TALL_GRASS, 1);
+        terrain.set_remote_block(hit.pos, hit.state.0, hit.state.1);
+        let input = InteractionInput {
+            attack: true,
+            on_ground: true,
+            target: Some(Target::Block(hit)),
+            ..Default::default()
+        };
+        // Two clicks a tick apart, the button let go between them.
+        controller.press_attack();
+        assert_eq!(
+            controller.advance(0.001, input, &terrain),
+            vec![Command::Dig { status: 0, hit }],
+            "click {x}"
+        );
+        controller.break_predicted(hit);
+        let released = InteractionInput {
+            attack: false,
+            ..input
+        };
+        assert!(controller.advance(0.03, released, &terrain).is_empty());
+    }
 }
 
 #[test]
@@ -461,6 +495,100 @@ fn alpha_streams_dig_packets() {
     let released = InteractionInput { attack: false, ..i };
     assert_eq!(c.advance(0.05, released, &t), [Command::Release]);
     assert!(c.advance(0.05, released, &t).is_empty());
+}
+
+/// Release 1.6.4's PlayerControllerMP in Creative, tick by tick: the click breaks, held it
+/// breaks again 5 ticks on and every 6 after, and nothing cracks.
+#[test]
+fn creative_breaks_and_places_at_releases_pace() {
+    let (t, h) = fixture();
+    let mut c = Controller {
+        local: true,
+        creative: true,
+        ..Default::default()
+    };
+    let mining = InteractionInput {
+        attack: true,
+        target: Some(Target::Block(h)),
+        on_ground: true,
+        ..Default::default()
+    };
+    c.press_attack();
+    let mut breaks = Vec::new();
+    for tick in 0..24 {
+        let commands = c.advance(0.05, mining, &t);
+        assert!(c.cracks().is_none(), "tick {tick}");
+        if !commands.is_empty() {
+            assert_eq!(
+                commands,
+                [Command::Dig { status: 0, hit: h }],
+                "tick {tick}"
+            );
+            breaks.push(tick);
+        }
+    }
+    assert_eq!(breaks, [0, 5, 11, 17, 23]);
+    // Letting go and clicking again breaks at once, whatever was left of the delay.
+    let idle = InteractionInput {
+        attack: false,
+        ..mining
+    };
+    assert!(c.advance(0.05, idle, &t).is_empty());
+    c.press_attack();
+    assert_eq!(
+        c.advance(0.05, mining, &t),
+        [Command::Dig { status: 0, hit: h }]
+    );
+    // Use held places every 4 ticks in Creative, and every 5 as Beta does outside it.
+    let pace = |creative| {
+        let mut c = Controller {
+            local: true,
+            creative,
+            ..Default::default()
+        };
+        let placing = InteractionInput {
+            use_item: true,
+            target: Some(Target::Block(h)),
+            on_ground: true,
+            ..Default::default()
+        };
+        c.press_use();
+        let mut uses = Vec::new();
+        for tick in 0..13 {
+            if c.advance(0.05, placing, &t) == [Command::Use(Some(h))] {
+                uses.push(tick);
+            }
+        }
+        uses
+    };
+    assert_eq!(pace(true), [0, 4, 8, 12]);
+    assert_eq!(pace(false), [0, 5, 10]);
+}
+
+/// The break's sound and debris are due whenever the block goes: in Creative at every click,
+/// stone as much as grass.
+#[test]
+fn creative_clicks_break_every_block() {
+    let (stone, grass) = (0.03, 1.5);
+    // Survival: the click breaks only what gives way at once; the mining's end breaks the rest.
+    assert!(!breaks_now(false, 0, 0, stone, false));
+    assert!(breaks_now(false, 0, 0, grass, false));
+    assert!(breaks_now(false, 2, 0, stone, false));
+    assert!(!breaks_now(false, 1, 0, stone, false));
+    // Creative: any block at the click, bare-handed or with a tool.
+    assert!(breaks_now(true, 0, 0, stone, false));
+    assert!(breaks_now(true, 0, 0, grass, false));
+    assert!(breaks_now(true, 0, 278, stone, false));
+    // Not with a sword in the hand, of any of the five.
+    for sword in [267, 268, 272, 276, 283] {
+        assert!(!breaks_now(true, 0, sword, grass, false), "sword {sword}");
+    }
+    // Not when the click put out fire, and there is no mining to end.
+    assert!(!breaks_now(true, 0, 0, stone, true));
+    assert!(!breaks_now(true, 2, 0, stone, false));
+    // Fire on the face changes nothing in Survival: World.onBlockHit puts it out and the
+    // block is clicked all the same.
+    assert!(breaks_now(false, 0, 0, grass, true));
 }
 
 #[test]

@@ -263,7 +263,7 @@ fn player_swings_render() -> Result<()> {
             let mut mesh = crate::entity_mesh::build_world(&entities, at, 0., None, origin);
             if is_local {
                 mesh.append(crate::entity_mesh::local_armor(
-                    &entities, &inventory, at, None, origin, None,
+                    &entities, &inventory, at, None, origin,
                 ));
             }
             renderer.replace_relative_entities(&mesh, origin);
@@ -291,7 +291,7 @@ fn player_swings_render() -> Result<()> {
                 let mut mesh = crate::entity_mesh::build_world(&idle, at, 0., None, origin);
                 if is_local {
                     mesh.append(crate::entity_mesh::local_armor(
-                        &idle, &inventory, at, None, origin, None,
+                        &idle, &inventory, at, None, origin,
                     ));
                 }
                 renderer.replace_relative_entities(&mesh, origin);
@@ -364,7 +364,6 @@ fn third_person_and_cursor_skin_render() -> Result<()> {
         cape: false,
         modern: true,
         slim: true,
-        classic: false,
     };
     let mut camera = Camera::new(&crate::terrain::Terrain::empty());
     camera.set_remote(crate::protocol::Pose {
@@ -1294,17 +1293,17 @@ fn hydra_classic_appearance_render() -> Result<()> {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/hydra-appearance");
     std::fs::create_dir_all(&dir)?;
     let mut normal = None;
+    let looks = Appearances::fixture(&[(
+        "Hydra",
+        Look {
+            layer: 0,
+            cape: true,
+            modern: true,
+            slim: false,
+        },
+    )]);
     for (classic, name) in [(false, "standard"), (true, "classic")] {
-        let looks = Appearances::fixture(&[(
-            "Hydra",
-            Look {
-                layer: 0,
-                cape: true,
-                modern: true,
-                slim: false,
-                classic,
-            },
-        )]);
+        entities.tracked.get_mut(&1).unwrap().classic_walk = classic;
         let mesh = crate::entity_mesh::build_world_appearance(
             &entities,
             now,
@@ -1373,8 +1372,14 @@ fn nameplates_keep_depth_against_clouds() -> Result<()> {
             .unwrap()
             .metadata
             .insert(0, if sneak { 2 } else { 0 });
-        let (ghost, visible) =
-            crate::nameplates::build(&entities, now, origin, -Vec3::Z, &atlas.ui.glyph_widths);
+        let (ghost, visible) = crate::nameplates::build(
+            &entities,
+            now,
+            origin,
+            -Vec3::Z,
+            &atlas.ui.glyph_widths,
+            false,
+        );
         renderer.replace_labels(&ghost, &visible);
         renderer.atmosphere.enabled = false;
         let clear = renderer.capture_image()?;
@@ -1479,7 +1484,6 @@ fn downloaded_players_render() -> Result<()> {
             cape: true,
             modern: true,
             slim: true,
-            classic: false,
         },
     )]);
     renderer.upload_player_texture(
@@ -1527,6 +1531,7 @@ fn downloaded_players_render() -> Result<()> {
             origin,
             (Vec3::Y * 1.2 - camera.position).normalize(),
             &atlas.ui.glyph_widths,
+            false,
         );
         renderer.replace_labels(&ghost, &visible);
         renderer.update_camera(&camera);
@@ -1585,8 +1590,14 @@ fn downloaded_players_render() -> Result<()> {
             .unwrap()
             .metadata
             .insert(0, if sneak { 2 } else { 0 });
-        let (ghost, visible) =
-            crate::nameplates::build(&entities, now, origin, -Vec3::Z, &atlas.ui.glyph_widths);
+        let (ghost, visible) = crate::nameplates::build(
+            &entities,
+            now,
+            origin,
+            -Vec3::Z,
+            &atlas.ui.glyph_widths,
+            false,
+        );
         renderer.replace_labels(&ghost, &visible);
         let image = renderer.capture_image()?;
         let differences = image
@@ -1998,5 +2009,662 @@ fn emote_review_sheets() -> Result<()> {
         renderer.update_camera(&camera);
         renderer.capture_image()?.save(dir.join(name))?;
     }
+    Ok(())
+}
+
+/// The pet dragons, grown and young, straight and turning. They are the plain ones unless
+/// `OXIDE_TEST_PETS` names a pets folder with Minecraft's textures in its `dragon`. It is run
+/// by itself: the models' texture layers are handed to one renderer, the first that asks.
+#[test]
+#[ignore = "GPU: captures the pet dragons; OXIDE_TEST_PETS shows them in their textures"]
+fn pet_dragons_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::{ENDER_DRAGON, RED_DRAGON},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    let spots = [
+        (1, ENDER_DRAGON, 0, DVec3::new(5.5, 1.5, 8.)),
+        (2, RED_DRAGON, 0, DVec3::new(10.5, 1.5, 8.)),
+        (3, ENDER_DRAGON, 1, DVec3::new(6.5, 1.5, 5.)),
+        (4, RED_DRAGON, 1, DVec3::new(9.5, 1.5, 5.)),
+    ];
+    for (id, kind, young, position) in spots {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind: Kind::Mob(kind),
+                position,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let empty = {
+        camera.look_at(Vec3::new(8., 3.4, 12.5), Vec3::new(8., 1.9, 7.));
+        renderer.update_camera(&camera);
+        renderer.capture_image()?
+    };
+    // A second and a bit of hovering, then two seconds of climbing and turning about.
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..66_u32 {
+        now += Duration::from_millis(50);
+        if tick >= 26 {
+            let turned = (tick - 25) as f32 * 4_f32.to_radians();
+            for (id, _, _, position) in spots {
+                let moved = position + DVec3::new(0., f64::from(tick - 25) * 0.01, 0.);
+                entities.apply(
+                    Update::Teleport {
+                        id,
+                        position: moved,
+                        yaw: turned,
+                        pitch: 0.,
+                    },
+                    now,
+                )?;
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 25 | 31 | 45 | 65) {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        assert!(!mesh.indices.is_empty());
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        for (name, eye, target) in [
+            ("all", Vec3::new(8., 3.4, 12.5), Vec3::new(8., 1.9, 7.)),
+            ("ender", Vec3::new(6.9, 2.9, 10.4), Vec3::new(5.5, 1.95, 8.)),
+            ("red", Vec3::new(11.9, 2.9, 10.4), Vec3::new(10.5, 1.95, 8.)),
+            (
+                "ender-below",
+                Vec3::new(4.2, 1.15, 6.2),
+                Vec3::new(5.5, 1.95, 8.),
+            ),
+            (
+                "red-side",
+                Vec3::new(13.3, 2.1, 8.),
+                Vec3::new(10.5, 1.95, 8.),
+            ),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("dragons-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // They are there, the red one is red, and they move.
+    assert_ne!(shots[0], empty);
+    assert_ne!(shots[0], shots[1]);
+    let red = shots[0]
+        .pixels()
+        .filter(|p| p[0] > 90 && p[0] > p[1].saturating_mul(2) && p[0] > p[2].saturating_mul(2))
+        .count();
+    assert!(red > 200, "{red} red pixels");
+    Ok(())
+}
+
+/// The pet rabbits: one of each fur and a young one, standing and part-way through a hop. They
+/// are the plain ones unless `OXIDE_TEST_PETS` names a pets folder with Minecraft's textures in
+/// its `rabbit`. It is run by itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the pet rabbits; OXIDE_TEST_PETS shows them in their textures"]
+fn pet_rabbits_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::RABBIT,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // Eight furs in two rows, facing the camera, and a young one before them.
+    let spot = |index: u8| {
+        if index == 8 {
+            DVec3::new(8., 1., 10.2)
+        } else {
+            DVec3::new(
+                5.6 + f64::from(index % 4) * 1.6,
+                1.,
+                8.6 - f64::from(index / 4) * 1.8,
+            )
+        }
+    };
+    for index in 0..9_u8 {
+        entities.apply(
+            Update::Spawn {
+                id: i32::from(index) + 1,
+                kind: Kind::Mob(RABBIT),
+                position: spot(index),
+                yaw: 0.5,
+                pitch: 0.,
+                metadata: Metadata::from([(12, u8::from(index == 8)), (18, index % 8)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..14_u32 {
+        now += Duration::from_millis(50);
+        // From the tenth tick they are off the ground, four ticks into a jump by the last.
+        if tick >= 10 {
+            for index in 0..9_u8 {
+                let lift = [0.2, 0.32, 0.36, 0.31][tick as usize - 10];
+                entities.apply(
+                    Update::Teleport {
+                        id: i32::from(index) + 1,
+                        position: spot(index) + DVec3::Y * lift,
+                        yaw: 0.5,
+                        pitch: 0.,
+                    },
+                    now,
+                )?;
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 9 | 13) {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        // Nine rabbits of twelve boxes each, and their shadows.
+        assert!(mesh.vertices.len() >= 9 * 12 * 24);
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        for (name, eye, target) in [
+            ("all", Vec3::new(8., 3.2, 13.2), Vec3::new(8., 1.3, 8.)),
+            ("front", Vec3::new(6.9, 1.9, 10.9), Vec3::new(6.4, 1.3, 8.6)),
+            ("side", Vec3::new(11.6, 1.6, 8.9), Vec3::new(8., 1.4, 8.6)),
+            ("young", Vec3::new(9.2, 1.7, 11.6), Vec3::new(8., 1.3, 10.2)),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("rabbits-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // Part-way through a hop they are drawn otherwise than standing.
+    assert_ne!(shots[0], shots[1]);
+    Ok(())
+}
+
+/// The pets that walk upright: the mini Herobrine and its baby, and the mini enderman grown
+/// and young, beside a zombie for their size. Herobrine wears the default skin and the
+/// enderman is plain unless `OXIDE_TEST_PETS` names a pets folder with their textures. It is
+/// run by itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the mini Herobrine and enderman; OXIDE_TEST_PETS shows their textures"]
+fn pet_herobrine_and_enderman_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::{ENDERMAN, HEROBRINE},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // A zombie, then Herobrine and its baby, then the enderman and a young one.
+    let spots = [
+        (1, 54, 0, DVec3::new(4.6, 1., 8.)),
+        (2, HEROBRINE, 0, DVec3::new(6., 1., 8.)),
+        (3, HEROBRINE, 1, DVec3::new(7.1, 1., 8.)),
+        (4, ENDERMAN, 0, DVec3::new(8.4, 1., 8.)),
+        (5, ENDERMAN, 1, DVec3::new(9.6, 1., 8.)),
+    ];
+    for (id, kind, young, position) in spots {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind: Kind::Mob(kind),
+                position,
+                yaw: 0.35,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..30_u32 {
+        now += Duration::from_millis(50);
+        // From the tenth tick they walk, so that their limbs swing.
+        if tick >= 10 {
+            for (id, _, _, position) in spots {
+                entities.apply(
+                    Update::Teleport {
+                        id,
+                        position: position + DVec3::new(0., 0., f64::from(tick - 9) * 0.06),
+                        yaw: 0.,
+                        pitch: 0.,
+                    },
+                    now,
+                )?;
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 9 | 29) {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        let z = if tick == 9 { 8. } else { 9.2 };
+        for (name, eye, target) in [
+            ("all", Vec3::new(7.2, 2.2, z + 4.6), Vec3::new(7.2, 1.5, z)),
+            (
+                "herobrine",
+                Vec3::new(7.2, 1.7, z + 2.2),
+                Vec3::new(6.5, 1.4, z),
+            ),
+            (
+                "enderman",
+                Vec3::new(10.8, 2., z + 2.6),
+                Vec3::new(8.9, 1.6, z),
+            ),
+            (
+                "behind",
+                Vec3::new(7.6, 2., z - 3.4),
+                Vec3::new(7.2, 1.4, z),
+            ),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("upright-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // Walking, they are drawn otherwise than standing.
+    assert!(shots[0] != shots[1], "walking looks like standing");
+    Ok(())
+}
+
+/// The pet parrots: one of each plumage in the air, and one of each on the ground at a party,
+/// a tick apart so that its dance shows. They are the plain ones unless `OXIDE_TEST_PETS`
+/// names a pets folder with Minecraft's textures in its `parrot`. It is run by itself, as
+/// `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the pet parrots; OXIDE_TEST_PETS shows them in their textures"]
+fn pet_parrots_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::PARROT,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // Five in the air in a row, and five dancing on the ground before them.
+    for index in 0..10_u8 {
+        let dancing = index >= 5;
+        entities.apply(
+            Update::Spawn {
+                id: i32::from(index) + 1,
+                kind: Kind::Mob(PARROT),
+                position: DVec3::new(
+                    5.6 + f64::from(index % 5) * 1.2,
+                    if dancing { 1. } else { 2.1 },
+                    if dancing { 9.4 } else { 8. },
+                ),
+                yaw: 0.4,
+                pitch: 0.,
+                metadata: Metadata::from([(16, u8::from(dancing)), (18, index % 5)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..14_u32 {
+        now += Duration::from_millis(50);
+        entities.advance(now, &terrain);
+        if tick < 10 {
+            continue;
+        }
+        let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+        // Ten parrots of ten boxes and a crest each.
+        assert!(mesh.vertices.len() >= 10 * (10 * 24 + 8));
+        renderer.replace_entities(&mesh);
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        for (name, eye, target) in [
+            ("all", Vec3::new(8., 2.6, 12.6), Vec3::new(8., 1.6, 8.6)),
+            ("flying", Vec3::new(6.9, 2.6, 9.3), Vec3::new(6.2, 2.4, 8.)),
+            (
+                "dancing",
+                Vec3::new(6.9, 1.6, 10.8),
+                Vec3::new(6.2, 1.3, 9.4),
+            ),
+            ("side", Vec3::new(4.6, 2., 8.7), Vec3::new(8., 1.8, 8.7)),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("parrots-{name}-{tick}.png")))?;
+            if name == "all" {
+                shots.push(image);
+            }
+        }
+    }
+    // From tick to tick they move: the ones in the air beat their wings and the others dance.
+    assert!(shots[0] != shots[1], "a tick on, nothing has moved");
+    Ok(())
+}
+
+/// A player and their mini player playing the same emote, begun at the same moment: wave,
+/// dance and sit, each caught part way through. Both are in the default skin. It is run by
+/// itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures a mini player playing its owner's emote beside them"]
+fn pet_mini_player_emotes_with_its_owner() -> Result<()> {
+    use crate::{
+        emote::{Library, Playing},
+        entities::{Entities, Kind, Metadata, Update},
+        pet::MINI_PLAYER,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // The player, their mini player, and a baby one.
+    for (id, kind, young, x) in [
+        (1, Kind::Player("Owner".into()), 0, 6.6),
+        (2, Kind::Mob(MINI_PLAYER), 0, 8.),
+        (3, Kind::Mob(MINI_PLAYER), 1, 9.),
+    ] {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind,
+                position: DVec3::new(x, 1., 8.),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(7.8, 2., 4.2), Vec3::new(7.8, 1.6, 8.));
+    renderer.update_camera(&camera);
+    let library = Library::built_in();
+    let mut shots = Vec::new();
+    let mut shoot = |entities: &mut Entities, name: &str, at: Instant| -> Result<()> {
+        entities.advance(at, &terrain);
+        let mesh = crate::entity_mesh::build_world(entities, at, 0., Some(&terrain), DVec3::ZERO);
+        renderer.replace_entities(&mesh);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("mini-me-{name}.png")))?;
+        shots.push(image);
+        Ok(())
+    };
+    shoot(
+        &mut entities,
+        "standing",
+        start + Duration::from_millis(100),
+    )?;
+    for id in ["wave", "dance", "sit"] {
+        let clip = library
+            .clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .expect("a built-in emote")
+            .clone();
+        // The one emote, handed to all three as `Companion::mirror_emote` hands it over.
+        let playing = Playing::new(clip.clone(), start);
+        for entity in entities.tracked.values_mut() {
+            entity.emote = Some(playing.clone());
+        }
+        let at = start + Duration::from_secs_f32(clip.length.min(24.) / 20. * 0.6);
+        shoot(&mut entities, id, at)?;
+    }
+    // Each emote is drawn otherwise than standing, and than the one before.
+    for pair in shots.windows(2) {
+        assert!(pair[0] != pair[1], "an emote changed nothing");
+    }
+    Ok(())
+}
+
+/// Mr Chonks beside a tabby, standing, walking and sitting, from the front, the side, behind
+/// and above. The tabby is the plain one unless `OXIDE_TEST_PETS` names a pets folder with
+/// Minecraft's textures in its `cat`; Mr Chonks's coat is Oxide's own. It is run by itself, as
+/// `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures Mr Chonks beside a tabby cat"]
+fn pet_mr_chonks_renders() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::{CAT, Coat},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // A tabby, Mr Chonks, Mr Chonks sitting, and a young Mr Chonks. All are tame.
+    let spots = [
+        (1, Coat::Tabby, 0, 0, DVec3::new(6.2, 1., 8.)),
+        (2, Coat::Chonks, 0, 0, DVec3::new(7.4, 1., 8.)),
+        (3, Coat::Chonks, 1, 0, DVec3::new(8.7, 1., 8.)),
+        (4, Coat::Chonks, 0, 1, DVec3::new(9.8, 1., 8.)),
+    ];
+    for (id, coat, sitting, young, position) in spots {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind: Kind::Mob(CAT),
+                position,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::from([(12, young), (16, 4 | sitting), (18, coat as u8)]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    let mut shots = Vec::new();
+    for tick in 0..30_u32 {
+        now += Duration::from_millis(50);
+        // From the tenth tick the ones on their feet walk, so that their legs swing.
+        if tick >= 10 {
+            for (id, _, sitting, _, position) in spots {
+                if sitting == 0 {
+                    entities.apply(
+                        Update::Teleport {
+                            id,
+                            position: position + DVec3::new(0., 0., f64::from(tick - 9) * 0.05),
+                            yaw: 0.,
+                            pitch: 0.,
+                        },
+                        now,
+                    )?;
+                }
+            }
+        }
+        entities.advance(now, &terrain);
+        if !matches!(tick, 9 | 29) {
+            continue;
+        }
+        // Twice: the first asks for the coats' texture layers, which are then uploaded.
+        for _ in 0..2 {
+            let mesh =
+                crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+            renderer.replace_entities(&mesh);
+            for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
+        }
+        let z = if tick == 9 { 8. } else { 9. };
+        for (name, eye, target) in [
+            ("front", Vec3::new(8., 1.9, z + 3.4), Vec3::new(8., 1.35, z)),
+            ("side", Vec3::new(4.2, 1.7, z + 0.6), Vec3::new(7.4, 1.3, z)),
+            ("behind", Vec3::new(8.3, 2., z - 3.2), Vec3::new(8., 1.3, z)),
+            (
+                "above",
+                Vec3::new(7.6, 4.2, z + 1.2),
+                Vec3::new(7.6, 1.2, z),
+            ),
+            (
+                "close",
+                Vec3::new(7.9, 1.6, z + 1.5),
+                Vec3::new(7.4, 1.3, z),
+            ),
+        ] {
+            camera.look_at(eye, target);
+            renderer.update_camera(&camera);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("chonks-{name}-{tick}.png")))?;
+            if name == "front" {
+                shots.push(image);
+            }
+        }
+    }
+    // Walking, they are drawn otherwise than standing.
+    assert!(shots[0] != shots[1], "walking looks like standing");
+    // Ginger and white are both in the picture, and a good deal of each.
+    let count = |image: &image::RgbaImage, wanted: fn(&image::Rgba<u8>) -> bool| {
+        image.pixels().filter(|p| wanted(p)).count()
+    };
+    let white = count(&shots[0], |p| p[0] > 200 && p[1] > 200 && p[2] > 190);
+    let ginger = count(&shots[0], |p| {
+        p[0] > 150 && p[1] > 70 && p[1] < 150 && p[2] < 80
+    });
+    assert!(
+        white > 800 && ginger > 400,
+        "{white} white, {ginger} ginger"
+    );
     Ok(())
 }

@@ -662,3 +662,58 @@ fn cached_clouds_match_baked_geometry() -> Result<()> {
     println!("Cloud mesh upload bytes by view: {uploads:?}");
     Ok(())
 }
+
+/// At sunset the stars are only beginning to show: too faint to see on the screen. A
+/// screenshot must not show them either. They once left their brightness in the picture's
+/// alpha, so that each was a hole in it, as plain as at midnight in anything that shows a
+/// picture over a background.
+#[test]
+#[ignore = "GPU: a screenshot at sunset is as opaque where the stars are as elsewhere"]
+fn sunset_screenshot_has_no_holes_where_the_stars_are() -> Result<()> {
+    use glam::Vec3;
+    let atlas = Atlas::load(None, false)?;
+    let terrain = crate::terrain::Terrain::generate(173, (0, 0), 0);
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 72., 8.), Vec3::new(8., 105., -40.));
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 480)))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/sky");
+    std::fs::create_dir_all(&dir)?;
+    // The sun is going down: the stars are a hundredth or so of their brightness.
+    let sunset = 12_600;
+    renderer.set_environment(&terrain, sunset, 0., camera.position);
+    let brightness = renderer.atmosphere.brightness;
+    assert!(brightness > 0. && brightness < 0.05, "{brightness}");
+    renderer.update_camera(&camera);
+    renderer.atmosphere.clouds.count = 0;
+    let stars = renderer.capture_image()?;
+    renderer.atmosphere.brightness = 0.;
+    let starless = renderer.capture_image()?;
+    renderer.atmosphere.brightness = brightness;
+    // They are drawn, and so faintly that no color of a pixel moves by more than a few
+    // steps of 255.
+    let (mut drawn, mut most, mut holes) = (0, 0, 0);
+    for (a, b) in stars.pixels().zip(starless.pixels()) {
+        let moved = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        drawn += usize::from(moved > 0);
+        most = most.max(moved);
+        holes += usize::from(a[3] != b[3]);
+    }
+    assert!(most <= 4, "a star moved a color by {most}");
+    // And they leave the picture's alpha as it was.
+    assert_eq!(
+        holes, 0,
+        "{holes} pixels' alpha changed where the stars are ({drawn} drawn)"
+    );
+    // The screenshot itself is opaque throughout, as a picture of the screen is.
+    let path = dir.join("sunset-screenshot.png");
+    renderer.snapshot(&camera, &path)?;
+    let saved = image::open(&path)?.to_rgba8();
+    assert_eq!(saved.dimensions(), (640, 480));
+    let clear = saved.pixels().filter(|p| p[3] != 255).count();
+    assert_eq!(
+        clear, 0,
+        "{clear} pixels of the screenshot can be seen through"
+    );
+    Ok(())
+}

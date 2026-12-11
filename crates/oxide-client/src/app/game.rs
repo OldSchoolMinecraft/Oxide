@@ -83,6 +83,9 @@ impl App {
         }
         if std::mem::take(&mut session.respawned) {
             self.local_entities = entities::Entities::default();
+            // The pet stays in the world left behind; another appears beside the player.
+            self.pet.clear();
+            self.other_pets.clear();
             self.ambient.clear();
             self.player = player::Player::new(self.player.feet);
             self.flight.active = false;
@@ -299,7 +302,12 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_physics).as_secs_f64();
         self.last_physics = now;
-        self.flight.poll();
+        // The server decides who may fly, and can take it back while the player is in the air.
+        self.flight.permit(
+            self.remote
+                .as_ref()
+                .is_some_and(|s| s.permitted(flight::PERMISSION)),
+        );
         if self.remote.is_none()
             || self
                 .remote
@@ -309,6 +317,11 @@ impl App {
             self.flight.active = false;
         }
         self.player.flight_speed = self.flight.active.then_some(self.gui.options.flight_speed);
+        // Creative mode lets the player fly, off a mount.
+        self.player.can_fly = self
+            .remote
+            .as_ref()
+            .is_some_and(|s| s.creative() && s.vehicle.is_none());
         self.player.alpha = self
             .remote
             .as_ref()
@@ -455,12 +468,18 @@ impl App {
         else {
             return Ok(());
         };
-        self.target = targeting::pick(
+        let creative = self.remote.as_ref().is_some_and(|s| s.creative());
+        self.target = targeting::pick_within(
             terrain,
             self.remote.as_ref().map(|s| &s.entities),
             self.camera.eye(),
             self.camera.forward().as_dvec3(),
             now,
+            if creative {
+                targeting::Reach::CREATIVE
+            } else {
+                targeting::Reach::SURVIVAL
+            },
         );
         let inventory = self
             .remote
@@ -486,6 +505,7 @@ impl App {
             on_ground: self.player.on_ground,
         };
         self.interaction.local = self.remote.as_ref().is_some_and(|s| s.is_local());
+        self.interaction.creative = creative;
         self.interaction.alpha = self
             .remote
             .as_ref()
@@ -582,13 +602,12 @@ impl App {
                                 .as_ref()
                                 .is_none_or(|s| placement::entities_clear(p, &s.entities, now))
                         }) else {
-                            // Local prediction must not veto a valid server placement.
+                            // Local prediction must not veto a valid server placement, so
+                            // the server still hears of the click. But the arm stays still:
+                            // Minecraft.clickMouse(1) swings only when ItemBlock.onItemUse
+                            // placed the block on the client.
                             if self.remote.is_some() {
                                 queued.push(command);
-                                // The fallback still attempted placement. Feed the same
-                                // immediate swing/equip path as predicted placements.
-                                used_item |= stack.count > 0;
-                                consumed_placement |= stack.count > 1;
                             }
                             continue;
                         };
@@ -617,7 +636,9 @@ impl App {
                         }
                         placements.push(plan);
                         used_item = true;
-                        consumed_placement |= stack.count > 1;
+                        // Minecraft.clickMouse(1): the held item dips when its stack
+                        // shrinks, and in release 1.6.4's Creative mode on every placement.
+                        consumed_placement |= stack.count > 1 || self.interaction.creative;
                     }
                     if self.remote.is_some() {
                         queued.push(command);
@@ -628,15 +649,17 @@ impl App {
                         self.effects
                             .activate(terrain, hit.pos, self.camera.precise_position());
                     }
-                    if status == 2
-                        || status == 0
-                            && registry::strength(
-                                input.held.map_or(0, |s| s.id),
-                                hit.state.0,
-                                input.in_water,
-                                input.on_ground,
-                            ) >= 1.
-                    {
+                    let held = input.held.map_or(0, |s| s.id);
+                    let strength =
+                        registry::strength(held, hit.state.0, input.in_water, input.on_ground);
+                    let fire = hit.pos + targeting::delta(hit.face.min(5));
+                    if interactions::breaks_now(
+                        self.interaction.creative,
+                        status,
+                        held,
+                        strength,
+                        terrain.block(fire) == block::FIRE,
+                    ) {
                         self.effects.block_sound(
                             hit.state.0,
                             false,

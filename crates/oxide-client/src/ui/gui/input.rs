@@ -3,6 +3,10 @@
 
 use super::*;
 
+fn slider_position(x: f32, rect: [f32; 4]) -> f32 {
+    ((x - rect[0] - 4.) / (rect[2] - 8.)).clamp(0., 1.)
+}
+
 impl Gui {
     pub fn click_chat_link(&mut self, cursor: [f32; 2], size: (u32, u32)) -> Option<ChatLink> {
         if !matches!(self.screen, Screen::Chat | Screen::Sleep)
@@ -142,6 +146,8 @@ impl Gui {
             24
         } else if self.screen == Screen::LogoText {
             20
+        } else if self.screen == Screen::Pets {
+            crate::pet::NAME_LENGTH
         } else if self.screen == Screen::LoginSettings {
             93
         } else if matches!(self.screen, Screen::Chat | Screen::Sleep) {
@@ -222,6 +228,7 @@ impl Gui {
                 | Screen::Sleep
                 | Screen::LoginSettings
                 | Screen::LogoText
+                | Screen::Pets
                 | Screen::AddWaypoint
         ) {
             &mut self.input
@@ -256,16 +263,39 @@ impl Gui {
         self.edit_cursor = self.input.len();
         self.selection = None;
     }
+    /// Ends the drag and reports whether this slider saves on release.
     pub fn release_slider(&mut self) -> bool {
-        self.active_slider.take().is_some()
+        self.active_slider
+            .take()
+            .is_some_and(|(setting, _)| setting != Setting::Sensitivity)
+    }
+    pub fn cancel_sensitivity_drag(&mut self) {
+        if matches!(self.active_slider, Some((Setting::Sensitivity, _))) {
+            self.active_slider = None;
+        }
+    }
+    pub fn sample_sensitivity_drag(&mut self, cursor: [f32; 2], size: (u32, u32)) {
+        // GuiSlider.mouseDragged: sample the current pointer as the button is drawn.
+        if let Some((Setting::Sensitivity, rect)) = self.active_slider {
+            if self.screen != Screen::Options {
+                self.active_slider = None;
+                return;
+            }
+            let x = sensitivity_pointer(cursor, size, gui_size(size).1)[0];
+            self.options
+                .set_slider(Setting::Sensitivity, slider_position(x, rect));
+        }
     }
     pub fn drag_slider(&mut self, cursor: [f32; 2], size: (u32, u32)) -> bool {
         let Some((setting, rect)) = self.active_slider else {
             return false;
         };
+        if setting == Setting::Sensitivity {
+            return false;
+        }
         let scale = gui_size(size).0;
         self.options
-            .set_slider(setting, (cursor[0] / scale - rect[0] - 4.) / (rect[2] - 8.));
+            .set_slider(setting, slider_position(cursor[0] / scale, rect));
         true
     }
     /// The middle of each button that can be pressed, for a controller's d-pad.
@@ -312,6 +342,12 @@ impl Gui {
                     return Some(Action::Select(row));
                 }
             }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
+                if let Press::Slot(row, _) = self.list.press(&l, p) {
+                    return Some(Action::PickLanguage(row));
+                }
+            }
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 let tab = self.stats.tab;
@@ -326,7 +362,7 @@ impl Gui {
         }
         if self.screen == Screen::Multiplayer && self.server_max_scroll(h) > 0 {
             let (track, top, thumb) = self.server_bar(h);
-            if inside(p, [w / 2. + 144., SERVER_LIST_TOP, 7., track]) {
+            if inside(p, [w / 2. + SERVER_BAR_X, SERVER_LIST_TOP, 6., track]) {
                 self.server_scroll_grab = Some(if p[1] >= top && p[1] < top + thumb {
                     p[1] - top
                 } else {
@@ -339,15 +375,34 @@ impl Gui {
         if self.screen == Screen::DirectConnect {
             self.focus(false);
         }
-        let button = buttons(self, w, h)
-            .into_iter()
-            .find(|b| b.enabled && inside(p, b.rect))?;
+        if self.screen == Screen::Pets {
+            let layout = crate::pets_menu::Layout::new(w, h);
+            if let Some(pet) = layout.pet_at(p, self.options.pet) {
+                return Some(Action::PickPet(pet));
+            }
+            if let Some(code) = layout.color_at(p) {
+                return Some(Action::PetColor(code));
+            }
+        }
+        let (button, mouse) = buttons(self, w, h).into_iter().find_map(|button| {
+            let mouse = if button.action == Action::Change(Setting::Sensitivity) {
+                sensitivity_pointer(cursor, size, (w, h))
+            } else {
+                p
+            };
+            (button.enabled && inside(mouse, button.rect)).then_some((button, mouse))
+        })?;
         if let Action::Change(setting) = button.action
             && self.options.slider(setting).is_some()
         {
             self.active_slider = Some((setting, button.rect));
-            let value = ((p[0] - button.rect[0] - 4.) / (button.rect[2] - 8.)).clamp(0., 1.);
-            return Some(Action::SetSlider(setting, (value * 10000.).round() as u16));
+            let value = slider_position(mouse[0], button.rect);
+            let value = if setting == Setting::Sensitivity {
+                value
+            } else {
+                (value * 10000.).round() / 10000.
+            };
+            return Some(Action::SetSlider(setting, value));
         }
         if let Action::ServerDetails(i) = button.action {
             let _ = self.server_action(button.action);
@@ -379,6 +434,10 @@ impl Gui {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
                 self.list.drag(&l, p[1]);
             }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
+                self.list.drag(&l, p[1]);
+            }
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 self.stats.lists[self.stats.tab].drag(&l, p[1]);
@@ -405,6 +464,10 @@ impl Gui {
             }
             Screen::TexturePacks => {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
+                self.list.wheel(&l, notches);
+            }
+            Screen::Language => {
+                let l = crate::menus::Layout::languages(w, h, self.languages.len());
                 self.list.wheel(&l, notches);
             }
             Screen::Statistics => {

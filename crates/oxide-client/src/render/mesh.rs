@@ -749,6 +749,32 @@ impl Mesh {
                     {
                         continue;
                     }
+                    // Liquid inside a body of it shows no face: the Far Lands flood
+                    // thousands of such cells a chunk. `liquid_block` has the rule.
+                    if interior
+                        && (1..CHUNK_HEIGHT - 1).contains(&y)
+                        && (is_water(id) || is_lava(id))
+                    {
+                        let joined = |n: u8| {
+                            n == block::ICE || if is_lava(id) { is_lava(n) } else { is_water(n) }
+                        };
+                        if joined(chunk.block[index + 1])
+                            && [
+                                index - 1,
+                                index - CHUNK_HEIGHT,
+                                index + CHUNK_HEIGHT,
+                                index - X_STRIDE,
+                                index + X_STRIDE,
+                            ]
+                            .into_iter()
+                            .all(|i| {
+                                let n = chunk.block[i];
+                                joined(n) || opaque[usize::from(n)]
+                            })
+                        {
+                            continue;
+                        }
+                    }
                     let pos = IVec3::new(cx * 16 + x, y as i32, cz * 16 + z);
                     let state = chunk.metadata.get(index);
                     #[cfg(debug_assertions)]
@@ -933,6 +959,19 @@ impl Mesh {
                 is_water(id)
             }
         };
+        // BlockFluid.shouldSideBeRendered: never against its own kind or ice, and the
+        // top even under a solid block.
+        let neighbors = FACES
+            .each_ref()
+            .map(|face| terrain.block(pos + face.normal));
+        let hidden = |face: &Face, neighbor: u8| {
+            same(neighbor)
+                || neighbor == block::ICE
+                || face.normal.y <= 0 && block::material::is_opaque_cube(neighbor)
+        };
+        if FACES.iter().zip(neighbors).all(|(face, n)| hidden(face, n)) {
+            return;
+        }
         let still_tile = if is_lava(fluid) { 237 } else { 205 };
         let height = |x: i32, z: i32| -> f32 {
             let (mut sum, mut weight) = (0_f32, 0_f32);
@@ -965,14 +1004,8 @@ impl Mesh {
         let moving = flow.x != 0. || flow.z != 0.;
         let angle = (flow.z.atan2(flow.x) - std::f64::consts::FRAC_PI_2) as f32;
         let (s, c) = crate::geometry::mc_sin_cos(angle);
-        for face in &FACES {
-            let neighbor = terrain.block(pos + face.normal);
-            // BlockFluid.shouldSideBeRendered: never against its own kind or ice, and the
-            // top even under a solid block.
-            if same(neighbor)
-                || neighbor == block::ICE
-                || face.normal.y <= 0 && block::material::is_opaque_cube(neighbor)
-            {
+        for (face, neighbor) in FACES.iter().zip(neighbors) {
+            if hidden(face, neighbor) {
                 continue;
             }
             // BlockFluid.getBlockBrightness: the brighter of a cell and the one above it;

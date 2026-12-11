@@ -145,6 +145,12 @@ async fn open_gpu(
             // which passes 4096 pixels on Retina displays such as a 5K monitor.
             let limits = wgpu::Limits {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.max(4096),
+                // All water shares one vertex buffer; flooded terrain (the Far Lands at Far)
+                // needs more than the default 256 MB when the adapter allows it.
+                max_buffer_size: adapter
+                    .limits()
+                    .max_buffer_size
+                    .clamp(wgpu::Limits::downlevel_defaults().max_buffer_size, 1 << 30),
                 ..wgpu::Limits::downlevel_defaults()
             };
             #[cfg(debug_assertions)]
@@ -465,6 +471,8 @@ pub struct Renderer {
     underwater: bool,
     water_mesh: DynamicMesh,
     water: WaterBatch,
+    /// The console has been told that water was left out for want of buffer space.
+    water_full_reported: bool,
     water_texture_initialized: bool,
     water_animation: crate::fluid::Water,
     lava_animation: crate::lava::Lava,
@@ -836,7 +844,9 @@ impl Renderer {
             &self.device,
             &self.queue,
             "Beta GUI, icons, items, font",
-            &atlas.ui.layers,
+            &crate::creative_inventory::with_textures(crate::lang::with_glyph_pages(
+                &atlas.ui.layers,
+            )),
         );
         let layout = self.terrain_pipeline.get_bind_group_layout(0);
         let (paintings, particles) = sheet_textures(&self.device, &self.queue, atlas);
@@ -867,6 +877,7 @@ impl Renderer {
             atlas.ui.item_size.map(|side| side / 16),
             [atlas.pixels.width() / 16; 2],
         ];
+        crate::equipment::set_sprite_pixels(self.hand_sprite_sizes);
         self.atmosphere.texture_size = atlas.ui.cloud_size;
         self.water_texture_initialized = false;
         self.pack_animations = atlas.animations.clone();

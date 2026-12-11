@@ -25,8 +25,134 @@ pub struct MobAnimation {
     shake: f32,
     wet: bool,
     shaking: bool,
+    /// A dragon's past headings and heights, kept once it has ticked.
+    dragon: Option<Box<DragonTrail>>,
+    /// EntityRabbit's jump: how far through it the rabbit was a tick ago and is now
+    /// (field_175540_bm of field_175538_bq ticks), and whether it was in the air.
+    previous_hop: f32,
+    hop: f32,
+    hop_airborne: bool,
+    /// EntityParrot's flap and flapSpeed, a tick ago and now, and its flapping.
+    previous_flap: f32,
+    flap: f32,
+    previous_flap_speed: f32,
+    flap_speed: f32,
+    flapping: f32,
 }
+
+/// The ticks a rabbit's jump lasts: EnumMoveType's SPRINT has 8 and its HOP 10.
+const HOP_TICKS: f32 = 8.;
+
+/// EntityDragon's ringBuffer, ringBufferIndex, prevAnimTime and animTime: where it faced and
+/// how high it was on each of its last 64 ticks, which its neck and tail curve along, and how
+/// far through a beat its wings are.
+pub struct DragonTrail {
+    /// Degrees, as Minecraft turns.
+    yaw: [f32; 64],
+    /// Blocks.
+    height: [f64; 64],
+    index: usize,
+    previous_beat: f32,
+    beat: f32,
+}
+
+/// The most a pet dragon's remembered heading turns in a tick, in degrees. A pet turns to face
+/// its owner far quicker than a dragon wheels about, and its neck and tail would be thrown
+/// about by it.
+const DRAGON_TURN: f32 = 10.;
+
+impl DragonTrail {
+    /// EntityDragon.getMovementOffsets: the heading and the height `ticks` ago.
+    pub fn offsets(&self, ticks: usize, partial: f32) -> (f32, f64) {
+        let back = 1. - partial;
+        let at = self.index.wrapping_sub(ticks) & 63;
+        let before = self.index.wrapping_sub(ticks + 1) & 63;
+        let turn = (self.yaw[before] - self.yaw[at] + 180.).rem_euclid(360.) - 180.;
+        (
+            self.yaw[at] + turn * back,
+            self.height[at] + (self.height[before] - self.height[at]) * f64::from(back),
+        )
+    }
+
+    /// How far through its beats the wings are; a whole number is the start of one.
+    pub fn beat(&self, partial: f32) -> f32 {
+        self.previous_beat + (self.beat - self.previous_beat) * partial
+    }
+}
+
 impl MobAnimation {
+    /// EntityDragon.onLivingUpdate's part a pet has: the heading and height are remembered,
+    /// and the wings beat on. `yaw` is in degrees, `delta` this tick's move.
+    ///
+    /// The dragon's own wings beat 0.2 of a beat a tick over ten times its speed and one,
+    /// faster as it climbs. A pet is a fraction of the size and hardly moves, which would
+    /// have it beat four times a second: its beat at rest is slower, and it glides sooner.
+    pub fn tick_dragon(&mut self, yaw: f32, height: f64, delta: DVec3) {
+        let trail = self.dragon.get_or_insert_with(|| {
+            Box::new(DragonTrail {
+                yaw: [yaw; 64],
+                height: [height; 64],
+                index: 0,
+                previous_beat: 0.,
+                beat: 0.,
+            })
+        });
+        let last = trail.yaw[trail.index];
+        let turn = (yaw - last + 180.).rem_euclid(360.) - 180.;
+        trail.index = (trail.index + 1) & 63;
+        trail.yaw[trail.index] = last + turn.clamp(-DRAGON_TURN, DRAGON_TURN);
+        trail.height[trail.index] = height;
+        let speed = delta.x.hypot(delta.z) as f32;
+        let rate = 0.08 / (speed * 20. + 1.) * 2_f32.powf(delta.y as f32 * 8.);
+        trail.previous_beat = trail.beat;
+        trail.beat += rate;
+    }
+
+    pub fn dragon(&self) -> Option<&DragonTrail> {
+        self.dragon.as_deref()
+    }
+
+    /// EntityRabbit.onLivingUpdate: a jump begins as the rabbit leaves the ground, and runs
+    /// its ticks whether or not it has come down.
+    pub fn tick_rabbit(&mut self, airborne: bool) {
+        let leaving = airborne && !self.hop_airborne;
+        self.hop_airborne = airborne;
+        self.previous_hop = self.hop;
+        if self.hop > 0. || leaving {
+            self.hop += 1. / HOP_TICKS;
+            if self.hop > 1. {
+                (self.previous_hop, self.hop) = (0., 0.);
+            }
+        }
+    }
+
+    /// EntityParrot.calculateFlapping, which is EntityChicken's: its wings come to full
+    /// speed over a tick or so in the air and fold as quickly on the ground.
+    pub fn tick_parrot(&mut self, airborne: bool) {
+        self.previous_flap = self.flap;
+        self.previous_flap_speed = self.flap_speed;
+        self.flap_speed = (self.flap_speed + if airborne { 4. } else { -1. } * 0.3).clamp(0., 1.);
+        if airborne && self.flapping < 1. {
+            self.flapping = 1.;
+        }
+        self.flapping *= 0.9;
+        self.flap += self.flapping * 2.;
+    }
+
+    /// RenderParrot.handleRotationFloat: the sine of the flap and one, by the flap's speed.
+    /// The wings open by it, and the bird rides three tenths of it lower.
+    pub fn parrot_beat(&self, partial: f32) -> f32 {
+        let flap = self.previous_flap + (self.flap - self.previous_flap) * partial;
+        let speed =
+            self.previous_flap_speed + (self.flap_speed - self.previous_flap_speed) * partial;
+        (crate::lighting::java_sin(flap) + 1.) * speed
+    }
+
+    /// EntityRabbit.func_175521_o: how far through its jump a rabbit is, from 0 to 1.
+    pub fn hop(&self, partial: f32) -> f32 {
+        self.previous_hop + (self.hop - self.previous_hop) * partial
+    }
+
     pub fn tick(&mut self, kind: u8, delta: DVec3, wet: bool, grounded: bool, seed: f32) {
         if kind == 55 {
             self.previous_squish = self.squish;

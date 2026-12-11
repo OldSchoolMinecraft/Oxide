@@ -1,0 +1,3 @@
+Menus, UI and controls
+
+- [x] Match the Options sensitivity slider to Beta 1.7.3 Java.

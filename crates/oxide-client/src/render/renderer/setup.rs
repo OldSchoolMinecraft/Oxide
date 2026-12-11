@@ -118,7 +118,9 @@ impl Renderer {
             &device,
             &queue,
             "Beta GUI, icons, items, font",
-            &atlas.ui.layers,
+            &crate::creative_inventory::with_textures(crate::lang::with_glyph_pages(
+                &atlas.ui.layers,
+            )),
         );
         let (paintings, particles) = sheet_textures(&device, &queue, atlas);
         let player_textures = device.create_texture(&wgpu::TextureDescriptor {
@@ -520,6 +522,7 @@ impl Renderer {
             underwater: false,
             water_mesh: DynamicMesh::default(),
             water,
+            water_full_reported: false,
             water_texture_initialized: false,
             water_animation: crate::fluid::Water::default(),
             lava_animation: crate::lava::Lava::default(),
@@ -573,6 +576,7 @@ impl Renderer {
             stats: FrameStats::default(),
         };
         renderer.atmosphere.texture_size = atlas.ui.cloud_size;
+        crate::equipment::set_sprite_pixels(renderer.hand_sprite_sizes);
         renderer.upload_water_source(None);
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("OXIDE_PRISM_FINAL")

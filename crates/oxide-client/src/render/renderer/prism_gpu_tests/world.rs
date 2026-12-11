@@ -3629,6 +3629,7 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
             origin,
             camera.forward(),
             widths,
+            false,
         ))
     };
     let (ghost, visible) = names(4.)?;

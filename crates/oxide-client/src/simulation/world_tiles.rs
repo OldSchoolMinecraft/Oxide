@@ -1,6 +1,6 @@
 //! Tile entities in native singleplayer: what TileEntityChest, TileEntityFurnace,
-//! TileEntityDispenser, TileEntityNote and TileEntityPiston hold, the furnace's ticks, and
-//! their NBT.
+//! TileEntityDispenser, TileEntityNote, TileEntityPiston and TileEntityMobSpawner hold, the
+//! furnace's ticks, and their NBT.
 use crate::{block, inventory::ItemStack, nbt::Tag, registry};
 use glam::IVec3;
 
@@ -16,6 +16,32 @@ pub(crate) enum Tile {
     Record(i32),
     /// TileEntityPiston, saved as "Piston".
     Piston(Piston),
+    /// TileEntityMobSpawner, saved as "MobSpawner".
+    Spawner(Spawner),
+}
+
+/// TileEntityMobSpawner: the mob it makes, by its EntityList name, and the ticks until the next.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Spawner {
+    /// mobID: "Pig" for one a player places; a dungeon's is a zombie, skeleton or spider.
+    pub(crate) mob: String,
+    /// delay: 20 at first, then 200 to 799 after each spawning.
+    pub(crate) delay: i32,
+    /// yaw and yaw2: how far the mob in the cage has turned, now and a tick ago. Not saved.
+    pub(crate) yaw: f64,
+    pub(crate) last_yaw: f64,
+}
+
+impl Default for Spawner {
+    /// The TileEntityMobSpawner constructor.
+    fn default() -> Self {
+        Self {
+            mob: "Pig".into(),
+            delay: 20,
+            yaw: 0.,
+            last_yaw: 0.,
+        }
+    }
 }
 
 /// TileEntityPiston: the block a moving block will be, and how far along it is.
@@ -181,6 +207,7 @@ impl Tile {
             block::DISPENSER => Some(Self::Dispenser(vec![None; 9])),
             block::NOTE_BLOCK => Some(Self::Note(0, false)),
             block::JUKEBOX => Some(Self::Record(0)),
+            block::SPAWNER => Some(Self::Spawner(Spawner::default())),
             _ => None,
         }
     }
@@ -192,6 +219,11 @@ impl Tile {
             "Trap" => Self::Dispenser(read_items(tag, 9)),
             "Music" => Self::Note(tag.byte("note").clamp(0, 24) as u8, false),
             "RecordPlayer" => Self::Record(tag.int("Record")),
+            "MobSpawner" => Self::Spawner(Spawner {
+                mob: tag.string("EntityId").to_owned(),
+                delay: tag.short("Delay").into(),
+                ..Spawner::default()
+            }),
             "Piston" => {
                 let progress = tag.float("progress");
                 Self::Piston(Piston {
@@ -228,6 +260,7 @@ impl Tile {
             Self::Note(..) => "Music",
             Self::Record(_) => "RecordPlayer",
             Self::Piston(_) => "Piston",
+            Self::Spawner(_) => "MobSpawner",
         };
         let mut fields = vec![
             ("id".into(), Tag::String(name.into())),
@@ -258,6 +291,11 @@ impl Tile {
                 fields.push(("extending".into(), Tag::Byte(m.extending.into())));
                 return Tag::Compound(fields);
             }
+            Self::Spawner(s) => {
+                fields.push(("EntityId".into(), Tag::String(s.mob.clone())));
+                fields.push(("Delay".into(), Tag::Short(s.delay as i16)));
+                return Tag::Compound(fields);
+            }
             _ => {}
         }
         fields.push(("Items".into(), write_items(self.items())));
@@ -267,14 +305,14 @@ impl Tile {
         match self {
             Self::Chest(items) | Self::Dispenser(items) => items,
             Self::Furnace(f) => &f.items,
-            Self::Note(..) | Self::Record(_) | Self::Piston(_) => &[],
+            Self::Note(..) | Self::Record(_) | Self::Piston(_) | Self::Spawner(_) => &[],
         }
     }
     pub(crate) fn items_mut(&mut self) -> &mut [Option<ItemStack>] {
         match self {
             Self::Chest(items) | Self::Dispenser(items) => items,
             Self::Furnace(f) => &mut f.items,
-            Self::Note(..) | Self::Record(_) | Self::Piston(_) => &mut [],
+            Self::Note(..) | Self::Record(_) | Self::Piston(_) | Self::Spawner(_) => &mut [],
         }
     }
 }

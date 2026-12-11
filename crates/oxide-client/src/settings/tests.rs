@@ -89,6 +89,41 @@ fn data_paths_keep_hydra_data() {
     assert_eq!(data_root("windows", old_launcher, |_| false), launcher);
 }
 #[test]
+fn pet_is_chosen_and_kept() -> Result<()> {
+    use crate::pet::{Coat, Pet};
+    let path = std::env::temp_dir().join(format!("oxide-pet-{}.txt", std::process::id()));
+    std::fs::write(
+        &path,
+        "pet:dragon
+pet_kitten:maybe
+",
+    )?;
+    let mut options = Settings::load(&path);
+    assert_eq!((options.pet, options.pet_kitten), (Pet::None, false));
+    assert_eq!(options.label(Setting::PetAge), "Pet Age: Adult");
+    // The Pets screen sets the pet itself; its age is a setting's button there.
+    options.pet = Pet::Cat(Coat::Tuxedo);
+    options.change(Setting::PetAge);
+    assert_eq!(options.label(Setting::PetAge), "Pet Age: Young");
+    assert!(!Setting::OXIDE.contains(&Setting::PetAge));
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    let text = std::fs::read_to_string(&path)?;
+    assert!(text.contains("pet:tuxedo") && text.contains("pet_kitten:true"));
+    // The name is kept as typed, its color codes with it, and cut to its limit.
+    options.pet_name = "&6Sir Tom: the \"3rd\"".into();
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    options.pet_name = "x".repeat(60);
+    options.save(&path)?;
+    assert_eq!(
+        Settings::load(&path).pet_name,
+        "x".repeat(crate::pet::NAME_LENGTH)
+    );
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
 fn menu_logo_migrates_and_round_trips() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-menu-logo-{}.txt", std::process::id()));
     std::fs::write(
@@ -284,6 +319,53 @@ fn osm_cosmetics_toggle_persists() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+/// The classic walk is the player's own choice, off until they turn it on in Oxide Settings.
+#[test]
+fn classic_walk_toggle_persists() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-classic-walk-options-{}.txt",
+        std::process::id()
+    ));
+    let mut options = Settings::load(&path);
+    assert!(!options.classic_walk);
+    assert_eq!(options.label(Setting::ClassicWalk), "Classic Walk: OFF");
+    assert!(Setting::OXIDE.contains(&Setting::ClassicWalk));
+    options.change(Setting::ClassicWalk);
+    options.save(&path)?;
+    assert!(Settings::load(&path).classic_walk);
+    assert_eq!(options.label(Setting::ClassicWalk), "Classic Walk: ON");
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+/// Discord Status is on or off: there is no plainer status between the two, and a file saved
+/// when there was (0 off, 1 on, 2 detailed) reads as on unless it was off.
+#[test]
+fn discord_status_is_on_or_off() -> Result<()> {
+    let path =
+        std::env::temp_dir().join(format!("oxide-discord-options-{}.txt", std::process::id()));
+    let mut options = Settings::load(&path);
+    assert!(options.discord_presence);
+    assert_eq!(
+        options.label(Setting::DiscordPresence),
+        "Discord Status: ON"
+    );
+    options.change(Setting::DiscordPresence);
+    assert_eq!(
+        options.label(Setting::DiscordPresence),
+        "Discord Status: OFF"
+    );
+    options.save(&path)?;
+    assert!(!Settings::load(&path).discord_presence);
+    options.change(Setting::DiscordPresence);
+    options.save(&path)?;
+    assert!(Settings::load(&path).discord_presence);
+    for (saved, shown) in [("0", false), ("1", true), ("2", true), ("nonsense", true)] {
+        std::fs::write(&path, format!("discord_presence:{saved}\n"))?;
+        assert_eq!(Settings::load(&path).discord_presence, shown, "{saved}");
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
 #[test]
 fn f3_panel_defaults_off() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-f3-options-{}.txt", std::process::id()));
@@ -400,6 +482,37 @@ fn chat_and_zoom_keep_bindings() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+#[test]
+fn sensitivity_matches_beta_labels_gain_and_saved_precision() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-sensitivity-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    let setting = Setting::Sensitivity;
+    assert_eq!(options.slider(setting), Some(0.5));
+    // Beta 1.7.3 Java labels and gains for these slider positions.
+    for (value, label, gain_bits) in [
+        (0., "Sensitivity: *yawn*", 0x3d83126f),
+        (2. / 142., "Sensitivity: 2%", 0x3d946610),
+        (37. / 142., "Sensitivity: 52%", 0x3eb9548f),
+        (0.5, "Sensitivity: 100%", 0x3f800000),
+        (1., "Sensitivity: HYPERSPEED!!!", 0x4083126f),
+    ] {
+        options.set_slider(setting, value);
+        assert_eq!(options.label(setting), label);
+        assert_eq!((options.mouse_factor() as f32).to_bits(), gain_bits);
+    }
+
+    std::fs::write(&path, "sensitivity:1\n")?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.slider(setting), Some(0.005));
+    for value in [2. / 142., 1.] {
+        options.set_slider(setting, value);
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path).slider(setting), Some(value));
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
 #[test]
 fn fov_slider_limits_and_saved_value() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-fov-{}.txt", std::process::id()));
@@ -518,5 +631,80 @@ fn options_round_trip_and_invalid_values() -> Result<()> {
     std::fs::write(&p, "cloud_height:64\n")?;
     assert_eq!(Settings::load(&p).cloud_height, 108);
     std::fs::remove_file(p)?;
+    Ok(())
+}
+
+#[test]
+fn item_tooltips_are_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-item-tooltips-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Beta's own until the other is chosen, on Oxide Settings.
+    assert!(!options.modern_tooltips);
+    assert_eq!(
+        options.label(Setting::ItemTooltips),
+        "Item Tooltips: Classic"
+    );
+    assert!(Setting::OXIDE.contains(&Setting::ItemTooltips));
+    options.change(Setting::ItemTooltips);
+    assert_eq!(
+        options.label(Setting::ItemTooltips),
+        "Item Tooltips: Modern"
+    );
+    options.save(&path)?;
+    assert!(Settings::load(&path).modern_tooltips);
+    options.change(Setting::ItemTooltips);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).modern_tooltips);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+#[test]
+fn creative_menu_is_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-creative-menu-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Release 1.6.4's until 1.0's is chosen, on Oxide Settings.
+    assert!(!options.classic_creative);
+    assert_eq!(options.label(Setting::CreativeMenu), "Creative Menu: 1.6.4");
+    assert!(Setting::OXIDE.contains(&Setting::CreativeMenu));
+    options.change(Setting::CreativeMenu);
+    assert_eq!(options.label(Setting::CreativeMenu), "Creative Menu: 1.0");
+    options.save(&path)?;
+    assert!(Settings::load(&path).classic_creative);
+    options.change(Setting::CreativeMenu);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).classic_creative);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+#[test]
+fn dropped_items_are_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-dropped-items-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Beta's flat sprites until release 1.12's are chosen, on Oxide Settings.
+    assert!(!options.dropped_items_3d);
+    assert_eq!(options.label(Setting::DroppedItems), "Dropped Items: Flat");
+    assert!(Setting::OXIDE.contains(&Setting::DroppedItems));
+    options.change(Setting::DroppedItems);
+    assert_eq!(options.label(Setting::DroppedItems), "Dropped Items: 3D");
+    options.save(&path)?;
+    assert!(Settings::load(&path).dropped_items_3d);
+    options.change(Setting::DroppedItems);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).dropped_items_3d);
+    std::fs::remove_file(&path)?;
     Ok(())
 }

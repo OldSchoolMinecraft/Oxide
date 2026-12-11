@@ -113,7 +113,20 @@ impl Atmosphere {
             &crate::sky::sun_and_moon(),
         );
         Self {
-            star_pipeline: pipeline("Stars", "vs_stars", "fs_stars", additive, true, false),
+            // The stars add their light and leave the target's alpha alone, as the sun and the
+            // moon do: their own alpha is their brightness, which is next to nothing at dusk,
+            // and written to the target it made a hole of every star in a screenshot.
+            star_pipeline: pipeline(
+                "Stars",
+                "vs_stars",
+                "fs_stars",
+                wgpu::BlendState {
+                    alpha: keep_alpha,
+                    ..additive
+                },
+                true,
+                false,
+            ),
             celestial_pipeline: pipeline(
                 "Sun and moon",
                 "vs_celestial",

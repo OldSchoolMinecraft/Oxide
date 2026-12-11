@@ -1638,7 +1638,7 @@ fn item_browser_screens(atlas: &Atlas, folder: &str) -> Result<()> {
                 scale,
                 glyph_widths: widths,
             };
-            crate::item_browser::draw_tooltip(&mut b, &text, at);
+            crate::item_browser::draw_tooltip(&mut b, &text, at, ctx.size);
             ui.append(b.mesh);
         }
         renderer.replace_ui(&ui, true);
@@ -1824,5 +1824,640 @@ fn missing_textures_screen_is_readable() -> Result<()> {
         );
         pixels.save(dir.join(format!("{name}.png")))?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU and network: captures the Creative inventory from release 1.6.4's textures"]
+fn creative_inventory_renders() -> Result<()> {
+    use crate::creative_inventory::{Context, Creative, Tab};
+    // The pack's textures first: they are in the real data folder.
+    let atlas = Atlas::load(None, false)?;
+    let size = (854, 480);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/creative");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    let gui = [w as i32, h as i32];
+    let stack = |id, count| {
+        Some(crate::inventory::ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    let mut slots = [None; 45];
+    slots[5] = stack(310, 1);
+    slots[9] = stack(17, 12);
+    slots[36] = stack(276, 1);
+    slots[37] = stack(1, 64);
+    slots[44] = stack(50, 33);
+    let hud = crate::hud::Hud::new(20);
+    let inventory = crate::inventory::Inventory::default();
+    // Each tab, as `folder` names the pictures: first from flat colors, then, once release
+    // 1.6.4's textures are fetched, from those.
+    let shoot = |renderer: &mut Renderer, folder: &str| -> Result<Vec<image::RgbaImage>> {
+        let mut screen = Creative::default();
+        screen.show();
+        let mut shots = Vec::new();
+        for (tab, name, mouse, scroll) in [
+            (Tab::Building, "building", [150, 70], 0_i32),
+            (Tab::Building, "building-scrolled", [0, 0], -1),
+            (Tab::Building, "building-end", [0, 0], -99),
+            (Tab::Food, "food", [0, 0], 0),
+            (Tab::Search, "search", [150, 70], 0),
+            (Tab::Inventory, "inventory", [0, 0], 0),
+        ] {
+            screen.select(tab);
+            for _ in 0..scroll.abs() {
+                screen.wheel(scroll);
+            }
+            let ctx = Context {
+                size: gui,
+                mouse,
+                shift: false,
+                slots: &slots,
+                cursor: None,
+            };
+            let mut b = crate::hud::Builder {
+                mesh: Mesh::default(),
+                scale,
+                glyph_widths: &atlas.ui.glyph_widths,
+            };
+            let tooltip = screen.build(&ctx, &mut b);
+            if let Some((feet, eyes, doll)) = screen.doll(gui) {
+                b.mesh
+                    .append(hud.doll(&inventory, None, feet, eyes, doll, scale));
+            }
+            if let Some(tooltip) = tooltip {
+                crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, gui);
+            }
+            renderer.replace_ui(&b.mesh, true);
+            let pixels = renderer.capture_image()?;
+            pixels.save(dir.join(format!("{folder}-{name}.png")))?;
+            shots.push(pixels);
+        }
+        Ok(shots)
+    };
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let plain = shoot(&mut renderer, "plain")?;
+    // Release 1.6.4's textures, into a data folder of this test's own.
+    let home = std::env::temp_dir().join(format!("oxide-creative-gui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    assert!(crate::lang::fetch::creative_textures_missing());
+    crate::lang::fetch::ensure_creative_textures()?;
+    assert!(!crate::lang::fetch::creative_textures_missing());
+    assert!(crate::creative_inventory::load_textures());
+    assert!(crate::creative_inventory::textures_changed());
+    renderer.reload_assets(&atlas);
+    let textured = shoot(&mut renderer, "textured")?;
+    // The panel's face is 1.6.4's grey either way, and the textures change every picture.
+    for (i, (plain, textured)) in plain.iter().zip(&textured).enumerate() {
+        let face = |pixels: &image::RgbaImage| {
+            pixels
+                .pixels()
+                .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
+                .count()
+        };
+        assert!(face(plain) > 5000 && face(textured) > 5000, "picture {i}");
+        assert_ne!(plain, textured, "picture {i}");
+    }
+    // The scroll bar's knob moves down its track as the list is scrolled.
+    assert_ne!(textured[0], textured[1]);
+    assert_ne!(textured[1], textured[2]);
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
+/// The player's own inventory, with the player standing in it.
+#[test]
+#[ignore = "GPU: captures the survival inventory and its player"]
+fn survival_inventory_shows_the_player() -> Result<()> {
+    // With OXIDE_TEST_PACK naming a texture pack, as that pack draws it.
+    let atlas = Atlas::load(None, false)?;
+    let atlas = match std::env::var_os("OXIDE_TEST_PACK") {
+        Some(pack) => atlas.with_pack(Path::new(&pack))?,
+        None => atlas,
+    };
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/inventory");
+    std::fs::create_dir_all(&dir)?;
+    let mut inventory = crate::inventory::Inventory::default();
+    inventory.open_player();
+    let hud = crate::hud::Hud::new(20);
+    let (mut ui, _, window) = hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);
+    ui.append(window);
+    renderer.replace_ui(&ui, true);
+    let pixels = renderer.capture_image()?;
+    pixels.save(dir.join("survival.png"))?;
+    // Steve's shirt is in the picture: the player is drawn.
+    let shirt = pixels
+        .pixels()
+        .filter(|p| p[2] > 120 && p[1] > 100 && p[0] < 60)
+        .count();
+    assert!(shirt > 200, "{shirt} shirt pixels");
+    Ok(())
+}
+
+/// The clock and the compass, large, at a few times of day and headings, as the items sheet
+/// has them after their animation has run.
+#[test]
+#[ignore = "GPU: captures the clock's dial and the compass's needle on the items sheet"]
+fn clock_and_compass_items_render() -> Result<()> {
+    // With OXIDE_TEST_PACK naming a texture pack, as that pack draws them.
+    let atlas = Atlas::load(None, false)?;
+    let atlas = match std::env::var_os("OXIDE_TEST_PACK") {
+        Some(pack) => atlas.with_pack(Path::new(&pack))?,
+        None => atlas,
+    };
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/instruments");
+    std::fs::create_dir_all(&dir)?;
+    atlas.ui.layers[13].save(dir.join("dial-layer.png"))?;
+    let stack = |id| crate::inventory::ItemStack {
+        id,
+        count: 1,
+        damage: 0,
+    };
+    let mut shots = Vec::new();
+    for (name, time, yaw) in [
+        ("noon", 6000, 0.),
+        ("dusk", 12000, 90.),
+        ("midnight", 18000, 180.),
+        ("dawn", 0, 270.),
+    ] {
+        // The needles swing in over many ticks.
+        for _ in 0..200 {
+            renderer.update_instruments(
+                0.05,
+                glam::DVec3::ZERO,
+                yaw,
+                glam::IVec3::X * 100,
+                time,
+                0,
+            );
+        }
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale: 12.,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        b.solid([0., 0., 72., 40.], [0.25; 3]);
+        b.item(stack(347), 4., 4.);
+        b.item(stack(345), 28., 4.);
+        renderer.replace_ui(&b.mesh, true);
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        shots.push(pixels);
+    }
+    // The dial turns with the time, and the needle with the heading.
+    assert_ne!(shots[0], shots[2]);
+    assert_ne!(shots[1], shots[3]);
+    Ok(())
+}
+
+/// Fetches a few of release 1.6.4's languages into a folder of its own and draws the
+/// Options and Language screens in them. It sets the data folder and the language for the
+/// process, so it is run by itself.
+#[test]
+#[ignore = "GPU and network: captures the menus in German, Russian, Japanese and Arabic"]
+fn menus_render_in_other_languages() -> Result<()> {
+    use crate::gui::{Gui, Screen};
+    // The textures first: they are in the real data folder.
+    let atlas = Atlas::load(None, false)?;
+    let home = std::env::temp_dir().join(format!("oxide-lang-render-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/languages");
+    std::fs::create_dir_all(&dir)?;
+    let mut gui = Gui::new(true);
+    let capture = |renderer: &mut Renderer, gui: &Gui, name: &str| -> Result<_> {
+        renderer.replace_ui(
+            &gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None),
+            true,
+        );
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        Ok(pixels)
+    };
+    gui.screen = Screen::Options;
+    let mut previous = capture(&mut renderer, &gui, "options-en_US")?;
+    for code in ["de_DE", "ru_RU", "ja_JP", "ar_SA"] {
+        crate::lang::fetch::ensure_files(Some(code))?;
+        assert!(crate::lang::apply(code), "{code}");
+        assert!(crate::lang::font_changed());
+        renderer.reload_assets(&atlas);
+        gui.options.language = code.into();
+        gui.screen = Screen::Options;
+        let options = capture(&mut renderer, &gui, &format!("options-{code}"))?;
+        // Each language's screen reads differently from the last.
+        assert_ne!(options, previous, "{code}");
+        previous = options;
+    }
+    // The list of languages, each named in its own script.
+    gui.languages = crate::lang::languages();
+    gui.screen = Screen::Language;
+    capture(&mut renderer, &gui, "language-list")?;
+    // And the title screen in Russian.
+    crate::lang::apply("ru_RU");
+    renderer.reload_assets(&atlas);
+    gui.options.language = "ru_RU".into();
+    gui.screen = Screen::Main;
+    capture(&mut renderer, &gui, "main-ru_RU")?;
+    crate::lang::set_active(None);
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
+/// The Pets screen at three window sizes, with the pointer on a pet and on a color, and with
+/// no pet chosen. The cats and the Aether animals are the plain ones tests draw; the dragons
+/// and the rabbits are in their textures when `OXIDE_TEST_PETS` names a pets folder. It is run
+/// by itself: the models' texture layers are handed to one renderer, the first that asks.
+#[test]
+#[ignore = "GPU: captures the Pets screen"]
+fn pets_screen_renders() -> Result<()> {
+    use crate::{
+        gui::{Gui, Screen},
+        pet::{Coat, Pet},
+        pets_menu::Layout,
+    };
+    let atlas = vanilla_test_atlas()?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    for size in [(854, 480), (1920, 1080), (640, 480)] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+        crate::emote::model::layers::renderer_replaced();
+        let (scale, (w, h)) = crate::hud::gui_size(size);
+        let layout = Layout::new(w, h);
+        let middle = |[x, y, w, h]: [f32; 4]| [(x + w / 2.) * scale, (y + h / 2.) * scale];
+        let mut gui = Gui::new(true);
+        let mut shots = Vec::new();
+        for (name, pet, young, typed, mouse) in [
+            ("none", Pet::None, false, "", [0.; 2]),
+            (
+                "red-dragon",
+                Pet::RedDragon,
+                false,
+                "&6Sir &cSmaug",
+                middle(
+                    layout.tile(
+                        Pet::kinds()
+                            .iter()
+                            .position(|kind| *kind == Pet::RedDragon)
+                            .unwrap(),
+                    ),
+                ),
+            ),
+            (
+                "young-cow",
+                Pet::Cow,
+                true,
+                "&aDaisy",
+                middle(layout.swatch(10)),
+            ),
+            (
+                "tabby",
+                Pet::Cat(Coat::Tabby),
+                false,
+                "&eTom &7the &fCat",
+                [0.; 2],
+            ),
+            ("ender-dragon", Pet::EnderDragon, false, "&5Ender", [0.; 2]),
+            // Its feet show under it, and its wings beat.
+            ("chicken", Pet::Chicken, false, "", [0.; 2]),
+            (
+                "mr-chonks",
+                Pet::Cat(Coat::Chonks),
+                false,
+                "&6Mr Chonks",
+                [0.; 2],
+            ),
+            ("young-chonks", Pet::Cat(Coat::Chonks), true, "", [0.; 2]),
+            ("mini-me", Pet::MiniPlayer, false, "&bMini Me", [0.; 2]),
+            ("baby-me", Pet::MiniPlayer, true, "", [0.; 2]),
+        ] {
+            gui.options.pet = pet;
+            gui.options.pet_kitten = young;
+            gui.options.pet_name = typed.into();
+            gui.open_pets();
+            assert_eq!(gui.screen, Screen::Pets);
+            // Twice: the first asks for the models' texture layers, which are then uploaded.
+            for _ in 0..2 {
+                let mesh = gui.build(size, mouse, &atlas.ui.glyph_widths, None);
+                for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                    renderer.upload_player_texture(layer, &pixels);
+                }
+                renderer.replace_ui(&mesh, true);
+            }
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("screen-{}x{}-{name}.png", size.0, size.1)))?;
+            shots.push(image);
+        }
+        // Choosing a pet changes what is drawn.
+        for pair in shots.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+    }
+    Ok(())
+}
+
+/// An item's name in the survival inventory and the Pets screen's note, in Beta's tooltip and
+/// in release 1.6.4's.
+#[test]
+#[ignore = "GPU: captures item tooltips in both styles"]
+fn item_tooltips_render_in_both_styles() -> Result<()> {
+    use crate::{
+        gui::Gui,
+        inventory::{Inventory, ItemStack},
+    };
+    let atlas = vanilla_test_atlas()?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/tooltips");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    // A diamond pickaxe, a stack of oak planks and a golden apple in the inventory.
+    let mut inventory = Inventory::default();
+    for (slot, id, count) in [(9, 278, 1), (10, 5, 64), (17, 322, 3)] {
+        inventory.slots[slot] = Some(ItemStack {
+            id,
+            count,
+            damage: 0,
+        });
+    }
+    inventory.open_player();
+    let window = inventory.window.as_ref().unwrap();
+    let mut hud = crate::hud::Hud::new(20);
+    let mut gui = Gui::new(true);
+    gui.open_pets();
+    let pets = crate::pets_menu::Layout::new(w, h);
+    let mut shots = Vec::new();
+    for (style, modern) in [("classic", false), ("modern", true)] {
+        crate::tooltip::set_modern(modern);
+        // The pickaxe at the left, and the apple at the right where a box may leave the window.
+        for (name, slot) in [("pickaxe", 9), ("apple", 17)] {
+            let [x, y] = crate::hud::slot_position(window, slot, (w, h));
+            hud.cursor = [(x + 8.) * scale, (y + 8.) * scale];
+            let (mut ui, _, window) =
+                hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);
+            ui.append(window);
+            renderer.replace_ui(&ui, true);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("inventory-{name}-{style}.png")))?;
+            shots.push(image);
+        }
+        let [x, y, ..] = pets.swatch(6);
+        let mouse = [(x + 5.) * scale, (y + 5.) * scale];
+        let mesh = gui.build(size, mouse, &atlas.ui.glyph_widths, None);
+        renderer.replace_ui(&mesh, true);
+        renderer
+            .capture_image()?
+            .save(dir.join(format!("pets-color-{style}.png")))?;
+    }
+    crate::tooltip::set_modern(false);
+    // The same item is named in another box.
+    assert_ne!(shots[0], shots[2]);
+    assert_ne!(shots[1], shots[3]);
+    Ok(())
+}
+
+/// The notes that are not an item's name, in Beta's tooltip box and in release 1.6.4's: an
+/// option's hint in Video Settings and on the Performance screen, and a server's players. In
+/// British English, where 1.6.4 calls its frame rate limit "Max Framerate", the Performance
+/// button still says Performance. It changes the language, so it is run by itself.
+#[test]
+#[ignore = "GPU: captures option hints and a server's player list in both tooltip styles"]
+fn option_hints_and_player_list_render() -> Result<()> {
+    use crate::gui::{Gui, Screen};
+    let atlas = vanilla_test_atlas()?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/tooltips");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, (w, h)) = crate::hud::gui_size(size);
+    // British English, if the data folder has it: the language the slip showed in.
+    let british = crate::lang::apply("en_GB");
+    if british {
+        renderer.reload_assets(&atlas);
+    }
+    let mut gui = Gui::new(true);
+    gui.options.language = if british { "en_GB" } else { "en_US" }.into();
+    gui.servers.saved = vec![crate::servers::Server::new(
+        "My Survival Server",
+        "play.example.net:25565",
+    )];
+    gui.servers.statuses = vec![crate::servers::Status::Profile(std::sync::Arc::new(
+        crate::server_directory::Profile {
+            description: "The oldest Beta 1.7.3 server".into(),
+            version: "Beta 1.7.3".into(),
+            online: 7,
+            max: 100,
+            cached: false,
+            icon: None,
+            players: [
+                "Notch",
+                "jeb_",
+                "Dinnerbone",
+                "Grumm",
+                "C418",
+                "Bopogamel",
+                "kappische",
+            ]
+            .map(String::from)
+            .to_vec(),
+        },
+    ))];
+    // Video Settings' grid starts at a sixth of the height less 14, its Performance button in
+    // the second row's right cell; the Performance screen's own grid starts a row lower.
+    let video_top = h / 6. - 14.;
+    let performance_top = (h / 6.).min(h - 213.);
+    let mut shots = Vec::new();
+    for (style, modern) in [("classic", false), ("modern", true)] {
+        crate::tooltip::set_modern(modern);
+        for (name, screen, mouse) in [
+            (
+                "video-performance",
+                Screen::VideoSettings,
+                [w / 2. + 60., video_top + 24. + 10.],
+            ),
+            (
+                "video-vsync",
+                Screen::VideoSettings,
+                [w / 2. + 80., video_top + 6. * 24. + 10.],
+            ),
+            (
+                "performance-resolution",
+                Screen::Performance,
+                [w / 2. - 80., performance_top + 10.],
+            ),
+            // The player count ends 107 right of the middle, on the first slot's second line.
+            ("players", Screen::Multiplayer, [w / 2. + 100., 52.]),
+            // The connection bars, at the first slot's top right.
+            ("servers-bars", Screen::Multiplayer, [w / 2. + 101., 40.]),
+        ] {
+            gui.screen = screen;
+            let mesh = gui.build(size, mouse.map(|v| v * scale), &atlas.ui.glyph_widths, None);
+            renderer.replace_ui(&mesh, true);
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("{name}-{style}.png")))?;
+            shots.push(image);
+        }
+    }
+    crate::tooltip::set_modern(false);
+    crate::lang::apply("en_US");
+    // Each note is drawn in another box in the other style.
+    for i in 0..5 {
+        assert!(
+            shots[i] != shots[i + 5],
+            "shot {i} is the same in both styles"
+        );
+    }
+    // The list with a server chosen and another's description open.
+    gui.screen = Screen::Multiplayer;
+    gui.server_selected = Some(0);
+    gui.server_action(crate::gui::Action::ServerDetails(0))?;
+    let mesh = gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None);
+    renderer.replace_ui(&mesh, true);
+    renderer
+        .capture_image()?
+        .save(dir.join("servers-selected-and-open.png"))?;
+    // Oxide Settings, saying that Discord has nothing to show.
+    gui.screen = Screen::OxideSettings;
+    gui.discord_unconfigured = true;
+    let mesh = gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None);
+    renderer.replace_ui(&mesh, true);
+    renderer
+        .capture_image()?
+        .save(dir.join("oxide-settings-discord.png"))?;
+    Ok(())
+}
+
+/// Release 1.0's Creative inventory, the Creative Menu setting's other choice: from flat
+/// colors, and then from 1.0's `allitems.png` where `OXIDE_TEST_ALLITEMS` names a copy of it
+/// (it is Mojang's, out of 1.0's jar). It sets the data folder for the process, so it is run
+/// by itself.
+#[test]
+#[ignore = "GPU: captures release 1.0's Creative inventory"]
+fn classic_creative_inventory_renders() -> Result<()> {
+    use crate::creative_inventory::{Context, Creative, Style};
+    let atlas = Atlas::load(None, false)?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/creative");
+    std::fs::create_dir_all(&dir)?;
+    let stack = |id, count| {
+        Some(crate::inventory::ItemStack {
+            id,
+            count,
+            damage: 0,
+        })
+    };
+    let mut slots = [None; 45];
+    slots[36] = stack(276, 1);
+    slots[37] = stack(1, 64);
+    slots[44] = stack(50, 33);
+    let shoot = |renderer: &mut Renderer,
+                 size: (u32, u32),
+                 folder: &str|
+     -> Result<Vec<image::RgbaImage>> {
+        let (scale, (w, h)) = crate::hud::gui_size(size);
+        let gui = [w as i32, h as i32];
+        let mut screen = Creative::default();
+        screen.set_style(Style::List);
+        screen.show();
+        let mut shots = Vec::new();
+        // The panel is 176 by 208 in the middle: its first item, then its hotbar.
+        let (left, top) = ((gui[0] - 176) / 2, (gui[1] - 208) / 2);
+        for (name, mouse, scroll, held) in [
+            ("top", [left + 16, top + 26], 0_i32, None),
+            (
+                "scrolled",
+                [left + 16 + 18 * 3, top + 26 + 18 * 2],
+                -6,
+                None,
+            ),
+            ("end", [left + 16, top + 192], -99, stack(35, 7)),
+        ] {
+            for _ in 0..scroll.abs() {
+                screen.wheel(scroll);
+            }
+            let ctx = Context {
+                size: gui,
+                mouse,
+                shift: false,
+                slots: &slots,
+                cursor: held,
+            };
+            let mut b = crate::hud::Builder {
+                mesh: Mesh::default(),
+                scale,
+                glyph_widths: &atlas.ui.glyph_widths,
+            };
+            let tooltip = screen.build(&ctx, &mut b);
+            assert_eq!(screen.doll(gui), None);
+            if let Some(item) = held {
+                b.item(item, (mouse[0] - 8) as f32, (mouse[1] - 8) as f32);
+            }
+            if let Some(tooltip) = tooltip {
+                crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, gui);
+            }
+            renderer.replace_ui(&b.mesh, true);
+            let pixels = renderer.capture_image()?;
+            pixels.save(dir.join(format!("classic-{folder}-{}x{}-{name}.png", size.0, size.1)))?;
+            shots.push(pixels);
+        }
+        Ok(shots)
+    };
+    // A data folder of this test's own, with 1.0's texture in it when one is named.
+    let home = std::env::temp_dir().join(format!("oxide-classic-creative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // SAFETY: this ignored test is run alone, so no other thread reads the environment.
+    unsafe { std::env::set_var("OXIDE_HOME", &home) };
+    let texture = std::env::var_os("OXIDE_TEST_ALLITEMS");
+    for size in [(854, 480), (640, 480)] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+        let plain = shoot(&mut renderer, size, "plain")?;
+        // The list scrolls, and what is shown changes with it.
+        assert!(plain[0] != plain[1] && plain[1] != plain[2]);
+        // The panel's face is the grey of every container, and there is a lot of it.
+        let face = |pixels: &image::RgbaImage| {
+            pixels
+                .pixels()
+                .filter(|p| p[0] == 198 && p[1] == 198 && p[2] == 198)
+                .count()
+        };
+        assert!(face(&plain[0]) > 5000);
+        let Some(texture) = &texture else {
+            continue;
+        };
+        let creative = crate::creative_inventory::folder();
+        std::fs::create_dir_all(&creative)?;
+        std::fs::copy(
+            texture,
+            creative.join(crate::creative_inventory::classic::TEXTURE),
+        )?;
+        assert!(!crate::lang::fetch::classic_creative_texture_missing());
+        assert!(crate::creative_inventory::load_classic_texture());
+        renderer.reload_assets(&atlas);
+        let textured = shoot(&mut renderer, size, "textured")?;
+        for (i, (plain, textured)) in plain.iter().zip(&textured).enumerate() {
+            assert!(face(textured) > 5000, "picture {i}");
+            // The first size's plain pictures were taken before the texture was there.
+            assert!(size != (854, 480) || plain != textured, "picture {i}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }

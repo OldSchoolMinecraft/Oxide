@@ -153,6 +153,10 @@
       "status": "verified",
       "evidence": "2026-11-12 local Beta Java GuiControls/GameSettings/GuiButton/GuiScreen and en_US.lang: 70x20 key buttons, separate labels, vanilla order, integer positions, Done and background colours; Rust layout tests; custom flight and zoom rows follow vanilla; docs/CONTROLS_AND_OXIDE_SETTINGS.md"
     },
+    "menus.sensitivity_slider": {
+      "status": "verified",
+      "evidence": "SHA-1 checked Beta 1.7.3 client GuiSlider, GuiButton, GuiOptions, GameSettings, EntityRenderer and en_US.lang cover slider geometry, clamped drag, percentage truncation, exact endpoint labels, save timing and the mouse sensitivity curve. See docs/CONTROLS_AND_OXIDE_SETTINGS.md."
+    },
     "rendering.water": {
       "status": "implemented",
       "evidence": "Beta still/flow texture animation, metadata corner heights, sorted alpha pass without depth writes; underwater fog/overlay incomplete"

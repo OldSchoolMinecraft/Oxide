@@ -17,6 +17,16 @@ impl LocalWorld {
             return None;
         }
         match status {
+            // Release 1.6.4's PlayerControllerMP.clickBlockCreative: a click that puts out
+            // fire does only that; otherwise the block goes at once.
+            0 if self.creative => {
+                let side = pos + delta(hit.face.min(5));
+                if self.terrain.block(side) == block::FIRE {
+                    self.set_block(side, block::AIR, 0);
+                    return None;
+                }
+                self.break_creatively(pos, inventory.held().map_or(0, |s| s.id))
+            }
             0 => {
                 // World.onBlockHit puts out fire on the clicked face.
                 let side = pos + delta(hit.face.min(5));
@@ -38,6 +48,34 @@ impl LocalWorld {
             2 => self.remove(pos, inventory),
             _ => None,
         }
+    }
+
+    /// Release 1.6.4's PlayerControllerMP.onPlayerDestroyBlock in Creative: the block is gone,
+    /// nothing drops and the tool does not wear; a sword in the hand breaks nothing. The half
+    /// of a door, bed or piston that would drop the whole as its other half goes is taken
+    /// after that other half, so it has nothing to drop (as BlockDoor.onBlockHarvested does).
+    fn break_creatively(&mut self, pos: IVec3, tool: u16) -> Option<(u8, u8)> {
+        if matches!(tool, 267 | 268 | 272 | 276 | 283) {
+            return None;
+        }
+        let (id, meta) = self.terrain.block_state(pos);
+        if id == block::AIR {
+            return None;
+        }
+        let other = match id {
+            // The upper half of a door: the lower one drops the door when it is left alone.
+            block::WOOD_DOOR | block::IRON_DOOR if meta & 8 != 0 => Some(pos - IVec3::Y),
+            // The half of a bed with bit 8 set: the other drops the bed.
+            block::BED if meta & 8 != 0 => Some(pos - bed_step(meta)),
+            // A piston's head: its base drops the piston.
+            block::PISTON_EXT => Some(pos - delta(meta & 7)),
+            _ => None,
+        };
+        if let Some(other) = other {
+            self.set_block(other, block::AIR, 0);
+        }
+        self.set_block(pos, block::AIR, 0);
+        Some((id, meta))
     }
 
     /// PlayerControllerSP.sendBlockRemoved: whether the tool can harvest is decided first, then
@@ -132,7 +170,8 @@ impl LocalWorld {
         let plan = (0..128)
             .contains(&hit.pos.y)
             .then(|| placement::plan(&self.terrain, hit, stack, self.player.feet, self.player.yaw));
-        let Some(plan) = plan.flatten() else {
+        // World.canBlockBePlacedAt: not where something that keeps blocks out stands.
+        let Some(plan) = plan.flatten().filter(|plan| self.placement_clear(plan)) else {
             self.use_item(inventory);
             return;
         };
@@ -155,6 +194,29 @@ impl LocalWorld {
             count: stack.count - 1,
             ..stack
         });
+    }
+
+    /// World.checkIfAABBIsClear over the blocks' collision boxes: none of the entities that
+    /// keep blocks out (Entity.preventEntitySpawning: mobs, falling blocks, lit TNT, boats and
+    /// minecarts) is in them. A block with no collision box, a torch or a flower, goes
+    /// anywhere.
+    fn placement_clear(&self, plan: &placement::Placement) -> bool {
+        !plan.blocks.iter().any(|&(p, id, meta)| {
+            crate::shapes::collision(p, id, meta).any(|bb| {
+                self.entities.values().any(|e| {
+                    !e.dead
+                        && matches!(
+                            e.kind,
+                            Kind::Mob(_)
+                                | Kind::Tnt { .. }
+                                | Kind::Falling { .. }
+                                | Kind::Boat { .. }
+                                | Kind::Minecart { .. }
+                        )
+                        && e.bounds().intersects(bb)
+                })
+            })
+        })
     }
 
     /// Item.onItemUse for the items that act on a block: flint and steel lights the face,
@@ -477,16 +539,20 @@ impl LocalWorld {
     /// ItemBow.onItemRightClick: an arrow from the inventory (hotbar first), fired where the
     /// player looks.
     fn shoot(&mut self, inventory: &mut Inventory) {
-        let Some(slot) = (36..45)
-            .chain(9..36)
-            .find(|&i| inventory.slots[i].is_some_and(|s| s.id == 262))
-        else {
-            return;
-        };
-        let stack = inventory.slots[slot].as_mut().expect("found");
-        stack.count -= 1;
-        if stack.count == 0 {
-            inventory.slots[slot] = None;
+        // Release 1.6.4's ItemBow: in Creative it needs no arrow, and its arrows can't be
+        // picked up.
+        if !self.creative {
+            let Some(slot) = (36..45)
+                .chain(9..36)
+                .find(|&i| inventory.slots[i].is_some_and(|s| s.id == 262))
+            else {
+                return;
+            };
+            let stack = inventory.slots[slot].as_mut().expect("found");
+            stack.count -= 1;
+            if stack.count == 0 {
+                inventory.slots[slot] = None;
+            }
         }
         let pitch = 1. / (self.item_random.float() * 0.4 + 0.8);
         let feet = self.player.feet;
@@ -500,7 +566,8 @@ impl LocalWorld {
         let eyes = feet + DVec3::Y * f64::from(1.62_f32) + DVec3::Y * f64::from(0.12_f32);
         let (yaw, look) = (self.player.yaw, self.player.pitch);
         let seed = self.seed_entity();
-        let arrow = Entity::arrow(eyes, yaw, look, Some(Target::Player), true, seed);
+        let own = !self.creative;
+        let arrow = Entity::arrow(eyes, yaw, look, Some(Target::Player), own, seed);
         self.add_entity(arrow);
     }
 

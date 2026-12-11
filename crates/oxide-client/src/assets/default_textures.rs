@@ -48,11 +48,7 @@ pub fn ensure(offline: bool) -> Result<()> {
 
 fn download(folder: &Path) -> Result<()> {
     println!("Downloading the default textures from {ZIP_URL}");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(120)))
-        .build()
-        .into();
+    let agent = agent();
     let json = get(&agent, JSON_URL, MAX_JSON).context("textures.json")?;
     let zip = get(&agent, ZIP_URL, MAX_ZIP).context("textures.zip")?;
     check(&zip, &json)?;
@@ -64,7 +60,17 @@ fn download(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
+/// The client the textures are fetched with: ten seconds to connect, two minutes in all.
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .into()
+}
+
+/// What `url` serves, refused if it is more than `limit` bytes.
+pub(crate) fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
     let mut response = agent.get(url).call()?;
     let mut data = Vec::new();
     response
@@ -76,7 +82,8 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn write(path: &Path, data: &[u8]) -> Result<()> {
+/// Writes a file whole: beside itself first, then under its own name.
+pub(crate) fn write(path: &Path, data: &[u8]) -> Result<()> {
     let mut partial = OsString::from(path.as_os_str());
     partial.push(".part");
     std::fs::write(&partial, data)?;
@@ -104,7 +111,7 @@ fn check(zip: &[u8], json: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn sha256(data: &[u8]) -> String {
+pub(crate) fn sha256(data: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, data)
         .as_ref()
         .iter()

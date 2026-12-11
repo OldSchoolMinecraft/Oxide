@@ -508,3 +508,93 @@ fn grass_items_follow_grass_block_render_fix() {
     let textures = crate::registry::block(block::GRASS).unwrap().textures;
     assert!(textures.iter().all(|t| *t == [2, 0, 3, 3, 3, 3]));
 }
+
+#[test]
+fn enclosed_liquid_is_skipped_without_changing_the_mesh() {
+    use super::*;
+    use std::sync::Arc;
+    // Water, lava, ice, stone, glass and air mixed over two chunks, so liquid cells meet
+    // every kind of neighbour inside a chunk, on its edges and at the world's floor.
+    let ids = [
+        block::WATER_STILL,
+        block::WATER_STILL,
+        block::WATER_STILL,
+        block::WATER_MOVING,
+        block::LAVA_STILL,
+        block::ICE,
+        block::STONE,
+        block::GLASS,
+        block::AIR,
+    ];
+    let mut terrain = Terrain::empty();
+    terrain.lighting.greedy = false;
+    let mut seed = 173_u32;
+    for cx in 0..2 {
+        let mut chunk = crate::chunk::Chunk::new();
+        let c = Arc::make_mut(&mut chunk);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..12 {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    // Mostly water, as a flooded Far Lands chunk is.
+                    let pick = (seed >> 16) % 24;
+                    let id = ids[pick.saturating_sub(15) as usize];
+                    c.set_block(IVec3::new(x, y, z), id, 0);
+                }
+            }
+        }
+        terrain.chunks.insert((cx, 0), chunk);
+    }
+    let (mut liquid, mut skipped) = (0, 0);
+    for cx in 0..2 {
+        let built = Mesh::build_chunk(&terrain, (cx, 0));
+        let mut expected = Mesh::default();
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..12 {
+                    let pos = IVec3::new(cx * 16 + x, y, z);
+                    if is_water(terrain.block(pos)) || is_lava(terrain.block(pos)) {
+                        let before = expected.vertices.len();
+                        expected.liquid_block(&terrain, pos);
+                        liquid += 1;
+                        skipped += usize::from(expected.vertices.len() == before);
+                    }
+                }
+            }
+        }
+        // Debug builds add shader-pack attributes after a block is meshed; they are not compared.
+        let plain = |v: &Vertex| (v.position, v.uv, v.tint, v.shade, v.mode, v.tile);
+        let actual: Vec<_> = built
+            .vertices
+            .iter()
+            .filter(|v| matches!(v.mode, 11. | 37.))
+            .map(plain)
+            .collect();
+        let expected: Vec<_> = expected.vertices.iter().map(plain).collect();
+        assert_eq!(actual, expected);
+        // A face shows exactly where BlockFluid.shouldSideBeRendered says so.
+        let mut faces = 0;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..12 {
+                    let pos = IVec3::new(cx * 16 + x, y, z);
+                    let id = terrain.block(pos);
+                    if !(is_water(id) || is_lava(id)) {
+                        continue;
+                    }
+                    for face in &FACES {
+                        let n = terrain.block(pos + face.normal);
+                        let same = if is_lava(id) { is_lava(n) } else { is_water(n) };
+                        let solid = face.normal.y <= 0 && block::material::is_opaque_cube(n);
+                        faces += usize::from(!(same || n == block::ICE || solid));
+                    }
+                }
+            }
+        }
+        assert_eq!(actual.len(), faces * 4);
+    }
+    assert!(
+        skipped > 500 && liquid - skipped > 500,
+        "{skipped} of {liquid}"
+    );
+}

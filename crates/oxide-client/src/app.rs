@@ -5,6 +5,7 @@ use super::*;
 
 mod benchmarking;
 mod commands;
+mod creative;
 mod editing;
 mod emotes;
 mod events;
@@ -13,7 +14,10 @@ mod game;
 pub(crate) mod gamepad;
 mod input;
 mod items;
+mod languages;
 mod menu;
+mod pets;
+mod presence;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod touch;
 
@@ -135,6 +139,8 @@ impl App {
         // Signs bake their light into the chunk mesh, so Brightness remeshes too.
         let remesh = crate::lighting::set_display_gamma(self.gui.options.gamma) || remesh;
         hud::set_gui_scale(self.gui.options.gui_scale);
+        crate::tooltip::set_modern(self.gui.options.modern_tooltips);
+        crate::object_mesh::set_items_3d(self.gui.options.dropped_items_3d);
         self.camera.set_fov(f32::from(self.gui.options.fov));
         self.camera
             .set_hand_fov(f32::from(self.gui.options.hand_fov));

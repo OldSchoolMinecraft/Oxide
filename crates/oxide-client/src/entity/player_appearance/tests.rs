@@ -30,28 +30,6 @@ fn hydra_skin_defaults_to_slim() -> Result<()> {
     Ok(())
 }
 #[test]
-fn classic_perks_survive_outages() -> Result<()> {
-    let root = std::env::temp_dir().join(format!("oxide-classic-perks-{}", std::process::id()));
-    let access = CacheAccess::default();
-    assert!(!cached_classic("Player", &root, || Ok(false), access)?);
-    assert!(
-        cached_classic("Player", &root, || Ok(true), access)?,
-        "a previously cached false must not hide a newly enabled perk"
-    );
-    assert!(
-        cached_classic("Player", &root, || Err(anyhow::anyhow!("offline")), access)?,
-        "failed requests retain the last confirmed perk"
-    );
-    assert!(
-        !cached_classic("Player", &root, || Ok(false), access)?,
-        "a successful revocation replaces stale true"
-    );
-    std::fs::remove_file(root.join(case_cache_key("Player")).join("Player.json"))?;
-    std::fs::remove_dir(root.join(case_cache_key("Player")))?;
-    std::fs::remove_dir(root)?;
-    Ok(())
-}
-#[test]
 fn cosmetic_mode_invalidates_overrides() {
     let mut appearances = Appearances::fixture(&[(
         "Player",
@@ -60,7 +38,6 @@ fn cosmetic_mode_invalidates_overrides() {
             cape: true,
             modern: true,
             slim: false,
-            classic: true,
         },
     )]);
     appearances.next = 42;
@@ -112,10 +89,9 @@ fn hydra_components_override_independently() -> Result<()> {
         cape: Some(RgbaImage::from_pixel(64, 64, image::Rgba([4, 5, 6, 255]))),
         modern: true,
         slim: true,
-        classic: false,
     };
     let original = combine(Ok(mojang()), HydraOverrides::default(), &fallback)?;
-    assert!(original.modern && original.slim && !original.classic);
+    assert!(original.modern && original.slim);
     assert_eq!(original.skin.get_pixel(0, 0)[0], 1);
     let identical = combine(
         Ok(mojang()),
@@ -134,12 +110,11 @@ fn hydra_components_override_independently() -> Result<()> {
         Ok(mojang()),
         HydraOverrides {
             cape: Some(cloak.clone()),
-            classic: true,
             ..Default::default()
         },
         &fallback,
     )?;
-    assert!(cape_only.slim && cape_only.classic);
+    assert!(cape_only.slim);
     assert_eq!(cape_only.skin.get_pixel(0, 0)[0], 1);
     assert_eq!(cape_only.cape.unwrap(), cloak);
     let skin = RgbaImage::from_pixel(64, 64, image::Rgba([80, 0, 0, 255]));
@@ -223,7 +198,6 @@ fn offline_services_render_default_player() -> Result<()> {
                     cape: false,
                     modern: value.modern,
                     slim: value.slim,
-                    classic: value.classic,
                 },
             )])
         })
@@ -304,7 +278,6 @@ fn cache_clear_rejects_inflight_writes() -> Result<()> {
         cape: None,
         modern: true,
         slim: false,
-        classic: false,
     };
     let result = cached_access(
         "Player",
@@ -357,7 +330,6 @@ fn async_clear_invalidates_appearances() -> Result<()> {
             cape: true,
             modern: false,
             slim: false,
-            classic: false,
         },
     )]);
     appearances.cache = Arc::new(CacheState::new(root));
@@ -416,7 +388,6 @@ fn cached_username_casing_must_match() -> Result<()> {
             cape: None,
             modern: true,
             slim: false,
-            classic: false,
         })
     };
     cached_with("MixedCase", &root, make)?;
@@ -492,7 +463,8 @@ fn disk_cache_keeps_cape_and_legacy_flags() -> Result<()> {
     RgbaImage::from_pixel(64, 32, image::Rgba([80, 20, 30, 255]))
         .save(root.join("fixture-cape.png"))?;
     let value = cached("fixture", &root, &ureq::Agent::new_with_defaults())?;
-    assert!(!value.modern && !value.slim && value.classic);
+    // A manifest an older client wrote still names its classic perk; it is ignored.
+    assert!(!value.modern && !value.slim);
     assert_eq!(value.cape.unwrap().get_pixel(10, 10).0, [80, 20, 30, 255]);
     for file in ["fixture.json", "fixture-skin.png", "fixture-cape.png"] {
         std::fs::remove_file(root.join(file))?;

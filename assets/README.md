@@ -26,6 +26,57 @@ have none. `--preview-colors` explicitly selects the diagnostic palette. Tests t
 compare against the real textures are skipped until the default pack has been
 downloaded once (run the client, or point `OXIDE_HOME` at a data folder that has it).
 
+## Pet textures
+
+The cats', the rabbits', the parrots', the Aether animals', the enderman's and the ender
+dragon's textures and Herobrine's skin are downloaded the same way, and with them Mr Chonks's
+coat, which is Oxide's own (`pets/mr_chonks.png` here), by
+`crates/oxide-client/src/entity/pet/download.rs`, on a thread of its own at launch:
+
+- `<data folder>/pets/textures.zip` from https://os-mc.net/files/oxide/assets/pets.zip
+- `<data folder>/pets/textures.json` from https://os-mc.net/files/oxide/assets/pets.json
+
+The archive keeps each texture where the data folder does (`cat/black.png`,
+`aether/sheepuff.png`, `dragon/dragon.png`, `rabbit/brown.png`), and `pets.json` names its
+SHA-256 as
+`bundle_sha256`. The client
+copies out only the textures the folder lacks, so a player's own are never replaced, and it
+asks the server only while one is missing: once the folder is complete, launches make no
+request. A texture that is missing from the archive too costs one request for `pets.json`
+per launch, and `pets.zip` is fetched again when that names a new archive.
+
+The client has a `pets.json` of its own too, compiled in from `pets/pets.json` here: the
+manifest of the archive it was built with. It follows that one when the server gives it no
+`pets.json`, or one that names no archive, so `pets.zip` alone on the server is enough for
+the clients built with it. The server's `pets.json` is still the one followed when it is
+there, and is how clients already released come to a later archive: without it they refuse
+an archive other than the one they were built with.
+
+To publish the textures, build the pair from a folder laid out as `pets` is and upload both
+files:
+
+    python scripts/build-pet-textures.py <pets folder> [output folder]
+
+The script writes `pets.json` to `pets/pets.json` here as well; commit that with the upload,
+so that the next client built is built with the archive on the server.
+
+Mr Chonks's coat goes into the archive as `cat/mr_chonks.png` from `pets/mr_chonks.png` here,
+whatever the folder given has under that name: to change his coat, change that file and build
+the pair again.
+
+Upload `pets.zip` before `pets.json`, so that the manifest never names an archive that is not
+there yet. Changing a texture on the server does not change it for players who already have
+it; they delete the file from `pets` to fetch it again.
+
+A pet added later has textures no player has yet, so every client asks for the new archive on
+its next launch; the dragon's two textures, the rabbits' eight, the parrots' five, the
+enderman's two, Herobrine's skin and Mr Chonks's coat are fetched that way. Until the server
+has an archive with the new texture in it, that pet is drawn in plain colors. The red dragon
+needs no file: it is painted from the ender dragon's.
+
+The web build downloads none of these, so Mr Chonks's coat is compiled into it; the other
+builds have it only from the archive.
+
 ## Bundled texture packs
 
 `texturepacks/` holds packs embedded in the executable by
@@ -47,5 +98,9 @@ launch, unless a local copy or a custom sound path is found.
 `oxide-logo.png` is the custom Oxide title artwork supplied by the user. It is
 embedded separately, retains its source transparency, and is selected through
 Options > Oxide Settings > Logo: Oxide PNG.
+
+`discord-presence.png` is the picture a Discord presence shows. It is not built into the
+client: it is uploaded to Oxide's Discord application as the Rich Presence art asset named
+`oxide`, which every activity asks for by that name (`net/discord.rs`).
 
 `title-splashes.txt` holds the title screen's splash lines.

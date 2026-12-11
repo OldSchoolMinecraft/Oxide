@@ -61,6 +61,10 @@ struct Options {
     /// Copy a Java Beta 1.7.3 world folder into Oxide saves, then show the menu.
     #[arg(long, value_name = "WORLD_FOLDER")]
     import_world: Option<PathBuf>,
+    /// Copy pet textures: the cats' from a Minecraft 1.2 or later JAR or a resource pack ZIP,
+    /// the Aether animals' from the Aether mod's ZIP.
+    #[arg(long, value_name = "JAR")]
+    pet_textures: Option<PathBuf>,
     /// Time of day for diagnostic previews and snapshots (6000 is noon).
     #[arg(long, default_value_t = 6000)]
     time: i64,
@@ -160,6 +164,14 @@ fn main() -> Result<()> {
         options.username = benchmark::USERNAME.into();
         options.mute = true;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &options.pet_textures {
+        let count = pet::import_textures(path)?;
+        println!(
+            "Pet textures: {count} copied to {}",
+            pet::folder().display()
+        );
+    }
     if let Some(path) = &options.import_world {
         let world = singleplayer::import_world(&singleplayer::worlds_root(), path)?;
         println!("Imported world: {} ({})", world.name, world.path.display());
@@ -180,7 +192,14 @@ fn main() -> Result<()> {
     // Before the first mesh: signs bake display light.
     lighting::set_display_gamma(saved.gamma);
     hud::set_gui_scale(saved.gui_scale);
+    tooltip::set_modern(saved.modern_tooltips);
+    object_mesh::set_items_3d(saved.dropped_items_3d);
     settings::set_offline(options.offline);
+    // The pets' textures are fetched beside the game's own. The benchmark has no pet.
+    #[cfg(not(target_arch = "wasm32"))]
+    if benchmark.is_none() {
+        pet::download_textures();
+    }
     // The "Default" texture pack lives in the data folder, fetched on first launch.
     #[cfg(not(target_arch = "wasm32"))]
     let texture_problem = if options.preview_colors {
@@ -356,10 +375,15 @@ fn main() -> Result<()> {
                 origin,
                 camera.forward(),
                 &atlas.ui.glyph_widths,
+                false,
             );
             renderer.replace_labels(&ghost, &labels);
             renderer.update_sign_text(terrain, &camera, &atlas.ui.glyph_widths);
             renderer.replace_relative_entities(&entities_mesh, origin);
+            // The textures that mesh drew from layers of their own: the pets'.
+            for (layer, pixels) in emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
             if saved.entity_shadows {
                 renderer.replace_shadows(&entity_shadows::build(
                     entities,
@@ -407,7 +431,7 @@ fn main() -> Result<()> {
         }
     }
     println!(
-        "WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: permitted flight; Tab+wheel: flight speed."
+        "WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: flight where the server permits it; Tab+wheel: flight speed."
     );
     let title = if let Some(server) = &options.server {
         format!("Oxide | Beta server {server} | {chunk_count} chunks")
@@ -436,7 +460,7 @@ fn main() -> Result<()> {
         None => statistics::Statistics::load(&options.username),
     };
     statistics.add(1000, 1);
-    let flight = flight::Flight::lookup(&options.username);
+    let flight = flight::Flight::default();
     let mut auto_login = auto_login::AutoLogin::new(settings::root().join("login-passwords.json"));
     if remote.as_ref().is_some_and(|s| !s.is_local())
         && let Some(address) = &options.server
@@ -505,6 +529,19 @@ fn main() -> Result<()> {
         ambient: ambient_particles::Ambient::default(),
         appearances,
         local_entities: entities::Entities::default(),
+        pet: Default::default(),
+        other_pets: Default::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        presence: discord::Presence::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        presence_checked: Instant::now(),
+        #[cfg(not(target_arch = "wasm32"))]
+        presence_since: (String::new(), 0),
+        playing_world: String::new(),
+        new_world_creative: false,
+        creative: Default::default(),
+        language_job: None,
+        creative_job: None,
         perspective: camera::Perspective::FirstPerson,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
@@ -513,6 +550,8 @@ fn main() -> Result<()> {
         emote_view: None,
         emote_anchor: glam::DVec3::ZERO,
         emote_shared: false,
+        emote_next: None,
+        emote_particles_at: Instant::now(),
         emote_editor: None,
         emote_editor_view: camera::Perspective::FirstPerson,
         zoom_mouse: Default::default(),
@@ -566,6 +605,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
+    app.start_language();
+    // The Creative inventory's textures, if an earlier run fetched them.
+    creative_inventory::load_textures();
+    creative_inventory::load_classic_texture();
     let ran = event_loop.run_app(&mut app);
     if let Some(renderer) = &mut app.renderer {
         renderer.cancel_startup();
@@ -649,6 +692,29 @@ struct App {
     ambient: ambient_particles::Ambient,
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,
+    /// The animal that follows the player. On a server it is there only for a player with
+    /// `oxide.pets`, and a Hydra server has the other players' clients draw it too.
+    pet: pet::Companion,
+    /// The other players' pets, which a Hydra server tells of.
+    other_pets: pet::Others,
+    /// What Discord shows of the game (`app::presence`).
+    #[cfg(not(target_arch = "wasm32"))]
+    presence: discord::Presence,
+    #[cfg(not(target_arch = "wasm32"))]
+    presence_checked: Instant,
+    /// The first line of the activity shown and when it began, in seconds since 1970.
+    #[cfg(not(target_arch = "wasm32"))]
+    presence_since: (String, u64),
+    /// The name of the singleplayer world being played.
+    playing_world: String,
+    /// The world about to open was just created in Creative mode.
+    new_world_creative: bool,
+    /// The Creative inventory, which a Creative world opens in place of the player's own.
+    creative: creative_inventory::Creative,
+    /// A language being fetched (`app::languages`).
+    language_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
+    /// The Creative inventory's textures being fetched (`app::creative`).
+    creative_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
     perspective: camera::Perspective,
     /// The emotes the wheel offers.
     emotes: emote::Library,
@@ -661,6 +727,10 @@ struct App {
     emote_anchor: glam::DVec3,
     /// The emote playing was sent to the Hydra channel, so its end is owed there too.
     emote_shared: bool,
+    /// The emote to play once the held one being let go has played back to its start.
+    emote_next: Option<Arc<emote::Clip>>,
+    /// When the emotes' particles were last given off.
+    emote_particles_at: Instant,
     /// The emote editor, while it is open (`app::editing`).
     emote_editor: Option<emote_editor::Editor>,
     /// The view to return to when the editor closes.

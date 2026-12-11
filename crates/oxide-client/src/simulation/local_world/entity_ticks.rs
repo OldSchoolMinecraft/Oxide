@@ -18,6 +18,9 @@ impl LocalWorld {
 
     /// The end of World.loadedEntityList.
     pub(super) fn join(&mut self, entity: Entity) {
+        if matches!(entity.kind, Kind::Boat(_)) {
+            self.boat_ids = None;
+        }
         self.entities.insert(self.next_entity, entity);
         self.next_entity += 1;
     }
@@ -43,6 +46,14 @@ impl LocalWorld {
     /// included, each with the chunks 32 blocks around it loaded; the player in its place.
     pub(super) fn update_entities(&mut self) {
         self.update_bolts();
+        self.loaded_areas.clear();
+        self.boat_ids = Some(
+            self.entities
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, Kind::Boat(_)))
+                .map(|(&id, _)| id)
+                .collect(),
+        );
         let mut cursor = i32::MIN;
         let mut player = false;
         loop {
@@ -63,6 +74,7 @@ impl LocalWorld {
                 self.update_entity(id);
             }
         }
+        self.boat_ids = None;
     }
 
     /// World.updateEntities: a rider waits for its mount's update, unless the mount is dead
@@ -144,63 +156,83 @@ impl LocalWorld {
         }
     }
 
+    /// World.updateEntityWithOptionalForce's check: the chunks 32 blocks around `p` are all
+    /// loaded. An area found loaded stays so for the rest of the pass.
+    fn loaded_around(&mut self, p: IVec3) -> bool {
+        let around = IVec3::new(32, 0, 32);
+        let area = (chunk_of(p - around), chunk_of(p + around));
+        if self.loaded_areas.contains(&area) {
+            return true;
+        }
+        let (low, high) = area;
+        let loaded = (low.0..=high.0)
+            .all(|x| (low.1..=high.1).all(|z| self.terrain.chunks.contains_key(&(x, z))));
+        if loaded && self.loaded_areas.len() < 64 {
+            self.loaded_areas.push(area);
+        }
+        loaded
+    }
+
     fn update_entity(&mut self, id: i32) {
         let entity = self.entities.get_mut(&id).expect("listed");
         let p = entity.position.floor().as_ivec3();
-        let around = IVec3::new(32, 0, 32);
-        let (low, high) = (chunk_of(p - around), chunk_of(p + around));
-        let loaded = (low.0..=high.0)
-            .all(|x| (low.1..=high.1).all(|z| self.terrain.chunks.contains_key(&(x, z))));
         entity.previous = entity.position;
         let (mount, dead) = (entity.riding, entity.dead);
+        let tick: fn(&mut Self, i32) = match entity.kind {
+            Kind::Item { .. } => Self::tick_item,
+            Kind::Falling { .. } => Self::tick_falling,
+            Kind::Tnt { .. } => Self::tick_tnt,
+            Kind::Mob(_) => Self::tick_mob,
+            Kind::Arrow(_) => Self::tick_arrow,
+            Kind::Thrown { .. } => Self::tick_thrown,
+            Kind::Fireball { .. } => Self::tick_fireball,
+            Kind::Painting { .. } => Self::tick_painting,
+            Kind::Boat(_) => Self::tick_boat,
+            Kind::Minecart(_) => Self::tick_minecart,
+            Kind::Fish { .. } => Self::tick_hook,
+        };
+        // Arrows, snowballs, eggs and fireballs move without Entity.moveEntity, and
+        // paintings don't move, so they press nothing.
+        let flies = matches!(
+            entity.kind,
+            Kind::Arrow(_) | Kind::Thrown { .. } | Kind::Fireball { .. } | Kind::Painting { .. }
+        );
+        let loaded = self.loaded_around(p);
         let gone = mount.is_some_and(|v| self.entities.get(&v).is_none_or(|v| v.dead));
         if !dead && loaded && gone {
             // Entity.updateRidden: off a dead mount, without an update this tick.
             self.unseat(Target::Entity(id));
         } else if !dead && loaded {
-            let entity = self.entities.get_mut(&id).expect("listed");
             if mount.is_some() {
+                let entity = self.entities.get_mut(&id).expect("listed");
                 entity.motion.velocity = DVec3::ZERO;
             }
-            match entity.kind {
-                Kind::Item { .. } => self.tick_item(id),
-                Kind::Falling { .. } => self.tick_falling(id),
-                Kind::Tnt { .. } => self.tick_tnt(id),
-                Kind::Mob(_) => self.tick_mob(id),
-                Kind::Arrow(_) => self.tick_arrow(id),
-                Kind::Thrown { .. } => self.tick_thrown(id),
-                Kind::Fireball { .. } => self.tick_fireball(id),
-                Kind::Painting { .. } => self.tick_painting(id),
-                Kind::Boat(_) => self.tick_boat(id),
-                Kind::Minecart(_) => self.tick_minecart(id),
-                Kind::Fish { .. } => self.tick_hook(id),
-            }
+            tick(self, id);
             if let Some(v) = self.entities[&id].riding {
                 self.position_rider(v, Target::Entity(id));
             }
-            // Arrows, snowballs, eggs and fireballs move without Entity.moveEntity, and
-            // paintings don't move, so they press nothing.
             let entity = &self.entities[&id];
-            let flies = matches!(
-                entity.kind,
-                Kind::Arrow(_)
-                    | Kind::Thrown { .. }
-                    | Kind::Fireball { .. }
-                    | Kind::Painting { .. }
-            );
+            let mut at = entity.position;
             if !entity.dead && !flies {
-                self.press_plates(entity.bounds().inflate(DVec3::splat(-0.001)));
+                let inside = entity.bounds().inflate(DVec3::splat(-0.001));
+                self.press_plates(inside);
+                at = self.entities[&id].position;
             }
             // Chunk.hasEntities: chunks with entities save as time passes; the chunk it left
             // too, so it doesn't keep a copy on disk.
-            let at = self.entities[&id].position.floor().as_ivec3();
-            self.occupied.insert(chunk_of(p));
-            self.occupied.insert(chunk_of(at));
+            let (from, to) = (chunk_of(p), chunk_of(at.floor().as_ivec3()));
+            self.occupied.insert(from);
+            if to != from {
+                self.occupied.insert(to);
+            }
         }
-        if loaded {
+        let entity = &self.entities[&id];
+        let mut dead = entity.dead;
+        if loaded && entity.rider.is_some() {
             self.update_rider(id);
+            dead = self.entities[&id].dead;
         }
-        if self.entities[&id].dead {
+        if dead {
             let gone = self.entities.remove(&id);
             self.gone.push((id, false));
             // EntityPlayer.fishEntity keeps a hook that went by itself.
@@ -270,18 +302,18 @@ impl LocalWorld {
             return;
         }
         let area = item.bounds().inflate(DVec3::new(0.5, 0., 0.5));
-        let near: Vec<i32> = self
-            .entities
-            .iter()
-            .filter(|&(&other, e)| {
+        // Only the dropped items beside it are asked, in ID order.
+        let mut near = Vec::new();
+        self.entities.dropped_near(area, &mut near);
+        near.retain(|&other| {
+            self.entities.get(&other).is_some_and(|e| {
                 other != id
                     && !e.dead
                     && matches!(e.kind, Kind::Item { stack: s, .. }
                         if s.id == stack.id && s.damage == stack.damage)
                     && e.bounds().intersects(area)
             })
-            .map(|(&other, _)| other)
-            .collect();
+        });
         for other in near {
             if self.combine_items(id, other) == Some(id) {
                 break;
@@ -432,13 +464,26 @@ impl LocalWorld {
         let mut total = DVec3::ZERO;
         let mut riding = riding;
         let mut boarded = None;
-        for (&other, entity) in self.entities.iter_mut() {
-            if other != id
-                && matches!(entity.kind, Kind::Minecart(_))
-                && !entity.dead
-                && entity.rider != Some(Target::Entity(id))
-                && entity.bounds().intersects(reach)
-            {
+        // The carts, mobs and boats it touches, in ID order: only the solid entities near it
+        // are asked, not every arrow and dropped item in the world.
+        let mut touching = std::mem::take(&mut self.touching);
+        self.entities.solid_near(reach, &mut touching);
+        for &other in &touching {
+            let touched = |entity: &Entity| {
+                other != id
+                    && !entity.dead
+                    && entity.rider != Some(Target::Entity(id))
+                    && match entity.kind {
+                        Kind::Minecart(_) => true,
+                        Kind::Mob(_) | Kind::Boat(_) => riding != Some(other),
+                        _ => false,
+                    }
+                    && entity.bounds().intersects(reach)
+            };
+            let Some(entity) = self.entities.get_mut_if(other, touched) else {
+                continue;
+            };
+            if matches!(entity.kind, Kind::Minecart(_)) {
                 let v = entity.motion.velocity;
                 if minecarts::cart_type(entity) == 0
                     && v.x * v.x + v.z * v.z > 0.01
@@ -455,18 +500,11 @@ impl LocalWorld {
                 }
                 continue;
             }
-            if other != id
-                && matches!(entity.kind, Kind::Mob(_) | Kind::Boat(_))
-                && !entity.dead
-                && entity.rider != Some(Target::Entity(id))
-                && riding != Some(other)
-                && entity.bounds().intersects(reach)
-            {
-                let push = collision_push(position, entity.position);
-                entity.motion.velocity -= push;
-                total += push;
-            }
+            let push = collision_push(position, entity.position);
+            entity.motion.velocity -= push;
+            total += push;
         }
+        self.touching = touching;
         if self.life.death_time <= 20
             && self.vehicle != Some(id)
             && self.player_box().intersects(reach)

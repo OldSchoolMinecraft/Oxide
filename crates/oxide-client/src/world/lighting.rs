@@ -94,8 +94,14 @@ pub fn display_brightness(level: u8, dimension: i8) -> f32 {
 /// RenderHelper's two directional lights and ambient material contribution.
 /// Clamp after multiplying the material/world brightness, as fixed-function GL did.
 pub fn model_light(normal: Vec3) -> f32 {
-    let a = Vec3::new(0.2, 1., -0.7).normalize();
-    let b = Vec3::new(-0.2, 1., 0.7).normalize();
+    // The two lights' directions, worked out once: every face of every model asks.
+    static LIGHTS: std::sync::OnceLock<[Vec3; 2]> = std::sync::OnceLock::new();
+    let [a, b] = *LIGHTS.get_or_init(|| {
+        [
+            Vec3::new(0.2, 1., -0.7).normalize(),
+            Vec3::new(-0.2, 1., 0.7).normalize(),
+        ]
+    });
     0.4 + 0.6 * (normal.dot(a).max(0.) + normal.dot(b).max(0.))
 }
 
@@ -402,6 +408,40 @@ impl Terrain {
         };
         [sample(center), a, b, diagonal]
     }
+    /// The block at `p` and its `brightness_sample` for a source emitting `emission` (in the
+    /// sample's block-light bits), with one chunk lookup, or none when `p` is in `home`.
+    fn lit_cell(
+        &self,
+        home: Option<(crate::terrain::ChunkPos, &crate::chunk::Chunk)>,
+        p: IVec3,
+        emission: u8,
+    ) -> (u8, u8) {
+        if p.y < 0 {
+            return (block::AIR, emission);
+        }
+        if p.y >= 128 {
+            return (block::AIR, max_sample(15, emission));
+        }
+        let key = (p.x >> 4, p.z >> 4);
+        let chunk = match home {
+            Some((at, chunk)) if at == key => chunk,
+            _ => match self.chunks.get(&key) {
+                Some(chunk) => chunk,
+                None => return (block::AIR, emission),
+            },
+        };
+        let index = (((p.x & 15) * 16 + (p.z & 15)) * 128 + p.y) as usize;
+        let id = chunk.block[index];
+        let light = if matches!(
+            id,
+            block::SLAB | block::FARMLAND | block::WOOD_STAIR | block::COBBLESTONE_STAIR
+        ) {
+            self.light_sample(p)
+        } else {
+            light_sample(chunk.block_light.get(index), chunk.sky_light.get(index))
+        };
+        (id, max_sample(light, emission))
+    }
     /// `face_light_samples` for each of a face's corners. Corners share the
     /// centre and edge samples, so each is read once per face.
     pub fn face_light_corners(
@@ -412,15 +452,20 @@ impl Terrain {
         corners: &[[f32; 3]; 4],
         inset: bool,
     ) -> [[u8; 4]; 4] {
-        let sample = |p| self.brightness_sample(p, id);
+        let emission = properties(id).emission << 4;
         if !self.lighting.smooth || self.lighting.alpha {
-            return [[sample(if inset && normal != IVec3::NEG_Y {
+            let p = if inset && normal != IVec3::NEG_Y {
                 pos
             } else {
                 pos + normal
-            }); 4]; 4];
+            };
+            return [[self.lit_cell(None, p, emission).1; 4]; 4];
         }
         let center = pos + normal;
+        // Nearly every sample of a face is in the centre's chunk: find it once.
+        let key = (center.x >> 4, center.z >> 4);
+        let home = self.chunks.get(&key).map(|chunk| (key, &**chunk));
+        let sample = |p| self.lit_cell(home, p, emission).1;
         let (u, v) = if normal.y != 0 {
             (0, 2)
         } else if normal.x != 0 {
@@ -436,8 +481,8 @@ impl Terrain {
         let du = [step(u, -1), step(u, 1)];
         let dv = [step(v, -1), step(v, 1)];
         let edge = |d: IVec3| {
-            let p = center + d;
-            (sample(p), properties(self.block(p)).ao_transparent)
+            let (block, light) = self.lit_cell(home, center + d, emission);
+            (light, properties(block).ao_transparent)
         };
         let a = du.map(edge);
         let b = dv.map(edge);

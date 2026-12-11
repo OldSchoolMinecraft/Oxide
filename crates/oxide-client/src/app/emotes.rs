@@ -101,6 +101,29 @@ impl App {
         {
             return;
         }
+        // A held emote that replays, chosen again, plays again from where it replays from:
+        // another puff. The other players' clients are told as for a new one.
+        if let Some(held) = &mut local.emote
+            && held.clip.id == clip.id
+            && held.replay(now)
+        {
+            self.emote_shared = self
+                .remote
+                .as_ref()
+                .is_some_and(|session| session.share_emote(&clip));
+            return;
+        }
+        // A held emote is let go first, and plays back the way it came: this one follows it.
+        // Chosen again, the held one itself is only let go.
+        if let Some(held) = &mut local.emote
+            && held.clip.hold
+            && !held.finished(now)
+        {
+            held.stop(now);
+            self.emote_next = (held.clip.id != clip.id).then_some(clip);
+            return;
+        }
+        self.emote_next = None;
         local.emote = Some(emote::Playing::new(clip.clone(), now));
         // Other Oxide players see it too, where the server runs HydraProtocol.
         self.emote_shared = self
@@ -108,7 +131,10 @@ impl App {
             .as_ref()
             .is_some_and(|session| session.share_emote(&clip));
         self.emote_anchor = self.player.feet;
-        if self.perspective == camera::Perspective::FirstPerson {
+        // An emote that is seen in first person is watched from where the player is.
+        if self.perspective == camera::Perspective::FirstPerson
+            && clip.first_person == emote::FirstPerson::No
+        {
             self.emote_view = Some(self.perspective);
             self.perspective = camera::Perspective::Front;
         }
@@ -116,7 +142,101 @@ impl App {
 
     /// Each frame: opens and shuts the wheel with its key, ends the emote when the player does
     /// something else, and gives the view back once it is over.
+    /// The view the world is drawn from: the camera's, with the eyes of a player who sees
+    /// their emote's body in first person taken down as far as it has gone (sitting).
+    pub(super) fn emote_view(&self, terrain: Option<&crate::terrain::Terrain>) -> Camera {
+        let mut view = self.camera.view(self.perspective, terrain);
+        let drop = self
+            .local_entities
+            .tracked
+            .get(&0)
+            .and_then(|local| local.emote.as_ref())
+            .filter(|_| self.perspective == camera::Perspective::FirstPerson)
+            .map_or(0., |playing| playing.eye_drop(Instant::now()));
+        if drop != 0. {
+            view.set_position(view.precise_position() - glam::DVec3::Y * f64::from(drop));
+        }
+        view
+    }
+
+    /// The particles the emotes being played give off (a cigarette's smoke), the player's own
+    /// and the other players', since this was last asked; none with particles off.
+    fn emote_particles(&mut self, now: Instant) {
+        use crate::ambient_particles::Spawned;
+        let before = std::mem::replace(&mut self.emote_particles_at, now);
+        let Some(session) = self
+            .remote
+            .as_ref()
+            .filter(|_| self.gui.options.particles != 2)
+        else {
+            return;
+        };
+        let own = session.entities.own_id;
+        let others = session
+            .entities
+            .tracked
+            .iter()
+            .filter(|(id, _)| Some(**id) != own)
+            .map(|(_, entity)| entity);
+        let mut given = Vec::new();
+        // In first person the player's own would be smoke in their eyes: they are left out,
+        // but for an emote that is seen there.
+        let own_shown = self.perspective != camera::Perspective::FirstPerson
+            || self
+                .local_entities
+                .tracked
+                .get(&0)
+                .and_then(|local| local.emote.as_ref())
+                .is_some_and(|playing| playing.clip.first_person != emote::FirstPerson::No);
+        // Seen in first person, the player's own come from where the emote is drawn: turned
+        // about the eyes with the view.
+        let first_person = self.perspective == camera::Perspective::FirstPerson;
+        let (eyes, view) = (self.camera.precise_position(), self.camera.forward());
+        let local = self
+            .local_entities
+            .tracked
+            .get(&0)
+            .filter(|_| own_shown)
+            .map(|entity| (first_person, entity));
+        for (turned, entity) in local
+            .into_iter()
+            .chain(others.map(|entity| (false, entity)))
+        {
+            let Some(playing) = &entity.emote else {
+                continue;
+            };
+            let due = playing.particles(before, now);
+            if due.is_empty() {
+                continue;
+            }
+            let places = crate::entity_mesh::emote_emitters(entity, Some(&session.terrain), now);
+            // What is held in view turns with it; a body seen there stays where it is.
+            let turn = (turned && playing.clip.first_person == emote::FirstPerson::Hands)
+                .then(|| crate::entity_mesh::first_person_turn(entity, now, view).as_dquat());
+            for (index, mut position, mut velocity) in places {
+                if !due.contains(&index) {
+                    continue;
+                }
+                if let Some(turn) = turn {
+                    position = eyes + turn * (position - eyes);
+                    velocity = turn * velocity;
+                }
+                given.push((playing.clip.particles[index].particle, position, velocity));
+            }
+        }
+        let dimension = session.dimension;
+        for (particle, position, velocity) in given {
+            let kind = match particle {
+                emote::Particle::Smoke => Spawned::Smoke,
+                emote::Particle::LargeSmoke => Spawned::LargeSmoke,
+                emote::Particle::Flame => Spawned::Flame,
+            };
+            self.ambient.spawned(kind, position, velocity, dimension);
+        }
+    }
+
     pub(super) fn update_emote(&mut self, now: Instant, seconds: f32) {
+        self.emote_particles(now);
         // The editor poses the player itself; the other players' emotes still play.
         if self.update_emote_editor(now, seconds) {
             if let Some(session) = &mut self.remote {
@@ -133,24 +253,34 @@ impl App {
             self.emote_wheel.close();
         }
         // A screen over the game ends the emote too: the inventory draws the player itself.
-        let interrupted = self.sneaking()
+        // A held pose is carried about until its player sneaks or plays another.
+        let sneaking = self.sneaking();
+        let interrupted = sneaking
             || self.gui.screen != gui::Screen::Game
             || (self.captured && (self.attacking || self.using_item));
         let moved = self.player.feet.distance_squared(self.emote_anchor) > MOVED * MOVED;
-        let mut fading = false;
+        let (mut fading, mut resting) = (false, false);
         let playing = self
             .local_entities
             .tracked
             .get_mut(&0)
             .is_some_and(|local| {
-                let busy = local.riding.is_some() || local.sleeping.is_some() || local.hurt(now);
+                let lying = local.riding.is_some() || local.sleeping.is_some();
+                let busy = lying || local.hurt(now);
+                let dying = local.dying();
                 let Some(playing) = &mut local.emote else {
                     return false;
                 };
-                if interrupted || busy || (moved && playing.clip.cancel_on_move) {
+                let stop = if playing.clip.hold {
+                    sneaking || lying || dying
+                } else {
+                    interrupted || busy
+                };
+                if stop || (moved && playing.clip.cancel_on_move) {
                     playing.stop(now);
                 }
                 fading = playing.stopping();
+                resting = playing.resting(now);
                 if playing.finished(now) {
                     local.emote = None;
                 }
@@ -166,7 +296,15 @@ impl App {
         if let Some(session) = &mut self.remote {
             session.advance_remote_emotes(now);
         }
-        if !playing && let Some(view) = self.emote_view.take() {
+        // The emote chosen while a held one was still to be let go.
+        if !playing && let Some(next) = self.emote_next.take() {
+            self.play_emote(next);
+            return;
+        }
+        // A held pose is walked about with in the player's own view.
+        if (!playing || resting)
+            && let Some(view) = self.emote_view.take()
+        {
             // F5 during the emote keeps the view the player chose.
             if self.perspective == camera::Perspective::Front {
                 self.perspective = view;

@@ -1,26 +1,22 @@
 use super::*;
 #[test]
-fn permission_is_exact_and_fails_closed() {
-    for json in [
-        "",
-        "{}",
-        "null",
-        r#"{"perks":["flight","STAFF_MENU"]}"#,
-        r#"{"perks":"staff_menu"}"#,
-    ] {
-        assert!(!granted(json));
-    }
-    assert!(granted(r#"{"perks":["staff_menu"]}"#));
-    let mut flight = Flight {
-        allowed: false,
-        active: false,
-        reply: None,
-    };
+fn flight_needs_the_servers_permission() {
+    let mut flight = Flight::default();
     flight.toggle();
-    assert!(!flight.active);
-    flight.allowed = true;
+    assert!(
+        !flight.active,
+        "nothing is permitted until the server says so"
+    );
+    flight.permit(true);
+    assert!(!flight.active, "a permission alone starts no flight");
     flight.toggle();
     assert!(flight.active);
+    flight.toggle();
+    assert!(!flight.active);
+    flight.toggle();
+    // The server takes the permission back in the air: the flight ends and R does nothing.
+    flight.permit(false);
+    assert!(!flight.active);
     flight.toggle();
     assert!(!flight.active);
 }

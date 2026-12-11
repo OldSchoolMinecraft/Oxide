@@ -65,6 +65,7 @@ fn block_scenes_match_java() {
 #[test]
 fn item_models_use_item_bounds() {
     for (id, count, min, max) in [
+        (44, 24, [0., 0., 0.], [1., 0.5, 1.]),
         (77, 24, [0.3125, 0.375, 0.375], [0.6875, 0.625, 0.625]),
         (78, 24, [0., 0., 0.], [1., 0.125, 1.]),
         (53, 48, [0., 0., 0.], [1., 1., 1.]),
@@ -86,7 +87,7 @@ fn item_models_use_item_bounds() {
                 .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max),
             Vec3::from_array(max)
         );
-        assert!(std::ptr::eq(mesh, inventory_shape(id, 15).unwrap()));
+        assert_eq!(inventory_shape(id, 15).unwrap().vertices.len(), count);
         let now = std::time::Instant::now();
         let mut entities = crate::entities::Entities::default();
         entities
@@ -112,5 +113,49 @@ fn item_models_use_item_bounds() {
             count,
             "dropped item {id} used world geometry"
         );
+    }
+}
+
+/// RenderBlocks.renderBlockFence is renderStandardBlock for the post and each rail: a side
+/// is lit from the cell it faces under smooth lighting, and from the fence's own cell (the
+/// bottom from the cell below) without it.
+#[test]
+fn fence_faces_are_lit_as_a_cube_is() {
+    let pos = IVec3::new(8, 64, 8);
+    for smooth in [true, false] {
+        let mut terrain = Terrain::empty();
+        terrain.lighting.smooth = smooth;
+        let mut chunk = crate::chunk::Chunk::new();
+        let c = Arc::make_mut(&mut chunk);
+        c.sky_light.inner.fill(0);
+        c.set_block(pos, 85, 0);
+        // Dark, but for a lit column to the east of the fence.
+        for y in 62..67 {
+            for z in 6..11 {
+                c.set_block_light(IVec3::new(9, y, z), 12);
+            }
+        }
+        terrain.chunks.insert((0, 0), chunk);
+        let mut mesh = Mesh::default();
+        assert!(append(&mut mesh, &terrain, pos, 85, 0));
+        let lit = |normal: Vec3| {
+            let quads = mesh.vertices.as_chunks::<4>().0;
+            let quad = quads
+                .iter()
+                .find(|q| {
+                    let p = q.map(|v| Vec3::from_array(v.position));
+                    (p[1] - p[0]).cross(p[2] - p[0]).normalize() == normal
+                })
+                .unwrap();
+            quad.map(|v| v.lit_shade(0, 0))
+        };
+        let dark = crate::lighting::sample_brightness([0; 4], 0, 0);
+        let east = lit(Vec3::X);
+        if smooth {
+            assert!(east.iter().all(|&shade| shade > dark), "{east:?}");
+        } else {
+            assert_eq!(east, [dark; 4]);
+        }
+        assert_eq!(lit(Vec3::NEG_X), [dark; 4]);
     }
 }

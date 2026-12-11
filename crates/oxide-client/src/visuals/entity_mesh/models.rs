@@ -288,7 +288,17 @@ pub(super) fn biped(
     super::props::models(b, &pose, slim);
 }
 
-pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], kind: u8) {
+/// ModelQuadruped as a pig (`kind` 90), a sheep (91) or a cow (92), in the builder's material.
+/// A sheep's wool is drawn in `wool`; `puffed` swells it as the Aether's sheepuff swells
+/// (ModelSheepuff3).
+pub(super) fn quadruped(
+    b: &mut Builder<'_>,
+    entity: &Entity,
+    swing: [f32; 2],
+    kind: u8,
+    wool: Material,
+    puffed: bool,
+) {
     use std::f32::consts::FRAC_PI_2;
     let leg = if kind == 90 { 6. } else { 12. };
     let (head_p, head_min, head_size, body_p, body_min, body_size, body_uv) = match kind {
@@ -320,11 +330,29 @@ pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], k
             [28, 8],
         ),
     };
+    // ModelQuadruped.render of release 1.6.4, for a young pet (`pet`): the head keeps its size,
+    // set lower and forward (ModelPig's less low, ModelCow's further forward), over a body and
+    // legs half the size.
+    let (head_root, body_root) = if entity.byte(12) != 0 {
+        let (down, forward) = match kind {
+            90 => (4., 4.),
+            92 => (8., 6.),
+            _ => (8., 4.),
+        };
+        (
+            Some(Mat4::from_translation(Vec3::new(0., -down, forward))),
+            Some(Mat4::from_scale(Vec3::splat(0.5))),
+        )
+    } else {
+        (None, None)
+    };
+    b.root = head_root;
     b.add(Part::java(head_p, head_min, head_size, [0, 0]).java_rotate(
         b.angles.pitch,
         b.angles.head_turn,
         0.,
     ));
+    b.root = body_root;
     b.add(Part::java(body_p, body_min, body_size, body_uv).java_rotate(FRAC_PI_2, 0., 0.));
     let x = if kind == 92 { 4. } else { 3. };
     let front = if kind == 92 { -6. } else { -5. };
@@ -341,6 +369,7 @@ pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], k
         );
     }
     if kind == 92 {
+        b.root = head_root;
         for x in [-4., 3.] {
             b.add(
                 Part::java([0., 3., -7.], [x, -5., -4.], [1., 3., 1.], [22, 0]).java_rotate(
@@ -350,13 +379,14 @@ pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], k
                 ),
             );
         }
+        b.root = body_root;
         b.add(
             Part::java([0., 14., 6.], [-2., -3., 0.], [4., 6., 2.], [52, 0])
                 .java_rotate(FRAC_PI_2, 0., 0.),
         );
     }
     if kind == 91 && entity.byte(16) & 16 == 0 {
-        b.material = Material::Skin(Skin::SheepFur);
+        b.material = wool;
         let colors = [
             [1., 1., 1.],
             [0.95, 0.7, 0.2],
@@ -377,15 +407,22 @@ pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], k
         ];
         let color = colors[usize::from(entity.byte(16) & 15)];
         b.tint = std::array::from_fn(|i| b.tint[i] * color[i]);
+        b.root = head_root;
         b.add(
             Part::java([0., 6., -8.], [-3., -4., -4.], [6., 6., 6.], [0, 0])
                 .java_rotate(b.angles.pitch, b.angles.head_turn, 0.)
                 .inflate(0.6),
         );
+        b.root = body_root;
+        let (wool_min, swell) = if puffed {
+            ([body_min[0], body_min[1] + 2., body_min[2]], 3.75)
+        } else {
+            (body_min, 1.75)
+        };
         b.add(
-            Part::java(body_p, body_min, body_size, body_uv)
+            Part::java(body_p, wool_min, body_size, body_uv)
                 .java_rotate(FRAC_PI_2, 0., 0.)
-                .inflate(1.75),
+                .inflate(swell),
         );
         for (i, (x, z)) in [(-3., 7.), (3., 7.), (-3., -5.), (3., -5.)]
             .into_iter()
@@ -398,6 +435,7 @@ pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], k
             );
         }
     }
+    b.root = None;
 }
 
 /// ModelCreeper, every box grown by `inflation` (2 for the powered creeper's glow).
@@ -421,6 +459,11 @@ pub(super) fn creeper(b: &mut Builder<'_>, swing: [f32; 2], inflation: f32) {
 }
 
 pub(super) fn chicken(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], time: f32) {
+    // ModelChicken.render of release 1.6.4, for a young pet (`pet`): the head, bill and chin
+    // keep their size, set lower and forward, over a body, legs and wings half the size.
+    let young = entity.byte(12) != 0;
+    let body_root = young.then(|| Mat4::from_scale(Vec3::splat(0.5)));
+    b.root = body_root;
     b.add(
         Part::java([0., 16., 0.], [-3., -4., -3.], [6., 8., 6.], [0, 9]).java_rotate(
             std::f32::consts::FRAC_PI_2,
@@ -428,6 +471,7 @@ pub(super) fn chicken(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], tim
             0.,
         ),
     );
+    b.root = young.then(|| Mat4::from_translation(Vec3::new(0., -5., 2.)));
     for (min, size, uv) in [
         ([-2., -6., -2.], [4., 6., 3.], [0, 0]),
         ([-2., -4., -4.], [4., 2., 2.], [14, 0]),
@@ -439,6 +483,7 @@ pub(super) fn chicken(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], tim
             0.,
         ));
     }
+    b.root = body_root;
     for (i, x) in [-2., 1.].into_iter().enumerate() {
         b.add(
             Part::java([x, 19., 1.], [-1., 0., -3.], [3., 5., 3.], [26, 0]).java_rotate(
@@ -464,6 +509,7 @@ pub(super) fn chicken(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], tim
             .java_rotate(0., 0., -side * flap),
         );
     }
+    b.root = None;
 }
 
 pub(super) fn spider(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
@@ -611,4 +657,341 @@ pub(super) fn wolf(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], now: I
             shake(-0.2),
         ),
     );
+}
+
+/// ModelOcelot of release 1.6.4, a pet cat (`pet`): standing, sneaking, sprinting or sitting as
+/// setLivingAnimations poses it, a tamed cat four fifths the size (RenderOcelot) and a kitten
+/// with ModelOcelot.render's young proportions.
+pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    let (phase, amount) = entity.limb_pose(now);
+    let sitting = entity.byte(16) & 1 != 0;
+    let sneaking = entity.byte(0) & 2 != 0;
+    let sprinting = entity.byte(0) & 8 != 0;
+    if entity.byte(16) & 4 != 0 {
+        b.scale *= 0.8;
+    }
+    // Each part's pivot as [y, z], and the turns about X, as the model has them at rest.
+    let (mut body, mut body_turn) = ([12., -10.], FRAC_PI_2);
+    let mut head = [15., -9.];
+    let (mut tail, mut tail_turn) = ([15., 8.], 0.9);
+    let mut tip = [20., 14.];
+    let (mut front, mut back) = ([13.8, -5.], [18., 5.]);
+    let stride = |offset: f32| animation_cos(phase * 0.6662 + offset) * amount;
+    // The tail's second half swings with the stride, least at a run.
+    let swing = |reach: f32| 1.7278761 + reach * animation_cos(phase) * amount;
+    // The legs: back left, back right, front left, front right.
+    let walk = [stride(0.), stride(PI), stride(PI), stride(0.)];
+    let (legs, tip_turn) = if sitting {
+        body_turn = FRAC_PI_4;
+        body = [body[0] - 4., body[1] + 5.];
+        head = [head[0] - 3.3, head[1] + 1.];
+        tail = [tail[0] + 8., tail[1] - 2.];
+        tip = [tip[0] + 2., tip[1] - 0.8];
+        tail_turn = 1.7278761;
+        front = [15.8, -7.];
+        back = [21., 1.];
+        ([-FRAC_PI_2, -FRAC_PI_2, -0.15707964, -0.15707964], 2.670354)
+    } else if sneaking {
+        body[0] += 1.;
+        head[0] += 2.;
+        tail[0] += 1.;
+        tip = [tip[0] - 4., tip[1] + 2.];
+        tail_turn = FRAC_PI_2;
+        (walk, swing(0.47123894))
+    } else if sprinting {
+        tip = [tail[0], tip[1] + 2.];
+        tail_turn = FRAC_PI_2;
+        (
+            [stride(0.), stride(0.3), stride(PI + 0.3), stride(PI)],
+            swing(0.31415927),
+        )
+    } else {
+        (walk, swing(FRAC_PI_4))
+    };
+    // Mr Chonks (`pet::Coat::Chonks`) is ModelOcelot grown broad: his body half as wide
+    // again, six pixels across and six deep; a thicker tail; and a head a little larger to
+    // go with them. His legs are as far out from his sides as a cat's are from its own: a
+    // pixel further apart on each side, as his body is a pixel wider there, so that they
+    // stand a tenth of a pixel proud of his flanks behind and a fifth before, and his front
+    // legs a fifth over his back. Each box keeps its place on the sheet, so any cat's coat
+    // fits him.
+    let chonk = crate::pet::Coat::from_index(entity.byte(18)) == crate::pet::Coat::Chonks;
+    let (head_size, body_size, tail_size, apart) = if chonk {
+        ([1.08; 3], [1.5, 1., 1.], [1.3, 1., 1.3], 1.)
+    } else {
+        ([1.; 3], [1.; 3], [1.; 3], 0.)
+    };
+    // ModelOcelot.render: a kitten's head is three quarters the size, set lower and forward,
+    // and the rest of it half the size.
+    let kitten = entity.byte(12) != 0;
+    if kitten {
+        b.root = Some(
+            Mat4::from_translation(Vec3::new(0., -1.5, 3.)) * Mat4::from_scale(Vec3::splat(0.75)),
+        );
+    }
+    for (min, size, uv) in [
+        ([-2.5, -2., -3.], [5., 4., 5.], [0, 0]),
+        ([-1.5, 0., -4.], [3., 2., 2.], [0, 24]),
+        ([-2., -3., 0.], [1., 1., 2.], [0, 10]),
+        ([1., -3., 0.], [1., 1., 2.], [6, 10]),
+    ] {
+        b.add(
+            Part::java([0., head[0], head[1]], min, size, uv)
+                .java_rotate(b.angles.pitch, b.angles.head_turn, 0.)
+                .scaled(head_size),
+        );
+    }
+    if kitten {
+        b.root = Some(Mat4::from_scale(Vec3::splat(0.5)));
+    }
+    b.add(
+        Part::java(
+            [0., body[0], body[1]],
+            [-2., 3., -8.],
+            [4., 16., 6.],
+            [20, 0],
+        )
+        .java_rotate(body_turn, 0., 0.)
+        .scaled(body_size),
+    );
+    for (pivot, turn, uv) in [(tail, tail_turn, [0, 15]), (tip, tip_turn, [4, 15])] {
+        b.add(
+            Part::java([0., pivot[0], pivot[1]], [-0.5, 0., 0.], [1., 8., 1.], uv)
+                .java_rotate(turn, 0., 0.)
+                .scaled(tail_size),
+        );
+    }
+    for (i, turn) in legs.into_iter().enumerate() {
+        let side = if i % 2 == 0 { 1. } else { -1. };
+        let part = if i < 2 {
+            Part::java(
+                [side * (1.1 + apart), back[0], back[1]],
+                [-1., 0., 1.],
+                [2., 6., 2.],
+                [8, 13],
+            )
+        } else {
+            Part::java(
+                [side * (1.2 + apart), front[0], front[1]],
+                [-1., 0., 0.],
+                [2., 10., 2.],
+                [40, 0],
+            )
+        };
+        b.add(part.java_rotate(turn, 0., 0.));
+    }
+    b.root = None;
+}
+
+/// The Aether mod's animals as pets (`pet`), each in its own textures: the phyg and the flying
+/// cow are RenderPhyg's and RenderFlyingCow's pig and cow with wings, drawn mini; the sheepuff
+/// is RenderSheepuff's sheep, its wool puffed up while it is in the air; the aerbunny is
+/// ModelAerbunny. `None` when a texture has no layer to be drawn from this frame.
+pub(super) fn aether(
+    b: &mut Builder<'_>,
+    entity: &Entity,
+    swing: [f32; 2],
+    id: u8,
+    now: Instant,
+) -> Option<()> {
+    use crate::pet::{self, Sheet};
+    let layer = |sheet| crate::emote::model::layers::layer(&pet::sheet(sheet)).map(Material::Wide);
+    match id {
+        pet::PHYG | pet::FLYING_COW => {
+            let cow = id == pet::FLYING_COW;
+            let body = layer(if cow { Sheet::FlyingCow } else { Sheet::Phyg })?;
+            let wing = layer(Sheet::Wings)?;
+            b.scale *= pet::MINI;
+            b.material = body;
+            quadruped(b, entity, swing, if cow { 92 } else { 90 }, body, false);
+            b.material = wing;
+            // A young one's wings are on its body, half the size.
+            if entity.byte(12) != 0 {
+                b.root = Some(Mat4::from_scale(Vec3::splat(0.5)));
+            }
+            // EntityPhyg.onUpdate beats its open wings once in ten seconds; a mini one beats
+            // them quicker and less far, as something small does.
+            let age = now.saturating_duration_since(entity.created).as_secs_f32() * 20.;
+            wings(b, (age * 0.35).sin() * 0.6, 1., if cow { 6. } else { 12. });
+            b.root = None;
+        }
+        pet::SHEEPUFF => {
+            let wool = layer(Sheet::SheepuffWool)?;
+            b.material = layer(Sheet::Sheepuff)?;
+            quadruped(b, entity, swing, 91, wool, entity.airborne);
+        }
+        _ => {
+            b.material = layer(Sheet::Aerbunny)?;
+            aerbunny(b, entity, now);
+        }
+    }
+    Some(())
+}
+
+/// ModelFlyingPig2 and ModelFlyingCow2: two halves to a wing, turning by `angle` about the
+/// shoulder at `height`, folded shut at a `fold` of 0 and spread at 1.
+fn wings(b: &mut Builder<'_>, angle: f32, fold: f32, height: f32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let bend = -fold.acos();
+    let (out, down) = (8. * fold, -8. * (1. - fold * fold).sqrt());
+    let (sin, cos) = angle.sin_cos();
+    for (reach, bend, outer) in [(out, bend, false), (out * 3., -bend, true)] {
+        let x = 4. + reach * cos - down * sin;
+        let y = reach * sin + down * cos + height;
+        for side in [1., -1.] {
+            let left = side > 0.;
+            // The right wing's outer half is the left's turned about, in a texture of its own.
+            let (uv, turn) = match (outer, left) {
+                (false, _) => ([0, 0], 0.),
+                (true, true) => ([20, 0], 0.),
+                (true, false) => ([40, 0], PI),
+            };
+            let roll = match (outer, left) {
+                (_, true) => angle + bend + FRAC_PI_2,
+                (false, false) => -(angle + bend - FRAC_PI_2),
+                (true, false) => -(angle + bend + FRAC_PI_2),
+            };
+            b.add(
+                Part::java([side * x, y, 0.], [-1., -8., -4.], [2., 16., 8.], uv)
+                    .java_rotate(0., turn, roll),
+            );
+        }
+    }
+}
+
+/// ModelAerbunny: its fluff swells while it is in the air, as EntityAerbunny's puffiness has
+/// it. The model stands three pixels over its feet; a pet's is set down on them.
+fn aerbunny(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let (phase, amount) = entity.limb_pose(now);
+    if entity.byte(12) != 0 {
+        b.scale *= 0.6;
+    }
+    b.root = Some(Mat4::from_translation(Vec3::new(0., -3., 0.)));
+    // The head, its ears and its whiskers.
+    for (min, size, uv) in [
+        ([-2., -1., -4.], [4., 4., 6.], [0, 0]),
+        ([-2., -5., -3.], [1., 4., 2.], [14, 0]),
+        ([1., -5., -3.], [1., 4., 2.], [14, 0]),
+        ([-4., 0., -3.], [2., 3., 2.], [20, 0]),
+        ([2., 0., -3.], [2., 3., 2.], [20, 0]),
+    ] {
+        b.add(Part::java([0., 15., -4.], min, size, uv).java_rotate(
+            -b.angles.pitch,
+            b.angles.head_turn,
+            0.,
+        ));
+    }
+    // The body, the tail and the fluff about them.
+    let puff = if entity.airborne { 1.5 } else { 1. };
+    for (min, size, uv, scale) in [
+        ([-3., -4., -3.], [6., 8., 6.], [0, 10], 1.),
+        ([-2., 4., -2.], [4., 3., 4.], [0, 24], 1.),
+        ([-3.5, -3.5, -3.5], [7., 7., 7.], [29, 0], puff),
+    ] {
+        b.add(
+            Part::java([0., 16., 0.], min, size, uv)
+                .java_rotate(FRAC_PI_2, 0., 0.)
+                .scaled([scale; 3]),
+        );
+    }
+    let front = animation_cos(phase * 0.6662) * amount;
+    let back = animation_cos(phase * 0.6662 + PI) * 1.2 * amount;
+    for (pivot, min, size, uv, turn) in [
+        (
+            [3., 19., -3.],
+            [-2., 0., -1.],
+            [2., 2., 2.],
+            [24, 16],
+            front,
+        ),
+        (
+            [-3., 19., -3.],
+            [0., 0., -1.],
+            [2., 2., 2.],
+            [24, 16],
+            front,
+        ),
+        ([3., 19., 4.], [-2., 0., -4.], [2., 2., 4.], [16, 24], back),
+        ([-3., 19., 4.], [0., 0., -4.], [2., 2., 4.], [16, 24], back),
+    ] {
+        b.add(Part::java(pivot, min, size, uv).java_rotate(turn, 0., 0.));
+    }
+    b.root = None;
+}
+
+/// Release 1.8.9's ModelRabbit, for a pet (`pet::rabbit`): twelve boxes, each about a point of
+/// its own. Its head follows its look, with an ear turned out to either side; its thighs, feet
+/// and arms stretch through a jump and fold again, by the sine of how far through it is. A
+/// young one keeps its head, set five pixels lower and two back, on a body half the size.
+pub(super) fn rabbit(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
+    let jump =
+        animation_sin(entity.mob_animation.hop(entity.partial_tick(now)) * std::f32::consts::PI);
+    let (pitch, turn) = (b.angles.pitch, b.angles.head_turn);
+    let young = entity.byte(12) != 0;
+    let java = java_mirror();
+    if young {
+        b.root = Some(java * Mat4::from_translation(Vec3::new(0., 5., 2.)) * java);
+    }
+    // The head, the right ear, the left ear and the nose.
+    for (min, size, uv, out) in [
+        ([-2.5, -4., -5.], [5., 4., 5.], [32, 0], 0.),
+        ([-2.5, -9., -1.], [2., 5., 1.], [52, 0], -0.2617994),
+        ([0.5, -9., -1.], [2., 5., 1.], [58, 0], 0.2617994),
+        ([-0.5, -2.5, -5.5], [1., 1., 1.], [32, 9], 0.),
+    ] {
+        b.add(Part::java([0., 16., -1.], min, size, uv).java_rotate(pitch, turn + out, 0.));
+    }
+    if young {
+        b.root = Some(
+            java * Mat4::from_scale(Vec3::splat(0.5))
+                * Mat4::from_translation(Vec3::new(0., 24., 0.))
+                * java,
+        );
+    }
+    let thigh = (jump * 50. - 21.).to_radians();
+    let foot = (jump * 50.).to_radians();
+    let arm = (jump * -40. - 11.).to_radians();
+    // Left then right: the foot, the thigh over it, and the arm.
+    for (side, foot_uv, thigh_uv, arm_uv) in [
+        (1., [26, 24], [30, 15], [8, 15]),
+        (-1., [8, 24], [16, 15], [0, 15]),
+    ] {
+        b.add(
+            Part::java(
+                [side * 3., 17.5, 3.7],
+                [-1., 5.5, -3.7],
+                [2., 1., 7.],
+                foot_uv,
+            )
+            .java_rotate(foot, 0., 0.),
+        );
+        b.add(
+            Part::java(
+                [side * 3., 17.5, 3.7],
+                [-1., 0., 0.],
+                [2., 4., 5.],
+                thigh_uv,
+            )
+            .java_rotate(thigh, 0., 0.),
+        );
+        b.add(
+            Part::java([side * 3., 17., -1.], [-1., 0., -1.], [2., 7., 2.], arm_uv)
+                .java_rotate(arm, 0., 0.),
+        );
+    }
+    // The body and the tail, tipped up a little behind.
+    b.add(
+        Part::java([0., 19., 8.], [-3., -2., -10.], [6., 5., 10.], [0, 0]).java_rotate(
+            -0.34906584,
+            0.,
+            0.,
+        ),
+    );
+    b.add(
+        Part::java([0., 20., 7.], [-1.5, -1.5, 0.], [3., 3., 2.], [52, 6])
+            .java_rotate(-0.3490659, 0., 0.),
+    );
+    b.root = None;
 }

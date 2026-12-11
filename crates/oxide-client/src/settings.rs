@@ -120,7 +120,13 @@ pub enum Setting {
     DebugWatermark,
     DebugPerformance,
     DisableOsmCosmetics,
+    ClassicWalk,
+    ItemTooltips,
+    CreativeMenu,
+    DroppedItems,
     MenuLogo,
+    PetAge,
+    DiscordPresence,
     Renderer,
     Minimap,
     MapZoom,
@@ -224,7 +230,16 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 2] = [Self::MenuLogo, Self::DebugWatermark];
+    /// The pet and its age are set on the Pets screen (`pets_menu`).
+    pub const OXIDE: [Self; 7] = [
+        Self::MenuLogo,
+        Self::DebugWatermark,
+        Self::DiscordPresence,
+        Self::ClassicWalk,
+        Self::ItemTooltips,
+        Self::CreativeMenu,
+        Self::DroppedItems,
+    ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
         Self::ChatColors,
@@ -405,7 +420,7 @@ pub struct Settings {
     pub music: u8,
     pub sound: u8,
     pub invert_mouse: bool,
-    pub sensitivity: u16,
+    pub sensitivity: f32,
     pub difficulty: u8,
     pub fancy: bool,
     pub render_distance: u8,
@@ -449,8 +464,32 @@ pub struct Settings {
     /// Oxide's F3 performance panel and Shift+F3 breakdown. Off by default.
     pub debug_performance: bool,
     pub disable_osm_cosmetics: bool,
+    /// This player walks with the classic animation. A Hydra server passes it on, so other
+    /// Oxide players see it too.
+    pub classic_walk: bool,
+    /// The note that names the item under the pointer is release 1.6.4's, a dark box with a
+    /// purple edge, on every screen that has one; off, it is Beta's on every one (`tooltip`).
+    pub modern_tooltips: bool,
+    /// The Creative inventory is release 1.0's one list; off, it is release 1.6.4's, with its
+    /// tabs (`creative_inventory::Style`).
+    pub classic_creative: bool,
+    /// A dropped item that isn't a block is its sprite with a thickness, turning as blocks do,
+    /// as release 1.12 draws it; off, it is Beta's flat sprite facing the viewer
+    /// (`object_mesh::set_items_3d`).
+    pub dropped_items_3d: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The animal that follows the player, drawn by this client alone (`pet`).
+    pub pet: crate::pet::Pet,
+    /// Whether the pet is a young one.
+    pub pet_kitten: bool,
+    /// The pet's name as typed, `&` color codes and all; empty for none (`pet::name_text`).
+    pub pet_name: String,
+    /// Whether Discord shows the game (`discord`): what is being played, with the world's
+    /// name or the server's address.
+    pub discord_presence: bool,
+    /// The language the screens are drawn in, by release 1.6.4's code (`lang`).
+    pub language: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
@@ -523,7 +562,7 @@ impl Default for Settings {
             music: 100,
             sound: 100,
             invert_mouse: false,
-            sensitivity: 100,
+            sensitivity: 0.5,
             difficulty: 2,
             fancy: true,
             render_distance: 0,
@@ -556,8 +595,17 @@ impl Default for Settings {
             debug_watermark: true,
             debug_performance: false,
             disable_osm_cosmetics: false,
+            classic_walk: false,
+            modern_tooltips: false,
+            classic_creative: false,
+            dropped_items_3d: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
+            pet: crate::pet::Pet::None,
+            pet_kitten: false,
+            pet_name: String::new(),
+            discord_presence: true,
+            language: crate::lang::ENGLISH.into(),
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
@@ -640,7 +688,7 @@ impl Settings {
         match setting {
             Setting::Music => Some(f32::from(self.music) / 100.),
             Setting::Sound => Some(f32::from(self.sound) / 100.),
-            Setting::Sensitivity => Some(f32::from(self.sensitivity) / 200.),
+            Setting::Sensitivity => Some(self.sensitivity),
             Setting::ChatScale => Some(f32::from(self.chat_scale) / 100. - 0.5),
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
             Setting::ChatFocusedHeight => Some(f32::from(self.chat_focused_height - 20) / 160.),
@@ -665,7 +713,7 @@ impl Settings {
         match setting {
             Setting::Music => self.music = (value * 100.).round() as u8,
             Setting::Sound => self.sound = (value * 100.).round() as u8,
-            Setting::Sensitivity => self.sensitivity = (value * 200.).round() as u16,
+            Setting::Sensitivity => self.sensitivity = value,
             Setting::ChatScale => self.chat_scale = 50 + (value * 100.).round() as u8,
             Setting::ChatOpacity => self.chat_opacity = (value * 100.).round() as u8,
             Setting::ChatFocusedHeight => {
@@ -703,7 +751,9 @@ impl Settings {
         [15, 9, 11, 13][usize::from(self.chunk_budget.min(3))]
     }
     pub fn mouse_factor(&self) -> f64 {
-        (f64::from(self.sensitivity) / 200. * 0.6 + 0.2).powi(3) * 8.
+        // EntityRenderer.updateCameraAndRender: evaluate the cubic gain in float precision.
+        let base = self.sensitivity * 0.6 + 0.2;
+        f64::from(base * base * base * 8.)
     }
     pub fn label(&self, setting: Setting) -> String {
         use Setting::*;
@@ -792,14 +842,11 @@ impl Settings {
                 }
             ),
             InvertMouse => format!("Invert mouse: {}", on(self.invert_mouse)),
-            Sensitivity => format!(
-                "Sensitivity: {}",
-                match self.sensitivity {
-                    0 => "*yawn*".into(),
-                    200 => "HYPERSPEED!!!".into(),
-                    value => format!("{value}%"),
-                }
-            ),
+            Sensitivity => match self.sensitivity {
+                0. => "Sensitivity: *yawn*".into(),
+                1. => "Sensitivity: HYPERSPEED!!!".into(),
+                value => format!("Sensitivity: {}%", (value * 200.) as u32),
+            },
             Difficulty => format!(
                 "Difficulty: {}",
                 ["Peaceful", "Easy", "Normal", "Hard"][self.difficulty as usize]
@@ -817,7 +864,33 @@ impl Settings {
             DisableOsmCosmetics => {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
+            ClassicWalk => format!("Classic Walk: {}", on(self.classic_walk)),
+            ItemTooltips => format!(
+                "Item Tooltips: {}",
+                if self.modern_tooltips {
+                    "Modern"
+                } else {
+                    "Classic"
+                }
+            ),
+            CreativeMenu => format!(
+                "Creative Menu: {}",
+                if self.classic_creative {
+                    "1.0"
+                } else {
+                    "1.6.4"
+                }
+            ),
+            DroppedItems => format!(
+                "Dropped Items: {}",
+                if self.dropped_items_3d { "3D" } else { "Flat" }
+            ),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
+            PetAge => format!(
+                "Pet Age: {}",
+                if self.pet_kitten { "Young" } else { "Adult" }
+            ),
+            DiscordPresence => format!("Discord Status: {}", on(self.discord_presence)),
             DebugPerformance => format!("F3 Performance Panel: {}", on(self.debug_performance)),
             MenuLogo => format!(
                 "Logo: {}",
@@ -968,7 +1041,7 @@ impl Settings {
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
-            Sensitivity => self.sensitivity = (self.sensitivity + 10) % 210,
+            Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
             RenderDistance => self.render_distance = (self.render_distance + 1) % 4,
@@ -1026,7 +1099,13 @@ impl Settings {
                 }
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
+            ClassicWalk => self.classic_walk = !self.classic_walk,
+            ItemTooltips => self.modern_tooltips = !self.modern_tooltips,
+            CreativeMenu => self.classic_creative = !self.classic_creative,
+            DroppedItems => self.dropped_items_3d = !self.dropped_items_3d,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
+            PetAge => self.pet_kitten = !self.pet_kitten,
+            DiscordPresence => self.discord_presence = !self.discord_presence,
             DebugPerformance => self.debug_performance = !self.debug_performance,
             MenuLogo => {
                 self.menu_logo = match self.menu_logo {
@@ -1132,7 +1211,18 @@ impl Settings {
         }
         number!(music, 100);
         number!(sound, 100);
-        number!(sensitivity, 200);
+        if let Some(value) = values
+            .get("mouse_sensitivity")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+        {
+            s.sensitivity = value.clamp(0., 1.);
+        } else if let Some(percent) = values
+            .get("sensitivity")
+            .and_then(|v| v.parse::<u16>().ok())
+        {
+            s.sensitivity = f32::from(percent.min(200)) / 200.;
+        }
         number!(difficulty, 3);
         number!(render_distance, 3);
         number!(gui_scale, 4);
@@ -1214,7 +1304,31 @@ impl Settings {
         number!(map_coordinate_size, 2);
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
+        boolean!(classic_walk, "classic_walk");
+        boolean!(modern_tooltips, "modern_tooltips");
+        boolean!(classic_creative, "classic_creative");
+        boolean!(dropped_items_3d, "dropped_items_3d");
         boolean!(debug_watermark, "debug_watermark");
+        boolean!(pet_kitten, "pet_kitten");
+        if let Some(v) = values.get("pet") {
+            s.pet = crate::pet::Pet::from_key(v);
+        }
+        if let Some(v) = values
+            .get("pet_name")
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+        {
+            s.pet_name = crate::pet::clean_name(&v);
+        }
+        // Once a level, 0 for nothing and 1 or 2 for how much was shown: either is on now.
+        if let Some(v) = values.get("discord_presence") {
+            let level = v.parse::<u8>().ok().map(|level| level > 0);
+            if let Some(shown) = v.parse().ok().or(level) {
+                s.discord_presence = shown;
+            }
+        }
+        if let Some(v) = values.get("lang").filter(|v| crate::lang::valid_code(v)) {
+            s.language = v.to_string();
+        }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
         boolean!(fancy, "fancy");
@@ -1316,13 +1430,14 @@ impl Settings {
         let mut values = read(path);
         values.remove("december_snow");
         values.remove("hydra_flight_bindings");
+        values.remove("sensitivity");
+        values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(
             music,
             sound,
             invert_mouse,
-            sensitivity,
             difficulty,
             fancy,
             render_distance,
@@ -1360,7 +1475,12 @@ impl Settings {
             debug_watermark,
             debug_performance,
             disable_osm_cosmetics,
-            flight_speed
+            classic_walk,
+            modern_tooltips,
+            classic_creative,
+            dropped_items_3d,
+            flight_speed,
+            discord_presence
         );
         values.insert("ao".into(), self.smooth_lighting.to_string());
         put!(
@@ -1413,6 +1533,13 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("lang".into(), self.language.clone());
+        values.insert("pet".into(), self.pet.key().into());
+        values.insert("pet_kitten".into(), self.pet_kitten.to_string());
+        values.insert(
+            "pet_name".into(),
+            serde_json::to_string(&crate::pet::clean_name(&self.pet_name))?,
+        );
         values.insert(
             "classic_logo_text".into(),
             serde_json::to_string(&logo_text(&self.classic_logo_text))?,

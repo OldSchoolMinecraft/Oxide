@@ -31,14 +31,12 @@ pub struct Look {
     pub cape: bool,
     pub modern: bool,
     pub slim: bool,
-    pub classic: bool,
 }
 pub struct Download {
     pub skin: RgbaImage,
     pub cape: Option<RgbaImage>,
     pub modern: bool,
     pub slim: bool,
-    pub classic: bool,
 }
 struct Entry {
     username: String,
@@ -85,6 +83,7 @@ impl CacheState {
             "hydra-mojang-v2",
             "hydra-mojang-v3",
             "hydra-mojang-v4",
+            // Left by clients that asked the profile service for perks.
             "osm-perks",
             COMBINED_CACHE,
         ] {
@@ -289,14 +288,12 @@ fn fetch(name: &str, agent: &ureq::Agent) -> Result<Download> {
         cape,
         modern,
         slim: modern && skin["metadata"]["model"] == "slim",
-        classic: false,
     })
 }
 #[derive(Default)]
 struct HydraOverrides {
     skin: Option<(RgbaImage, bool, bool)>,
     cape: Option<RgbaImage>,
-    classic: bool,
 }
 fn combine(
     mojang: Result<Download>,
@@ -322,7 +319,6 @@ fn combine(
                 cape: None,
                 modern: false,
                 slim: false,
-                classic: false,
             }
         }
     };
@@ -335,7 +331,6 @@ fn combine(
     if let Some(cape) = hydra.cape {
         appearance.cape = Some(cape);
     }
-    appearance.classic = hydra.classic;
     Ok(appearance)
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -368,11 +363,7 @@ fn resolved(
             mojang
                 .join()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Appearance worker failed"))),
-            HydraOverrides {
-                skin,
-                cape,
-                classic: false,
-            },
+            HydraOverrides { skin, cape },
             fallback,
         )
     })
@@ -383,40 +374,6 @@ fn case_cache_key(name: &str) -> String {
         mask | if b.is_ascii_uppercase() { 1u16 << i } else { 0 }
     });
     format!("{uppercase:04x}")
-}
-fn cached_classic(
-    name: &str,
-    root: &Path,
-    request: impl FnOnce() -> Result<bool>,
-    access: CacheAccess<'_>,
-) -> Result<bool> {
-    let path = root.join(case_cache_key(name)).join(format!("{name}.json"));
-    let result = request();
-    let _guard = access.lock()?;
-    match result {
-        Ok(classic) => {
-            if std::fs::create_dir_all(path.parent().unwrap()).is_ok() {
-                let _ = std::fs::write(
-                    &path,
-                    serde_json::json!({"lookup_name":name,"classic":classic}).to_string(),
-                );
-            }
-            Ok(classic)
-        }
-        Err(error) => {
-            let load = || -> Result<bool> {
-                let cached: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-                ensure!(
-                    cached["lookup_name"].as_str() == Some(name),
-                    "Cached perks belong to another username"
-                );
-                cached["classic"]
-                    .as_bool()
-                    .context("Cached classic perk is invalid")
-            };
-            load().or(Err(error))
-        }
-    }
 }
 #[cfg(test)]
 fn cached(name: &str, root: &Path, agent: &ureq::Agent) -> Result<Download> {
@@ -459,7 +416,6 @@ fn cached_access(
             cape,
             modern: info["modern"] == true,
             slim: info["slim"] == true,
-            classic: info["classic"] == true,
         })
     };
     {
@@ -483,7 +439,7 @@ fn cached_access(
                         .to_image()
                         .save(root.join(format!("{name}-cape.png")));
                 }
-                let _=std::fs::write(&manifest,serde_json::json!({"lookup_name":name,"modern":value.modern,"slim":value.slim,"cape":value.cape.is_some(),"classic":value.classic}).to_string());
+                let _=std::fs::write(&manifest,serde_json::json!({"lookup_name":name,"modern":value.modern,"slim":value.slim,"cape":value.cape.is_some()}).to_string());
             }
             Ok(value)
         }
@@ -570,7 +526,7 @@ impl Appearances {
                         let resolved_root = root
                             .with_file_name(COMBINED_CACHE)
                             .join(case_cache_key(&job.username));
-                        let mut result = if job.osm_disabled {
+                        let result = if job.osm_disabled {
                             combine(
                                 cached_access(
                                     &job.username,
@@ -589,30 +545,6 @@ impl Appearances {
                                 access,
                             )
                         };
-                        if !job.osm_disabled
-                            && let Ok(value) = result.as_mut()
-                        {
-                            let perks_root = root.with_file_name("osm-perks");
-                            value.classic = cached_classic(
-                                &job.username,
-                                &perks_root,
-                                || {
-                                    let profile: serde_json::Value = serde_json::from_slice(&get(
-                                        &agent,
-                                        &format!(
-                                            "https://micro.os-mc.net/profile_service/perks/of/{}",
-                                            job.username
-                                        ),
-                                    )?)?;
-                                    let perks = profile["perks"]
-                                        .as_array()
-                                        .context("Profile has no perks list")?;
-                                    Ok(perks.iter().any(|p| p.as_str() == Some("classic_anim")))
-                                },
-                                access,
-                            )
-                            .unwrap_or(value.classic);
-                        }
                         if cache.epoch.load(Ordering::SeqCst) != job.cache_epoch {
                             continue;
                         }
@@ -712,7 +644,6 @@ impl Appearances {
                             cape: value.cape.is_some(),
                             modern: value.modern,
                             slim: value.slim,
-                            classic: value.classic,
                         });
                     }
                     Err(e) => eprintln!("Player appearance unavailable for {}: {e}", done.name),

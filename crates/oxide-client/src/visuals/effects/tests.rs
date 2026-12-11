@@ -91,15 +91,7 @@ fn cracks_follow_connected_models() {
     let mut terrain = Terrain::empty();
     terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
     let pos = IVec3::new(8, 1, 8);
-    for (id, meta) in [
-        (54, 0),
-        (85, 0),
-        (69, 1),
-        (69, 9),
-        (63, 3),
-        (68, 4),
-        (44, 0),
-    ] {
+    for (id, meta) in [(54, 0), (85, 0), (69, 1), (69, 9), (44, 0)] {
         terrain.set_remote_block(pos, id, meta);
         terrain.set_remote_block(pos + IVec3::X, 85, 0);
         let hit = BlockHit {
@@ -122,8 +114,30 @@ fn cracks_follow_connected_models() {
                 assert!(v.uv.iter().all(|u| u.is_finite() && (0. ..=1.).contains(u)));
             }
         }
-        if matches!(id, 85 | 69 | 63) {
+        if matches!(id, 85 | 69) {
             assert!(first.vertices.len() > 24, "block {id} must use its model");
+        }
+    }
+}
+
+/// BlockSign.getRenderType is -1, so RenderGlobal.drawBlockBreaking draws nothing on one.
+#[test]
+fn signs_show_no_cracks() {
+    use glam::IVec3;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    let pos = IVec3::new(8, 1, 8);
+    for (id, meta) in [(63, 3), (68, 4)] {
+        terrain.set_remote_block(pos, id, meta);
+        let hit = BlockHit {
+            pos,
+            face: 1,
+            state: (id, meta),
+            bounds: crate::shapes::selection(pos, id, meta).unwrap(),
+            distance: 2.,
+        };
+        for stage in 0..10 {
+            assert!(breaking_mesh(&terrain, hit, stage).indices.is_empty());
         }
     }
 }

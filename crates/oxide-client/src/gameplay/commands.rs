@@ -102,6 +102,13 @@ pub const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "standard",
     ),
     ("freeze", "Toggles mobs to be frozen.", "", ""),
+    // Not SinglePlayerCommands': release 1.6.4's own command, for Oxide's Creative mode.
+    (
+        "gamemode",
+        "Sets the game mode: survival or creative. Without a mode, switches to the other.",
+        "[survival|creative|0|1]",
+        "creative",
+    ),
     ("give", GIVE, GIVE_SYNTAX, "1"),
     ("goto", "Goto a waypoint", "<NAME>", "example"),
     ("h", "Brings up a help message", "[COMMAND]", "give"),

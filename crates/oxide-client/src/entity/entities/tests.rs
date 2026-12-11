@@ -741,3 +741,131 @@ fn nearby_drops_draw_as_one_stack() {
     entities.group_items();
     assert_eq!(entities.tracked[&2].item_group, ItemGroup::Leads(60));
 }
+
+#[test]
+fn lying_items_are_grouped_once() {
+    use super::*;
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    let cobble = |count| Kind::Item {
+        id: 4,
+        damage: 0,
+        count,
+    };
+    let at = |x: f64| DVec3::new(8.5 + x, 64., 8.5);
+    for (n, x) in [(1, 0.), (2, 0.3), (3, 5.)] {
+        entities.mirror(n, cobble(10), (at(x), at(x)), 0., now);
+    }
+    entities.group_items();
+    let groups = |entities: &Entities| [1, 2, 3].map(|n| entities.tracked[&n].item_group);
+    let together = [ItemGroup::Leads(20), ItemGroup::Joined, ItemGroup::Alone];
+    assert_eq!(groups(&entities), together);
+    // While the items lie as they were, the groups stand and nothing is sorted again: a
+    // group written over stays so.
+    entities.tracked.get_mut(&2).unwrap().item_group = ItemGroup::Alone;
+    entities.group_items();
+    assert_eq!(groups(&entities)[1], ItemGroup::Alone);
+    // An item that moved has them grouped again.
+    entities.mirror(3, cobble(10), (at(5.), at(0.5)), 0., now);
+    entities.group_items();
+    assert_eq!(
+        groups(&entities),
+        [ItemGroup::Leads(30), ItemGroup::Joined, ItemGroup::Joined]
+    );
+    // So does one whose stack changed, one that left and one that came.
+    entities.mirror(2, cobble(64), (at(0.3), at(0.3)), 0., now);
+    entities.group_items();
+    assert_eq!(
+        groups(&entities),
+        [ItemGroup::Leads(20), ItemGroup::Alone, ItemGroup::Joined]
+    );
+    entities.tracked.remove(&1);
+    entities.group_items();
+    assert_eq!(entities.tracked[&3].item_group, ItemGroup::Alone);
+    entities.mirror(4, cobble(1), (at(0.6), at(0.6)), 0., now);
+    entities.group_items();
+    assert_eq!(entities.tracked[&3].item_group, ItemGroup::Leads(11));
+    assert_eq!(entities.tracked[&4].item_group, ItemGroup::Joined);
+    // An item in the place and with the number of one that left is still a new item.
+    entities.tracked.remove(&4);
+    let later = now + Duration::from_millis(50);
+    entities.mirror(4, cobble(1), (at(0.6), at(0.6)), 0., later);
+    assert_eq!(entities.tracked[&4].item_group, ItemGroup::Alone);
+    entities.group_items();
+    assert_eq!(entities.tracked[&4].item_group, ItemGroup::Joined);
+    // With everything gone there is nothing grouped, and what comes after starts over.
+    entities.clear();
+    entities.group_items();
+    entities.mirror(1, cobble(10), (at(0.), at(0.)), 0., later);
+    entities.mirror(2, cobble(10), (at(0.3), at(0.3)), 0., later);
+    entities.group_items();
+    assert_eq!(entities.tracked[&1].item_group, ItemGroup::Leads(20));
+}
+
+#[test]
+fn still_entities_are_looked_at_once_a_tick() {
+    use super::*;
+    let tick = Instant::now();
+    let frame = Duration::from_millis(10);
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    let (still, moving) = (DVec3::new(4.5, 64.2, 4.5), DVec3::new(10.5, 64.2, 10.5));
+    let item = || Kind::Item {
+        id: 4,
+        damage: 0,
+        count: 1,
+    };
+    let mut entities = Entities::default();
+    // An item lying where the world last ticked it, and one thrown, between two ticks.
+    entities.mirror(1, item(), (still, still), 0., tick);
+    entities.mirror(2, item(), (moving - DVec3::X * 0.4, moving), 0., tick);
+    entities.advance(tick, &terrain);
+    assert!(entities.water_entries.is_empty());
+    assert_eq!(entities.tracked[&1].in_water, Some(false));
+    assert_eq!(entities.tracked[&1].settled, Some(tick));
+    assert_eq!(entities.tracked[&2].settled, None);
+    // Water comes over both between ticks.
+    for at in [still, moving] {
+        terrain.set_remote_block(at.floor().as_ivec3(), 9, 0);
+    }
+    // The thrown one is looked at every frame and splashes at once; the one lying still
+    // was looked at this tick already.
+    entities.advance(tick + frame, &terrain);
+    assert_eq!(entities.water_entries.len(), 1);
+    assert_eq!(entities.water_entries[0].position, moving);
+    assert_eq!(entities.tracked[&1].in_water, Some(false));
+    entities.advance(tick + frame * 2, &terrain);
+    assert_eq!(entities.water_entries.len(), 1);
+    // On its next tick it is looked at again, and splashes.
+    let next = tick + Duration::from_millis(50);
+    entities.mirror(1, item(), (still, still), 0., next);
+    entities.advance(next, &terrain);
+    assert_eq!(entities.water_entries.len(), 2);
+    assert_eq!(entities.water_entries[1].position, still);
+    assert_eq!(entities.tracked[&1].in_water, Some(true));
+    // One that starts to move is looked at every frame again.
+    entities.mirror(1, item(), (still, still + DVec3::Y), 0., next);
+    entities.advance(next + frame, &terrain);
+    assert_eq!(entities.tracked[&1].settled, None);
+    assert_eq!(entities.tracked[&1].in_water, Some(false));
+    // A server's entity, which the store ticks itself, is looked at on each of its ticks.
+    let mut entities = Entities::default();
+    let spawn = Update::Spawn {
+        id: 7,
+        kind: Kind::Mob(90),
+        position: DVec3::new(4.5, 70., 4.5),
+        yaw: 0.,
+        pitch: 0.,
+        metadata: Metadata::new(),
+    };
+    entities.apply(spawn, tick).unwrap();
+    entities.advance(tick, &terrain);
+    assert_eq!(entities.tracked[&7].settled, Some(tick));
+    assert_eq!(entities.tracked[&7].in_water, Some(false));
+    terrain.set_remote_block(IVec3::new(4, 70, 4), 9, 0);
+    entities.advance(tick + frame, &terrain);
+    assert_eq!(entities.tracked[&7].in_water, Some(false));
+    entities.advance(next, &terrain);
+    assert_eq!(entities.tracked[&7].in_water, Some(true));
+    assert_eq!(entities.water_entries.len(), 1);
+}

@@ -93,8 +93,9 @@ impl Socket {
     }
 
     /// The socket a name means: this client's own, Bedrock's humanoid bones (`rightArm`,
-    /// `rightItem`, `body`, `waist`) and the layers over them, in any case, with or without
-    /// underscores.
+    /// `rightItem`, `body`, `waist`) and the layers over them, and the halves of Player
+    /// Animation Library's bending player (`right_arm_bend` is the forearm, `torso_bend` the
+    /// chest), in any case, with or without underscores.
     pub fn named(name: &str) -> Option<Self> {
         let name: String = name
             .chars()
@@ -104,16 +105,16 @@ impl Socket {
         Some(match name.as_str() {
             "root" => Self::Root,
             "hips" | "waist" => Self::Hips,
-            "chest" | "body" | "torso" | "jacket" => Self::Chest,
+            "chest" | "body" | "torso" | "jacket" | "torsobend" => Self::Chest,
             "head" | "hat" | "helmet" => Self::Head,
             "rightarm" | "rightsleeve" => Self::RightArm,
-            "rightforearm" | "righthand" | "rightitem" => Self::RightForearm,
+            "rightforearm" | "righthand" | "rightitem" | "rightarmbend" => Self::RightForearm,
             "leftarm" | "leftsleeve" => Self::LeftArm,
-            "leftforearm" | "lefthand" | "leftitem" => Self::LeftForearm,
+            "leftforearm" | "lefthand" | "leftitem" | "leftarmbend" => Self::LeftForearm,
             "rightleg" | "rightpants" => Self::RightLeg,
-            "rightshin" => Self::RightShin,
+            "rightshin" | "rightlegbend" => Self::RightShin,
             "leftleg" | "leftpants" => Self::LeftLeg,
-            "leftshin" => Self::LeftShin,
+            "leftshin" | "leftlegbend" => Self::LeftShin,
             _ => return None,
         })
     }
@@ -398,16 +399,35 @@ impl Model {
                     "{} is negative",
                     what("cube size")
                 );
-                // The boxes of the player the model was made over are the player's to draw.
+                // The boxes of the player the model was made over are the player's to draw:
+                // each whole, or as the half of it a bending player has on each bone.
                 if let Some((player_origin, player_size)) = bound.and_then(Socket::player_box) {
-                    let slim = [player_size[0] - 1., player_size[1], player_size[2]];
-                    let near = origin
-                        .iter()
-                        .zip(player_origin)
-                        .all(|(a, b)| (a - b).abs() <= 1.);
-                    if near && (size == player_size || size == slim) {
+                    let half = player_size[1] / 2.;
+                    let near = |a: f32, b: f32| (a - b).abs() <= 1.;
+                    let wide = size[0] == player_size[0] || size[0] == player_size[0] - 1.;
+                    let whole = size[1] == player_size[1] && near(origin[1], player_origin[1]);
+                    let halved = size[1] == half
+                        && (near(origin[1], player_origin[1])
+                            || near(origin[1], player_origin[1] + half));
+                    if near(origin[0], player_origin[0])
+                        && near(origin[2], player_origin[2])
+                        && wide
+                        && size[2] == player_size[2]
+                        && (whole || halved)
+                    {
                         continue;
                     }
+                }
+                // A cube with no texture on any face is a guide left in from the template
+                // (where a held item goes): nothing to draw.
+                if let Value::Object(faces) = &cube["uv"]
+                    && faces.values().all(|face| {
+                        face["uv_size"]
+                            .as_array()
+                            .is_some_and(|size| size.iter().all(|side| side.as_f64() == Some(0.)))
+                    })
+                {
+                    continue;
                 }
                 cubes += 1;
                 ensure!(cubes <= MAX_CUBES, "Model has more than {MAX_CUBES} cubes");
