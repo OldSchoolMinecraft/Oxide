@@ -2328,7 +2328,13 @@ impl Pipeline {
                         SceneDraw::Shadow {
                             terrain: self.pack.shadow.draw_terrain,
                             cull: self.shadow_cull(),
-                            sheets: self.shadow_sheets.as_ref().map(|program| &program.sheets),
+                            // Without their image bound, sign boards and
+                            // posts are left out: `shadowBlockEntities=false`.
+                            sheets: self
+                                .shadow_sheets
+                                .as_ref()
+                                .filter(|_| self.pack.shadow.draw_block_entities)
+                                .map(|program| &program.sheets),
                         },
                     );
                     let entity_casters =

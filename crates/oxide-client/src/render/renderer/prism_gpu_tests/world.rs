@@ -3400,6 +3400,19 @@ fn seus_shadow_directives() -> Result<()> {
         candidate.terrain.as_ref().unwrap().shadow.plane_culling
     };
     assert!(planes(&plain) && planes(&terrain_mul));
+    let signless = fixture(
+        "directives-signless",
+        &[("shaders.properties", "\nshadowBlockEntities=false\n")],
+    )?;
+    let block_entities = |candidate: &crate::debug_shaders::Candidate| {
+        candidate
+            .terrain
+            .as_ref()
+            .unwrap()
+            .shadow
+            .draw_block_entities
+    };
+    assert!(block_entities(&plain) && !block_entities(&signless));
     assert!(
         shadow(&unculled).0.is_none() && !planes(&unculled),
         "shadow.culling=false culls nothing"

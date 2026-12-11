@@ -235,6 +235,9 @@ pub(crate) struct Shadow {
     /// `shadowEntities` off).
     pub draw_player: bool,
     pub draw_translucent: bool,
+    /// `shadowBlockEntities`. Beta's one block entity with a renderer of
+    /// its own in the chunk mesh is the sign: its board and post.
+    pub draw_block_entities: bool,
     /// Terrain casters outside this half-size box around the camera are
     /// skipped. `None` skips none.
     pub terrain_range: Option<f32>,
@@ -481,6 +484,10 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
             && shadow_properties["player"].as_bool().unwrap_or(false),
         draw_translucent: shadow_properties["enabled"].as_bool().unwrap_or(true)
             && shadow_properties["translucent"].as_bool().unwrap_or(true),
+        draw_block_entities: shadow_enabled
+            && shadow_properties["block_entities"]
+                .as_bool()
+                .unwrap_or(true),
         terrain_range,
         entity_range,
         plane_culling,
