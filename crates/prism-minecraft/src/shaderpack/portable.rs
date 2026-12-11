@@ -8,6 +8,13 @@ use prism_ir::ShaderModule;
 use prism_parser::{ParseOptions, Source, lex};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A `vec3` host uniform with a meaning of its own: when a program's host
+/// block declares it, `gl_Vertex` and `ftransform()` read the `position`
+/// attribute plus this offset. Iris gives packs the same name.
+pub const CHUNK_OFFSET: &str = "chunkOffset";
+/// The call that stands for `gl_Vertex` in converted vertex stages.
+const LEGACY_VERTEX: &str = "prism_gl_Vertex()";
+
 #[derive(Clone, Debug)]
 pub struct InterfaceField {
     pub location: u32,
@@ -436,6 +443,26 @@ fn convert_typed_program(
             replacements.insert(legacy.into(), expression);
         }
     }
+    // `gl_Vertex` is read through a function declared ahead of the pack's
+    // code. A pack may name a local `position` (SEUS V11 does), and the bare
+    // attribute name would then read that local from there on.
+    //
+    // Iris's `chunkOffset`: a host that declares it keeps its own vertex
+    // origin, and the legacy vertex is the attribute plus that offset. The
+    // sum is formed before any matrix sees it, so a host may store world
+    // positions and subtract the camera exactly.
+    let legacy_vertex = (stage == ShaderStage::Vertex
+        && interface
+            .attributes
+            .get("position")
+            .is_some_and(|field| field.ty == UniformType::Vec4))
+    .then(|| {
+        if interface.host.fields.get(CHUNK_OFFSET) == Some(&UniformType::Vec3) {
+            format!("vec4 {LEGACY_VERTEX} {{ return position + vec4({CHUNK_OFFSET}, 0.0); }}\n")
+        } else {
+            format!("vec4 {LEGACY_VERTEX} {{ return position; }}\n")
+        }
+    });
     if stage == ShaderStage::Vertex {
         for (legacy, name) in [
             ("gl_Vertex", "position"),
@@ -454,7 +481,12 @@ fn convert_typed_program(
                 .get_key_value(explicit)
                 .or_else(|| interface.attributes.get_key_value(name))
             {
-                replacements.insert(legacy.into(), name.clone());
+                let expression = if legacy == "gl_Vertex" && legacy_vertex.is_some() {
+                    LEGACY_VERTEX.to_owned()
+                } else {
+                    name.clone()
+                };
+                replacements.insert(legacy.into(), expression);
             }
         }
     } else {
@@ -732,7 +764,9 @@ fn convert_typed_program(
                     "ftransform() requires vec4 position and explicit model-view/projection matrices",
                 ));
             }
-            body.push_str("(projectionMatrix * (modelViewMatrix * position)) ");
+            body.push_str(&format!(
+                "(projectionMatrix * (modelViewMatrix * {LEGACY_VERTEX})) "
+            ));
             i += 3;
             continue;
         }
@@ -878,6 +912,9 @@ fn convert_typed_program(
             glsl.push_str(&format!("bool {name};\n"));
             initialization.push_str(&format!("{name} = prism_bool_{name} != 0u;\n"));
         }
+    }
+    if let Some(function) = &legacy_vertex {
+        glsl.push_str(function);
     }
     glsl.push_str(&move_global_initializers(&body, initialization, entry)?);
     if wrap_entry {
@@ -1209,6 +1246,68 @@ mod tests {
                 ..Default::default()
             }
         }
+    }
+    #[test]
+    fn chunk_offset_moves_the_legacy_vertex() -> Result<()> {
+        let source = "#version 120\nvoid main(){vec4 p=gl_ModelViewMatrix*gl_Vertex;gl_Position=ftransform()+p;}";
+        let mut interface = ProgramInterfaceBuilder::make();
+        let convert = |interface: &ProgramInterface| {
+            convert_program(source, ShaderStage::Vertex, interface, &BTreeMap::new(), 1)
+        };
+        interface
+            .host
+            .fields
+            .insert("projectionMatrix".into(), UniformType::Mat4);
+        let plain = convert(&interface)?;
+        assert!(plain.contains("{ return position; }"), "{plain}");
+        assert!(!plain.contains(CHUNK_OFFSET), "{plain}");
+        interface
+            .host
+            .fields
+            .insert(CHUNK_OFFSET.into(), UniformType::Vec3);
+        let offset = convert(&interface)?;
+        assert!(
+            offset.contains("{ return position + vec4(chunkOffset, 0.0); }"),
+            "{offset}"
+        );
+        // The definition, gl_Vertex and ftransform(). Nothing reads the bare attribute.
+        assert_eq!(offset.matches(LEGACY_VERTEX).count(), 3, "{offset}");
+        assert_eq!(offset.matches("position").count(), 2, "{offset}");
+        // Any other type is an ordinary uniform, not the offset.
+        interface
+            .host
+            .fields
+            .insert(CHUNK_OFFSET.into(), UniformType::Vec4);
+        assert!(convert(&interface)?.contains("{ return position; }"));
+        Ok(())
+    }
+    /// SEUS V11's terrain stage declares `vec4 position` in `main` and reads
+    /// `gl_Vertex` after it. That read is still the vertex attribute.
+    #[test]
+    fn pack_local_named_position_does_not_capture_the_vertex() -> Result<()> {
+        let (mut pack, manifest) = fixture();
+        let source = concat!(
+            "#version 120\nuniform mat4 modelViewMatrix; varying vec2 uv;\n",
+            "void main(){ vec4 position = vec4(2.0); uv = gl_MultiTexCoord0.xy + position.xy;\n",
+            "gl_Position = modelViewMatrix * gl_Vertex; }"
+        );
+        pack.sources
+            .insert("gbuffers_terrain.vsh".into(), source.into());
+        let converted = convert_program(
+            source,
+            ShaderStage::Vertex,
+            &manifest.passes[0].interface,
+            &BTreeMap::new(),
+            1,
+        )?;
+        let main = &converted[converted.find("void main").expect("converted entry")..];
+        assert!(
+            main.contains(&format!("modelViewMatrix * {LEGACY_VERTEX}")),
+            "{main}"
+        );
+        // The whole program still links with the shadowing local in place.
+        pack.import(&manifest, &BTreeMap::new())?;
+        Ok(())
     }
     #[test]
     fn terrain_mrt_composite_and_typed_host_contract() -> Result<()> {

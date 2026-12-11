@@ -1,3 +1,4 @@
+mod abi;
 mod import;
 mod plan;
 mod preview;
@@ -33,6 +34,10 @@ fn run() -> Result<()> {
     };
     if command == "--help" || command == "help" {
         usage();
+        return Ok(());
+    }
+    if command == "abi" {
+        abi::print();
         return Ok(());
     }
     if command == "pack-preview" {
@@ -127,7 +132,7 @@ fn usage() {
         "prism-cli pack-preview PACK.zip OUTPUT_DIRECTORY [--dimension world0|world-1|world1] [--profile NAME] [--option NAME=VALUE]\nprism-cli pack-plan PACK.zip [--profile NAME] [--option NAME=VALUE] [--define NAME=VALUE] [--output report.json]\nprism-cli pack-report PACK.zip [--output report.json] [--define NAME=VALUE]\nprism-cli pack-final PACK.zip PROGRAM OUTPUT.wgsl [--glsl OUTPUT.glsl] [--define NAME=VALUE]"
     );
     println!(
-        "prism-cli pack-import PACK.zip MANIFEST.json OUTPUT_DIRECTORY\nPrism shader tools\nprism-cli <validate|inspect|compile> ROOT FILE <vert|frag|comp>\n  [--define NAME=VALUE] [--target spirv|wgsl|hlsl|dxil] [--output PATH] [--dxc PATH]"
+        "prism-cli pack-import PACK.zip MANIFEST.json OUTPUT_DIRECTORY\nprism-cli abi\nPrism shader tools\nprism-cli <validate|inspect|compile> ROOT FILE <vert|frag|comp>\n  [--define NAME=VALUE] [--target spirv|wgsl|hlsl|dxil] [--output PATH] [--dxc PATH]"
     );
 }
 
@@ -155,7 +160,7 @@ fn pack_tools(command: &str, args: Vec<String>) -> Result<()> {
     };
     // Explicit host environment, not a claim to implement all Iris macros.
     let mut defines = BTreeMap::from([
-        ("MC_VERSION".into(), "10703".into()),
+        ("MC_VERSION".into(), abi::MC_VERSION.into()),
         ("MC_RENDER_QUALITY".into(), "1.0".into()),
     ]);
     let mut report_output = None;
@@ -193,7 +198,7 @@ fn pack_tools(command: &str, args: Vec<String>) -> Result<()> {
             &ParseOptions::default(),
         )?;
         let artifact = prism_backend_wgsl::WgslCompiler.compile(&module)?;
-        let mut bytes = b"// prism-final-v1\n".to_vec();
+        let mut bytes = abi::final_header();
         bytes.extend(artifact.bytes);
         std::fs::write(output.expect("pack-final output parsed"), bytes)?;
         println!(
@@ -211,7 +216,7 @@ fn pack_tools(command: &str, args: Vec<String>) -> Result<()> {
             });
             programs.push(attempt.unwrap_or_else(|e| serde_json::json!({"program":path,"status":"blocked","phase":e.phase,"diagnostic":e.message})));
         }
-        let report = serde_json::json!({"schema":"prism-pack-report-v1","archive":archive,"text_files":pack.files().count(),"environment":defines,"scope":"single scene-input final fragments only; no upstream pass replay or shaderpack visual compatibility claim","programs":programs});
+        let report = serde_json::json!({"schema":abi::PACK_REPORT,"archive":archive,"text_files":pack.files().count(),"environment":defines,"scope":"single scene-input final fragments only; no upstream pass replay or shaderpack visual compatibility claim","programs":programs});
         let text = serde_json::to_string_pretty(&report).map_err(|e| Error::new("report", e))?;
         if let Some(path) = report_output {
             std::fs::write(path, text)?;

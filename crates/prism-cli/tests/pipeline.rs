@@ -747,3 +747,104 @@ fn pack_plan_boolean_constant_overrides_drive_active_properties() -> Result<()> 
     }
     Ok(())
 }
+
+/// Hosts compare this table with their own before reading any artifact. A
+/// version change here must be matched in the host (Oxide: `debug_shaders::abi`).
+#[test]
+fn abi_command_prints_the_host_contract() -> Result<()> {
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_prism-cli"))
+        .arg("abi")
+        .output()?;
+    assert!(result.status.success());
+    let table: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        table,
+        serde_json::json!({
+            "final": "prism-final-v1",
+            "debug_chain": "prism-debug-chain-v1",
+            "pack_plan": "prism-pack-plan-v1",
+            "explicit_pack": "prism-explicit-pack-v1",
+            "pack_report": "prism-pack-report-v1",
+            "vertex_offset": "chunkOffset",
+            "mc_version": "10703",
+        })
+    );
+    Ok(())
+}
+
+/// Hosts take each draw hook's program and a directive-less fragment's
+/// outputs from the plan instead of repeating the loader rules.
+#[test]
+fn pack_plan_reports_geometry_fallbacks_and_fragment_outputs() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let archive = dir.path().join("owned-hooks-fixture.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive)?);
+    let vertex = "#version 120\nvoid main(){gl_Position=ftransform();}";
+    for (path, source) in [
+        ("gbuffers_basic.vsh", vertex),
+        (
+            "gbuffers_basic.fsh",
+            "#version 120\nvoid main(){gl_FragData[0]=vec4(1);\n// gl_FragData[5] is commented out\ngl_FragData [ 1 ] = vec4(0);}",
+        ),
+        ("gbuffers_textured.vsh", vertex),
+        (
+            "gbuffers_textured.fsh",
+            "#version 120\n/* DRAWBUFFERS:02 */\nvoid main(){gl_FragData[0]=vec4(1);gl_FragData[1]=vec4(0);}",
+        ),
+        // A lone fragment stage is not a usable program.
+        ("gbuffers_skybasic.fsh", "#version 120\nvoid main(){gl_FragData[0]=vec4(1);}"),
+    ] {
+        writer
+            .start_file(
+                format!("shaders/{path}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(source.as_bytes())?;
+    }
+    writer.finish().unwrap();
+    let output = dir.path().join("plan.json");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_prism-cli"))
+        .arg("pack-plan")
+        .arg(&archive)
+        .arg("--output")
+        .arg(&output)
+        .output()?;
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(output)?).unwrap();
+    let root = &plan["directories"][0];
+    assert_eq!(root["directory"], "");
+    let hooks = &root["geometry_programs"];
+    assert_eq!(hooks["gbuffers_skybasic"], "gbuffers_basic");
+    assert_eq!(hooks["gbuffers_clouds"], "gbuffers_textured");
+    assert_eq!(hooks["gbuffers_terrain"], "gbuffers_textured");
+    assert_eq!(hooks["gbuffers_water"], "gbuffers_textured");
+    assert_eq!(hooks["gbuffers_line"], "gbuffers_basic");
+    assert_eq!(hooks.as_object().unwrap().len(), 20);
+    let fragment = |program: &str| {
+        root["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == program)
+            .unwrap()["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["path"].as_str().unwrap().ends_with(".fsh"))
+            .unwrap()
+            .clone()
+    };
+    let basic = fragment("gbuffers_basic");
+    assert!(basic["draw_buffers"].is_null());
+    assert_eq!(basic["fragment_data"], serde_json::json!([0, 1]));
+    let textured = fragment("gbuffers_textured");
+    assert_eq!(textured["draw_buffers"]["targets"], serde_json::json!([0, 2]));
+    assert_eq!(textured["fragment_data"], serde_json::json!([0, 1]));
+    Ok(())
+}

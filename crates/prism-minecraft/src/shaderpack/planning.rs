@@ -33,6 +33,9 @@ pub struct ProgramInspection {
     pub declarations: Vec<Requirement>,
     pub extensions: BTreeSet<String>,
     pub builtins: BTreeSet<String>,
+    /// Literal `gl_FragData[n]` indices in the active source. Loaders route a
+    /// fragment stage with no draw-buffer directive by the outputs it writes.
+    pub fragment_data: BTreeSet<u32>,
     /// Includes commented constants consumed by pack loaders. Conditional activity
     /// of these candidates is not resolved by GLSL preprocessing.
     pub directive_candidates: Vec<DirectiveCandidate>,
@@ -211,6 +214,11 @@ impl Shaderpack {
             .filter(|w| w.starts_with("gl_") || w.starts_with("mc_") || w.starts_with("at_"))
             .map(|w| (*w).into())
             .collect();
+        let fragment_data = words
+            .windows(4)
+            .filter(|w| w[0] == "gl_FragData" && w[1] == "[" && w[3] == "]")
+            .filter_map(|w| w[2].parse().ok())
+            .collect();
         let mut directive_candidates = Vec::new();
         for path in &expanded.dependencies {
             for (line, text) in self.sources[path].lines().enumerate() {
@@ -243,6 +251,7 @@ impl Shaderpack {
             declarations,
             extensions,
             builtins,
+            fragment_data,
             directive_candidates,
         })
     }

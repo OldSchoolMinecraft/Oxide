@@ -5,13 +5,36 @@ use prism_minecraft::shaderpack::{
 };
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
+/// Host draw hooks whose program follows the gbuffers fallback chain.
+const GEOMETRY_HOOKS: [&str; 20] = [
+    "gbuffers_basic",
+    "gbuffers_textured",
+    "gbuffers_textured_lit",
+    "gbuffers_skybasic",
+    "gbuffers_skytextured",
+    "gbuffers_clouds",
+    "gbuffers_terrain",
+    "gbuffers_damagedblock",
+    "gbuffers_block",
+    "gbuffers_beaconbeam",
+    "gbuffers_entities",
+    "gbuffers_armor_glint",
+    "gbuffers_spidereyes",
+    "gbuffers_hand",
+    "gbuffers_weather",
+    "gbuffers_water",
+    "gbuffers_hand_water",
+    "gbuffers_particles",
+    "gbuffers_line",
+    "gbuffers_lightning",
+];
 pub fn run(args: Vec<String>) -> Result<()> {
     let mut args = args.into_iter();
     let archive = args
         .next()
         .ok_or_else(|| Error::new("cli", "missing ZIP path"))?;
     let mut environment = BTreeMap::from([
-        ("MC_VERSION".into(), "10703".into()),
+        ("MC_VERSION".into(), crate::abi::MC_VERSION.into()),
         ("MC_RENDER_QUALITY".into(), "1.0".into()),
     ]);
     let mut profile = None;
@@ -58,7 +81,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         let mut blocked_fragments = Vec::new();
         // Inventory the exact directory. Resolving world0 here would hide root
         // stages whenever the archive also contains an Overworld override.
-        for program in pack.programs_in_directory(
+        let directory_programs = pack.programs_in_directory(
             &directory,
             if directory.is_empty() {
                 "world0"
@@ -67,7 +90,20 @@ pub fn run(args: Vec<String>) -> Result<()> {
             },
             &properties,
             &settings,
-        )? {
+        )?;
+        // The documented fallback chain, resolved against this directory's
+        // enabled programs. A null hook has no pack program at all.
+        let geometry_programs: serde_json::Map<_, _> = GEOMETRY_HOOKS
+            .iter()
+            .map(|hook| {
+                let program = prism_minecraft::shaderpack::geometry_fallback(
+                    hook,
+                    &directory_programs,
+                );
+                ((*hook).to_owned(), json!(program.map(|program| &program.name)))
+            })
+            .collect();
+        for program in directory_programs {
             let mut stages = Vec::new();
             for path in program.compute.iter().chain(program.stages.values()) {
                 inspected.insert(path.clone());
@@ -78,7 +114,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 let inspection = pack.inspect_program(path, &shader_environment);
                 stages.push(match inspection {
                     Ok(report) => {
-                        let stage = json!({"path":path,"status":"preprocessed-only","dependencies":report.dependencies,"draw_buffers":report.draw_buffers.as_ref().map(|d|json!({"targets":d.targets,"path":d.origin.path,"line":d.origin.line})),"loader_constants":report.loader_constants.iter().map(constant_report).collect::<Vec<_>>(),"extensions":report.extensions,"builtins":report.builtins,"directive_candidates":report.directive_candidates.iter().map(|d|json!({"path":d.path,"line":d.line,"source":d.text,"activity":"unresolved-loader-directive"})).collect::<Vec<_>>(),"declarations":report.declarations.iter().map(|d|json!({"qualifier":d.qualifier,"source":d.declaration})).collect::<Vec<_>>(),"validation":"not compiled, linked, bound, executed or visually compared"});
+                        let stage = json!({"path":path,"status":"preprocessed-only","dependencies":report.dependencies,"draw_buffers":report.draw_buffers.as_ref().map(|d|json!({"targets":d.targets,"path":d.origin.path,"line":d.origin.line})),"loader_constants":report.loader_constants.iter().map(constant_report).collect::<Vec<_>>(),"extensions":report.extensions,"builtins":report.builtins,"fragment_data":report.fragment_data,"directive_candidates":report.directive_candidates.iter().map(|d|json!({"path":d.path,"line":d.line,"source":d.text,"activity":"unresolved-loader-directive"})).collect::<Vec<_>>(),"declarations":report.declarations.iter().map(|d|json!({"qualifier":d.qualifier,"source":d.declaration})).collect::<Vec<_>>(),"validation":"not compiled, linked, bound, executed or visually compared"});
                         if path.ends_with(".fsh") {
                             fragment_constants.push((path.clone(), report.loader_constants));
                         }
@@ -97,6 +133,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         directories.push(json!({
             "directory": directory,
             "programs": programs,
+            "geometry_programs": geometry_programs,
             "pack_constants": pack_constant_report(&fragment_constants),
             "pack_constant_winners": pack_constant_winners(&fragment_constants)
                 .into_iter()
@@ -108,7 +145,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             "blocked_fragment_stages": blocked_fragments,
         }));
     }
-    let report = json!({"schema":"prism-pack-plan-v1","archive":archive,"profile":profile,"environment":settings.environment,"shader_environment":settings.shader_environment(),"options":settings.options,"stage_local_options":settings.stage_local_options,"properties":properties.values,"custom_uniforms":custom_uniforms,"shadow_properties":{
+    let report = json!({"schema":crate::abi::PACK_PLAN,"archive":archive,"profile":profile,"environment":settings.environment,"shader_environment":settings.shader_environment(),"options":settings.options,"stage_local_options":settings.stage_local_options,"properties":properties.values,"custom_uniforms":custom_uniforms,"shadow_properties":{
         "enabled":shadow.enabled,
         "culling":shadow.culling.as_str(),
         "terrain":shadow.terrain,

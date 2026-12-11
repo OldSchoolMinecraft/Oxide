@@ -14,7 +14,7 @@ fn artifact(glsl: String) -> Result<Vec<u8>> {
         &ParseOptions::default(),
     )?;
     let artifact = prism_backend_wgsl::WgslCompiler.compile(&module)?;
-    let mut source = b"// prism-final-v1\n".to_vec();
+    let mut source = crate::abi::final_header();
     source.extend(artifact.bytes);
     Ok(source)
 }
@@ -47,7 +47,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let pack = Shaderpack::open(archive)?;
     let settings = pack.resolve_settings(
         BTreeMap::from([
-            ("MC_VERSION".into(), "10703".into()),
+            ("MC_VERSION".into(), crate::abi::MC_VERSION.into()),
             ("MC_RENDER_QUALITY".into(), "1.0".into()),
         ]),
         profile.as_deref(),
@@ -242,7 +242,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         for (file, source) in artifacts {
             std::fs::write(target.join(file), source)?;
         }
-        let report = json!({"abi":"prism-debug-chain-v1","dimension":dimension,"profile":profile,"stage_local_options":settings.stage_local_options,"passes":passes,"diagnostics":diagnostics,"scope":"Partial LDR native-scene preview. colortex0/1 initially use the ordinary renderer image. Missing geometry, lighting, storage, history and upstream effects are not reproduced."});
+        let report = json!({"abi":crate::abi::DEBUG_CHAIN,"dimension":dimension,"profile":profile,"stage_local_options":settings.stage_local_options,"passes":passes,"diagnostics":diagnostics,"scope":"Partial LDR native-scene preview. colortex0/1 initially use the ordinary renderer image. Missing geometry, lighting, storage, history and upstream effects are not reproduced."});
         std::fs::write(
             target.join("pipeline.json"),
             serde_json::to_vec_pretty(&report).map_err(|e| Error::new("preview", e))?,

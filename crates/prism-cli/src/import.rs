@@ -267,7 +267,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 ).collect::<Vec<_>>(),
             }));
         }
-        let report = json!({"abi":"prism-explicit-pack-v1","attachments":json["attachments"],"external":manifest.external,"passes":report,"scope":"Host supplies typed uniforms, terrain data, attachments and execution; not an Oxide final-v1 artifact."});
+        let report = json!({"abi":crate::abi::EXPLICIT_PACK,"attachments":json["attachments"],"external":manifest.external,"passes":report,"scope":"Host supplies typed uniforms, terrain data, attachments and execution; not an Oxide final-v1 artifact."});
         std::fs::write(
             staging.join("manifest.json"),
             serde_json::to_vec_pretty(&report).map_err(|e| Error::new("import", e))?,
