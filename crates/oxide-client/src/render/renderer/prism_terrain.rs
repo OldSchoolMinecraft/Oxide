@@ -4,7 +4,7 @@ use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
         CELESTIAL, ENTITIES, HAND, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH,
-        SHADOW_DEPTH, SHADOW_RAW, SKY, STARS, SUNRISE, SURFACE, WEATHER,
+        SHADOW_DEPTH, SHADOW_RAW, SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
@@ -133,7 +133,7 @@ impl Frame {
                 self.shadow_projection,
             ),
             // Particles share the entity mesh's origin.
-            ENTITIES | PARTICLES => (
+            ENTITIES | SPIDER_EYES | PARTICLES => (
                 view * Mat4::from_translation(self.entity_offset),
                 projection,
             ),
@@ -315,7 +315,9 @@ impl RenderState {
             // renderRainSnow sets the same two, and so does renderSky for the
             // sunrise fan. Particles fall through to the default: Beta draws
             // them alpha-tested, unblended, both faces.
-            "gbuffers_water" | WEATHER | SUNRISE => Self {
+            // RenderSpider blends the eyes the same way, with RenderLiving's
+            // culling off.
+            "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES => Self {
                 cull: None,
                 blend: Some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
@@ -394,6 +396,7 @@ impl Clear {
                 | STARS
                 | "gbuffers_terrain"
                 | ENTITIES
+                | SPIDER_EYES
                 | PARTICLES
                 | HAND
                 | "gbuffers_water"
@@ -566,7 +569,7 @@ impl Pass {
                 if load_existing
                     || matches!(
                         self.name.as_str(),
-                        "gbuffers_water" | ENTITIES | PARTICLES | HAND | WEATHER
+                        "gbuffers_water" | ENTITIES | SPIDER_EYES | PARTICLES | HAND | WEATHER
                     )
                 {
                     attachment.depth_ops.as_mut().unwrap().load = wgpu::LoadOp::Load;
@@ -610,6 +613,8 @@ pub(super) struct Pipeline {
     water_depth: Option<Pass>,
     entity_program: Option<EntityProgram>,
     hand_program: Option<EntityProgram>,
+    /// The program on the spider-eyes hook, bound per skin layer.
+    eyes_program: Option<EntityProgram>,
     particle_program: Option<EntityProgram>,
     /// Vertices drawn this frame by the sunrise and star passes.
     sunrise_count: u32,
@@ -812,6 +817,7 @@ impl Pipeline {
         let mut water_depth = None;
         let mut entity_program = None;
         let mut hand_program = None;
+        let mut eyes_program = None;
         let mut particle_program = None;
         let mut star_saturate = None;
         let star_mesh = crate::sky::stars();
@@ -853,6 +859,7 @@ impl Pipeline {
                     | "gbuffers_terrain"
                     | "gbuffers_water"
                     | ENTITIES
+                    | SPIDER_EYES
                     | PARTICLES
                     | HAND
                     | WEATHER
@@ -1145,7 +1152,7 @@ impl Pipeline {
                     sheet("environment/snow.png")?,
                 ]);
             }
-            if matches!(name, ENTITIES | HAND | PARTICLES) {
+            if matches!(name, ENTITIES | SPIDER_EYES | HAND | PARTICLES) {
                 let program = Some(EntityProgram {
                     pass: passes.len(),
                     textures: textures.clone(),
@@ -1166,6 +1173,7 @@ impl Pipeline {
                 });
                 match name {
                     HAND => hand_program = program,
+                    SPIDER_EYES => eyes_program = program,
                     PARTICLES => particle_program = program,
                     _ => entity_program = program,
                 }
@@ -1191,7 +1199,7 @@ impl Pipeline {
             .rposition(|pass| {
                 matches!(
                     pass.name.as_str(),
-                    "gbuffers_terrain" | ENTITIES | PARTICLES | HAND
+                    "gbuffers_terrain" | ENTITIES | SPIDER_EYES | PARTICLES | HAND
                 )
             })
             .context("Missing terrain pass")?;
@@ -1206,6 +1214,7 @@ impl Pipeline {
             water_depth,
             entity_program,
             hand_program,
+            eyes_program,
             particle_program,
             sunrise_count: 0,
             star_count: 0,
@@ -1626,6 +1635,11 @@ impl Pipeline {
         self.entity_program.is_some()
     }
 
+    /// The pack has a program on the spider-eyes hook.
+    pub(super) fn runs_eyes_program(&self) -> bool {
+        self.eyes_program.is_some()
+    }
+
     /// The pack has a program on the hand hook.
     pub(super) fn runs_hand_program(&self) -> bool {
         self.hand_program.is_some()
@@ -1662,6 +1676,7 @@ impl Pipeline {
             let mut view = None;
             let camera_pass = self.entity_program.as_ref().map(|program| program.pass);
             let hand_pass = self.hand_program.as_ref().map(|program| program.pass);
+            let eyes_pass = self.eyes_program.as_ref().map(|program| program.pass);
             let particle_pass = self.particle_program.as_ref().map(|program| program.pass);
             for (program, linked) in [
                 (
@@ -1675,6 +1690,10 @@ impl Pipeline {
                 (
                     &mut self.hand_program,
                     hand_pass.map(|pass| &self.passes[pass].gpu),
+                ),
+                (
+                    &mut self.eyes_program,
+                    eyes_pass.map(|pass| &self.passes[pass].gpu),
                 ),
                 (
                     &mut self.entity_shadow_sheets,
@@ -1914,6 +1933,33 @@ impl Pipeline {
                             if range.is_empty() {
                                 continue;
                             }
+                            for (group_index, group) in groups.iter().enumerate() {
+                                draw.set_bind_group(group_index as u32, group, &[]);
+                            }
+                            draw.draw_indexed(range.clone(), 0, 0..1);
+                        }
+                    }
+                }
+                SPIDER_EYES => {
+                    let mut draw = pass.begin(
+                        encoder,
+                        view,
+                        Some(&self.terrain_depth),
+                        false,
+                        fog_color(renderer),
+                    );
+                    if let (Some(program), Some(batches), Some(vertices), Some(indices)) = (
+                        &self.eyes_program,
+                        &renderer.prism_entity_batches,
+                        &renderer.entities.vertices,
+                        &renderer.prism_entity_indices,
+                    ) {
+                        draw.set_vertex_buffer(0, vertices.slice(..));
+                        draw.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for (sheet, range) in &batches.eyes {
+                            let Some(groups) = program.sheets.get(sheet) else {
+                                continue;
+                            };
                             for (group_index, group) in groups.iter().enumerate() {
                                 draw.set_bind_group(group_index as u32, group, &[]);
                             }

@@ -3804,3 +3804,147 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "GPU/converter: set OXIDE_TEST_SEUS_ZIP to a local SEUS V11 archive"]
+fn seus_spider_eyes_use_pack_program() -> Result<()> {
+    use crate::debug_shaders::terrain_pack::SPIDER_EYES;
+    use crate::entities::{Entities, Kind, Update};
+    let archive = std::env::var_os("OXIDE_TEST_SEUS_ZIP")
+        .map(PathBuf::from)
+        .context("Set OXIDE_TEST_SEUS_ZIP to a local SEUS V11 archive")?;
+    let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/prism-gameplay");
+    std::fs::create_dir_all(&evidence)?;
+    let candidate = load_without(&archive, &evidence, "spider-eyes", &[])?;
+    // SEUS V11 has no gbuffers_spidereyes: the hook falls to gbuffers_textured.
+    assert_eq!(
+        pass_program(&candidate, SPIDER_EYES),
+        Some("gbuffers_textured")
+    );
+
+    let terrain = platform(false);
+    let mut atlas = Atlas::load(None, true)?;
+    // An opaque body, and eyes on every fourth texel: the rest is clear, as
+    // most of mob/spider_eyes.png is.
+    for pixel in atlas.skins[crate::assets::Skin::Spider as usize].pixels_mut() {
+        *pixel = image::Rgba([90, 70, 60, 255]);
+    }
+    for (x, y, pixel) in
+        atlas.skins[crate::assets::Skin::SpiderEyes as usize].enumerate_pixels_mut()
+    {
+        *pixel = if (x + y) % 4 == 0 {
+            image::Rgba([255, 40, 40, 255])
+        } else {
+            image::Rgba([0; 4])
+        };
+    }
+    let mut renderer = pollster::block_on(Renderer::new_with_backend(
+        None,
+        &Mesh::default(),
+        &atlas,
+        (320, 240),
+        GraphicsBackend::Vulkan,
+        false,
+    ))?;
+    renderer.replace_chunk((0, 0), &Mesh::build_chunk(&terrain, (0, 0)));
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 63., 11.), Vec3::new(8., 61.5, 8.));
+    let origin = camera.precise_position();
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    entities.apply(
+        Update::Spawn {
+            id: 1,
+            kind: Kind::Mob(52),
+            position: DVec3::new(8., 61., 8.),
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    let spider = |alpha: f32| {
+        let mut mesh = crate::entity_mesh::build_world_view(
+            &entities,
+            now,
+            0.,
+            Some(&terrain),
+            origin,
+            camera.forward(),
+        );
+        // The alpha RenderSpider works out from the spider's brightness.
+        for vertex in &mut mesh.vertices {
+            if vertex.mode == 48. {
+                vertex.tint = [alpha; 3];
+            }
+        }
+        mesh
+    };
+    renderer.set_environment(&terrain, 18000, 0., camera.position);
+    renderer.install_debug_shaders(&candidate)?;
+    assert!(
+        renderer
+            .prism_terrain
+            .as_ref()
+            .unwrap()
+            .pass_names()
+            .contains(&SPIDER_EYES)
+    );
+    let buffer = |renderer: &Renderer, name: &str| -> Result<Vec<[f32; 4]>> {
+        renderer.capture_image()?;
+        let pipeline = renderer
+            .prism_terrain
+            .as_ref()
+            .context("Terrain pipeline")?;
+        read_colors(renderer, &pipeline.debug_attachments[name])
+    };
+    let differing = |a: &[[f32; 4]], b: &[[f32; 4]]| {
+        a.iter()
+            .zip(b)
+            .filter(|(a, b)| distance(**a, **b) > 0.004)
+            .count()
+    };
+    // In the dark the eyes are half opaque: SEUS's program writes the eye
+    // texels to the albedo and, with Beta's alpha test off, its material
+    // over the whole model.
+    renderer.replace_relative_entities(&spider(0.5), origin);
+    renderer.update_camera(&camera);
+    let batches = renderer
+        .prism_entity_batches
+        .as_ref()
+        .context("The spider should be sorted for the pack programs")?;
+    assert!(!batches.eyes.is_empty(), "The eyes go to the pack program");
+    assert!(
+        batches.native.is_empty(),
+        "No spider triangle is left to the native writer"
+    );
+    let albedo = buffer(&renderer, "color0_sky")?;
+    let material = buffer(&renderer, "color1_sky")?;
+    renderer
+        .capture_image()?
+        .save(evidence.join("seus-spider-eyes.png"))?;
+    let eyes = std::mem::take(&mut renderer.prism_entity_batches.as_mut().unwrap().eyes);
+    let bare_albedo = buffer(&renderer, "color0_sky")?;
+    let bare_material = buffer(&renderer, "color1_sky")?;
+    renderer.prism_entity_batches.as_mut().unwrap().eyes = eyes;
+    let eye_texels = differing(&albedo, &bare_albedo);
+    let model_texels = differing(&material, &bare_material);
+    assert!(
+        eye_texels > 20,
+        "The eyes must show in the dark: {eye_texels}"
+    );
+    assert!(
+        model_texels > eye_texels,
+        "Without an alpha test the program's material covers the model: {model_texels}"
+    );
+    // In full light the alpha is below SEUS's own 0.1 step: no eye texel.
+    renderer.replace_relative_entities(&spider(0.05), origin);
+    let lit = buffer(&renderer, "color0_sky")?;
+    let lit_eyes = differing(&lit, &bare_albedo);
+    assert_eq!(lit_eyes, 0, "A lit spider's eyes do not show");
+    println!(
+        "SEUS spider eyes: {eye_texels} eye texels in the dark, {model_texels} material texels, \
+         {lit_eyes} in the light"
+    );
+    Ok(())
+}

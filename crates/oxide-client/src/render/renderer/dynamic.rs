@@ -50,11 +50,19 @@ impl Renderer {
                     caster_range,
                     overlays,
                     crate::mesh::item_grass_tint(),
+                    matches!(mesh, PackMesh::Entities { .. }) && pipeline.runs_eyes_program(),
                 )
             })
             .and_then(|prepared| {
                 let bound = pipeline
-                    .bind_entity_sheets(self, prepared.draws.iter().map(|(sheet, ..)| *sheet))
+                    .bind_entity_sheets(
+                        self,
+                        prepared
+                            .draws
+                            .iter()
+                            .map(|(sheet, ..)| *sheet)
+                            .chain(prepared.eyes.iter().map(|(sheet, _)| *sheet)),
+                    )
                     .and_then(|()| match mesh {
                         PackMesh::Entities { .. } => {
                             pipeline.bind_entity_overlays(self, &prepared.draws)
@@ -69,6 +77,7 @@ impl Renderer {
                             native: prepared.native,
                             casters: prepared.casters,
                             native_casters: prepared.native_casters,
+                            eyes: prepared.eyes,
                         },
                     )),
                     Err(error) => {

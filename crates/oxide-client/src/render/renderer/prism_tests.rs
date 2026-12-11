@@ -748,7 +748,15 @@ fn grass_side_is_drawn_as_side_then_overlay() {
         corner(1., 0., 1., 1.),
     ];
     let indices = [0, 1, 2, 0, 2, 3];
-    let prepared = prepare(&mut vertices, &indices, 64, None, Overlays::Native, grass);
+    let prepared = prepare(
+        &mut vertices,
+        &indices,
+        64,
+        None,
+        Overlays::Native,
+        grass,
+        false,
+    );
     assert!(
         prepared.native.is_empty(),
         "Nothing is left to the native shader"
@@ -783,7 +791,15 @@ fn grass_side_is_drawn_as_side_then_overlay() {
             vertex
         })
         .collect();
-    prepare(&mut vertices, &indices, 64, None, Overlays::Native, grass);
+    prepare(
+        &mut vertices,
+        &indices,
+        64,
+        None,
+        Overlays::Native,
+        grass,
+        false,
+    );
     for (side, overlay) in vertices[..4].iter().zip(&vertices[4..]) {
         assert_eq!(side.prism.color, [255; 4]);
         assert_eq!(overlay.prism.color, [128, 191, 64, 255]);

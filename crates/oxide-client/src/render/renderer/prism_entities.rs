@@ -52,7 +52,13 @@ pub(super) struct Prepared {
     /// Triangles only the native entity shader can draw: modes with no
     /// single image or with their own blending.
     pub native: Range<u32>,
+    /// A spider's eyes by skin layer, after `native`, for the program on the
+    /// pack's `gbuffers_spidereyes` hook. Empty unless `prepare` was asked.
+    pub eyes: Vec<(Sheet, Range<u32>)>,
 }
+
+/// RenderSpider's second pass: the eyes' texture over the whole model.
+const SPIDER_EYES: f32 = 48.;
 
 /// The upper bound keeps a UV of exactly 1 inside its last texel.
 fn unit(value: f32) -> f32 {
@@ -174,7 +180,9 @@ pub(super) fn prepare(
     caster_range: Option<f32>,
     overlays: Overlays,
     grass: [f32; 3],
+    eyes: bool,
 ) -> Prepared {
+    let mut eye_groups = BTreeMap::<Sheet, Vec<u32>>::new();
     // Per group: the triangles within shadow range, then the rest.
     let mut groups = BTreeMap::<(Sheet, Overlay), [Vec<u32>; 2]>::new();
     let mut distinct = std::collections::BTreeSet::<Overlay>::new();
@@ -191,6 +199,40 @@ pub(super) fn prepare(
             })
         });
         let far = usize::from(far);
+        // RenderSpider.setSpiderEyeBrightness: white, with the alpha the mesh
+        // worked out from the spider's brightness, in the spider's light.
+        if eyes
+            && let Some(eye) = corners
+                .iter()
+                .map(|&corner| {
+                    let vertex = vertices.get(corner)?;
+                    (vertex.mode == SPIDER_EYES && vertex.position_low == [0.; 3])
+                        .then(|| sheet_uv(3., vertex.tile, vertex.uv, skin_side))?
+                })
+                .collect::<Option<Vec<_>>>()
+            && eye.iter().all(|(sheet, _)| *sheet == eye[0].0)
+        {
+            let [p, q, r] = corners.map(|corner| glam::Vec3::from_array(vertices[corner].position));
+            let normal = (q - p)
+                .cross(r - p)
+                .normalize_or_zero()
+                .extend(0.)
+                .to_array()
+                .map(|axis| (axis * 127.).round() as i8);
+            for (&corner, (_, uv)) in corners.iter().zip(&eye) {
+                let vertex = &mut vertices[corner];
+                vertex.prism.atlas_uv = *uv;
+                vertex.prism.normal = normal;
+                if vertex.prism.color[3] == 0 {
+                    vertex.prism.light = [0, 255];
+                }
+                let alpha = (vertex.tint[0].clamp(0., 1.) * 255.).round() as u8;
+                // Never zero: a zero alpha marks a vertex without pack light.
+                vertex.prism.color = [255, 255, 255, alpha.max(1)];
+            }
+            eye_groups.entry(eye[0].0).or_default().extend(triangle);
+            continue;
+        }
         let mapped = corners.map(|corner| {
             let vertex = vertices.get(corner)?;
             // A negative shade packs GPU light samples into the tile.
@@ -306,12 +348,22 @@ pub(super) fn prepare(
     let native_casters = near.len() as u32;
     sorted.extend(near);
     sorted.extend(far);
+    let native = start..sorted.len() as u32;
+    let eyes = eye_groups
+        .into_iter()
+        .map(|(sheet, group)| {
+            let start = sorted.len() as u32;
+            sorted.extend(group);
+            (sheet, start..sorted.len() as u32)
+        })
+        .collect();
     Prepared {
-        native: start..sorted.len() as u32,
+        native,
         indices: sorted,
         draws,
         casters,
         native_casters,
+        eyes,
     }
 }
 
@@ -359,6 +411,7 @@ pub(super) struct Batches {
     /// See `Prepared`.
     pub casters: Vec<u32>,
     pub native_casters: u32,
+    pub eyes: Vec<(Sheet, Range<u32>)>,
 }
 
 /// Sorted indices, how many of them read the atlas, and each other image's

@@ -18,6 +18,8 @@ pub const STARS: &str = "stars";
 pub const CELESTIAL: &str = "celestial";
 /// The entity pass, on the `gbuffers_entities` hook and its fallbacks.
 pub const ENTITIES: &str = "entities";
+/// A spider's eyes, on the `gbuffers_spidereyes` hook and its fallbacks.
+pub const SPIDER_EYES: &str = "spider_eyes";
 /// The first-person arm and held item, on the `gbuffers_hand` hook.
 pub const HAND: &str = "hand";
 /// Particles. OptiFine draws them with `gbuffers_textured`; a pack that ships
@@ -47,7 +49,7 @@ const fn slot(name: &'static str, required: bool, gbuffer: bool) -> Slot {
     }
 }
 
-const SLOTS: [Slot; 16] = [
+const SLOTS: [Slot; 17] = [
     slot("shadow", true, false),
     Slot {
         name: SKY,
@@ -77,6 +79,12 @@ const SLOTS: [Slot; 16] = [
     Slot {
         name: ENTITIES,
         hook: Some("gbuffers_entities"),
+        required: false,
+        gbuffer: true,
+    },
+    Slot {
+        name: SPIDER_EYES,
+        hook: Some("gbuffers_spidereyes"),
         required: false,
         gbuffer: true,
     },
@@ -726,7 +734,9 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         {
             pass["alpha_cutoff"] = json!(0.1);
         }
-        // EntityRenderer.renderRainSnow lowers it: glAlphaFunc(GL_GREATER, 0.01).
+        // RenderSpider disables GL_ALPHA_TEST for the eyes, so that pass has no
+        // cutoff. EntityRenderer.renderRainSnow lowers it:
+        // glAlphaFunc(GL_GREATER, 0.01).
         if name == WEATHER {
             pass["alpha_cutoff"] = json!(0.01);
         }
