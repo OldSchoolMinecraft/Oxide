@@ -3765,9 +3765,42 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
         "With the eye in water the outline is drawn before it, found {submerged} pixels"
     );
     renderer.underwater = false;
+
+    // The screen overlays draw over the pack's image as they do natively:
+    // water halves the image and adds its tint, a block blacks it out.
+    renderer.replace_effects(&Mesh::default());
+    let wet = crate::view_overlays::Overlays {
+        underwater: true,
+        brightness: 1.,
+        eye_light: 1.,
+        ..Default::default()
+    };
+    renderer.update_view_overlays(wet, false);
+    renderer.update_camera(&camera);
+    let base = renderer.capture_image()?;
+    renderer.update_view_overlays(wet, true);
+    renderer.update_camera(&camera);
+    let overlaid = renderer.capture_image()?;
+    // The fixture's stand-in water sheet is mostly clear, so count pixels.
+    let water_pixels = changed(&base, &overlaid);
+    assert!(
+        water_pixels > 1000,
+        "The underwater overlay must draw over the pack image, found {water_pixels} pixels"
+    );
+    renderer.update_view_overlays(
+        crate::view_overlays::Overlays {
+            inside: Some(1),
+            brightness: 1.,
+            eye_light: 1.,
+            ..Default::default()
+        },
+        true,
+    );
+    let inside = renderer.capture_image()?;
+    assert!(inside.get_pixel(128, 96).0[..3].iter().all(|v| *v <= 26));
     println!(
         "SEUS native overlays: {outline_pixels} outline, {name_pixels} name, {ghost_pixels} \
-         ghost name, {text_pixels} sign text, {submerged} submerged outline pixels"
+         ghost name, {text_pixels} sign text, {submerged} submerged outline, {water_pixels} water overlay pixels"
     );
     Ok(())
 }

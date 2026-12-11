@@ -238,24 +238,35 @@ impl Renderer {
         }
         drop(pass);
         self.encode_first_person_hand(encoder, view, bindings, depth);
-        if self.view_overlays.count > 0 {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("First-person environmental overlays"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_bind_group(0, bindings, &[]);
-            pass.set_pipeline(&self.view_overlay_pipeline);
-            draw_dynamic(&mut pass, &self.view_overlays);
+        self.encode_view_overlays(encoder, view, bindings);
+    }
+
+    /// The inside-a-block, underwater and fire screen overlays, over the hand.
+    fn encode_view_overlays(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        bindings: &wgpu::BindGroup,
+    ) {
+        if self.view_overlays.count == 0 {
+            return;
         }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("First-person environmental overlays"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_bind_group(0, bindings, &[]);
+        pass.set_pipeline(&self.view_overlay_pipeline);
+        draw_dynamic(&mut pass, &self.view_overlays);
     }
     fn draw_entities(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.entities.count > 0 {
@@ -577,6 +588,9 @@ impl Renderer {
                     self.encode_first_person_hand(encoder, view, &self.bindings, &self.depth_view)
                 }
             }
+            // No pack program covers these: Oxide's own, over the pack's
+            // image and the hand, as in the native frame.
+            self.encode_view_overlays(encoder, view, &self.bindings);
         } else {
             self.encode_native_scene(encoder, view);
         }
