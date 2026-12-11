@@ -3638,12 +3638,30 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
     assert!(!ghost.indices.is_empty() && !visible.indices.is_empty());
     renderer.replace_labels(&ghost, &visible);
     let named = renderer.capture_image()?;
+    named.save(evidence.join("seus-name.png"))?;
     let name_pixels = changed(&baseline, &named);
-    let white = |image: &image::RgbaImage| image.pixels().filter(|p| p.0[..3] == [255; 3]).count();
+    // The pack lights and tone-maps the name, so it is no longer pure white:
+    // count the pixels it made clearly brighter than the pillar behind it.
+    let brighter = |image: &image::RgbaImage| {
+        baseline
+            .pixels()
+            .zip(image.pixels())
+            .filter(|(a, b)| (0..3).all(|i| b[i] >= a[i].saturating_add(60)))
+            .count()
+    };
     assert!(
-        name_pixels > 150 && white(&named) > white(&baseline) + 20,
-        "Expected the name in front of the pillar: {name_pixels} pixels changed, {} white",
-        white(&named)
+        name_pixels > 150 && brighter(&named) > 20,
+        "Expected the name in front of the pillar: {name_pixels} pixels changed, {} brighter",
+        brighter(&named)
+    );
+    assert!(
+        renderer
+            .prism_terrain
+            .as_ref()
+            .unwrap()
+            .runs_label_program()
+            && renderer.prism_labels.is_some(),
+        "The pack's entity program draws the name"
     );
     named.save(evidence.join("seus-name.png"))?;
     let (ghost, visible) = names(11.)?;
@@ -3658,8 +3676,9 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
     let through = renderer.capture_image()?;
     let ghost_pixels = changed(&baseline, &through);
     assert!(
-        ghost_pixels > 10 && white(&through) == white(&baseline),
-        "Expected only the faint name through the pillar: {ghost_pixels} pixels changed"
+        ghost_pixels > 10 && brighter(&through) == 0,
+        "Expected only the faint name through the pillar: {ghost_pixels} pixels changed, {} brighter",
+        brighter(&through)
     );
     renderer.replace_labels(&Mesh::default(), &Mesh::default());
     assert_eq!(baseline, renderer.capture_image()?);

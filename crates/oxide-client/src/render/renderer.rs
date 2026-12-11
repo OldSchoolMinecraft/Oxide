@@ -456,6 +456,13 @@ pub struct Renderer {
     /// `prism_weather_indices`, for a pack's weather program.
     #[cfg(debug_assertions)]
     prism_weather: Option<[std::ops::Range<u32>; 2]>,
+    /// Name tags for a pack's entity program, and where in the mesh's
+    /// indices lie the backgrounds and the glyphs seen through walls, then a
+    /// sneaking player's background, then the plain glyphs.
+    #[cfg(debug_assertions)]
+    prism_labels: Option<[std::ops::Range<u32>; 4]>,
+    #[cfg(debug_assertions)]
+    prism_label_mesh: DynamicMesh,
     #[cfg(debug_assertions)]
     prism_weather_indices: Option<wgpu::Buffer>,
     /// The skin array and the painting and particle sheets, which the native
@@ -1157,6 +1164,7 @@ impl Renderer {
         self.prism_hand_batches = None;
         self.prism_particle_batches = None;
         self.prism_weather = None;
+        self.prism_labels = None;
         self.prism_final = None;
     }
 

@@ -113,6 +113,71 @@ impl Renderer {
         Some(vertices)
     }
 
+    /// Name tags for a shader pack's entity program: both label meshes in
+    /// one, with the pack's inputs filled in and the triangles sorted by the
+    /// pass and texture that draw them.
+    #[cfg(debug_assertions)]
+    fn prepare_prism_labels(&mut self, ghost: &Mesh, visible: &Mesh) {
+        self.prism_labels = None;
+        if !self
+            .prism_terrain
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.runs_label_program())
+            || (ghost.indices.is_empty() && visible.indices.is_empty())
+        {
+            return;
+        }
+        // renderLivingLabel sets no light of its own. The light at the eye
+        // stands in for the entity's, which the label meshes do not carry.
+        let [block, sky] = self
+            .prism_environment
+            .eye_light
+            .unwrap_or([0, if self.debug_dimension == -1 { 0 } else { 15 }])
+            .map(|level| 8 + 16 * level);
+        let mut vertices = Vec::with_capacity(ghost.vertices.len() + visible.vertices.len());
+        for vertex in ghost.vertices.iter().chain(&visible.vertices) {
+            let mut vertex = *vertex;
+            let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+            vertex.prism.atlas_uv = vertex.uv;
+            // glNormal3f(0, 1, 0) in the label's frame.
+            vertex.prism.normal = [0, 127, 0, 0];
+            vertex.prism.color = [
+                byte(vertex.tint[0]),
+                byte(vertex.tint[1]),
+                byte(vertex.tint[2]),
+                byte(vertex.shade).max(1),
+            ];
+            vertex.prism.light = [block, sky];
+            vertices.push(vertex);
+        }
+        let offset = ghost.vertices.len() as u32;
+        let mut indices = Vec::with_capacity(ghost.indices.len() + visible.indices.len());
+        let mut ranges = [0..0, 0..0, 0..0, 0..0];
+        // Mode 13 is a glyph; anything else is an untextured background.
+        for (range, (mesh, offset, glyphs)) in ranges.iter_mut().zip([
+            (ghost, 0, false),
+            (ghost, 0, true),
+            (visible, offset, false),
+            (visible, offset, true),
+        ]) {
+            let start = indices.len() as u32;
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                if (mesh.vertices[triangle[0] as usize].mode == 13.) == glyphs {
+                    indices.extend(triangle.map(|index| index + offset));
+                }
+            }
+            *range = start..indices.len() as u32;
+        }
+        upload_mesh_parts(
+            &self.device,
+            &self.queue,
+            &mut self.prism_label_mesh,
+            &vertices,
+            &indices,
+        );
+        self.prism_labels = Some(ranges);
+    }
+
     #[cfg(test)]
     pub fn replace_entities(&mut self, mesh: &Mesh) {
         self.upload_entities(mesh, None);
@@ -203,6 +268,8 @@ impl Renderer {
         self.local_look = look;
     }
     pub fn replace_labels(&mut self, ghost: &Mesh, visible: &Mesh) {
+        #[cfg(debug_assertions)]
+        self.prepare_prism_labels(ghost, visible);
         upload_mesh(&self.device, &self.queue, &mut self.ghost_labels, ghost);
         self.label_indices.clear();
         for glyphs in [false, true] {

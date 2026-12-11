@@ -314,7 +314,9 @@ impl Renderer {
             && particle_remainder
                 .as_ref()
                 .is_none_or(|range| !range.is_empty());
-        let labels = self.ghost_labels.count > 0 || self.labels.count > 0;
+        // A pack's entity program drew the name tags it was given.
+        let labels = (self.ghost_labels.count > 0 || self.labels.count > 0)
+            && !(pipeline.runs_label_program() && self.prism_labels.is_some());
         let signs = !self.visible_sign_text.is_empty();
         // Beta draws cracks, the block outline and the fishing line before
         // water with the eye in water, and after it otherwise.
@@ -364,7 +366,9 @@ impl Renderer {
                     draw_dynamic(&mut pass, &self.sign_text[key].mesh);
                 }
             }
-            self.draw_labels(&mut pass);
+            if labels {
+                self.draw_labels(&mut pass);
+            }
             if native_particles {
                 pass.set_pipeline(&self.particles_pipeline);
                 match (

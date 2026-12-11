@@ -3,8 +3,9 @@ use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic, draw_dynamic_rang
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
-        CELESTIAL, ENTITIES, HAND, LINES, LINES_EARLY, OPAQUE_DEPTH, PARTICLES, Pack, Program,
-        SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
+        CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LINES, LINES_EARLY,
+        OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SKY,
+        SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
@@ -133,7 +134,8 @@ impl Frame {
                 self.shadow_projection,
             ),
             // Particles share the entity mesh's origin.
-            ENTITIES | SPIDER_EYES | PARTICLES => (
+            // Name tags are built around it too.
+            ENTITIES | SPIDER_EYES | PARTICLES | LABELS_GHOST | LABELS_BACK | LABELS => (
                 view * Mat4::from_translation(self.entity_offset),
                 projection,
             ),
@@ -319,7 +321,9 @@ impl RenderState {
             // RenderSpider blends the eyes the same way, with RenderLiving's
             // culling off.
             // RenderGlobal.drawSelectionBox blends the outline the same way.
-            "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES | LINES | LINES_EARLY => Self {
+            // RenderLiving.renderLivingLabel blends name tags the same way.
+            "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES | LINES | LINES_EARLY
+            | LABELS_GHOST | LABELS_BACK | LABELS => Self {
                 cull: None,
                 blend: Some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
@@ -405,6 +409,9 @@ impl Clear {
                 | WEATHER
                 | LINES
                 | LINES_EARLY
+                | LABELS_GHOST
+                | LABELS_BACK
+                | LABELS
         );
         if shared && attachment.starts_with("color0_") {
             Self::Fog
@@ -581,6 +588,8 @@ impl Pass {
                             | WEATHER
                             | LINES
                             | LINES_EARLY
+                            | LABELS_BACK
+                            | LABELS
                     )
                 {
                     attachment.depth_ops.as_mut().unwrap().load = wgpu::LoadOp::Load;
@@ -624,6 +633,8 @@ pub(super) struct Pipeline {
     water_depth: Option<Pass>,
     entity_program: Option<EntityProgram>,
     hand_program: Option<EntityProgram>,
+    /// Each name tag pass's program bound to opaque white, then to the font.
+    label_groups: BTreeMap<String, [Vec<wgpu::BindGroup>; 2]>,
     /// The program on the spider-eyes hook, bound per skin layer.
     eyes_program: Option<EntityProgram>,
     particle_program: Option<EntityProgram>,
@@ -833,6 +844,7 @@ impl Pipeline {
         let mut water_depth = None;
         let mut entity_program = None;
         let mut hand_program = None;
+        let mut label_groups = BTreeMap::new();
         let mut eyes_program = None;
         let mut particle_program = None;
         let mut star_saturate = None;
@@ -876,6 +888,9 @@ impl Pipeline {
                     | "gbuffers_water"
                     | ENTITIES
                     | SPIDER_EYES
+                    | LABELS_GHOST
+                    | LABELS_BACK
+                    | LABELS
                     | PARTICLES
                     | HAND
                     | WEATHER
@@ -942,10 +957,12 @@ impl Pipeline {
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes,
                     }),
-                    depth: (geometry || lines).then_some(DEPTH),
-                    // Rain and snow test depth without writing it, and so
-                    // does the outline (drawSelectionBox: glDepthMask(false)).
-                    depth_write: name != WEATHER && !lines,
+                    // What shows of a name through walls has no depth test.
+                    depth: ((geometry || lines) && name != LABELS_GHOST).then_some(DEPTH),
+                    // Rain and snow test depth without writing it, and so do
+                    // the outline (drawSelectionBox: glDepthMask(false)) and a
+                    // sneaking player's name background.
+                    depth_write: !matches!(name, WEATHER | LABELS_BACK) && !lines,
                     blend: state.blend,
                     cull: state.cull,
                     front_face: PACK_FRONT_FACE,
@@ -1176,6 +1193,33 @@ impl Pipeline {
                     sheet("environment/snow.png")?,
                 ]);
             }
+            if matches!(name, LABELS_GHOST | LABELS_BACK | LABELS) {
+                // Glyphs read the font sheet. A background has no texture:
+                // the program is bound to opaque white for it.
+                let font = crate::assets::UI_FILES
+                    .iter()
+                    .position(|file| *file == "font/default.png")
+                    .context("No font layer")?;
+                let font = sheet_view(renderer, Sheet::Ui(font as u32)).context("No font")?;
+                let white = mip_view(&textures["lightmap"], 0);
+                let bind = |view: &wgpu::TextureView| {
+                    prism_link::rebind(
+                        device,
+                        &program.info,
+                        &gpu,
+                        &BindOptions {
+                            textures: &textures,
+                            mipmaps: &mipmaps,
+                            linear: &linear,
+                            repeat: &repeat,
+                        },
+                        "atlas",
+                        view,
+                        None,
+                    )
+                };
+                label_groups.insert(name.to_owned(), [bind(&white)?, bind(&font)?]);
+            }
             if matches!(name, ENTITIES | SPIDER_EYES | HAND | PARTICLES) {
                 let program = Some(EntityProgram {
                     pass: passes.len(),
@@ -1223,7 +1267,7 @@ impl Pipeline {
             .rposition(|pass| {
                 matches!(
                     pass.name.as_str(),
-                    "gbuffers_terrain" | ENTITIES | SPIDER_EYES | PARTICLES | HAND
+                    "gbuffers_terrain" | ENTITIES | SPIDER_EYES | LABELS | PARTICLES | HAND
                 )
             })
             .context("Missing terrain pass")?;
@@ -1238,6 +1282,7 @@ impl Pipeline {
             water_depth,
             entity_program,
             hand_program,
+            label_groups,
             eyes_program,
             particle_program,
             sunrise_count: 0,
@@ -1702,6 +1747,11 @@ impl Pipeline {
         }
     }
 
+    /// The pack's entity program draws name tags.
+    pub(super) fn runs_label_program(&self) -> bool {
+        self.label_groups.len() == 3
+    }
+
     /// The pack has a program on the hand hook.
     pub(super) fn runs_hand_program(&self) -> bool {
         self.hand_program.is_some()
@@ -1992,6 +2042,36 @@ impl Pipeline {
                         draw.set_vertex_buffer(0, vertices.slice(..));
                         draw.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                         for (groups, range) in sheets.iter().zip(ranges) {
+                            if range.is_empty() {
+                                continue;
+                            }
+                            for (group_index, group) in groups.iter().enumerate() {
+                                draw.set_bind_group(group_index as u32, group, &[]);
+                            }
+                            draw.draw_indexed(range.clone(), 0, 0..1);
+                        }
+                    }
+                }
+                name @ (LABELS_GHOST | LABELS_BACK | LABELS) => {
+                    let depth = (name != LABELS_GHOST).then_some(&self.terrain_depth);
+                    let mut draw = pass.begin(encoder, view, depth, false, fog_color(renderer));
+                    if let (Some([white, font]), Some(ranges), true) = (
+                        self.label_groups.get(name),
+                        &renderer.prism_labels,
+                        self.runs_label_program(),
+                    ) && let (Some(vertices), Some(indices)) = (
+                        &renderer.prism_label_mesh.vertices,
+                        &renderer.prism_label_mesh.indices,
+                    ) {
+                        draw.set_vertex_buffer(0, vertices.slice(..));
+                        draw.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        let [ghost_back, ghost_glyphs, back, glyphs] = ranges;
+                        let draws = match name {
+                            LABELS_GHOST => vec![(white, ghost_back), (font, ghost_glyphs)],
+                            LABELS_BACK => vec![(white, back)],
+                            _ => vec![(font, glyphs)],
+                        };
+                        for (groups, range) in draws {
                             if range.is_empty() {
                                 continue;
                             }

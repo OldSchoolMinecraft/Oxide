@@ -20,6 +20,14 @@ pub const CELESTIAL: &str = "celestial";
 pub const ENTITIES: &str = "entities";
 /// A spider's eyes, on the `gbuffers_spidereyes` hook and its fallbacks.
 pub const SPIDER_EYES: &str = "spider_eyes";
+/// Name tags, on the entity hook, in RenderLiving.renderLivingLabel's three
+/// states. First what shows through walls: the background and faint glyphs,
+/// blended, with no depth test.
+pub const LABELS_GHOST: &str = "labels_ghost";
+/// A sneaking player's background: depth tested, not written.
+pub const LABELS_BACK: &str = "labels_back";
+/// The plain glyphs: depth tested and written.
+pub const LABELS: &str = "labels";
 /// The first-person arm and held item, on the `gbuffers_hand` hook.
 pub const HAND: &str = "hand";
 /// Particles. OptiFine draws them with `gbuffers_textured`; a pack that ships
@@ -55,7 +63,7 @@ const fn slot(name: &'static str, required: bool, gbuffer: bool) -> Slot {
     }
 }
 
-const SLOTS: [Slot; 19] = [
+const SLOTS: [Slot; 22] = [
     slot("shadow", true, false),
     Slot {
         name: SKY,
@@ -91,6 +99,24 @@ const SLOTS: [Slot; 19] = [
     Slot {
         name: SPIDER_EYES,
         hook: Some("gbuffers_spidereyes"),
+        required: false,
+        gbuffer: true,
+    },
+    Slot {
+        name: LABELS_GHOST,
+        hook: Some("gbuffers_entities"),
+        required: false,
+        gbuffer: true,
+    },
+    Slot {
+        name: LABELS_BACK,
+        hook: Some("gbuffers_entities"),
+        required: false,
+        gbuffer: true,
+    },
+    Slot {
+        name: LABELS,
+        hook: Some("gbuffers_entities"),
         required: false,
         gbuffer: true,
     },
@@ -747,7 +773,14 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         if gbuffer
             || matches!(
                 name,
-                "shadow" | "gbuffers_water" | ENTITIES | HAND | PARTICLES
+                "shadow"
+                    | "gbuffers_water"
+                    | ENTITIES
+                    | LABELS_GHOST
+                    | LABELS_BACK
+                    | LABELS
+                    | HAND
+                    | PARTICLES
             )
         {
             pass["alpha_cutoff"] = json!(0.1);

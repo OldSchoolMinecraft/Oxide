@@ -490,6 +490,10 @@ impl Renderer {
             #[cfg(debug_assertions)]
             prism_weather_indices: None,
             #[cfg(debug_assertions)]
+            prism_labels: None,
+            #[cfg(debug_assertions)]
+            prism_label_mesh: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
             prism_skins: skins.clone(),
             #[cfg(debug_assertions)]
             prism_sheets: [paintings.clone(), particles.clone()],
