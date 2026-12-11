@@ -83,6 +83,28 @@ Shaderpack conversion reports and the developer-only Oxide final-pass experiment
 
 The remaining non-Windows foundation tasks are implemented. See [the completion/API guide](docs/FOUNDATION_COMPLETION.md) for portable reflection/contracts, conditional includes, GPU reload, persistent caching, worker compilation and the `pack-import` manifest example. Full shaderpack compatibility remains an explicit porting task; the hidden Oxide experiment still uses its restricted final-v1 ABI.
 
+**Status note, 2026-12-11.** The sentence above and several passages in
+`docs/` (ROADMAP.md "Real pack ports", SOLAS_NOBLE_PLAN.md "Evidence",
+FOUNDATION_COMPLETION.md and SHADERPACK_EXPERIMENTS.md where they call Oxide's
+use "final-v1 only") predate Oxide's debug-only terrain pipeline. Oxide's debug
+builds now run SEUS V11's shadow, G-buffer, composite and final programs from
+`pack-plan` and `pack-import` output (`prism-pack-plan-v1` and
+`prism-explicit-pack-v1`), next to the older final-v1 and debug-chain paths.
+That is one pack, with no reference comparison against Iris or OptiFine; Solas
+and Noble remain unimplemented as the plan says. Three CLI behaviours that
+integration relies on are not described elsewhere in these docs:
+
+- `prism-cli abi` prints the artifact version names, the vertex-offset uniform
+  name and the reported `MC_VERSION` as JSON. A host with no Cargo dependency on
+  Prism compares them with its own table before trusting any output.
+- `pack-import` reads `gl_Vertex` and `ftransform()` as the position attribute
+  plus the `chunkOffset` host uniform.
+- `pack-plan` reports `geometry_programs` per directory (each draw hook's
+  program after the loader fallback chain) and `fragment_data` per fragment
+  stage.
+
+Oxide's side of this is documented in its own DocOps workspace, not here.
+
 Pack compatibility work is tracked in [the Solas/Noble implementation plan](docs/SOLAS_NOBLE_PLAN.md). `prism-cli pack-plan PACK.zip --profile HIGH --output plan.json` resolves source settings and inventories program/resource requirements; it does not produce a runnable pack. Neither full Solas nor full Noble rendering is implemented.
 
 For Oxide debug testing, `pack-preview PACK.zip OUTPUT_DIRECTORY` exports all eligible fullscreen image passes and their input graph. It uses explicit native LDR scene approximations and records unsupported programs. This is separate from full Solas/Noble compatibility; see docs/SHADERPACK_EXPERIMENTS.md.
