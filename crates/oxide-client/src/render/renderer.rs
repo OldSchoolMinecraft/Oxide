@@ -292,6 +292,15 @@ struct ChunkMesh {
     #[cfg(debug_assertions)]
     full_sheets: Vec<(prism_entities::Sheet, std::ops::Range<u32>)>,
 }
+#[cfg(debug_assertions)]
+impl ChunkMesh {
+    /// Frees the shader pack's copy of this section.
+    fn drop_full(&mut self) {
+        self.full = DynamicMesh::default();
+        self.full_atlas = 0;
+        self.full_sheets.clear();
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct AtmosphereUniform {
@@ -366,6 +375,16 @@ pub struct Renderer {
     prism_terrain: Option<prism_terrain::Pipeline>,
     #[cfg(debug_assertions)]
     prism_environment: prism_terrain::Environment,
+    /// Sections uploaded while this is set also keep a full-vertex mesh for a
+    /// shader pack's terrain programs. Set while a terrain pack is installed;
+    /// the app remeshes every section when one is (it turns greedy meshing
+    /// off), so each gets its mesh then.
+    #[cfg(debug_assertions)]
+    prism_chunk_meshes: bool,
+    /// Fixtures install their chunks once, before the pack, and switch packs
+    /// under them, so they keep the meshes whatever is installed.
+    #[cfg(debug_assertions)]
+    prism_keep_chunk_meshes: bool,
     #[cfg(debug_assertions)]
     debug_dimension: i8,
     startup: Option<VulkanStartup>,
@@ -1055,6 +1074,7 @@ impl Renderer {
                 .context("Terrain shaders need a world dimension")?;
             let pipeline = prism_terrain::Pipeline::new(self, pack.clone(), dimension)?;
             self.prism_terrain = Some(pipeline);
+            self.prism_chunk_meshes = true;
             // Sorted for the previous pipeline's bindings; the next entity
             // and hand uploads sort again.
             self.prism_entity_batches = None;
@@ -1070,6 +1090,7 @@ impl Renderer {
             )?;
             self.debug_pipeline = Some(pipeline);
             self.prism_terrain = None;
+            self.drop_prism_chunk_meshes();
         }
         self.prism_final = None;
         Ok(())
@@ -1092,13 +1113,42 @@ impl Renderer {
                         None
                     }
                 };
+            if self.prism_terrain.is_none() {
+                self.drop_prism_chunk_meshes();
+            }
         }
+    }
+
+    /// Frees every section's full-vertex mesh once no terrain pack reads
+    /// them, and stops new ones.
+    #[cfg(debug_assertions)]
+    fn drop_prism_chunk_meshes(&mut self) {
+        self.prism_chunk_meshes = false;
+        if self.prism_keep_chunk_meshes {
+            return;
+        }
+        for chunk in self.chunks.values_mut() {
+            chunk.drop_full();
+        }
+    }
+
+    /// Bytes of full-vertex section meshes held for a shader pack.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn prism_chunk_mesh_bytes(&self) -> u64 {
+        self.chunks
+            .values()
+            .map(|chunk| {
+                chunk.full.vertices.as_ref().map_or(0, wgpu::Buffer::size)
+                    + chunk.full.indices.as_ref().map_or(0, wgpu::Buffer::size)
+            })
+            .sum()
     }
 
     #[cfg(debug_assertions)]
     pub fn disable_debug_shaders(&mut self) {
         self.debug_pipeline = None;
         self.prism_terrain = None;
+        self.drop_prism_chunk_meshes();
         self.prism_entity_batches = None;
         self.prism_hand_batches = None;
         self.prism_particle_batches = None;

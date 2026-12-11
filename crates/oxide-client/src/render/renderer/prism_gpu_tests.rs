@@ -557,6 +557,24 @@ fn seus_terrain_renders_chunks() -> Result<()> {
     let pack_nether = renderer.capture_image()?;
     assert_ne!(native_nether, pack_nether);
     pack_nether.save(evidence.join("seus-terrain-nether.png"))?;
+
+    // Outside fixtures a section keeps its full-vertex mesh only while a
+    // terrain pack is installed.
+    assert!(renderer.prism_chunk_mesh_bytes() > 0);
+    renderer.prism_keep_chunk_meshes = false;
+    renderer.disable_debug_shaders();
+    assert_eq!(renderer.prism_chunk_mesh_bytes(), 0);
+    let chunk = Mesh::build_chunk(&terrain, (0, 0));
+    renderer.replace_chunk((0, 0), &chunk);
+    assert_eq!(renderer.prism_chunk_mesh_bytes(), 0);
+    renderer.install_debug_shaders(&nether)?;
+    renderer.update_camera(&camera);
+    assert_eq!(renderer.prism_chunk_mesh_bytes(), 0);
+    // The app remeshes every section when a terrain pack installs.
+    renderer.replace_chunk((0, 0), &chunk);
+    assert!(renderer.prism_chunk_mesh_bytes() > 0);
+    renderer.update_camera(&camera);
+    assert_eq!(pack_nether, renderer.capture_image()?);
     Ok(())
 }
 

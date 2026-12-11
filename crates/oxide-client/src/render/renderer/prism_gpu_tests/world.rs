@@ -1350,14 +1350,7 @@ fn seus_frame_cost_on_singleplayer_world() -> Result<()> {
     let pipeline = renderer.prism_terrain.as_mut().unwrap();
     pipeline.debug_pass_limit = None;
     let attachments = pipeline.debug_attachment_bytes;
-    let full: u64 = renderer
-        .chunks
-        .values()
-        .map(|chunk| {
-            chunk.full.vertices.as_ref().map_or(0, wgpu::Buffer::size)
-                + chunk.full.indices.as_ref().map_or(0, wgpu::Buffer::size)
-        })
-        .sum();
+    let full = renderer.prism_chunk_mesh_bytes();
     println!(
         "SEUS memory: {:.1} MiB of pack attachments, {:.1} MiB of full-vertex chunk meshes for the pack",
         attachments as f64 / 1048576.,

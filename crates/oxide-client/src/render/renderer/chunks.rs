@@ -75,7 +75,9 @@ impl Renderer {
             }
         }
         #[cfg(debug_assertions)]
-        {
+        if !(self.prism_chunk_meshes || self.prism_keep_chunk_meshes) {
+            gpu.drop_full();
+        } else {
             let opaque = &prepared.opaque;
             match prism_entities::chunk_sheets(&opaque.vertices, &opaque.indices) {
                 Some((indices, atlas, sheets)) => {
