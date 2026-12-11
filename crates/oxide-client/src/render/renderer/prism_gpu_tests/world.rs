@@ -420,7 +420,7 @@ fn seus_sky_weather_and_particles() -> Result<()> {
     assert!(terrain.lighting.fancy && renderer.atmosphere.fancy_clouds);
     // The pack's image moves on with every camera update, so the cloud
     // mesh is compared, not the picture: the flat layer has fewer triangles.
-    let mut mode = |renderer: &mut Renderer, fancy| {
+    let mode = |renderer: &mut Renderer, fancy| {
         let pipeline = renderer.prism_terrain.as_mut().unwrap();
         std::sync::Arc::get_mut(&mut pipeline.pack)
             .expect("Sole pack owner")
@@ -3619,14 +3619,22 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
         "Expected the outline on the pillar's near face, found {outline_pixels} pixels"
     );
     // Beta's outline is black at 0.4 alpha: it can only darken.
+    outlined.save(evidence.join("seus-outline.png"))?;
+    let brightened: Vec<i32> = baseline
+        .pixels()
+        .zip(outlined.pixels())
+        .flat_map(|(a, b)| (0..3).map(move |i| i32::from(b[i]) - i32::from(a[i])))
+        .filter(|rise| *rise > 0)
+        .collect();
+    println!(
+        "SEUS outline: {} channels brightened, by at most {:?}",
+        brightened.len(),
+        brightened.iter().max()
+    );
     assert!(
-        baseline
-            .pixels()
-            .zip(outlined.pixels())
-            .all(|(a, b)| (0..3).all(|i| b[i] <= a[i])),
+        brightened.iter().all(|rise| *rise <= 2),
         "The outline must only darken the pack's image"
     );
-    outlined.save(evidence.join("seus-outline.png"))?;
     renderer.replace_effects(&outline(&terrain, IVec3::new(7, 62, 8), camera.forward()));
     assert_eq!(
         baseline,

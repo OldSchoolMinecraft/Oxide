@@ -62,6 +62,40 @@ pub(super) fn camera_shift(shift: f64, position: f64) -> f64 {
     }
 }
 
+/// Iris's `ShadowMatrices.createBaselineModelViewMatrix` (re-read
+/// 2026-12-11): a quarter turn about X, the sky angle about Z, then
+/// `sunPathRotation` about X. Iris builds it for a sun that crosses from east
+/// to west. Beta's crosses from south to north, a quarter turn about Y away,
+/// so that turn comes first. The light ends up along +Z; how the map is
+/// turned about that axis is Iris's.
+pub(super) fn shadow_rotation(sun_angle: f32, sun_path_rotation: f32) -> Mat3 {
+    let shadow_angle = if sun_angle < 0.5 {
+        sun_angle
+    } else {
+        sun_angle - 0.5
+    };
+    let sky_angle = if shadow_angle < 0.25 {
+        shadow_angle + 0.75
+    } else {
+        shadow_angle - 0.25
+    };
+    Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        * Mat3::from_rotation_z(-sky_angle * std::f32::consts::TAU)
+        * Mat3::from_rotation_x(sun_path_rotation.to_radians())
+        * Mat3::from_rotation_y(-std::f32::consts::FRAC_PI_2)
+}
+
+/// Iris's `snapModelViewToGrid`: the shadow map moves in steps of the pack's
+/// `shadowIntervalSize`. The remainder is taken in double precision, where
+/// Iris casts the camera to a float first.
+pub(super) fn shadow_snap(camera: DVec3, interval: f32) -> Vec3 {
+    if interval > 0. {
+        (camera % f64::from(interval)).as_vec3() - Vec3::splat(interval / 2.)
+    } else {
+        Vec3::ZERO
+    }
+}
+
 #[derive(Clone, Copy)]
 struct History {
     transforms: Transforms,
@@ -1461,21 +1495,15 @@ impl Pipeline {
         let sun_angle = (angle + 0.25).fract();
         let tilt = Mat3::from_rotation_z(self.pack.shadow.sun_rotation.to_radians());
         let sun = tilt * Mat3::from_rotation_x(angle * std::f32::consts::TAU) * Vec3::Y;
-        let light = if sun_angle < 0.5 { sun } else { -sun };
         let distance = self.pack.shadow.distance;
         let interval = self.pack.shadow.interval;
-        let correction = if interval > 0. {
-            let origin = camera.precise_position();
-            ((origin / f64::from(interval)).round() * f64::from(interval) - origin).as_vec3()
-        } else {
-            Vec3::ZERO
-        };
         // The loaders' depth range: Iris's ShadowMatrices keeps the eye at the
         // camera with NEAR = -100.05 and FAR = 156, the same span as the older
         // 100 block pull-back with planes at 0.05 and 256. Packs tune their
         // constant depth biases for this 256 block span.
-        let shadow_view = Mat4::look_to_rh(Vec3::ZERO, -light, tilt * Vec3::X)
-            * Mat4::from_translation(-correction);
+        let shadow_view =
+            Mat4::from_mat3(shadow_rotation(sun_angle, self.pack.shadow.sun_rotation))
+                * Mat4::from_translation(shadow_snap(camera.precise_position(), interval));
         let shadow_projection = Mat4::orthographic_rh_gl(
             -distance,
             distance,

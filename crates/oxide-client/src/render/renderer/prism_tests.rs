@@ -683,6 +683,31 @@ fn debug_shader_zip_follows_settings() -> Result<()> {
 /// coordinate has left the range, so walking back and forth across one
 /// boundary does not move it again.
 #[test]
+fn shadow_rotation_faces_the_light() {
+    use glam::{Mat3, Vec3};
+    for rotation in [0f32, -40., 25.] {
+        for step in 0..48 {
+            let angle = step as f32 / 48.;
+            let sun_angle = (angle + 0.25).fract();
+            let sun = Mat3::from_rotation_z(rotation.to_radians())
+                * Mat3::from_rotation_x(angle * std::f32::consts::TAU)
+                * Vec3::Y;
+            let light = if sun_angle < 0.5 { sun } else { -sun };
+            let turned = prism_terrain::shadow_rotation(sun_angle, rotation) * light;
+            assert!(
+                turned.distance(Vec3::Z) < 1e-4,
+                "At {angle} with sunPathRotation {rotation} the light is at {turned}"
+            );
+        }
+    }
+    // The map moves in whole intervals: a step of one interval changes nothing.
+    let snap = |x: f64| prism_terrain::shadow_snap(glam::DVec3::new(x, 70., -3.), 2.);
+    assert_eq!(snap(5.25), snap(7.25));
+    assert_eq!(snap(5.25).x, 0.25);
+    assert_eq!(prism_terrain::shadow_snap(glam::DVec3::ONE, 0.), Vec3::ZERO);
+}
+
+#[test]
 fn camera_shift_keeps_reported_position_in_range() {
     use prism_terrain::camera_shift;
     assert_eq!(camera_shift(0., 29_999.5), 0.);
