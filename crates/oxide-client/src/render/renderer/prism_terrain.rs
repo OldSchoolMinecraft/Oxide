@@ -4,8 +4,8 @@ use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
         CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LINES, LINES_EARLY,
-        OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SKY,
-        SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
+        OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SIGN_TEXT,
+        SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
@@ -145,7 +145,11 @@ impl Frame {
             // The sky plane, sun, moon and precipitation are built around
             // the eye.
             // So are the outline and the fishing line: `line_quads`.
-            SKY | SUNRISE | CELESTIAL | STARS | WEATHER | LINES | LINES_EARLY => (view, projection),
+            // Sign text is built around its chunk: each visible chunk draws
+            // with a copy of this block that moves the matrix there.
+            SKY | SUNRISE | CELESTIAL | STARS | WEATHER | LINES | LINES_EARLY | SIGN_TEXT => {
+                (view, projection)
+            }
             _ => (Mat4::IDENTITY, Mat4::IDENTITY),
         };
         // RenderGlobal.renderSky fogs from the eye to 80% of the far plane.
@@ -412,6 +416,7 @@ impl Clear {
                 | LABELS_GHOST
                 | LABELS_BACK
                 | LABELS
+                | SIGN_TEXT
         );
         if shared && attachment.starts_with("color0_") {
             Self::Fog
@@ -590,6 +595,7 @@ impl Pass {
                             | LINES_EARLY
                             | LABELS_BACK
                             | LABELS
+                            | SIGN_TEXT
                     )
                 {
                     attachment.depth_ops.as_mut().unwrap().load = wgpu::LoadOp::Load;
@@ -635,6 +641,8 @@ pub(super) struct Pipeline {
     hand_program: Option<EntityProgram>,
     /// Each name tag pass's program bound to opaque white, then to the font.
     label_groups: BTreeMap<String, [Vec<wgpu::BindGroup>; 2]>,
+    /// The block-entity hook's program, bound to the font for sign text.
+    sign_text: Option<SignText>,
     /// The program on the spider-eyes hook, bound per skin layer.
     eyes_program: Option<EntityProgram>,
     particle_program: Option<EntityProgram>,
@@ -646,6 +654,9 @@ pub(super) struct Pipeline {
     /// The eye, the camera's clip matrix and the target's height as of the
     /// last camera update, which the lines are built around.
     line_view: Option<(DVec3, Mat4, f32)>,
+    /// The sign text pass's uniform block, the view matrix and the eye as of
+    /// the last camera update.
+    sign_view: Option<(Vec<u8>, Mat4, DVec3)>,
     /// The star mesh as triangles, before the celestial turn.
     star_triangles: Vec<Vec3>,
     /// Clamps the star pass's colour targets to 1 after its additive draw.
@@ -845,6 +856,7 @@ impl Pipeline {
         let mut entity_program = None;
         let mut hand_program = None;
         let mut label_groups = BTreeMap::new();
+        let mut sign_text = None;
         let mut eyes_program = None;
         let mut particle_program = None;
         let mut star_saturate = None;
@@ -887,6 +899,7 @@ impl Pipeline {
                     | "gbuffers_terrain"
                     | "gbuffers_water"
                     | ENTITIES
+                    | SIGN_TEXT
                     | SPIDER_EYES
                     | LABELS_GHOST
                     | LABELS_BACK
@@ -962,7 +975,9 @@ impl Pipeline {
                     // Rain and snow test depth without writing it, and so do
                     // the outline (drawSelectionBox: glDepthMask(false)) and a
                     // sneaking player's name background.
-                    depth_write: !matches!(name, WEATHER | LABELS_BACK) && !lines,
+                    // TileEntitySignRenderer draws the text with
+                    // glDepthMask(false) too.
+                    depth_write: !matches!(name, WEATHER | LABELS_BACK | SIGN_TEXT) && !lines,
                     blend: state.blend,
                     cull: state.cull,
                     front_face: PACK_FRONT_FACE,
@@ -1193,6 +1208,19 @@ impl Pipeline {
                     sheet("environment/snow.png")?,
                 ]);
             }
+            if name == SIGN_TEXT {
+                sign_text = Some(SignText {
+                    pass: passes.len(),
+                    textures: textures.clone(),
+                    mipmaps: mipmaps.clone(),
+                    linear: linear.clone(),
+                    matrix: uniforms
+                        .iter()
+                        .find(|(uniform, _)| uniform == "modelViewMatrix")
+                        .map(|(_, start)| *start),
+                    slots: Vec::new(),
+                });
+            }
             if matches!(name, LABELS_GHOST | LABELS_BACK | LABELS) {
                 // Glyphs read the font sheet. A background has no texture:
                 // the program is bound to opaque white for it.
@@ -1283,12 +1311,14 @@ impl Pipeline {
             entity_program,
             hand_program,
             label_groups,
+            sign_text,
             eyes_program,
             particle_program,
             sunrise_count: 0,
             star_count: 0,
             line_count: 0,
             line_view: None,
+            sign_view: None,
             star_triangles,
             star_saturate,
             weather,
@@ -1531,8 +1561,12 @@ impl Pipeline {
         self.line_view = Some((current.position, projection * view, height));
         self.write_lines(renderer);
         let mut entity_uniform = None;
+        let mut sign_uniform = None;
         for (pass, program) in self.passes.iter().zip(&self.pack.programs) {
             let written = frame.write(pass, &renderer.queue);
+            if pass.name == SIGN_TEXT {
+                sign_uniform = Some(written.clone());
+            }
             if pass.name == ENTITIES {
                 entity_uniform = Some(written);
             }
@@ -1572,6 +1606,10 @@ impl Pipeline {
         if let Some(written) = entity_uniform {
             self.entity_uniform = written;
             self.write_entity_overlays(&renderer.queue);
+        }
+        if let Some(written) = sign_uniform {
+            self.sign_view = Some((written, view, current.position));
+            self.refresh_sign_text(renderer);
         }
         self.previous = Some(History {
             transforms: current,
@@ -1745,6 +1783,84 @@ impl Pipeline {
                 self.line_count = vertices.len() as u32;
             }
         }
+    }
+
+    /// Places the visible sign text for the last camera. Runs on each camera
+    /// update and whenever the set of visible sign chunks is rebuilt.
+    pub(super) fn refresh_sign_text(&mut self, renderer: &Renderer) {
+        let Some((bytes, view, eye)) = self.sign_view.clone() else {
+            return;
+        };
+        if let Err(error) = self.write_sign_text(renderer, bytes, view, eye)
+            && !self.sheet_error_reported
+        {
+            eprintln!("Shader pack sign text: {error:#}");
+            self.sheet_error_reported = true;
+        }
+    }
+
+    /// Gives each visible chunk of sign text a copy of the pass's uniform
+    /// block whose model-view matrix starts at that chunk's origin.
+    fn write_sign_text(
+        &mut self,
+        renderer: &Renderer,
+        mut bytes: Vec<u8>,
+        view: Mat4,
+        eye: DVec3,
+    ) -> Result<()> {
+        let Some(sign_text) = &mut self.sign_text else {
+            return Ok(());
+        };
+        let linked = &self.passes[sign_text.pass].gpu;
+        let (Some(matrix), Some(base)) = (sign_text.matrix, &linked.uniform) else {
+            return Ok(());
+        };
+        ensure!(bytes.len() >= matrix + 64, "Sign text uniform block");
+        for (index, key) in renderer.visible_sign_text.iter().enumerate() {
+            if index == sign_text.slots.len() {
+                let uniform = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Prism sign text origin"),
+                    size: base.size(),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let font = crate::assets::UI_FILES
+                    .iter()
+                    .position(|file| *file == "font/default.png")
+                    .context("No font layer")?;
+                let font = sheet_view(renderer, Sheet::Ui(font as u32)).context("No font")?;
+                let groups = prism_link::rebind(
+                    &renderer.device,
+                    &self.pack.programs[sign_text.pass].info,
+                    linked,
+                    &BindOptions {
+                        textures: &sign_text.textures,
+                        mipmaps: &sign_text.mipmaps,
+                        linear: &sign_text.linear,
+                        repeat: &Default::default(),
+                    },
+                    "atlas",
+                    &font,
+                    Some(&uniform),
+                )?;
+                sign_text.slots.push((uniform, groups));
+            }
+            let origin = (renderer.sign_text[key].origin - eye).as_vec3();
+            let model = view * Mat4::from_translation(origin);
+            bytes[matrix..matrix + 64]
+                .copy_from_slice(bytemuck::cast_slice(&model.to_cols_array()));
+            renderer
+                .queue
+                .write_buffer(&sign_text.slots[index].0, 0, &bytes);
+        }
+        Ok(())
+    }
+
+    /// The pack's block-entity program draws sign text.
+    pub(super) fn runs_sign_program(&self) -> bool {
+        self.sign_text
+            .as_ref()
+            .is_some_and(|sign_text| sign_text.matrix.is_some())
     }
 
     /// The pack's entity program draws name tags.
@@ -2049,6 +2165,25 @@ impl Pipeline {
                                 draw.set_bind_group(group_index as u32, group, &[]);
                             }
                             draw.draw_indexed(range.clone(), 0, 0..1);
+                        }
+                    }
+                }
+                SIGN_TEXT => {
+                    let mut draw = pass.begin(
+                        encoder,
+                        view,
+                        Some(&self.terrain_depth),
+                        false,
+                        fog_color(renderer),
+                    );
+                    if let Some(sign_text) = &self.sign_text {
+                        for (key, (_, groups)) in
+                            renderer.visible_sign_text.iter().zip(&sign_text.slots)
+                        {
+                            for (group_index, group) in groups.iter().enumerate() {
+                                draw.set_bind_group(group_index as u32, group, &[]);
+                            }
+                            draw_dynamic(&mut draw, &renderer.sign_text[key].mesh);
                         }
                     }
                 }
@@ -2743,6 +2878,19 @@ struct EntityProgram {
     /// `overlays_used` belong to the mesh now uploaded.
     overlays: Vec<OverlaySlot>,
     overlays_used: usize,
+}
+
+/// The block-entity hook's program for sign text, whose meshes are each built
+/// around their chunk.
+struct SignText {
+    pass: usize,
+    textures: BTreeMap<String, wgpu::Texture>,
+    mipmaps: BTreeSet<String>,
+    linear: BTreeSet<String>,
+    /// Where the model-view matrix lies in the program's uniform block.
+    matrix: Option<usize>,
+    /// One uniform block and the program bound to it, per visible chunk.
+    slots: Vec<(wgpu::Buffer, Vec<wgpu::BindGroup>)>,
 }
 
 /// A copy of the entity program's uniform block with one `entityColor`, and

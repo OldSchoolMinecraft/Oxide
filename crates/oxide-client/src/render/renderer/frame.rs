@@ -317,7 +317,8 @@ impl Renderer {
         // A pack's entity program drew the name tags it was given.
         let labels = (self.ghost_labels.count > 0 || self.labels.count > 0)
             && !(pipeline.runs_label_program() && self.prism_labels.is_some());
-        let signs = !self.visible_sign_text.is_empty();
+        // A pack's block-entity program drew the sign text.
+        let signs = !self.visible_sign_text.is_empty() && !pipeline.runs_sign_program();
         // Beta draws cracks, the block outline and the fishing line before
         // water with the eye in water, and after it otherwise.
         let native_lines = !pipeline.runs_line_program();

@@ -550,6 +550,11 @@ impl Renderer {
                 &self.sign_uniform_data,
             );
         }
+        #[cfg(debug_assertions)]
+        if let Some(mut pipeline) = self.prism_terrain.take() {
+            pipeline.refresh_sign_text(self);
+            self.prism_terrain = Some(pipeline);
+        }
         self.stats.sign_text_ms = started.elapsed().as_secs_f64() * 1000.;
     }
 

@@ -20,6 +20,9 @@ pub const CELESTIAL: &str = "celestial";
 pub const ENTITIES: &str = "entities";
 /// A spider's eyes, on the `gbuffers_spidereyes` hook and its fallbacks.
 pub const SPIDER_EYES: &str = "spider_eyes";
+/// Sign text, on the block-entity hook, which the contract requires to fall
+/// back to the terrain program.
+pub const SIGN_TEXT: &str = "sign_text";
 /// Name tags, on the entity hook, in RenderLiving.renderLivingLabel's three
 /// states. First what shows through walls: the background and faint glyphs,
 /// blended, with no depth test.
@@ -63,7 +66,7 @@ const fn slot(name: &'static str, required: bool, gbuffer: bool) -> Slot {
     }
 }
 
-const SLOTS: [Slot; 22] = [
+const SLOTS: [Slot; 23] = [
     slot("shadow", true, false),
     Slot {
         name: SKY,
@@ -90,6 +93,12 @@ const SLOTS: [Slot; 22] = [
         gbuffer: true,
     },
     slot("gbuffers_terrain", true, true),
+    Slot {
+        name: SIGN_TEXT,
+        hook: Some("gbuffers_block"),
+        required: false,
+        gbuffer: true,
+    },
     Slot {
         name: ENTITIES,
         hook: Some("gbuffers_entities"),
@@ -776,6 +785,7 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
                 "shadow"
                     | "gbuffers_water"
                     | ENTITIES
+                    | SIGN_TEXT
                     | LABELS_GHOST
                     | LABELS_BACK
                     | LABELS
