@@ -1182,8 +1182,9 @@ impl Pipeline {
                     // sneaking player's name background.
                     // TileEntitySignRenderer draws the text with
                     // glDepthMask(false) too.
-                    depth_write: !matches!(name, WEATHER | LABELS_BACK | SIGN_TEXT | LIGHTNING)
-                        && !lines,
+                    // RenderLightningBolt leaves the depth mask on, so water
+                    // behind a bolt does not draw over it.
+                    depth_write: !matches!(name, WEATHER | LABELS_BACK | SIGN_TEXT) && !lines,
                     blend: state.blend,
                     cull: state.cull,
                     front_face: PACK_FRONT_FACE,
