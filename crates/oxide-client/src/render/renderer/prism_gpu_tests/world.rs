@@ -1374,6 +1374,46 @@ fn seus_frame_cost_on_singleplayer_world() -> Result<()> {
     }
     let pipeline = renderer.prism_terrain.as_mut().unwrap();
     pipeline.debug_pass_limit = None;
+    // The same passes by GPU timestamps, where the adapter has them: the
+    // median of nine frames. The first write is before a pass begins and the
+    // next before the following one, so a pass's time includes the copies
+    // after it.
+    if pipeline.time_passes(&renderer.device) {
+        // Dry, then with rain falling across the view. No entities or
+        // particles are in this world.
+        for rain in [0., 1.] {
+            renderer.set_environment(terrain, 6000, rain, camera.position);
+            renderer.update_camera(&camera);
+            let mut frames = Vec::new();
+            for _ in 0..9 {
+                renderer.capture_image()?;
+                frames.push(
+                    renderer
+                        .prism_terrain
+                        .as_ref()
+                        .unwrap()
+                        .pass_times(&renderer.device, &renderer.queue)?,
+                );
+            }
+            let mut sum = 0.;
+            for (index, (name, _)) in frames[0].iter().enumerate() {
+                let mut times: Vec<f64> = frames.iter().map(|frame| frame[index].1).collect();
+                times.sort_unstable_by(f64::total_cmp);
+                sum += times[4];
+                println!(
+                    "SEUS GPU time, rain {rain}: {name:<18} {:>7.3} ms",
+                    times[4]
+                );
+            }
+            println!("SEUS GPU time, rain {rain}: all passes         {sum:>7.3} ms");
+            assert!(sum > 0.);
+        }
+        renderer.set_environment(terrain, 6000, 0., camera.position);
+        renderer.update_camera(&camera);
+    } else {
+        println!("SEUS GPU time: this adapter has no timestamp queries between passes");
+    }
+    let pipeline = renderer.prism_terrain.as_mut().unwrap();
     let attachments = pipeline.debug_attachment_bytes;
     let full = renderer.prism_chunk_mesh_bytes();
     println!(

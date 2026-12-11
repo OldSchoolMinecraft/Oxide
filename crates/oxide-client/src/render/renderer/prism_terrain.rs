@@ -761,6 +761,17 @@ pub(super) struct Pipeline {
     /// Encode only this many passes, to time them cumulatively.
     #[cfg(test)]
     pub(crate) debug_pass_limit: Option<usize>,
+    /// GPU timestamps: one before each pass and one after the last.
+    #[cfg(test)]
+    pass_timer: Option<PassTimer>,
+}
+
+/// Times each pass on the GPU, where the adapter has timestamp queries.
+#[cfg(test)]
+struct PassTimer {
+    queries: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    read: wgpu::Buffer,
 }
 
 impl Pipeline {
@@ -1421,6 +1432,8 @@ impl Pipeline {
             debug_attachment_bytes: budget,
             #[cfg(test)]
             debug_pass_limit: None,
+            #[cfg(test)]
+            pass_timer: None,
         };
         for (&key, entry) in &renderer.water.entries {
             pipeline.update_shadow_water(device, key, Some(&entry.source.mesh.indices));
@@ -1794,6 +1807,74 @@ impl Pipeline {
     }
 
     #[cfg(test)]
+    /// Starts timing passes with GPU timestamps. False where the adapter
+    /// cannot write them between passes.
+    #[cfg(test)]
+    pub(crate) fn time_passes(&mut self, device: &wgpu::Device) -> bool {
+        let needed =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        if !device.features().contains(needed) {
+            return false;
+        }
+        let count = self.passes.len() as u32 + 1;
+        let buffer = |label, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(count) * 8,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        self.pass_timer = Some(PassTimer {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("Prism pass times"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            }),
+            resolved: buffer(
+                "Prism pass times",
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            ),
+            read: buffer(
+                "Prism pass times read",
+                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            ),
+        });
+        true
+    }
+
+    /// Each pass's GPU time in the last encoded frame, in milliseconds, once
+    /// that frame has been submitted.
+    #[cfg(test)]
+    pub(crate) fn pass_times(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Vec<(String, f64)>> {
+        let timer = self.pass_timer.as_ref().context("Passes are not timed")?;
+        let slice = timer.read.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        receiver.recv()??;
+        let stamps: Vec<u64> = bytemuck::pod_collect_to_vec(&slice.get_mapped_range()?);
+        timer.read.unmap();
+        let period = f64::from(queue.get_timestamp_period());
+        Ok(self
+            .passes
+            .iter()
+            .zip(stamps.windows(2))
+            .map(|(pass, stamps)| {
+                (
+                    pass.name.clone(),
+                    stamps[1].saturating_sub(stamps[0]) as f64 * period / 1e6,
+                )
+            })
+            .collect())
+    }
+
     pub(crate) fn pass_names(&self) -> Vec<&str> {
         self.passes.iter().map(|pass| pass.name.as_str()).collect()
     }
@@ -2083,6 +2164,10 @@ impl Pipeline {
         #[cfg(not(test))]
         let passes = &self.passes;
         for (index, pass) in passes.iter().enumerate() {
+            #[cfg(test)]
+            if let Some(timer) = &self.pass_timer {
+                encoder.write_timestamp(&timer.queries, index as u32);
+            }
             match pass.name.as_str() {
                 "shadow" => {
                     pass.encode(
@@ -2482,6 +2567,15 @@ impl Pipeline {
                     self.scene_copy.encode(encoder);
                 }
             }
+        }
+        #[cfg(test)]
+        if let Some(timer) = &self.pass_timer
+            && passes.len() == self.passes.len()
+        {
+            let count = passes.len() as u32 + 1;
+            encoder.write_timestamp(&timer.queries, count - 1);
+            encoder.resolve_query_set(&timer.queries, 0..count, &timer.resolved, 0);
+            encoder.copy_buffer_to_buffer(&timer.resolved, 0, &timer.read, 0, u64::from(count) * 8);
         }
     }
 }

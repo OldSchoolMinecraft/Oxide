@@ -171,7 +171,11 @@ async fn open_gpu(
                 }
             };
             #[cfg(debug_assertions)]
-            let pack_features = adapter.features() & wgpu::Features::FLOAT32_FILTERABLE;
+            let pack_features = adapter.features()
+                & (wgpu::Features::FLOAT32_FILTERABLE
+                    // To time a shader pack's passes on the GPU.
+                    | wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
             #[cfg(not(debug_assertions))]
             let pack_features = wgpu::Features::empty();
             match adapter
