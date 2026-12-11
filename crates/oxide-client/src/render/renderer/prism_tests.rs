@@ -731,6 +731,59 @@ fn native_entity_triangles_say_why() {
 }
 
 #[test]
+fn shadow_planes_keep_what_can_cast_into_the_view() {
+    use glam::{Mat4, Vec3};
+    // Looking along -Z from the origin, 90 degrees square, 1 to 100 blocks.
+    let projection = Mat4::perspective_rh_gl(std::f32::consts::FRAC_PI_2, 1., 1., 100.);
+    let inside = |planes: &[glam::Vec4], point: Vec3| {
+        planes
+            .iter()
+            .all(|plane| plane.truncate().dot(point) + plane.w >= -1e-3)
+    };
+    // The sun straight overhead: what is above the view casts into it, what
+    // is below, behind or beside it cannot.
+    let planes = prism_terrain::shadow_planes(projection, Vec3::Y);
+    assert!(planes.len() <= 13, "{} planes", planes.len());
+    assert!(inside(&planes, Vec3::new(0., 0., -50.)));
+    assert!(inside(&planes, Vec3::new(0., 500., -50.)));
+    assert!(!inside(&planes, Vec3::new(0., -80., -50.)));
+    assert!(!inside(&planes, Vec3::new(0., 500., 50.)));
+    assert!(!inside(&planes, Vec3::new(200., 500., -50.)));
+    assert!(!inside(&planes, Vec3::new(0., 500., -300.)));
+    // A low sun behind the viewer: casters behind and above the eye reach
+    // the view, casters past its far end do not.
+    let light = Vec3::new(0., 1., 1.).normalize();
+    let planes = prism_terrain::shadow_planes(projection, light);
+    assert!(inside(&planes, Vec3::new(0., 0., -50.)));
+    assert!(inside(&planes, Vec3::new(0., 60., 10.)));
+    assert!(!inside(&planes, Vec3::new(0., -30., -150.)));
+    // Every point of the view volume is inside, whatever the light.
+    for light in [Vec3::X, Vec3::new(1., 2., 3.).normalize(), -Vec3::Z] {
+        let planes = prism_terrain::shadow_planes(projection, light);
+        for point in [
+            Vec3::new(0., 0., -2.),
+            Vec3::new(40., -40., -50.),
+            Vec3::new(-90., 90., -99.),
+        ] {
+            assert!(inside(&planes, point), "{point} with the light at {light}");
+            // And so is anything between it and the light.
+            assert!(inside(&planes, point + light * 300.));
+        }
+    }
+}
+
+#[test]
+fn shadow_perspective_is_iris_matrix() {
+    let matrix = prism_terrain::shadow_perspective(90.).to_cols_array();
+    let expected = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -0.218512, -1., 0., 0., 121.9121, 1.,
+    ];
+    for (found, expected) in matrix.iter().zip(expected) {
+        assert!((found - expected).abs() < 1e-3, "{matrix:?}");
+    }
+}
+
+#[test]
 fn shadow_rotation_faces_the_light() {
     use glam::{Mat3, Vec3};
     for rotation in [0f32, -40., 25.] {

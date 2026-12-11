@@ -529,7 +529,7 @@ struct Pass {
 enum SceneDraw<'a> {
     Shadow {
         terrain: bool,
-        range: Option<f32>,
+        cull: ShadowCull<'a>,
         sheets: Option<&'a BlockSheets>,
     },
     /// The native entity writer, and whether a pack program draws the sorted
@@ -569,17 +569,15 @@ impl Pass {
                 pass.set_index_buffer(renderer.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..renderer.index_count, 0, 0..1);
             }
-            let chunks: Vec<&ChunkMesh> = if let SceneDraw::Shadow { range, .. } = draw {
+            let chunks: Vec<&ChunkMesh> = if let SceneDraw::Shadow { cull, .. } = draw {
                 renderer
                     .chunks
                     .values()
                     .filter(|chunk| {
                         chunk.count != 0
-                            && range.is_none_or(|distance| {
-                                chunk.bounds.is_none_or(|bounds| {
-                                    shadow_chunk_visible(bounds, renderer.camera_position, distance)
-                                })
-                            })
+                            && chunk
+                                .bounds
+                                .is_none_or(|bounds| cull.visible(bounds, renderer.camera_position))
                     })
                     .collect()
             } else {
@@ -698,6 +696,118 @@ fn shadow_chunk_visible(bounds: Bounds, camera: glam::DVec3, range: f32) -> bool
     (center.abs() - extents).max_element() <= f64::from(range)
 }
 
+/// Which terrain casters the shadow pass draws this frame.
+#[derive(Clone, Copy)]
+struct ShadowCull<'a> {
+    /// Nothing wholly outside this box around the camera casts.
+    range: Option<f32>,
+    /// Whatever touches this box casts without the plane test.
+    keep: Option<f32>,
+    planes: &'a [glam::Vec4],
+}
+
+impl ShadowCull<'_> {
+    /// Iris's AdvancedShadowCullingFrustum.isVisible and its Reversed
+    /// variant: the distance box, then the kept box, then each plane against
+    /// the box corner furthest along its normal.
+    fn visible(&self, bounds: Bounds, camera: glam::DVec3) -> bool {
+        if self
+            .range
+            .is_some_and(|range| !shadow_chunk_visible(bounds, camera, range))
+        {
+            return false;
+        }
+        if self
+            .keep
+            .is_some_and(|keep| shadow_chunk_visible(bounds, camera, keep))
+        {
+            return true;
+        }
+        let min = (bounds.min.as_dvec3() - camera).as_vec3();
+        let max = (bounds.max.as_dvec3() - camera).as_vec3();
+        self.planes.iter().all(|plane| {
+            let corner = Vec3::select(plane.truncate().cmplt(Vec3::ZERO), min, max);
+            plane.truncate().dot(corner) + plane.w >= 0.
+        })
+    }
+}
+
+/// The planes a shadow caster must be inside to cast into the view, around
+/// the camera: Iris's AdvancedShadowCullingFrustum (re-read 2026-12-11).
+/// Of the view frustum's six planes it keeps those that face away from the
+/// light, since nothing behind them can cast into the view, and adds a plane
+/// through each edge between such a plane and one that faces the light, along
+/// the light's direction. A point is inside a plane when `xyz . p + w >= 0`.
+pub(super) fn shadow_planes(view_projection: Mat4, light: Vec3) -> Vec<glam::Vec4> {
+    let row = |index| view_projection.row(index);
+    // Pairs of opposite planes, as Iris's NeighboringPlaneSet expects:
+    // left, right, bottom, top, far, near.
+    let base = [
+        row(3) + row(0),
+        row(3) - row(0),
+        row(3) + row(1),
+        row(3) - row(1),
+        row(3) - row(2),
+        row(3) + row(2),
+    ]
+    .map(|plane| plane / plane.length());
+    let facing = base.map(|plane| plane.truncate().dot(light));
+    let mut planes: Vec<glam::Vec4> = base
+        .iter()
+        .zip(facing)
+        .filter(|(_, facing)| *facing >= 0.)
+        .map(|(plane, _)| *plane)
+        .collect();
+    for (index, back) in base.iter().enumerate() {
+        if facing[index] <= 0. {
+            continue;
+        }
+        let pair = index / 2;
+        for (other, front) in base.iter().enumerate() {
+            if other / 2 == pair || facing[other] > 0. {
+                continue;
+            }
+            let (back_normal, front_normal) = (back.truncate(), front.truncate());
+            let line = back_normal.cross(front_normal);
+            let normal = line.cross(light);
+            let point = (line.cross(back_normal) * -front.w - front_normal.cross(line) * back.w)
+                / line.length_squared();
+            if point.is_finite() {
+                planes.push(normal.extend(-normal.dot(point)));
+            }
+        }
+    }
+    planes
+}
+
+/// Iris's ShadowMatrices.createPerspectiveMatrix for a pack's `shadowMapFov`
+/// (re-read 2026-12-11), element for element, with its NEAR of -100.05 and
+/// FAR of 156. Its last column ends in 1 where a perspective matrix has 0,
+/// so clip W is 1 - z. No pack here sets shadowMapFov: this is Iris's
+/// arithmetic, not something seen to render as Iris renders it.
+pub(super) fn shadow_perspective(fov: f32) -> Mat4 {
+    let scale = 1. / (fov.to_radians() * 0.5).tan();
+    let span = SHADOW_NEAR - SHADOW_FAR;
+    Mat4::from_cols_array(&[
+        scale,
+        0.,
+        0.,
+        0.,
+        0.,
+        scale,
+        0.,
+        0.,
+        0.,
+        0.,
+        (SHADOW_FAR + SHADOW_NEAR) / span,
+        -1.,
+        0.,
+        0.,
+        2. * SHADOW_FAR * SHADOW_NEAR / span,
+        1.,
+    ])
+}
+
 pub(super) struct Pipeline {
     pub pack: Arc<Pack>,
     pub dimension: i8,
@@ -754,6 +864,9 @@ pub(super) struct Pipeline {
     entity_uniform: Vec<u8>,
     shadow_mips: Vec<Transfer>,
     shadow_water_indices: BTreeMap<Option<crate::render_scene::SectionPos>, wgpu::Buffer>,
+    /// This frame's caster planes around the camera; empty when the pack
+    /// culls by distance alone.
+    shadow_planes: Vec<glam::Vec4>,
     opaque_copy: Transfer,
     scene_copy: Transfer,
     native_depth: NativeDepth,
@@ -819,7 +932,10 @@ impl Pipeline {
                 && pack.shadow.interval.is_finite()
                 && (0. ..=pack.shadow.distance).contains(&pack.shadow.interval)
                 && pack.shadow.sun_rotation.is_finite()
-                && pack.shadow.fov.is_none(),
+                && pack
+                    .shadow
+                    .fov
+                    .is_none_or(|fov| fov.is_finite() && (1. ..179.).contains(&fov)),
             "Unsupported terrain shadow projection or resolution"
         );
         ensure!(
@@ -1426,6 +1542,7 @@ impl Pipeline {
             entity_uniform: Vec::new(),
             shadow_mips,
             shadow_water_indices: BTreeMap::new(),
+            shadow_planes: Vec::new(),
             opaque_copy,
             scene_copy,
             native_depth: NativeDepth::new(device, &textures[OPAQUE_DEPTH], &textures[SCENE_DEPTH]),
@@ -1558,6 +1675,11 @@ impl Pipeline {
         let sun_angle = (angle + 0.25).fract();
         let tilt = Mat3::from_rotation_z(self.pack.shadow.sun_rotation.to_radians());
         let sun = tilt * Mat3::from_rotation_x(angle * std::f32::consts::TAU) * Vec3::Y;
+        self.shadow_planes = if self.pack.shadow.plane_culling {
+            shadow_planes(projection * view, if sun_angle < 0.5 { sun } else { -sun })
+        } else {
+            Vec::new()
+        };
         let distance = self.pack.shadow.distance;
         let interval = self.pack.shadow.interval;
         // The loaders' depth range: Iris's ShadowMatrices keeps the eye at the
@@ -1567,14 +1689,17 @@ impl Pipeline {
         let shadow_view =
             Mat4::from_mat3(shadow_rotation(sun_angle, self.pack.shadow.sun_rotation))
                 * Mat4::from_translation(shadow_snap(camera.precise_position(), interval));
-        let shadow_projection = Mat4::orthographic_rh_gl(
-            -distance,
-            distance,
-            -distance,
-            distance,
-            SHADOW_NEAR,
-            SHADOW_FAR,
-        );
+        let shadow_projection = match self.pack.shadow.fov {
+            Some(fov) => shadow_perspective(fov),
+            None => Mat4::orthographic_rh_gl(
+                -distance,
+                distance,
+                -distance,
+                distance,
+                SHADOW_NEAR,
+                SHADOW_FAR,
+            ),
+        };
         let frame = Frame {
             current,
             previous: previous.map_or(current, |history| history.transforms),
@@ -2047,6 +2172,14 @@ impl Pipeline {
         self.weather.is_some()
     }
 
+    fn shadow_cull(&self) -> ShadowCull<'_> {
+        ShadowCull {
+            range: self.pack.shadow.terrain_range,
+            keep: self.pack.shadow.keep_range,
+            planes: &self.shadow_planes,
+        }
+    }
+
     /// The half-size of the box around the eye inside which entities cast.
     pub(super) fn entity_caster_range(&self) -> Option<f32> {
         self.pack.shadow.entity_range
@@ -2194,7 +2327,7 @@ impl Pipeline {
                         renderer,
                         SceneDraw::Shadow {
                             terrain: self.pack.shadow.draw_terrain,
-                            range: self.pack.shadow.terrain_range,
+                            cull: self.shadow_cull(),
                             sheets: self.shadow_sheets.as_ref().map(|program| &program.sheets),
                         },
                     );
@@ -2274,11 +2407,9 @@ impl Pipeline {
                             let Some(entry) = renderer.water.entries.get(key) else {
                                 continue;
                             };
-                            if let Some(range) = self.pack.shadow.terrain_range
-                                && entry.source.bounds.is_some_and(|bounds| {
-                                    !shadow_chunk_visible(bounds, renderer.camera_position, range)
-                                })
-                            {
+                            if entry.source.bounds.is_some_and(|bounds| {
+                                !self.shadow_cull().visible(bounds, renderer.camera_position)
+                            }) {
                                 continue;
                             }
                             // The arena uses stable vertex offsets. Each source index

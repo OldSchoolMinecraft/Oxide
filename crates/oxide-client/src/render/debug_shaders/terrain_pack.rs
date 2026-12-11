@@ -240,6 +240,12 @@ pub(crate) struct Shadow {
     pub terrain_range: Option<f32>,
     /// The same for entity casters.
     pub entity_range: Option<f32>,
+    /// `shadow.culling` is unset, `true` or `reversed`: terrain casters are
+    /// also tested against the view frustum swept toward the light.
+    pub plane_culling: bool,
+    /// `shadow.culling=reversed`: casters touching this half-size box around
+    /// the camera skip that test.
+    pub keep_range: Option<f32>,
     pub mipmaps: BTreeSet<String>,
     pub linear: BTreeSet<String>,
 }
@@ -432,20 +438,23 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
     let shadow_properties = &report["shadow_properties"];
     let shadow_enabled = shadow_properties["enabled"].as_bool().unwrap_or(true);
     let shadow_distance = setting("shadowDistance").as_f64().unwrap_or(120.) as f32;
-    // Iris's ShadowRenderer: a positive shadowDistanceRenderMul bounds casters
-    // to a box of shadowDistance times it around the camera. Without one,
-    // `shadow.culling=false` culls nothing, and the other modes cull what
-    // cannot reach the view; a box twice the shadow distance stands in for
-    // that here and is never tighter.
-    let bounded = setting("shadowDistanceRenderMul")
+    // Iris's ShadowRenderer.createShadowFrustum (re-read 2026-12-11): a
+    // positive shadowDistanceRenderMul bounds casters to a box of
+    // shadowDistance times it around the camera. `shadow.culling=false` does
+    // no more than that. The other modes also drop what cannot cast into the
+    // view (`prism_terrain::shadow_planes`), and `reversed` keeps whatever
+    // touches the box of voxelDistance times the multiplier.
+    let multiplier = setting("shadowDistanceRenderMul")
         .as_f64()
-        .filter(|multiplier| *multiplier > 0.)
-        .map(|multiplier| shadow_distance * multiplier as f32);
-    let terrain_range = if shadow_properties["culling"] == "distance" {
-        bounded
-    } else {
-        Some(bounded.unwrap_or(shadow_distance * 2.))
-    };
+        .filter(|multiplier| *multiplier > 0.);
+    let bounded = multiplier.map(|multiplier| shadow_distance * multiplier as f32);
+    let terrain_range = bounded;
+    let plane_culling = shadow_properties["culling"] != "distance";
+    let keep_range = (shadow_properties["culling"] == "reversed")
+        .then(|| setting("voxelDistance").as_f64())
+        .flatten()
+        .zip(multiplier)
+        .map(|(voxel, multiplier)| (voxel * multiplier) as f32);
     // entityShadowDistanceMul scales that box for entities. Iris ignores it
     // at 1, below 0, and when the terrain multiplier is not positive.
     let entity_range = match (bounded, setting("entityShadowDistanceMul").as_f64()) {
@@ -474,6 +483,8 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
             && shadow_properties["translucent"].as_bool().unwrap_or(true),
         terrain_range,
         entity_range,
+        plane_culling,
+        keep_range,
         mipmaps: [
             (SHADOW_DEPTH, flag("shadowtex0Mipmap")),
             (SHADOW_RAW, flag("shadowtex1Mipmap")),

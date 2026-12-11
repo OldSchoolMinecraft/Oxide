@@ -3391,14 +3391,17 @@ fn seus_shadow_directives() -> Result<()> {
             shadow.draw_player,
         )
     };
-    // Without a multiplier Oxide's stand-in box is twice the shadow distance.
-    assert_eq!(shadow(&plain), (Some(240.), Some(240.), true, false));
+    // Without a multiplier there is no box: the caster planes alone cull.
+    assert_eq!(shadow(&plain), (None, None, true, false));
     assert_eq!(shadow(&terrain_mul), (Some(12.), Some(12.), true, false));
     assert_eq!(shadow(&entity_mul), (Some(120.), Some(12.), true, false));
-    assert_eq!(shadow(&player_only), (Some(240.), Some(240.), false, true));
-    assert_eq!(
-        shadow(&unculled).0,
-        None,
+    assert_eq!(shadow(&player_only), (None, None, false, true));
+    let planes = |candidate: &crate::debug_shaders::Candidate| {
+        candidate.terrain.as_ref().unwrap().shadow.plane_culling
+    };
+    assert!(planes(&plain) && planes(&terrain_mul));
+    assert!(
+        shadow(&unculled).0.is_none() && !planes(&unculled),
         "shadow.culling=false culls nothing"
     );
     let sun_rotation = plain.terrain.as_ref().unwrap().shadow.sun_rotation;
