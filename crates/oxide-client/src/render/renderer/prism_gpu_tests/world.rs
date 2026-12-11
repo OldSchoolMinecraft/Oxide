@@ -929,7 +929,8 @@ fn seus_far_from_origin_matches_origin() -> Result<()> {
     let atlas = Atlas::load(None, true)?;
     const TURNS: usize = 6;
     // Each frame's image and its opaque camera depth.
-    type Frame = (image::RgbaImage, Vec<u32>);
+    // And colortex6 as `composite` leaves it.
+    type Frame = (image::RgbaImage, Vec<u32>, Vec<[f32; 4]>);
     let frames = |key: (i32, i32)| -> Result<Vec<Frame>> {
         let terrain = platform_at(true, key);
         let origin = DVec3::new(f64::from(key.0) * 16., 0., f64::from(key.1) * 16.);
@@ -973,7 +974,23 @@ fn seus_far_from_origin_matches_origin() -> Result<()> {
             .into_iter()
             .map(u32::from_le_bytes)
             .collect();
-            frames.push((image, depth));
+            let history = pipeline
+                .debug_attachments
+                .iter()
+                .filter(|(name, _)| name.starts_with("color6_"))
+                .map(|(name, texture)| Ok((name.clone(), read_colors(&renderer, texture)?)))
+                .collect::<Result<Vec<_>>>()?;
+            if turn == 0 && key == (0, 0) {
+                println!(
+                    "SEUS colortex6 versions: {:?}",
+                    history.iter().map(|(name, _)| name).collect::<Vec<_>>()
+                );
+            }
+            frames.push((
+                image,
+                depth,
+                history.into_iter().flat_map(|(_, colors)| colors).collect(),
+            ));
         }
         Ok(frames)
     };
@@ -981,6 +998,32 @@ fn seus_far_from_origin_matches_origin() -> Result<()> {
     // Whole multiples of the camera range, so the pack reads the same
     // `cameraPosition`, and of the shadow interval.
     let far = frames((18_750, 37_500))?;
+    // colortex6 was seen to differ between the two places while the image
+    // did not. A second run at the origin tells position from run-to-run
+    // inputs (the pack's clock) as the cause.
+    let again = frames((0, 0))?;
+    let apart = |a: &[Frame], b: &[Frame]| -> Vec<(usize, f32)> {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| {
+                let mut count = 0;
+                let mut largest = 0f32;
+                for (a, b) in a.2.iter().zip(&b.2) {
+                    let difference = (0..4).map(|i| (a[i] - b[i]).abs()).fold(0., f32::max);
+                    if difference > 0. {
+                        count += 1;
+                        largest = largest.max(difference);
+                    }
+                }
+                (count, largest)
+            })
+            .collect()
+    };
+    println!(
+        "SEUS colortex6 texels differing (count, largest): origin against far {:?}; origin against a second run at the origin {:?}",
+        apart(&near, &far),
+        apart(&near, &again)
+    );
     near[0].0.save(evidence.join("seus-far-origin-near.png"))?;
     far[0].0.save(evidence.join("seus-far-origin-far.png"))?;
     let turned: Vec<_> = near
@@ -1341,6 +1384,21 @@ fn seus_frame_cost_on_singleplayer_world() -> Result<()> {
         renderer.update_camera(&camera);
     }
     let update = update_start.elapsed().as_secs_f64() * 1000. / 32.;
+    // At midnight the star list is rebuilt on the CPU on every update.
+    renderer.set_environment(terrain, 18000, 0., camera.position);
+    renderer.update_camera(&camera);
+    let night_start = Instant::now();
+    for _ in 0..32 {
+        renderer.update_camera(&camera);
+    }
+    let night = night_start.elapsed().as_secs_f64() * 1000. / 32.;
+    let (_, stars) = renderer.prism_terrain.as_ref().unwrap().sky_counts();
+    println!(
+        "SEUS cost: camera and uniform update at midnight {night:.3} ms with {stars} star vertices, against {update:.3} ms at noon"
+    );
+    assert!(stars > 0, "Stars are out at midnight");
+    renderer.set_environment(terrain, 6000, 0., camera.position);
+    renderer.update_camera(&camera);
     let (pack_encode, pack_total) = measure(&renderer)?;
     println!(
         "SEUS cost at {}x{}, {} chunks, {triangles} terrain triangles, {} visible sections, render distance {}",
