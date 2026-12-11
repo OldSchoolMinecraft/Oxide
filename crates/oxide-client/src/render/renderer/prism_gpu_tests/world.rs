@@ -4028,9 +4028,10 @@ fn seus_spider_eyes_use_pack_program() -> Result<()> {
             .filter(|(a, b)| distance(**a, **b) > 0.004)
             .count()
     };
-    // In the dark the eyes are half opaque: SEUS's program writes the eye
-    // texels to the albedo and, with Beta's alpha test off, its material
-    // over the whole model.
+    // In the dark the eyes are half opaque. With Iris's state for this
+    // program (additive, clear texels dropped) SEUS's program adds the eye
+    // texels to the albedo and touches its material only where the eyes are,
+    // not over the whole model as Beta's state did.
     renderer.replace_relative_entities(&spider(0.5), origin);
     renderer.update_camera(&camera);
     let batches = renderer
@@ -4058,8 +4059,16 @@ fn seus_spider_eyes_use_pack_program() -> Result<()> {
         "The eyes must show in the dark: {eye_texels}"
     );
     assert!(
-        model_texels > eye_texels,
-        "Without an alpha test the program's material covers the model: {model_texels}"
+        model_texels > 0 && model_texels <= eye_texels,
+        "The program's material is confined to the eyes: {model_texels} of {eye_texels}"
+    );
+    // Additive: no eye texel is darker than the spider under it.
+    assert!(
+        albedo
+            .iter()
+            .zip(&bare_albedo)
+            .all(|(eyes, bare)| (0..3).all(|i| eyes[i] >= bare[i] - 0.004)),
+        "The eyes only add light"
     );
     // In full light the alpha is below SEUS's own 0.1 step: no eye texel.
     renderer.replace_relative_entities(&spider(0.05), origin);

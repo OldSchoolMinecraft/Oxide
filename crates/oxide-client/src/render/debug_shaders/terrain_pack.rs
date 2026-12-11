@@ -810,11 +810,15 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         {
             pass["alpha_cutoff"] = json!(0.1);
         }
-        // RenderSpider disables GL_ALPHA_TEST for the eyes, so that pass has no
-        // cutoff. EntityRenderer.renderRainSnow lowers it:
-        // glAlphaFunc(GL_GREATER, 0.01).
+        // EntityRenderer.renderRainSnow lowers it: glAlphaFunc(GL_GREATER, 0.01).
         if name == WEATHER {
             pass["alpha_cutoff"] = json!(0.01);
+        }
+        // RenderSpider disables GL_ALPHA_TEST for the eyes. Iris, which the
+        // owner chose to follow for this pass, drops only clear texels
+        // (ShaderKey.ENTITIES_EYES: NON_ZERO_ALPHA, greater than 0.0001).
+        if name == SPIDER_EYES {
+            pass["alpha_cutoff"] = json!(0.0001);
         }
         passes.push(pass);
         sources.push(source.to_owned());

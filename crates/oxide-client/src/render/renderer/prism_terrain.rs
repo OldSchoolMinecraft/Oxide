@@ -357,14 +357,31 @@ impl RenderState {
             // renderRainSnow sets the same two, and so does renderSky for the
             // sunrise fan. Particles fall through to the default: Beta draws
             // them alpha-tested, unblended, both faces.
-            // RenderSpider blends the eyes the same way, with RenderLiving's
-            // culling off.
             // RenderGlobal.drawSelectionBox blends the outline the same way.
             // RenderLiving.renderLivingLabel blends name tags the same way.
             // RenderLightningBolt: GL_SRC_ALPHA, GL_ONE, lighting and texture
             // off. Its faces are wound to be seen from outside the bolt, but
             // Beta leaves culling as the entity pass has it; the native
             // pipeline draws both faces and so does this.
+            // Spider eyes take Iris's default blend for the SpiderEyes program
+            // (ProgramId, re-read 2026-12-11; the owner chose it over Beta's
+            // source-alpha blend): SRC_ALPHA, ONE for colour and ZERO, ONE for
+            // alpha, so the eyes add light and leave each target's alpha.
+            SPIDER_EYES => Self {
+                cull: None,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+            },
             LIGHTNING => Self {
                 cull: None,
                 blend: Some(wgpu::BlendState {
@@ -380,8 +397,8 @@ impl RenderState {
                     },
                 }),
             },
-            "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES | LINES | LINES_EARLY
-            | LABELS_GHOST | LABELS_BACK | LABELS => Self {
+            "gbuffers_water" | WEATHER | SUNRISE | LINES | LINES_EARLY | LABELS_GHOST
+            | LABELS_BACK | LABELS => Self {
                 cull: None,
                 blend: Some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
