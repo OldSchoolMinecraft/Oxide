@@ -422,6 +422,10 @@ pub struct Renderer {
     prism_breaking_pipeline: wgpu::RenderPipeline,
     breaking_count: u32,
     effect_indices: Vec<u32>,
+    /// The block outline and the fishing line as segments, for a shader
+    /// pack's line program.
+    #[cfg(debug_assertions)]
+    prism_lines: Vec<prism_terrain::Line>,
     label_indices: Vec<u32>,
     shadows: DynamicMesh,
     /// Meshes the pack's shadow pass draws although the camera pass does not:

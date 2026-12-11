@@ -252,6 +252,28 @@ impl Renderer {
         upload_mesh(&self.device, &self.queue, &mut self.prism_shadow_only, mesh);
     }
     pub fn replace_effects(&mut self, mesh: &Mesh) {
+        // Each GL line is four vertices here: both ends twice, with the way
+        // to the other end in `tint` and half its width in `uv.x`.
+        #[cfg(debug_assertions)]
+        {
+            self.prism_lines.clear();
+            let mut vertices = mesh.vertices.iter().filter(|vertex| vertex.mode == 10.);
+            while let Some(start) = vertices.next() {
+                self.prism_lines.push(prism_terrain::Line {
+                    start: glam::Vec3::from_array(start.position).as_dvec3()
+                        + glam::Vec3::from_array(start.position_low).as_dvec3(),
+                    span: glam::Vec3::from_array(start.tint),
+                    width: start.uv[0].abs() * 2.,
+                    // `surface_color`: the outline's 40% black, the line's black.
+                    color: [0., 0., 0., if start.uv[1] > 0.5 { 1. } else { 0.4 }],
+                });
+                vertices.nth(2);
+            }
+            if let Some(mut pipeline) = self.prism_terrain.take() {
+                pipeline.write_lines(self);
+                self.prism_terrain = Some(pipeline);
+            }
+        }
         self.effect_indices.clear();
         for cracks in [true, false] {
             for triangle in mesh.indices.as_chunks::<3>().0 {

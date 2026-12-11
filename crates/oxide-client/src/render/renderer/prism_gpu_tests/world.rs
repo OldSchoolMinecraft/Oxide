@@ -3577,6 +3577,15 @@ fn seus_outline_names_and_sign_text() -> Result<()> {
         };
         effects.build(terrain, Some(hit), None, forward)
     };
+    // SEUS V11 has no gbuffers_line: the hook falls to gbuffers_basic, which
+    // draws the outline into the albedo before the composites.
+    for pass in [
+        crate::debug_shaders::terrain_pack::LINES,
+        crate::debug_shaders::terrain_pack::LINES_EARLY,
+    ] {
+        assert_eq!(pass_program(&candidate, pass), Some("gbuffers_basic"));
+    }
+    assert!(renderer.prism_terrain.as_ref().unwrap().runs_line_program());
     renderer.replace_effects(&outline(&terrain, IVec3::new(7, 62, 6), camera.forward()));
     let outlined = renderer.capture_image()?;
     let outline_pixels = changed(&baseline, &outlined);

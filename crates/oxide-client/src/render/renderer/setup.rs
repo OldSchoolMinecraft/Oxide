@@ -465,6 +465,8 @@ impl Renderer {
             prism_breaking_pipeline,
             breaking_count: 0,
             effect_indices: Vec::new(),
+            #[cfg(debug_assertions)]
+            prism_lines: Vec::new(),
             label_indices: Vec::new(),
             shadows: DynamicMesh::default(),
             #[cfg(debug_assertions)]

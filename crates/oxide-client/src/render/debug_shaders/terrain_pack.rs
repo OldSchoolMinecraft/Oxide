@@ -25,6 +25,12 @@ pub const HAND: &str = "hand";
 /// Particles. OptiFine draws them with `gbuffers_textured`; a pack that ships
 /// Iris's `gbuffers_particles` gets that instead.
 pub const PARTICLES: &str = "particles";
+/// The block outline and the fishing line, on the `gbuffers_line` hook and
+/// its fallbacks, where Beta draws them with the eye out of water: after
+/// the translucent pass.
+pub const LINES: &str = "lines";
+/// The same program where Beta draws them with the eye in water: before it.
+pub const LINES_EARLY: &str = "lines_early";
 /// Rain and snow, on the `gbuffers_weather` hook.
 pub const WEATHER: &str = "weather";
 
@@ -49,7 +55,7 @@ const fn slot(name: &'static str, required: bool, gbuffer: bool) -> Slot {
     }
 }
 
-const SLOTS: [Slot; 17] = [
+const SLOTS: [Slot; 19] = [
     slot("shadow", true, false),
     Slot {
         name: SKY,
@@ -100,7 +106,19 @@ const SLOTS: [Slot; 17] = [
         required: false,
         gbuffer: true,
     },
+    Slot {
+        name: LINES_EARLY,
+        hook: Some("gbuffers_line"),
+        required: false,
+        gbuffer: true,
+    },
     slot("gbuffers_water", false, true),
+    Slot {
+        name: LINES,
+        hook: Some("gbuffers_line"),
+        required: false,
+        gbuffer: true,
+    },
     Slot {
         name: WEATHER,
         hook: Some("gbuffers_weather"),

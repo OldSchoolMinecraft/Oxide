@@ -3,8 +3,8 @@ use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic, draw_dynamic_rang
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
-        CELESTIAL, ENTITIES, HAND, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH,
-        SHADOW_DEPTH, SHADOW_RAW, SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
+        CELESTIAL, ENTITIES, HAND, LINES, LINES_EARLY, OPAQUE_DEPTH, PARTICLES, Pack, Program,
+        SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW, SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
@@ -142,7 +142,8 @@ impl Frame {
             "gbuffers_terrain" | "gbuffers_water" => (view * origin, projection),
             // The sky plane, sun, moon and precipitation are built around
             // the eye.
-            SKY | SUNRISE | CELESTIAL | STARS | WEATHER => (view, projection),
+            // So are the outline and the fishing line: `line_quads`.
+            SKY | SUNRISE | CELESTIAL | STARS | WEATHER | LINES | LINES_EARLY => (view, projection),
             _ => (Mat4::IDENTITY, Mat4::IDENTITY),
         };
         // RenderGlobal.renderSky fogs from the eye to 80% of the far plane.
@@ -317,7 +318,8 @@ impl RenderState {
             // them alpha-tested, unblended, both faces.
             // RenderSpider blends the eyes the same way, with RenderLiving's
             // culling off.
-            "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES => Self {
+            // RenderGlobal.drawSelectionBox blends the outline the same way.
+            "gbuffers_water" | WEATHER | SUNRISE | SPIDER_EYES | LINES | LINES_EARLY => Self {
                 cull: None,
                 blend: Some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
@@ -401,6 +403,8 @@ impl Clear {
                 | HAND
                 | "gbuffers_water"
                 | WEATHER
+                | LINES
+                | LINES_EARLY
         );
         if shared && attachment.starts_with("color0_") {
             Self::Fog
@@ -569,7 +573,14 @@ impl Pass {
                 if load_existing
                     || matches!(
                         self.name.as_str(),
-                        "gbuffers_water" | ENTITIES | SPIDER_EYES | PARTICLES | HAND | WEATHER
+                        "gbuffers_water"
+                            | ENTITIES
+                            | SPIDER_EYES
+                            | PARTICLES
+                            | HAND
+                            | WEATHER
+                            | LINES
+                            | LINES_EARLY
                     )
                 {
                     attachment.depth_ops.as_mut().unwrap().load = wgpu::LoadOp::Load;
@@ -619,6 +630,11 @@ pub(super) struct Pipeline {
     /// Vertices drawn this frame by the sunrise and star passes.
     sunrise_count: u32,
     star_count: u32,
+    /// Vertices the line passes draw this frame: `line_quads`.
+    line_count: u32,
+    /// The eye, the camera's clip matrix and the target's height as of the
+    /// last camera update, which the lines are built around.
+    line_view: Option<(DVec3, Mat4, f32)>,
     /// The star mesh as triangles, before the celestial turn.
     star_triangles: Vec<Vec3>,
     /// Clamps the star pass's colour targets to 1 after its additive draw.
@@ -864,6 +880,7 @@ impl Pipeline {
                     | HAND
                     | WEATHER
             );
+            let lines = matches!(name, LINES | LINES_EARLY);
             let outputs = writes(program)?;
             for resource in bindings(program)? {
                 if resource["kind"] == "texture" {
@@ -925,9 +942,10 @@ impl Pipeline {
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes,
                     }),
-                    depth: geometry.then_some(DEPTH),
-                    // Rain and snow test depth without writing it.
-                    depth_write: name != WEATHER,
+                    depth: (geometry || lines).then_some(DEPTH),
+                    // Rain and snow test depth without writing it, and so
+                    // does the outline (drawSelectionBox: glDepthMask(false)).
+                    depth_write: name != WEATHER && !lines,
                     blend: state.blend,
                     cull: state.cull,
                     front_face: PACK_FRONT_FACE,
@@ -1081,6 +1099,12 @@ impl Pipeline {
                     program,
                     &vec![FULLSCREEN[0]; star_triangles.len().max(3)],
                 )?)
+            } else if lines {
+                Some(packed_vertices(
+                    device,
+                    program,
+                    &[FULLSCREEN[0]; LINE_SEGMENTS * 6],
+                )?)
             } else if name == CELESTIAL {
                 // Room for both quads after the horizon cuts them.
                 Some(packed_vertices(
@@ -1218,6 +1242,8 @@ impl Pipeline {
             particle_program,
             sunrise_count: 0,
             star_count: 0,
+            line_count: 0,
+            line_view: None,
             star_triangles,
             star_saturate,
             weather,
@@ -1457,6 +1483,8 @@ impl Pipeline {
         };
         self.sunrise_count = sunrise_vertices.len() as u32;
         self.star_count = star_vertices.len() as u32;
+        self.line_view = Some((current.position, projection * view, height));
+        self.write_lines(renderer);
         let mut entity_uniform = None;
         for (pass, program) in self.passes.iter().zip(&self.pack.programs) {
             let written = frame.write(pass, &renderer.queue);
@@ -1638,6 +1666,40 @@ impl Pipeline {
     /// The pack has a program on the spider-eyes hook.
     pub(super) fn runs_eyes_program(&self) -> bool {
         self.eyes_program.is_some()
+    }
+
+    /// The pack has a program on the line hook, which draws the block
+    /// outline and the fishing line.
+    pub(super) fn runs_line_program(&self) -> bool {
+        self.passes
+            .iter()
+            .any(|pass| matches!(pass.name.as_str(), LINES | LINES_EARLY))
+    }
+
+    /// Rebuilds the line passes' vertices from the renderer's segments, around
+    /// the last camera. Runs on each camera update and each new set of lines.
+    pub(super) fn write_lines(&mut self, renderer: &Renderer) {
+        self.line_count = 0;
+        let Some((eye, clip, height)) = self.line_view else {
+            return;
+        };
+        let mut vertices = None;
+        for (pass, program) in self.passes.iter().zip(&self.pack.programs) {
+            if !matches!(pass.name.as_str(), LINES | LINES_EARLY) {
+                continue;
+            }
+            let vertices = vertices
+                .get_or_insert_with(|| line_quads(&renderer.prism_lines, eye, clip, height));
+            if !vertices.is_empty()
+                && let Some((buffer, _)) = &pass.vertices
+                && let Ok(data) = packed_vertex_data(program, vertices)
+            {
+                renderer
+                    .queue
+                    .write_buffer(buffer, 0, bytemuck::cast_slice(&data));
+                self.line_count = vertices.len() as u32;
+            }
+        }
     }
 
     /// The pack has a program on the hand hook.
@@ -2038,6 +2100,25 @@ impl Pipeline {
                     );
                     self.scene_copy.encode(encoder);
                 }
+                // Beta draws the outline and the fishing line before its
+                // translucent pass with the eye in water, and after it
+                // otherwise. The other pass still clears what it owns.
+                name @ (LINES | LINES_EARLY) => {
+                    let mut draw = pass.begin(
+                        encoder,
+                        view,
+                        Some(&self.terrain_depth),
+                        false,
+                        fog_color(renderer),
+                    );
+                    if (name == LINES_EARLY) == renderer.underwater
+                        && self.line_count > 0
+                        && let Some((vertices, _)) = &pass.vertices
+                    {
+                        draw.set_vertex_buffer(0, vertices.slice(..));
+                        draw.draw(0..self.line_count, 0..1);
+                    }
+                }
                 name @ (SUNRISE | STARS) => {
                     let (count, saturate) = if name == STARS {
                         (self.star_count, self.star_saturate.as_ref())
@@ -2184,6 +2265,59 @@ fn sky_plane(color: [f32; 4]) -> [PackedVertex; 6] {
         uv: [0.; 2],
         color: [color[0], color[1], color[2], 1.],
     })
+}
+
+/// How many line segments a frame's outline and fishing line may have:
+/// twelve edges of a selection box and sixteen spans of line, with room.
+const LINE_SEGMENTS: usize = 64;
+
+/// One GL line of Beta's: where it starts in the world, the way to its other
+/// end, its width in pixels and its colour.
+#[derive(Clone, Copy)]
+pub(in crate::render) struct Line {
+    pub start: DVec3,
+    pub span: Vec3,
+    pub width: f32,
+    pub color: [f32; 4],
+}
+
+/// Beta's GL lines keep their width in pixels at any distance, which a
+/// pack's `ftransform()` cannot do. Each becomes a ribbon around the eye
+/// that faces it and is `width` pixels across at both ends.
+fn line_quads(lines: &[Line], eye: DVec3, clip: Mat4, height: f32) -> Vec<PackedVertex> {
+    let mut vertices = Vec::with_capacity(lines.len().min(LINE_SEGMENTS) * 6);
+    // A pixel's size one block ahead, from the projection's vertical scale.
+    let pixel = 2. / (height * clip.row(1).truncate().length().max(1e-6));
+    for line in lines.iter().take(LINE_SEGMENTS) {
+        let mut a = (line.start - eye).as_vec3();
+        let mut b = a + line.span;
+        // Keep both ends ahead of the eye, as the native shader clips them.
+        let depth = |point: Vec3| (clip * point.extend(1.)).w;
+        let (wa, wb) = (depth(a), depth(b));
+        const NEAR: f32 = 0.01;
+        if wa < NEAR && wb < NEAR {
+            continue;
+        }
+        if wa < NEAR {
+            a = b.lerp(a, (wb - NEAR) / (wb - wa));
+        } else if wb < NEAR {
+            b = a.lerp(b, (wa - NEAR) / (wa - wb));
+        }
+        let side = (b - a).cross(a + (b - a) * 0.5).normalize_or_zero();
+        if side == Vec3::ZERO {
+            continue;
+        }
+        let corner = |point: Vec3, sign: f32| PackedVertex {
+            position: (point + side * (sign * line.width * 0.5 * pixel * depth(point).max(NEAR)))
+                .extend(1.)
+                .to_array(),
+            uv: [0.; 2],
+            color: line.color,
+        };
+        let quad = [corner(a, -1.), corner(a, 1.), corner(b, 1.), corner(b, -1.)];
+        vertices.extend([0, 1, 2, 0, 2, 3].map(|index| quad[index]));
+    }
+    vertices
 }
 
 fn packed_vertex_data(program: &Program, vertices: &[PackedVertex]) -> Result<Vec<f32>> {

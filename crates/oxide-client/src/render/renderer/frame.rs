@@ -318,7 +318,12 @@ impl Renderer {
         let signs = !self.visible_sign_text.is_empty();
         // Beta draws cracks, the block outline and the fishing line before
         // water with the eye in water, and after it otherwise.
-        let effects = self.effects.count > 0;
+        let native_lines = !pipeline.runs_line_program();
+        let effects = if native_lines {
+            self.effects.count > 0
+        } else {
+            self.breaking_count > 0
+        };
         let before_water =
             native_entities || signs || labels || native_particles || (effects && self.underwater);
         let after_water =
@@ -376,7 +381,7 @@ impl Renderer {
                 }
             }
             if self.underwater {
-                self.draw_prism_effects(&mut pass);
+                self.draw_prism_effects(&mut pass, native_lines);
             }
         }
         if after_water {
@@ -387,7 +392,7 @@ impl Renderer {
             );
             let mut pass = self.begin_prism_additions(encoder, view);
             if !self.underwater {
-                self.draw_prism_effects(&mut pass);
+                self.draw_prism_effects(&mut pass, native_lines);
             }
             if native_rain {
                 pass.set_pipeline(&self.rain_pipeline);
@@ -442,14 +447,14 @@ impl Renderer {
     }
 
     /// Cracks with the bias that restored pack depth needs, then the block
-    /// outline and the fishing line.
+    /// outline and the fishing line unless the pack's line program drew them.
     #[cfg(debug_assertions)]
-    fn draw_prism_effects(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_prism_effects(&self, pass: &mut wgpu::RenderPass<'_>, lines: bool) {
         if self.breaking_count > 0 {
             pass.set_pipeline(&self.prism_breaking_pipeline);
             draw_dynamic_range(pass, &self.effects, 0..self.breaking_count);
         }
-        if self.breaking_count < self.effects.count {
+        if lines && self.breaking_count < self.effects.count {
             pass.set_pipeline(&self.effects_pipeline);
             draw_dynamic_range(pass, &self.effects, self.breaking_count..self.effects.count);
         }
