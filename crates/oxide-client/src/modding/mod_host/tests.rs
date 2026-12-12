@@ -700,3 +700,24 @@ fn rows_carry_what_the_mods_screen_shows() {
     drop(host);
     cleanup(&root);
 }
+
+/// The port of ToggleSneak in `mods/toggle-sneak`, installed as a player would install it.
+#[test]
+fn the_toggle_sneak_port_behaves_as_the_original() {
+    let root = scratch("host-toggle-sneak-port").join("mods");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/toggle-sneak");
+    let target = root.join("local/toggle-sneak");
+    std::fs::create_dir_all(target.join("scripts")).unwrap();
+    for file in ["mod.json", "scripts/main.luau"] {
+        std::fs::copy(source.join(file), target.join(file)).unwrap();
+    }
+    let mut host = host(&root);
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str()),
+        ("ToggleSneak", "1.1.1")
+    );
+    check_sneak_toggle(&mut host, "toggle-sneak");
+    drop(host);
+    cleanup(&root);
+}
