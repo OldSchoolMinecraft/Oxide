@@ -39,7 +39,7 @@ pub const HAND: &str = "hand";
 /// Particles. OptiFine draws them with `gbuffers_textured`; a pack that ships
 /// Iris's `gbuffers_particles` gets that instead.
 pub const PARTICLES: &str = "particles";
-/// The block outline and the fishing line, on the `gbuffers_line` hook and
+/// The block outline and the fishing line, on the `gbuffers_basic` hook and
 /// its fallbacks, where Beta draws them with the eye out of water: after
 /// the translucent pass.
 pub const LINES: &str = "lines";
@@ -48,140 +48,256 @@ pub const LINES_EARLY: &str = "lines_early";
 /// Rain and snow, on the `gbuffers_weather` hook.
 pub const WEATHER: &str = "weather";
 
-/// One pass of the frame, in execution order.
+/// One geometry pass of the frame, in execution order.
 struct Slot {
     /// The pass name in the manifest and the renderer.
     name: &'static str,
-    /// A draw hook resolved through the plan's fallback chain. `None` uses the
-    /// pack program with the pass's own name.
-    hook: Option<&'static str>,
-    required: bool,
-    /// Draws scene geometry into the shared G-buffers before the composites.
-    gbuffer: bool,
+    /// The draw hook, resolved through the plan's fallback chain.
+    hook: &'static str,
+    /// The stand-in program when the pack has none on the hook.
+    default: &'static str,
 }
 
-const fn slot(name: &'static str, required: bool, gbuffer: bool) -> Slot {
+const fn slot(name: &'static str, hook: &'static str, default: &'static str) -> Slot {
     Slot {
         name,
-        hook: None,
-        required,
-        gbuffer,
+        hook,
+        default,
     }
 }
 
-const SLOTS: [Slot; 24] = [
-    slot("shadow", true, false),
-    Slot {
-        name: SKY,
-        hook: Some("gbuffers_skybasic"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: SUNRISE,
-        hook: Some("gbuffers_skybasic"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: CELESTIAL,
-        hook: Some("gbuffers_skytextured"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: STARS,
-        hook: Some("gbuffers_skybasic"),
-        required: false,
-        gbuffer: true,
-    },
-    slot("gbuffers_terrain", true, true),
-    Slot {
-        name: SIGN_TEXT,
-        hook: Some("gbuffers_block"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: ENTITIES,
-        hook: Some("gbuffers_entities"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: SPIDER_EYES,
-        hook: Some("gbuffers_spidereyes"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: LABELS_GHOST,
-        hook: Some("gbuffers_entities"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: LABELS_BACK,
-        hook: Some("gbuffers_entities"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: LABELS,
-        hook: Some("gbuffers_entities"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: LIGHTNING,
-        hook: Some("gbuffers_lightning"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: PARTICLES,
-        hook: Some("gbuffers_textured"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: HAND,
-        hook: Some("gbuffers_hand"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: LINES_EARLY,
-        hook: Some("gbuffers_line"),
-        required: false,
-        gbuffer: true,
-    },
-    slot("gbuffers_water", false, true),
-    Slot {
-        name: LINES,
-        hook: Some("gbuffers_line"),
-        required: false,
-        gbuffer: true,
-    },
-    Slot {
-        name: WEATHER,
-        hook: Some("gbuffers_weather"),
-        required: false,
-        gbuffer: true,
-    },
-    slot("composite", false, false),
-    slot("composite1", true, false),
-    slot("composite2", false, false),
-    slot("composite3", false, false),
-    slot("final", true, false),
+/// Stand-in programs: what the loaders' fixed-function path draws when a
+/// pack ships no program for a hook.
+const BASIC: &str = "oxide_default/basic";
+const TEXTURED: &str = "oxide_default/textured";
+const LIT: &str = "oxide_default/textured_lit";
+
+/// Opaque geometry, drawn before the pack's `deferred` programs.
+const OPAQUE_SLOTS: [Slot; 12] = [
+    slot(SKY, "gbuffers_skybasic", BASIC),
+    slot(SUNRISE, "gbuffers_skybasic", BASIC),
+    slot(CELESTIAL, "gbuffers_skytextured", TEXTURED),
+    slot(STARS, "gbuffers_skybasic", BASIC),
+    slot("gbuffers_terrain", "gbuffers_terrain", LIT),
+    slot(SIGN_TEXT, "gbuffers_block", LIT),
+    slot(ENTITIES, "gbuffers_entities", LIT),
+    slot(SPIDER_EYES, "gbuffers_spidereyes", TEXTURED),
+    slot(LABELS_GHOST, "gbuffers_entities", LIT),
+    slot(LABELS_BACK, "gbuffers_entities", LIT),
+    slot(LABELS, "gbuffers_entities", LIT),
+    slot(LIGHTNING, "gbuffers_lightning", TEXTURED),
 ];
-const ATTRIBUTES: [(&str, &str); 5] = [
-    ("position", "vec4"),
-    ("vertexNormal", "vec3"),
-    ("vertexColor", "vec4"),
-    ("texcoord0", "vec4"),
-    ("lightcoord", "vec4"),
+/// Still opaque, after the entities.
+const OPAQUE_SLOTS_LATE: [Slot; 2] = [
+    slot(PARTICLES, "gbuffers_textured", LIT),
+    slot(HAND, "gbuffers_hand", LIT),
 ];
+/// Translucent geometry, drawn after `deferred` and before `composite`.
+const TRANSLUCENT_SLOTS: [Slot; 4] = [
+    // `gbuffers_line` came with 1.17, where lines are quads built from
+    // `vaPosition`; a pack at this version draws lines with `gbuffers_basic`.
+    slot(LINES_EARLY, "gbuffers_basic", BASIC),
+    slot("gbuffers_water", "gbuffers_water", LIT),
+    slot(LINES, "gbuffers_basic", BASIC),
+    slot(WEATHER, "gbuffers_weather", LIT),
+];
+
+/// Vertex data the renderer can supply, at fixed locations.
+const ATTRIBUTES: [&str; 9] = [
+    "position",
+    "vertexNormal",
+    "vertexColor",
+    "texcoord0",
+    "lightcoord",
+    "mc_Entity",
+    "mc_midTexCoord",
+    "at_tangent",
+    "at_midBlock",
+];
+
+/// A 1x1 transparent black image for samplers nothing here can feed.
+pub const BLACK: &str = "black";
+/// The shadow map with translucent casters, as a plain depth image.
+pub const SHADOW_RAW_ALL: &str = "shadow_raw_all";
+/// The shadow map without translucent casters, for comparison samplers.
+pub const SHADOW_DEPTH_OPAQUE: &str = "shadow_depth_opaque";
+
+/// The stand-in programs' sources, by path inside the pack.
+fn default_sources() -> Map<String, Value> {
+    // Beta fog is linear between the start and end distances, and off
+    // (`fogMode` 0) for the sunrise, the sun, the moon and the stars.
+    const FOG: &str = "float fog = fogMode == 0 ? 0.0 : \
+         clamp((gl_FogFragCoord - gl_Fog.start) * gl_Fog.scale, 0.0, 1.0);";
+    let vertex = |lit: bool, textured: bool| {
+        format!(
+            "#version 120\nvarying vec4 oxideColor;\n{}{}void main() {{\n\
+             vec4 view = gl_ModelViewMatrix * gl_Vertex;\n\
+             gl_Position = gl_ProjectionMatrix * view;\n\
+             gl_FogFragCoord = length(view.xyz);\n\
+             oxideColor = gl_Color;\n{}{}}}\n",
+            if textured {
+                "varying vec2 oxideUv;\n"
+            } else {
+                ""
+            },
+            if lit {
+                "varying vec2 oxideLight;\n"
+            } else {
+                ""
+            },
+            if textured {
+                "oxideUv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;\n"
+            } else {
+                ""
+            },
+            if lit {
+                "oxideLight = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;\n"
+            } else {
+                ""
+            },
+        )
+    };
+    let fragment = |lit: bool, textured: bool| {
+        format!(
+            "#version 120\nuniform int fogMode;\nvarying vec4 oxideColor;\n{}{}void main() {{\n\
+             vec4 color = oxideColor;\n{}{}{FOG}\n\
+             color.rgb = mix(color.rgb, gl_Fog.color.rgb, fog);\n\
+             gl_FragData[0] = color;\n}}\n",
+            if textured {
+                "varying vec2 oxideUv;\nuniform sampler2D texture;\n"
+            } else {
+                ""
+            },
+            if lit {
+                "varying vec2 oxideLight;\nuniform sampler2D lightmap;\n"
+            } else {
+                ""
+            },
+            if textured {
+                "color *= texture2D(texture, oxideUv);\n"
+            } else {
+                ""
+            },
+            if lit {
+                "color.rgb *= texture2D(lightmap, oxideLight).rgb;\n"
+            } else {
+                ""
+            },
+        )
+    };
+    let mut sources = Map::new();
+    for (stem, lit, textured) in [
+        (BASIC, false, false),
+        (TEXTURED, false, true),
+        (LIT, true, true),
+    ] {
+        sources.insert(format!("{stem}.vsh"), json!(vertex(lit, textured)));
+        sources.insert(format!("{stem}.fsh"), json!(fragment(lit, textured)));
+    }
+    sources.insert(
+        "oxide_default/final.fsh".into(),
+        json!(
+            "#version 120\nvarying vec2 oxideUv;\nuniform sampler2D colortex0;\n\
+               void main() { gl_FragColor = texture2D(colortex0, oxideUv); }\n"
+        ),
+    );
+    sources.insert(
+        "oxide_default/final.vsh".into(),
+        json!(
+            "#version 120\nvarying vec2 oxideUv;\n\
+               void main() { oxideUv = gl_MultiTexCoord0.xy; gl_Position = ftransform(); }\n"
+        ),
+    );
+    sources
+}
+
+/// A vertex stage for a fullscreen program that ships only a fragment stage:
+/// every two- and four-component input gets the texture coordinate.
+fn fullscreen_vertex(declarations: &[(String, String, Vec<String>)]) -> String {
+    let mut globals = String::new();
+    let mut body = String::new();
+    for (qualifier, ty, names) in declarations {
+        if !matches!(qualifier.as_str(), "varying" | "in") {
+            continue;
+        }
+        let value = match ty.as_str() {
+            "vec2" => "gl_MultiTexCoord0.xy",
+            "vec4" => "gl_MultiTexCoord0",
+            "vec3" => "vec3(gl_MultiTexCoord0.xy, 0.0)",
+            _ => continue,
+        };
+        for name in names {
+            globals.push_str(&format!("varying {ty} {name};\n"));
+            body.push_str(&format!("{name} = {value};\n"));
+        }
+    }
+    format!(
+        "#version 120\n{globals}void main() {{\n{body}\
+         gl_TexCoord[0] = gl_MultiTexCoord0;\ngl_Position = ftransform();\n}}\n"
+    )
+}
+
+/// A stage's interface declarations as (qualifier, type, names). The plan
+/// gives each statement as space-separated tokens.
+fn declarations(stage: &Value) -> Vec<(String, String, Vec<String>)> {
+    let mut found = Vec::new();
+    for declaration in stage["declarations"].as_array().into_iter().flatten() {
+        let Some(source) = declaration["source"].as_str() else {
+            continue;
+        };
+        let mut words = source.split_whitespace().peekable();
+        // Skip a layout qualifier, interpolation and precision.
+        let mut qualifier = None;
+        while let Some(word) = words.next() {
+            match word {
+                "layout" => {
+                    for word in words.by_ref() {
+                        if word == ")" {
+                            break;
+                        }
+                    }
+                }
+                "uniform" | "varying" | "in" | "out" | "attribute" => {
+                    qualifier = Some(word);
+                    break;
+                }
+                "flat" | "smooth" | "noperspective" | "centroid" | "invariant" | "highp"
+                | "mediump" | "lowp" | "precise" => {}
+                _ => break,
+            }
+        }
+        let Some(qualifier) = qualifier else {
+            continue;
+        };
+        while words
+            .peek()
+            .is_some_and(|word| matches!(*word, "highp" | "mediump" | "lowp" | "flat"))
+        {
+            words.next();
+        }
+        let Some(ty) = words.next() else {
+            continue;
+        };
+        let mut names = Vec::new();
+        let mut nesting = 0usize;
+        let mut expect_name = true;
+        for word in words {
+            match word {
+                "(" | "[" | "{" => nesting += 1,
+                ")" | "]" | "}" => nesting = nesting.saturating_sub(1),
+                "," if nesting == 0 => expect_name = true,
+                ";" => break,
+                word if expect_name && nesting == 0 => {
+                    names.push(word.to_owned());
+                    expect_name = false;
+                }
+                _ => {}
+            }
+        }
+        found.push((qualifier.to_owned(), ty.to_owned(), names));
+    }
+    found
+}
 
 pub const SHADOW_DEPTH: &str = "shadow_depth";
 pub const SHADOW_RAW: &str = "shadow_raw";
@@ -215,6 +331,24 @@ pub(crate) struct Pack {
     pub shadow: Shadow,
     pub noise_size: u32,
     pub smoothing: Smoothing,
+    /// Images the pack ships, by attachment name.
+    pub textures: BTreeMap<String, image::RgbaImage>,
+    /// Colour buffers the pack keeps from one frame to the next: the image
+    /// that holds a frame's last version, and the one the next frame reads.
+    pub history: Vec<(String, String)>,
+    /// Attachments sampled with GL_REPEAT.
+    pub repeat: BTreeSet<String>,
+    /// What the pack asked for that is not supplied, for the menu.
+    pub notes: Vec<String>,
+    /// The uniforms shaders.properties computes, and the command that
+    /// evaluates them each frame.
+    pub custom_uniforms: Option<(BTreeSet<String>, Vec<std::ffi::OsString>)>,
+    /// The pack's `entityId` by entity, from `entity.properties`.
+    pub entity_ids: BTreeMap<&'static str, i32>,
+    /// The pack's held-item ID by Beta item ID, from `item.properties`.
+    pub item_ids: BTreeMap<u16, i32>,
+    /// The pack's ID for a sign, its only block entity drawn by a program.
+    pub sign_id: i32,
 }
 
 pub(crate) struct Smoothing {
@@ -289,6 +423,24 @@ impl Pack {
             .read_to_end(&mut plan)?;
         ensure!(plan.len() <= 32 * 1024 * 1024, "Prism plan exceeds 32 MiB");
         let report: Value = serde_json::from_slice(&plan)?;
+        let custom = &report["custom_uniforms"];
+        let custom_names: BTreeSet<String> = custom["uniforms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_owned))
+            .collect();
+        let custom_uniforms = (!custom_names.is_empty()).then(|| {
+            let mut command = Command::new(cli);
+            command.arg("pack-uniforms").arg(archive);
+            options.apply(&mut command);
+            let words = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|word| word.to_owned())
+                .collect();
+            (custom_names, words)
+        });
+        let custom_error = custom["diagnostic"].as_str().map(str::to_owned);
         let Contract {
             manifest,
             sources,
@@ -299,7 +451,24 @@ impl Pack {
             loaded_outputs,
             native_clouds,
             fancy_clouds,
+            textures: texture_paths,
+            history,
+            notes,
         } = contract(&report, dimension, options)?;
+        let mut notes = notes;
+        let mut textures = BTreeMap::new();
+        for (name, path) in &texture_paths {
+            match pack_image(archive, path) {
+                Ok(image) => {
+                    textures.insert(name.clone(), image);
+                }
+                Err(error) => notes.push(format!("texture {path}: {error:#}")),
+            }
+        }
+        let repeat = texture_paths.keys().cloned().collect();
+        if let Some(error) = custom_error {
+            notes.push(format!("custom uniforms are not computed ({error})"));
+        }
         let spec = work.join("import.json");
         std::fs::write(&spec, serde_json::to_vec(&manifest)?)?;
         let output = work.join("linked");
@@ -333,10 +502,20 @@ impl Pack {
             .zip(sampling.into_iter().zip(sources))
             .enumerate()
             .map(|(index, ((info, expected), (sampling, source)))| {
-                for field in ["name", "reads", "writes"] {
+                for field in ["name", "writes"] {
                     ensure!(
                         info[field] == expected[field],
                         "Prism changed the planned program {field}"
+                    );
+                }
+                // The importer keeps only the samplers the program declares.
+                let offered = expected["reads"].as_object().context("Missing reads")?;
+                for (name, attachment) in info["reads"].as_object().context("Missing reads")? {
+                    ensure!(
+                        offered.get(name) == Some(attachment)
+                            || expected["derive"]["shadow_reads"].get(name) == Some(attachment)
+                            || expected["derive"]["fallback_read"] == *attachment,
+                        "Prism changed the planned read {name}"
                     );
                 }
                 Ok(Program {
@@ -357,9 +536,493 @@ impl Pack {
             shadow,
             noise_size,
             smoothing,
+            textures,
+            history,
+            repeat,
+            notes,
+            custom_uniforms,
+            entity_ids: entity_ids(&report),
+            item_ids: item_ids(&report),
+            sign_id: block_ids(&report)
+                .get(&(crate::block::SIGN, 0))
+                .copied()
+                .unwrap_or_default(),
         })
     }
 }
+
+/// What OptiFine and Iris call each Beta block, by block ID: the names
+/// since 1.13 and the ones before. Numeric entries match the ID itself.
+const BLOCK_NAMES: [(u8, &[&str]); 91] = [
+    (1, &["stone"]),
+    (2, &["grass_block"]),
+    (3, &["dirt"]),
+    (4, &["cobblestone"]),
+    (5, &["oak_planks", "planks"]),
+    (
+        6,
+        &["oak_sapling", "spruce_sapling", "birch_sapling", "sapling"],
+    ),
+    (7, &["bedrock"]),
+    (8, &["flowing_water", "water"]),
+    (9, &["water"]),
+    (10, &["flowing_lava", "lava"]),
+    (11, &["lava"]),
+    (12, &["sand"]),
+    (13, &["gravel"]),
+    (14, &["gold_ore"]),
+    (15, &["iron_ore"]),
+    (16, &["coal_ore"]),
+    (17, &["oak_log", "spruce_log", "birch_log", "log"]),
+    (
+        18,
+        &["oak_leaves", "spruce_leaves", "birch_leaves", "leaves"],
+    ),
+    (19, &["sponge"]),
+    (20, &["glass"]),
+    (21, &["lapis_ore"]),
+    (22, &["lapis_block"]),
+    (23, &["dispenser"]),
+    (24, &["sandstone"]),
+    (25, &["note_block", "noteblock"]),
+    (26, &["red_bed", "bed"]),
+    (27, &["powered_rail", "golden_rail"]),
+    (28, &["detector_rail"]),
+    (29, &["sticky_piston"]),
+    (30, &["cobweb", "web"]),
+    (31, &["short_grass", "tallgrass", "fern"]),
+    (32, &["dead_bush", "deadbush"]),
+    (33, &["piston"]),
+    (34, &["piston_head"]),
+    (35, &["white_wool", "wool"]),
+    (37, &["dandelion", "yellow_flower"]),
+    (38, &["poppy", "red_flower"]),
+    (39, &["brown_mushroom"]),
+    (40, &["red_mushroom"]),
+    (41, &["gold_block"]),
+    (42, &["iron_block"]),
+    (43, &["double_stone_slab"]),
+    (
+        44,
+        &[
+            "smooth_stone_slab",
+            "stone_slab",
+            "sandstone_slab",
+            "cobblestone_slab",
+            "oak_slab",
+        ],
+    ),
+    (45, &["bricks", "brick_block"]),
+    (46, &["tnt"]),
+    (47, &["bookshelf"]),
+    (48, &["mossy_cobblestone"]),
+    (49, &["obsidian"]),
+    (50, &["torch", "wall_torch"]),
+    (51, &["fire"]),
+    (52, &["spawner", "mob_spawner"]),
+    (53, &["oak_stairs"]),
+    (54, &["chest"]),
+    (55, &["redstone_wire"]),
+    (56, &["diamond_ore"]),
+    (57, &["diamond_block"]),
+    (58, &["crafting_table"]),
+    (59, &["wheat"]),
+    (60, &["farmland"]),
+    (61, &["furnace"]),
+    (62, &["lit_furnace"]),
+    (63, &["oak_sign", "standing_sign"]),
+    (64, &["oak_door", "wooden_door"]),
+    (65, &["ladder"]),
+    (66, &["rail"]),
+    (67, &["cobblestone_stairs", "stone_stairs"]),
+    (68, &["oak_wall_sign", "wall_sign"]),
+    (69, &["lever"]),
+    (70, &["stone_pressure_plate"]),
+    (71, &["iron_door"]),
+    (72, &["oak_pressure_plate", "wooden_pressure_plate"]),
+    (73, &["redstone_ore"]),
+    (74, &["lit_redstone_ore"]),
+    (75, &["unlit_redstone_torch"]),
+    (76, &["redstone_torch", "redstone_wall_torch"]),
+    (77, &["stone_button"]),
+    (78, &["snow", "snow_layer"]),
+    (79, &["ice"]),
+    (80, &["snow_block"]),
+    (81, &["cactus"]),
+    (82, &["clay"]),
+    (83, &["sugar_cane", "reeds"]),
+    (84, &["jukebox"]),
+    (85, &["oak_fence", "fence"]),
+    (86, &["carved_pumpkin", "pumpkin"]),
+    (87, &["netherrack"]),
+    (88, &["soul_sand"]),
+    (89, &["glowstone"]),
+    (90, &["nether_portal", "portal"]),
+    (91, &["jack_o_lantern", "lit_pumpkin"]),
+    (96, &["oak_trapdoor", "trapdoor"]),
+];
+
+/// Names that stand for some metadata values of a Beta block only, as one
+/// bit per value. A pack that tells these apart overrides what it says of
+/// the whole block.
+const BLOCK_VARIANTS: [(&str, u8, u16); 37] = [
+    ("oak_sapling", 6, 0x1111),
+    ("spruce_sapling", 6, 0x2222),
+    ("birch_sapling", 6, 0x4444),
+    ("oak_log", 17, 1 << 0),
+    ("spruce_log", 17, 1 << 1),
+    ("birch_log", 17, 1 << 2),
+    ("oak_leaves", 18, 0x1111),
+    ("spruce_leaves", 18, 0x2222),
+    ("birch_leaves", 18, 0x4444),
+    ("dead_bush", 31, 1 << 0),
+    ("short_grass", 31, 1 << 1),
+    ("tallgrass", 31, 1 << 1),
+    ("fern", 31, 1 << 2),
+    ("white_wool", 35, 1 << 0),
+    ("orange_wool", 35, 1 << 1),
+    ("magenta_wool", 35, 1 << 2),
+    ("light_blue_wool", 35, 1 << 3),
+    ("yellow_wool", 35, 1 << 4),
+    ("lime_wool", 35, 1 << 5),
+    ("pink_wool", 35, 1 << 6),
+    ("gray_wool", 35, 1 << 7),
+    ("light_gray_wool", 35, 1 << 8),
+    ("cyan_wool", 35, 1 << 9),
+    ("purple_wool", 35, 1 << 10),
+    ("blue_wool", 35, 1 << 11),
+    ("brown_wool", 35, 1 << 12),
+    ("green_wool", 35, 1 << 13),
+    ("red_wool", 35, 1 << 14),
+    ("black_wool", 35, 1 << 15),
+    ("smooth_stone_slab", 44, 1 << 0),
+    ("stone_slab", 44, 1 << 0),
+    ("sandstone_slab", 44, 1 << 1),
+    ("oak_slab", 44, 1 << 2),
+    ("cobblestone_slab", 44, 1 << 3),
+    ("unlit_redstone_torch", 75, 0xffff),
+    ("lit_furnace", 62, 0xffff),
+    ("lit_redstone_ore", 74, 0xffff),
+];
+
+/// Block states whose value is the Beta metadata, and what to take from it.
+const STATE_METADATA: [(&str, i32); 6] = [
+    ("age", 0),
+    ("moisture", 0),
+    ("power", 0),
+    ("level", 0),
+    ("bites", 0),
+    ("layers", -1),
+];
+
+/// The entries of one `*.properties` ID list: the pack's ID and each name,
+/// lower case and without its namespace.
+fn listed(report: &Value, key: &str) -> Vec<(i32, String)> {
+    let mut listed = Vec::new();
+    for (id, names) in report[key].as_object().into_iter().flatten() {
+        let (Ok(id), Some(names)) = (id.trim().parse::<i32>(), names.as_str()) else {
+            continue;
+        };
+        for entry in names.split_whitespace() {
+            let entry = entry.to_ascii_lowercase();
+            let entry = entry.strip_prefix("minecraft:").unwrap_or(&entry);
+            listed.push((id, entry.to_owned()));
+        }
+    }
+    listed
+}
+
+/// The pack's ID for each Beta block and metadata value its
+/// `block.properties` names. A block the pack does not name keeps its own
+/// ID, as OptiFine gave it before 1.13.
+fn block_ids(report: &Value) -> BTreeMap<(u8, u8), i32> {
+    let listed = listed(report, "block_ids");
+    // `grass` was the grass block until 1.13 and the plant after it.
+    let modern = listed.iter().any(|(_, entry)| entry == "grass_block");
+    // What each entry covers: a block and a set of its metadata values.
+    let mut covered = Vec::<(u8, u16, i32)>::new();
+    for (id, entry) in &listed {
+        let mut parts = entry.split(':');
+        let name = parts.next().unwrap_or_default();
+        // `wool:14` before 1.13, `wheat:age=7` after it.
+        let mut metadata = 0xffffu16;
+        for part in parts {
+            let value = match part.split_once('=') {
+                None => part.parse::<i32>().ok(),
+                Some((state, value)) => STATE_METADATA
+                    .iter()
+                    .find(|(known, _)| *known == state)
+                    .and_then(|(_, offset)| Some(value.parse::<i32>().ok()? + offset)),
+            };
+            if let Some(value @ 0..16) = value {
+                metadata &= 1 << value;
+            }
+        }
+        if let Ok(number) = name.parse::<u8>() {
+            covered.push((number, metadata, *id));
+            continue;
+        }
+        for (block, names) in BLOCK_NAMES {
+            if names.contains(&name) || name == "grass" && block == if modern { 31 } else { 2 } {
+                covered.push((block, metadata, *id));
+            }
+        }
+        for (variant, block, values) in BLOCK_VARIANTS {
+            if variant == name {
+                covered.push((block, metadata & values, *id));
+            }
+        }
+    }
+    // The widest claims first, so a narrower one replaces them.
+    covered.sort_by_key(|(_, metadata, _)| std::cmp::Reverse(metadata.count_ones()));
+    let mut ids = BTreeMap::new();
+    for (block, metadata, id) in covered {
+        for value in (0..16u8).filter(|value| metadata >> value & 1 == 1) {
+            ids.insert((block, value), id);
+        }
+    }
+    ids
+}
+
+/// `float prism_block_id(float)`: the pack's ID for what `mc_Entity.x`
+/// carries, the Beta block ID with the metadata in sixteenths.
+fn block_prelude(ids: &BTreeMap<(u8, u8), i32>) -> String {
+    let mut tests = BTreeMap::<i32, Vec<String>>::new();
+    for block in 0..=u8::MAX {
+        let values: Vec<_> = (0..16u8)
+            .filter_map(|value| ids.get(&(block, value)))
+            .collect();
+        if values.len() == 16 && values.iter().all(|id| *id == values[0]) {
+            tests
+                .entry(*values[0])
+                .or_default()
+                .push(format!("block == {block}"));
+            continue;
+        }
+        for value in 0..16u8 {
+            if let Some(id) = ids.get(&(block, value)) {
+                tests
+                    .entry(*id)
+                    .or_default()
+                    .push(format!("(block == {block} && metadata == {value})"));
+            }
+        }
+    }
+    let tests: String = tests
+        .iter()
+        .map(|(id, tests)| format!("if ({}) return {id}.0;\n", tests.join(" || ")))
+        .collect();
+    format!(
+        "float prism_block_id(float value) {{\nint block = int(value);\n\
+         int metadata = int(fract(value) * 16.0 + 0.5);\n{tests}return float(block);\n}}\n\
+         vec4 prism_tangent(vec3 normal) {{\n\
+         return abs(normal.y) > 0.9 ? vec4(1.0, 0.0, 0.0, 1.0) : \
+         vec4(normalize(cross(vec3(0.0, 1.0, 0.0), normal)), 1.0);\n}}\n"
+    )
+}
+
+/// What OptiFine and Iris call each Beta entity Oxide can tell apart when
+/// it draws: the names since 1.13 and the ones before.
+const ENTITY_NAMES: [(&str, &[&str]); 21] = [
+    ("player", &["player"]),
+    ("pig", &["pig"]),
+    ("cow", &["cow"]),
+    ("sheep", &["sheep"]),
+    ("chicken", &["chicken"]),
+    ("creeper", &["creeper"]),
+    ("zombie", &["zombie"]),
+    ("skeleton", &["skeleton"]),
+    ("spider", &["spider"]),
+    ("wolf", &["wolf"]),
+    ("slime", &["slime"]),
+    ("ghast", &["ghast"]),
+    ("squid", &["squid"]),
+    (
+        "zombie_pigman",
+        &["zombified_piglin", "zombie_pigman", "pigzombie"],
+    ),
+    ("boat", &["boat", "oak_boat"]),
+    ("minecart", &["minecart", "minecartrideable"]),
+    ("arrow", &["arrow"]),
+    ("painting", &["painting"]),
+    ("item", &["item"]),
+    ("lightning_bolt", &["lightning_bolt", "lightningbolt"]),
+    ("sign", &["oak_sign", "sign", "standing_sign"]),
+];
+
+/// The pack's `entityId` for each entity `entity.properties` names.
+fn entity_ids(report: &Value) -> BTreeMap<&'static str, i32> {
+    let listed = listed(report, "entity_ids");
+    ENTITY_NAMES
+        .iter()
+        .filter_map(|(entity, names)| {
+            let (id, _) = listed
+                .iter()
+                .find(|(_, entry)| names.contains(&entry.as_str()))?;
+            Some((*entity, *id))
+        })
+        .collect()
+}
+
+/// Beta's items from ID 256, by what OptiFine and Iris call them. An empty
+/// name is an item no later version kept apart.
+const ITEM_NAMES: [&str; 104] = [
+    "iron_shovel",
+    "iron_pickaxe",
+    "iron_axe",
+    "flint_and_steel",
+    "apple",
+    "bow",
+    "arrow",
+    "coal",
+    "diamond",
+    "iron_ingot",
+    "gold_ingot",
+    "iron_sword",
+    "wooden_sword",
+    "wooden_shovel",
+    "wooden_pickaxe",
+    "wooden_axe",
+    "stone_sword",
+    "stone_shovel",
+    "stone_pickaxe",
+    "stone_axe",
+    "diamond_sword",
+    "diamond_shovel",
+    "diamond_pickaxe",
+    "diamond_axe",
+    "stick",
+    "bowl",
+    "mushroom_stew",
+    "golden_sword",
+    "golden_shovel",
+    "golden_pickaxe",
+    "golden_axe",
+    "string",
+    "feather",
+    "gunpowder",
+    "wooden_hoe",
+    "stone_hoe",
+    "iron_hoe",
+    "diamond_hoe",
+    "golden_hoe",
+    "wheat_seeds",
+    "wheat",
+    "bread",
+    "leather_helmet",
+    "leather_chestplate",
+    "leather_leggings",
+    "leather_boots",
+    "chainmail_helmet",
+    "chainmail_chestplate",
+    "chainmail_leggings",
+    "chainmail_boots",
+    "iron_helmet",
+    "iron_chestplate",
+    "iron_leggings",
+    "iron_boots",
+    "diamond_helmet",
+    "diamond_chestplate",
+    "diamond_leggings",
+    "diamond_boots",
+    "golden_helmet",
+    "golden_chestplate",
+    "golden_leggings",
+    "golden_boots",
+    "flint",
+    "porkchop",
+    "cooked_porkchop",
+    "painting",
+    "golden_apple",
+    "oak_sign",
+    "oak_door",
+    "bucket",
+    "water_bucket",
+    "lava_bucket",
+    "minecart",
+    "saddle",
+    "iron_door",
+    "redstone",
+    "snowball",
+    "oak_boat",
+    "leather",
+    "milk_bucket",
+    "brick",
+    "clay_ball",
+    "sugar_cane",
+    "paper",
+    "book",
+    "slime_ball",
+    "chest_minecart",
+    "furnace_minecart",
+    "egg",
+    "compass",
+    "fishing_rod",
+    "clock",
+    "glowstone_dust",
+    "cod",
+    "cooked_cod",
+    "ink_sac",
+    "bone",
+    "sugar",
+    "cake",
+    "red_bed",
+    "repeater",
+    "cookie",
+    "filled_map",
+    "shears",
+];
+
+/// The pack's ID for each Beta item `item.properties` names, by Beta ID.
+fn item_ids(report: &Value) -> BTreeMap<u16, i32> {
+    let listed = listed(report, "item_ids");
+    let find = |names: &[&str], number: u16| {
+        listed
+            .iter()
+            .find(|(_, entry)| {
+                names.contains(&entry.as_str()) || entry.parse::<u16>() == Ok(number)
+            })
+            .map(|(id, _)| *id)
+    };
+    let mut ids = BTreeMap::new();
+    for (block, names) in BLOCK_NAMES {
+        if let Some(id) = find(names, u16::from(block)) {
+            ids.insert(u16::from(block), id);
+        }
+    }
+    for (index, name) in ITEM_NAMES.iter().enumerate() {
+        let number = 256 + index as u16;
+        if let Some(id) = find(&[name], number) {
+            ids.insert(number, id);
+        }
+    }
+    ids
+}
+
+/// Decodes one image file of the pack.
+fn pack_image(archive: &Path, path: &str) -> Result<image::RgbaImage> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
+    let wanted = format!("shaders/{}", path.trim_start_matches('/'));
+    let name = zip
+        .file_names()
+        .filter_map(|name| name.ok().map(|name| name.into_owned()))
+        .find(|name| *name == wanted || name.ends_with(&format!("/{wanted}")))
+        .with_context(|| format!("no {wanted} in the pack"))?;
+    let mut bytes = Vec::new();
+    zip.by_name(&name)?
+        .take(64 * 1024 * 1024)
+        .read_to_end(&mut bytes)?;
+    let image = image::load_from_memory(&bytes)?.to_rgba8();
+    ensure!(
+        image.width() <= 8192 && image.height() <= 8192,
+        "image larger than 8192"
+    );
+    Ok(image)
+}
+
+/// Colour buffers a pack can address.
+const COLOR_BUFFERS: usize = 16;
 
 fn color_slot(name: &str) -> Option<usize> {
     [
@@ -375,17 +1038,30 @@ fn color_slot(name: &str) -> Option<usize> {
     .iter()
     .position(|alias| *alias == name)
     .or_else(|| name.strip_prefix("colortex")?.parse().ok())
-    .filter(|&index| index < 8)
+    .filter(|&index| index < COLOR_BUFFERS)
 }
 
+/// The attachment format that holds a pack's buffer format. Every buffer
+/// keeps four channels; WebGPU renders to few of OpenGL's formats.
 fn color_format(value: &Value) -> Result<&'static str> {
     Ok(match value.as_str() {
-        None | Some("RGBA8" | "RGB8") => "rgba8unorm",
-        // WebGPU lacks RGB16 render targets. Keep four channels and use the
-        // guaranteed float render format so the lighting chain can store HDR.
-        Some("RGB16" | "RGBA16" | "RGBA16F" | "RGB16F") => "rgba16float",
-        Some("R11F_G11F_B10F") => "rg11b10ufloat",
-        Some(other) => bail!("Unsupported Prism color format {other}"),
+        None => "rgba8unorm",
+        Some(
+            "RGBA8" | "RGB8" | "RGBA" | "RGB" | "R8" | "RG8" | "RGB5" | "RGB5_A1" | "RGBA4"
+            | "RGBA2" | "R3_G3_B2" | "RGB565",
+        ) => "rgba8unorm",
+        // No signed or 16-bit normalized render targets: floats keep the
+        // range and at least the precision.
+        Some(
+            "RGB16" | "RGBA16" | "RGBA16F" | "RGB16F" | "R16" | "RG16" | "R16F" | "RG16F" | "R32F"
+            | "RG32F" | "RGB32F" | "RGBA32F" | "RGB10_A2" | "RGB10" | "RGBA12" | "RGB12"
+            | "R8_SNORM" | "RG8_SNORM" | "RGB8_SNORM" | "RGBA8_SNORM" | "R16_SNORM" | "RG16_SNORM"
+            | "RGB16_SNORM" | "RGBA16_SNORM" | "RGB9_E5",
+        ) => "rgba16float",
+        // Not a render target without a device feature; the wider float
+        // image holds everything it would.
+        Some("R11F_G11F_B10F") => "rgba16float",
+        Some(other) => bail!("Unsupported colour buffer format {other}"),
     })
 }
 
@@ -404,6 +1080,26 @@ struct Contract {
     loaded_outputs: BTreeMap<String, String>,
     native_clouds: bool,
     fancy_clouds: Option<bool>,
+    /// Pack image files by attachment name.
+    textures: BTreeMap<String, String>,
+    history: Vec<(String, String)>,
+    notes: Vec<String>,
+}
+
+/// Which of the loaders' stages a pass belongs to, as `texture.<stage>.`
+/// properties name them.
+fn stage_group(name: &str) -> &'static str {
+    if name == "shadow" {
+        "shadow"
+    } else if name.starts_with("prepare") {
+        "prepare"
+    } else if name.starts_with("deferred") {
+        "deferred"
+    } else if name.starts_with("composite") || name == "final" {
+        "composite"
+    } else {
+        "gbuffers"
+    }
 }
 
 fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Contract> {
@@ -427,7 +1123,8 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
     };
     let selector = format!("world{dimension}");
     let selected = find_directory(&selector);
-    let directory = if selected.is_null() && dimension == 0 {
+    // A pack without a folder for the dimension runs its root programs there.
+    let directory = if selected.is_null() {
         find_directory("")
     } else {
         selected
@@ -524,140 +1221,294 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         .as_u64()
         .unwrap_or(64)
         .try_into()?;
-    let mut formats = BTreeMap::from([
+    let mut notes = Vec::new();
+    let mut formats: BTreeMap<String, &'static str> = BTreeMap::from([
         ("atlas".into(), "rgba8unorm"),
         ("normals".into(), "rgba8unorm"),
         ("specular".into(), "rgba8unorm"),
         ("lightmap".into(), "rgba8unorm"),
         ("noisetex".into(), "rgba8unorm"),
+        (BLACK.into(), "rgba8unorm"),
         ("shadowcolor0".into(), "rgba8unorm"),
         ("shadowcolor1".into(), "rgba8unorm"),
         (SHADOW_DEPTH.into(), "depth32float"),
+        (SHADOW_DEPTH_OPAQUE.into(), "depth32float"),
         (SHADOW_RAW.into(), "r32float"),
+        (SHADOW_RAW_ALL.into(), "r32float"),
         (OPAQUE_DEPTH.into(), "r32float"),
         (SCENE_DEPTH.into(), "r32float"),
         (SURFACE.into(), "rgba8unorm"),
     ]);
-    let mut external = BTreeSet::from([
-        "atlas".into(),
-        "normals".into(),
-        "specular".into(),
-        "lightmap".into(),
-        "noisetex".into(),
-        SHADOW_DEPTH.into(),
-        SHADOW_RAW.into(),
-        OPAQUE_DEPTH.into(),
-        SCENE_DEPTH.into(),
-    ]);
+    let mut external: BTreeSet<String> = [
+        "atlas",
+        "normals",
+        "specular",
+        "lightmap",
+        "noisetex",
+        BLACK,
+        SHADOW_DEPTH,
+        SHADOW_DEPTH_OPAQUE,
+        SHADOW_RAW,
+        SHADOW_RAW_ALL,
+        OPAQUE_DEPTH,
+        SCENE_DEPTH,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let find_program = |name: &str| -> Option<&Value> {
+        directory["programs"]
+            .as_array()?
+            .iter()
+            .find(|p| p["name"] == name && p["enabled"] == true)
+    };
+    let has_shadow = shadow_enabled && find_program("shadow").is_some();
+    if !has_shadow {
+        // Nothing draws them: a pack that reads them anyway sees no casters.
+        external.insert("shadowcolor0".into());
+        external.insert("shadowcolor1".into());
+    }
     let mut latest = Vec::new();
     let mut color_formats = Vec::new();
-    for index in 0..8 {
-        let name = format!("color{index}_clear");
+    let mut kept = Vec::new();
+    for index in 0..COLOR_BUFFERS {
         let format = color_format(constant(directory, &format!("colortex{index}Format")))?;
         color_formats.push(format);
+        // A buffer the pack does not clear starts each frame as the last
+        // frame left it.
+        let keep = [
+            format!("colortex{index}Clear"),
+            [
+                "gcolor",
+                "gdepth",
+                "gnormal",
+                "composite",
+                "gaux1",
+                "gaux2",
+                "gaux3",
+                "gaux4",
+            ]
+            .get(index)
+            .map(|alias| format!("{alias}Clear"))
+            .unwrap_or_default(),
+        ]
+        .iter()
+        .any(|name| constant(directory, name) == false);
+        let name = if keep {
+            format!("color{index}_history")
+        } else {
+            format!("color{index}_clear")
+        };
+        kept.push(keep);
         formats.insert(name.clone(), format);
         external.insert(name.clone());
         latest.push(name);
     }
-    let find_program = |directory: &Value, name: &str| -> Option<Value> {
-        directory["programs"]
-            .as_array()?
-            .iter()
-            .find(|p| p["name"] == name)
-            .cloned()
-    };
-    // Nothing here loads pack textures, images or buffers yet. Refuse the pack
-    // so the native renderer stays, instead of binding stand-ins.
-    for kind in ["textures", "images", "buffers"] {
-        ensure!(
-            report["resources"][kind]
-                .as_array()
-                .is_none_or(|declared| declared.is_empty()),
-            "Terrain pipeline cannot load the pack's custom {kind}"
-        );
+    // Images the pack ships: `noise` replaces the generated noise, a
+    // `stage.sampler` entry feeds that sampler in that stage, and a
+    // `custom:` entry feeds a sampler of that name everywhere.
+    let mut textures = BTreeMap::new();
+    let mut stage_textures = BTreeMap::<(String, String), String>::new();
+    for (index, texture) in report["resources"]["textures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let (Some(name), Some(path)) = (texture["name"].as_str(), texture["path"].as_str()) else {
+            continue;
+        };
+        let lower = path.to_ascii_lowercase();
+        if !lower.ends_with(".png") {
+            notes.push(format!("texture {path} is not a PNG"));
+            continue;
+        }
+        let attachment = if name == "noise" {
+            "noisetex".to_owned()
+        } else {
+            let attachment = format!("pack_texture{index}");
+            formats.insert(attachment.clone(), "rgba8unorm");
+            external.insert(attachment.clone());
+            let (stage, sampler) = match name.strip_prefix("custom:") {
+                Some(sampler) => ("", sampler),
+                None => name.split_once('.').unwrap_or(("", name)),
+            };
+            stage_textures.insert((stage.to_owned(), sampler.to_owned()), attachment.clone());
+            attachment
+        };
+        textures.insert(attachment, path.to_owned());
+    }
+    for kind in ["images", "buffers"] {
+        if report["resources"][kind]
+            .as_array()
+            .is_some_and(|declared| !declared.is_empty())
+        {
+            notes.push(format!("custom {kind} are not supplied"));
+        }
     }
     let hooks = directory["geometry_programs"]
         .as_object()
         .context("prism-cli predates geometry fallback reporting; rebuild it")?;
-    // Chests, signs and other block entities are chunk geometry here, drawn
-    // by the terrain pass. That is the pack's own choice only while its
-    // block-entity hook falls back to the terrain program.
-    ensure!(
-        hooks.get("gbuffers_block").and_then(Value::as_str) == Some("gbuffers_terrain"),
-        "Terrain pipeline draws block entities with gbuffers_terrain, but the pack has its own gbuffers_block"
-    );
-    let mut passes = Vec::new();
-    let mut sources = Vec::new();
-    let mut loaded_outputs = BTreeMap::new();
-    // The first G-buffer pass to write a colour buffer owns its image. Later
-    // G-buffer passes draw into the same image instead of a new version.
-    let mut gbuffer_owner: [Option<String>; 8] = Default::default();
-    let mut sampling = Vec::new();
-    let mut after: Option<&str> = None;
-    for Slot {
-        name,
-        hook,
-        required,
-        gbuffer: shared,
-    } in SLOTS
-    {
-        // Iris added gbuffers_particles; OptiFine has no such program and uses
-        // gbuffers_textured. A pack written for Iris ships its own.
-        let hook = hook.map(|hook| {
-            if name == PARTICLES
+    // Oxide draws block entities as terrain, which matches the pack only
+    // while its block-entity hook falls back to its terrain program.
+    if hooks.get("gbuffers_block") != hooks.get("gbuffers_terrain") {
+        notes
+            .push("gbuffers_block is not run: block entities draw with the terrain program".into());
+    }
+
+    // The frame, in the loaders' order.
+    struct Planned {
+        name: String,
+        /// The pack program, or the stand-in's stem.
+        source: String,
+        default: bool,
+        gbuffer: bool,
+    }
+    let mut planned = Vec::new();
+    let fullscreen = |stem: &str, planned: &mut Vec<Planned>| {
+        for index in 0..100 {
+            let name = if index == 0 {
+                stem.to_owned()
+            } else {
+                format!("{stem}{index}")
+            };
+            if find_program(&name).is_some() {
+                planned.push(Planned {
+                    source: name.clone(),
+                    name,
+                    default: false,
+                    gbuffer: false,
+                });
+            }
+        }
+    };
+    let geometry = |slots: &[Slot], planned: &mut Vec<Planned>| {
+        for slot in slots {
+            // Iris added gbuffers_particles; OptiFine has no such program
+            // and uses gbuffers_textured. A pack written for Iris ships its own.
+            let hook = if slot.name == PARTICLES
                 && hooks.get("gbuffers_particles").and_then(Value::as_str)
                     == Some("gbuffers_particles")
             {
                 "gbuffers_particles"
             } else {
-                hook
-            }
-        });
-        let source = match hook {
-            Some(hook) => match hooks.get(hook).and_then(Value::as_str) {
-                Some(program) => program,
-                None => continue,
-            },
-            None => name,
-        };
-        let entry = find_program(directory, source);
-        if !required && entry.as_ref().is_none_or(|p| p["enabled"] == false) {
-            continue;
+                slot.hook
+            };
+            let program = hooks
+                .get(hook)
+                .and_then(Value::as_str)
+                .filter(|program| find_program(program).is_some());
+            planned.push(Planned {
+                name: slot.name.to_owned(),
+                source: program.unwrap_or(slot.default).to_owned(),
+                default: program.is_none(),
+                gbuffer: true,
+            });
         }
-        let entry = entry.with_context(|| format!("Terrain pipeline needs {name}"))?;
-        ensure!(
-            entry["enabled"] == true,
-            "Terrain pipeline needs enabled {name}"
-        );
-        let fragment = entry["graphics"]["fsh"]
-            .as_str()
-            .context("Missing fragment stage")?;
-        let vertex = entry["graphics"]["vsh"]
-            .as_str()
-            .context("Missing vertex stage")?;
-        let stages = entry["stages"].as_array().context("Missing stage plan")?;
-        ensure!(
-            stages.len() == 2
-                && stages
-                    .iter()
-                    .all(|stage| stage["status"] == "preprocessed-only"),
-            "Expected two preprocessed graphics stages for {name}"
-        );
-        let stage = stages
-            .iter()
-            .find(|stage| stage["path"] == fragment)
-            .context("Missing fragment plan")?;
-        let mut attributes: Map<_, _> = ATTRIBUTES
-            .iter()
-            .enumerate()
-            .map(|(location, (name, ty))| {
-                (name.to_string(), json!({"type":ty, "location":location}))
-            })
-            .collect();
+    };
+    if has_shadow {
+        planned.push(Planned {
+            name: "shadow".into(),
+            source: "shadow".into(),
+            default: false,
+            gbuffer: false,
+        });
+    }
+    fullscreen("prepare", &mut planned);
+    geometry(&OPAQUE_SLOTS, &mut planned);
+    geometry(&OPAQUE_SLOTS_LATE, &mut planned);
+    fullscreen("deferred", &mut planned);
+    geometry(&TRANSLUCENT_SLOTS, &mut planned);
+    fullscreen("composite", &mut planned);
+    match find_program("final") {
+        Some(_) => planned.push(Planned {
+            name: "final".into(),
+            source: "final".into(),
+            default: false,
+            gbuffer: false,
+        }),
+        None => planned.push(Planned {
+            name: "final".into(),
+            source: "oxide_default/final".into(),
+            default: true,
+            gbuffer: false,
+        }),
+    }
+    for program in directory["programs"].as_array().into_iter().flatten() {
+        if program["enabled"] == true
+            && program["compute_before_graphics"]
+                .as_array()
+                .is_some_and(|compute| !compute.is_empty())
+            && let Some(name) = program["name"].as_str()
+        {
+            notes.push(format!("{name} compute stage is not run"));
+        }
+    }
+
+    let block_ids = block_ids(report);
+    // `mc_Entity.x` arrives as the Beta block ID and metadata; the pack
+    // sees its own ID.
+    let block_prelude = block_prelude(&block_ids);
+    let mut sources_inline = default_sources();
+    let mut passes = Vec::new();
+    let mut sources = Vec::new();
+    let mut loaded_outputs = BTreeMap::new();
+    // The image that holds each colour buffer's latest version this frame,
+    // once a pass has drawn it. Geometry passes draw into that image
+    // instead of starting a new version.
+    let mut owner: [Option<String>; COLOR_BUFFERS] = Default::default();
+    let mut sampling = Vec::new();
+    let mut after: Option<String> = None;
+    let mut translucent = false;
+    for Planned {
+        name,
+        source,
+        default,
+        gbuffer: shared,
+    } in planned
+    {
+        let name = name.as_str();
+        if name == "gbuffers_water" {
+            translucent = true;
+        }
+        let (vertex, fragment, fragment_stage) = if default {
+            (format!("{source}.vsh"), format!("{source}.fsh"), None)
+        } else {
+            let entry = find_program(&source).context("Planned program vanished")?;
+            let fragment = entry["graphics"]["fsh"]
+                .as_str()
+                .with_context(|| format!("{source} has no fragment stage"))?;
+            let stages = entry["stages"].as_array().context("Missing stage plan")?;
+            for stage in stages {
+                ensure!(
+                    stage["status"] == "preprocessed-only",
+                    "{}: {}",
+                    stage["path"].as_str().unwrap_or(&source),
+                    stage["diagnostic"].as_str().unwrap_or("stage not readable")
+                );
+            }
+            let stage = stages
+                .iter()
+                .find(|stage| stage["path"] == fragment)
+                .context("Missing fragment plan")?;
+            let vertex = match entry["graphics"]["vsh"].as_str() {
+                Some(vertex) => vertex.to_owned(),
+                None => {
+                    ensure!(!shared, "{source} has no vertex stage");
+                    let path = format!("oxide_default/{source}.vsh");
+                    sources_inline
+                        .insert(path.clone(), json!(fullscreen_vertex(&declarations(stage))));
+                    path
+                }
+            };
+            (vertex, fragment.to_owned(), Some(stage))
+        };
         let mut uniforms = Map::new();
         for (u, ty) in [
             ("modelViewMatrix", "mat4"),
             ("projectionMatrix", "mat4"),
+            ("modelViewMatrixInverse", "mat4"),
+            ("projectionMatrixInverse", "mat4"),
             ("normalMatrix", "mat3"),
             ("textureMatrix0", "mat4"),
             ("textureMatrix1", "mat4"),
@@ -674,66 +1525,106 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         if matches!(name, "shadow" | "gbuffers_terrain" | "gbuffers_water") {
             uniforms.insert(super::abi::VERTEX_OFFSET.into(), json!("vec3"));
         }
-        let gbuffer = name == "gbuffers_terrain";
-        let mut reads = BTreeMap::new();
-        let mut varyings = Map::new();
-        let mut next_varying = 0;
-        for source in stages
+        let attributes: Map<_, _> = ATTRIBUTES
             .iter()
-            .filter_map(|s| s["declarations"].as_array())
-            .flatten()
+            .enumerate()
+            .map(|(location, name)| {
+                let ty = if *name == "vertexNormal" {
+                    "vec3"
+                } else {
+                    "vec4"
+                };
+                (name.to_string(), json!({"type":ty, "location":location}))
+            })
+            .collect();
+        // Every sampler the pass could declare, and what feeds it here.
+        let mut reads = BTreeMap::<String, String>::new();
+        for index in 0..COLOR_BUFFERS {
+            reads.insert(format!("colortex{index}"), latest[index].clone());
+        }
+        for (index, alias) in [
+            "gcolor",
+            "gdepth",
+            "gnormal",
+            "composite",
+            "gaux1",
+            "gaux2",
+            "gaux3",
+            "gaux4",
+        ]
+        .iter()
+        .enumerate()
         {
-            let mut words = source["source"]
-                .as_str()
-                .context("Missing stage declaration")?
-                .split(|c: char| c.is_whitespace() || matches!(c, ';' | ','))
-                .filter(|word| !word.is_empty());
-            let qualifier = words.next().unwrap_or_default();
-            if !matches!(qualifier, "uniform" | "attribute" | "varying") {
-                continue;
-            }
-            let ty = words.next().context("Missing declaration type")?;
-            for ident in words {
-                match qualifier {
-                    "uniform" if ty.starts_with("sampler") => {
-                        let attachment = if let Some(index) = color_slot(ident) {
-                            latest[index].as_str()
-                        } else {
-                            match ident {
-                                "tex" | "texture" | "gtexture" => "atlas",
-                                "normals" | "specular" | "lightmap" | "noisetex" => ident,
-                                "shadow" | "shadowtex0" if ty == "sampler2DShadow" => SHADOW_DEPTH,
-                                "shadowtex1" | "watershadow" => SHADOW_RAW,
-                                "shadowcolor" | "shadowcolor0" => "shadowcolor0",
-                                "shadowcolor1" => "shadowcolor1",
-                                "depthtex0" | "gdepthtex" => SCENE_DEPTH,
-                                "depthtex1" => OPAQUE_DEPTH,
-                                _ => bail!("Terrain pipeline has no resource for {name}.{ident}"),
-                            }
-                        };
-                        reads.insert(ident, attachment.to_owned());
-                    }
-                    "uniform" => {
-                        uniforms.insert(ident.into(), json!(ty));
-                    }
-                    "attribute" if ident == "mc_Entity" && ty == "vec4" => {
-                        attributes.insert(ident.into(), json!({"type":ty, "location":5}));
-                    }
-                    "attribute" => bail!("Terrain pipeline has no vertex data for {name}.{ident}"),
-                    "varying" if !varyings.contains_key(ident) => {
-                        varyings.insert(ident.into(), json!({"type":ty, "location":next_varying}));
-                        next_varying += match ty {
-                            "mat3" => 3,
-                            "mat4" => 4,
-                            _ => 1,
-                        };
-                    }
-                    _ => {}
+            reads.insert((*alias).into(), latest[index].clone());
+        }
+        // Before the translucent pass has drawn, both camera depths are the
+        // opaque one.
+        let scene_depth = if translucent && name != "gbuffers_water" && name != LINES_EARLY {
+            SCENE_DEPTH
+        } else {
+            OPAQUE_DEPTH
+        };
+        for (sampler, attachment) in [
+            ("tex", "atlas"),
+            ("texture", "atlas"),
+            ("gtexture", "atlas"),
+            ("normals", "normals"),
+            ("specular", "specular"),
+            ("lightmap", "lightmap"),
+            ("noisetex", "noisetex"),
+            ("shadow", SHADOW_RAW_ALL),
+            ("shadowtex0", SHADOW_RAW_ALL),
+            ("shadowtex1", SHADOW_RAW),
+            ("watershadow", SHADOW_RAW_ALL),
+            ("shadowcolor", "shadowcolor0"),
+            ("shadowcolor0", "shadowcolor0"),
+            ("shadowcolor1", "shadowcolor1"),
+            ("depthtex0", scene_depth),
+            ("gdepthtex", scene_depth),
+            ("depthtex1", OPAQUE_DEPTH),
+            ("depthtex2", OPAQUE_DEPTH),
+        ] {
+            reads.insert(sampler.into(), attachment.into());
+        }
+        // The shadow program draws the shadow images, so it cannot sample
+        // them. What it declares anyway reads the copies of the depth.
+        if name == "shadow" {
+            for attachment in reads.values_mut() {
+                if attachment.starts_with("shadowcolor") {
+                    *attachment = BLACK.into();
+                } else if attachment.starts_with("shadow") {
+                    *attachment = SHADOW_RAW.into();
                 }
             }
         }
-        let mut mips: BTreeSet<_> = stage["loader_constants"]
-            .as_array()
+        let group = stage_group(name);
+        for ((stage, sampler), attachment) in &stage_textures {
+            if stage.is_empty() || stage == group {
+                reads.insert(sampler.clone(), attachment.clone());
+            }
+        }
+        let mut shadow_reads: BTreeMap<&str, &str> = [
+            ("shadow", SHADOW_DEPTH),
+            ("shadowtex0", SHADOW_DEPTH),
+            ("watershadow", SHADOW_DEPTH),
+            ("shadowtex1", SHADOW_DEPTH_OPAQUE),
+        ]
+        .into();
+        if name == "shadow" {
+            for attachment in shadow_reads.values_mut() {
+                *attachment = SHADOW_DEPTH_OPAQUE;
+            }
+        }
+        // What the stage really declares decides the sampling state.
+        let declared: BTreeSet<String> = fragment_stage
+            .map(declarations)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(qualifier, ty, _)| qualifier == "uniform" && ty.contains("sampler"))
+            .flat_map(|(_, _, names)| names)
+            .collect();
+        let mut mips: BTreeSet<String> = fragment_stage
+            .and_then(|stage| stage["loader_constants"].as_array())
             .into_iter()
             .flatten()
             .filter_map(|directive| {
@@ -744,60 +1635,61 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
                 Some(latest[color_slot(alias)?].clone())
             })
             .collect();
-        let mut linear = mips.clone();
-        if name == "final" {
-            if let Some(buffer) = reads.get("gnormal") {
-                mips.insert(buffer.clone());
-                linear.insert(buffer.clone());
-            }
-            // SEUS final reconstructs the packed bloom tiles with four bilinear
-            // taps. Expose only level zero and filter within it, independently of
-            // the mipmap directives for the lighting buffers.
-            if let Some(bloom) = reads
-                .get("gcolor")
-                .filter(|buffer| *buffer == "color0_composite3")
-            {
-                linear.insert(bloom.clone());
-            }
+        // The loaders sample colour buffers with GL_LINEAR.
+        let mut linear: BTreeSet<String> = declared
+            .iter()
+            .filter(|sampler| color_slot(sampler).is_some())
+            .filter_map(|sampler| reads.get(sampler).cloned())
+            .collect();
+        linear.extend(mips.iter().cloned());
+        linear.extend(stage_textures.values().cloned());
+        if name == "final"
+            && let Some(buffer) = reads
+                .get("gnormal")
+                .filter(|_| declared.contains("gnormal"))
+        {
+            mips.insert(buffer.clone());
         }
-        let writes = match name {
+        let writes: Vec<String> = match name {
             "shadow" => vec!["shadowcolor0".into(), "shadowcolor1".into()],
             "final" => vec![SURFACE.into()],
             _ => {
-                let targets: Vec<usize> = match stage["draw_buffers"]["targets"].as_array() {
+                let routed =
+                    fragment_stage.and_then(|stage| stage["draw_buffers"]["targets"].as_array());
+                let targets: Vec<usize> = match routed {
                     Some(targets) => targets
                         .iter()
                         .map(|target| Ok(target.as_u64().context("Invalid color target")? as usize))
                         .collect::<Result<_>>()?,
-                    // Without a routing comment `gl_FragData[n]` writes buffer n.
-                    // Unwritten outputs would be undefined, so require 0..=max.
+                    // Without a routing comment `gl_FragData[n]` writes buffer
+                    // n, and a stage that names none writes buffer 0.
                     None => {
-                        let written: Vec<usize> = stage["fragment_data"]
-                            .as_array()
-                            .context("prism-cli predates fragment output reporting; rebuild it")?
-                            .iter()
-                            .filter_map(|index| Some(index.as_u64()? as usize))
-                            .collect();
-                        ensure!(
-                            !written.is_empty() && written.iter().copied().eq(0..written.len()),
-                            "{source} writes a sparse set of colour buffers without a routing comment"
-                        );
-                        written
+                        let last = fragment_stage
+                            .and_then(|stage| stage["fragment_data"].as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .max()
+                            .unwrap_or(0) as usize;
+                        (0..=last).collect()
                     }
                 };
+                ensure!(
+                    !targets.is_empty() && targets.len() <= 8,
+                    "{source} draws to {} colour buffers",
+                    targets.len()
+                );
                 targets
                     .into_iter()
                     .map(|index| {
-                        ensure!(index < 8, "Invalid color target");
+                        ensure!(index < COLOR_BUFFERS, "Invalid color target");
                         let buffer = format!("color{index}_{name}");
                         formats.insert(buffer.clone(), color_formats[index]);
-                        if shared {
-                            match &gbuffer_owner[index] {
-                                Some(owner) => {
-                                    loaded_outputs.insert(buffer.clone(), owner.clone());
-                                }
-                                None => gbuffer_owner[index] = Some(buffer.clone()),
+                        match (&owner[index], shared) {
+                            (Some(image), true) => {
+                                loaded_outputs.insert(buffer.clone(), image.clone());
                             }
+                            _ => owner[index] = Some(buffer.clone()),
                         }
                         latest[index] = buffer.clone();
                         Ok(buffer)
@@ -806,54 +1698,100 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
             }
         };
         let mut pass = json!({
-            "name":name, "vertex":vertex, "fragment":fragment, "after":after.into_iter().collect::<Vec<_>>(),
-            "reads":reads, "writes":writes, "uniforms":uniforms, "varyings":varyings, "attributes":attributes,
+            "name":name, "vertex":vertex, "fragment":fragment, "after":after.iter().collect::<Vec<_>>(),
+            "reads":reads, "writes":writes, "uniforms":uniforms, "varyings":{}, "attributes":attributes,
             "clip_space":if name == "final" { "opengl" } else { "opengl_offscreen" },
+            "derive":{"shadow_reads":shadow_reads, "fallback_read":BLACK},
+            // The light pair arrives normalized; OpenGL hands programs the
+            // 0..240 range and scales it in the texture matrix.
+            "legacy":{"gl_MultiTexCoord1":"vec4(lightcoord.xy * 255.0 - 8.0, 0.0, 1.0)",
+                      "gl_MultiTexCoord2":"vec4(lightcoord.xy * 255.0 - 8.0, 0.0, 1.0)"},
         });
+        pass["prelude"] = json!(block_prelude);
+        // Before 1.13 OptiFine gave the metadata in `mc_Entity.z`.
+        pass["legacy"]["mc_Entity"] = json!(
+            "vec4(prism_block_id(mc_Entity.x), 0.0, floor(fract(mc_Entity.x) * 16.0 + 0.5), 0.0)"
+        );
+        // Chunk meshes carry the normal where `at_tangent` reads; the
+        // tangent runs along the face's U axis.
+        if matches!(name, "shadow" | "gbuffers_terrain" | "gbuffers_water") {
+            pass["legacy"]["at_tangent"] = json!("prism_tangent(at_tangent.xyz)");
+        }
         // Beta keeps GL_ALPHA_TEST at greater-than 0.1 for all world geometry,
         // including the translucent pass.
-        if gbuffer
-            || matches!(
-                name,
-                "shadow"
-                    | "gbuffers_water"
-                    | ENTITIES
-                    | SIGN_TEXT
-                    | LABELS_GHOST
-                    | LABELS_BACK
-                    | LABELS
-                    | HAND
-                    | PARTICLES
-            )
-        {
-            pass["alpha_cutoff"] = json!(0.1);
-        }
+        let mut cutoff = matches!(
+            name,
+            "shadow"
+                | "gbuffers_terrain"
+                | "gbuffers_water"
+                | ENTITIES
+                | SIGN_TEXT
+                | LABELS_GHOST
+                | LABELS_BACK
+                | LABELS
+                | HAND
+                | PARTICLES
+        )
+        .then_some(0.1);
         // EntityRenderer.renderRainSnow lowers it: glAlphaFunc(GL_GREATER, 0.01).
         if name == WEATHER {
-            pass["alpha_cutoff"] = json!(0.01);
+            cutoff = Some(0.01);
         }
         // RenderSpider disables GL_ALPHA_TEST for the eyes. Iris, which the
         // owner chose to follow for this pass, drops only clear texels
         // (ShaderKey.ENTITIES_EYES: NON_ZERO_ALPHA, greater than 0.0001).
         if name == SPIDER_EYES {
-            pass["alpha_cutoff"] = json!(0.0001);
+            cutoff = Some(0.0001);
+        }
+        // The pack's own `alphaTest.<program>` replaces the fixed-function
+        // test for whatever that program draws.
+        if !default && let Some(test) = report["properties"][format!("alphaTest.{source}")].as_str()
+        {
+            let mut words = test.split_whitespace();
+            cutoff = match (
+                words.next(),
+                words.next().and_then(|v| v.parse::<f64>().ok()),
+            ) {
+                (Some("GREATER" | "GEQUAL"), Some(value)) if (0. ..=1.).contains(&value) => {
+                    Some(value)
+                }
+                (Some("off" | "false" | "ALWAYS"), _) => None,
+                _ => cutoff,
+            };
+        }
+        // The test reads the first output's alpha, which a float image has.
+        if let Some(cutoff) = cutoff
+            && writes.first().is_some_and(|first| {
+                first == SURFACE
+                    || formats
+                        .get(first)
+                        .is_some_and(|format| *format != "r32float")
+            })
+        {
+            pass["alpha_cutoff"] = json!(cutoff);
         }
         passes.push(pass);
-        sources.push(source.to_owned());
+        sources.push(source);
         sampling.push(ColorSampling {
             mipmaps: mips,
             linear,
         });
-        after = Some(name);
+        after = Some(name.to_owned());
     }
-    let manifest = json!({
+    let history = kept
+        .iter()
+        .enumerate()
+        .filter(|(index, keep)| **keep && latest[*index] != format!("color{index}_history"))
+        .map(|(index, _)| (latest[index].clone(), format!("color{index}_history")))
+        .collect();
+    let mut manifest = json!({
         "defines":report["environment"],
         "attachments":formats,
         "external":external,
         "passes":passes,
         "options":options.overrides,
+        "sources":sources_inline,
     });
-    let mut manifest = manifest;
     if let Some(profile) = &options.profile {
         manifest["profile"] = json!(profile);
     }
@@ -873,5 +1811,59 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
             Some("fast") => Some(false),
             _ => None,
         },
+        textures,
+        history,
+        notes,
     })
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    #[test]
+    fn pack_ids_follow_names_metadata_and_states() {
+        let report = json!({
+            "block_ids": {
+                "10": "minecraft:oak_leaves spruce_leaves birch_leaves",
+                "11": "grass fern",
+                "12": "grass_block",
+                "20": "wheat",
+                "21": "minecraft:wheat:age=7",
+                "30": "35:14",
+                "31": "wool",
+                "40": "89",
+            },
+            "entity_ids": {"5": "minecraft:creeper Zombie", "6": "PigZombie"},
+            "item_ids": {"7": "minecraft:torch lava_bucket", "8": "276"},
+        });
+        let blocks = block_ids(&report);
+        // `grass` is the plant once the pack also names `grass_block`.
+        assert_eq!(blocks[&(2, 0)], 12);
+        assert_eq!(blocks[&(31, 1)], 11);
+        assert_eq!(blocks[&(31, 2)], 11);
+        assert_eq!(blocks[&(18, 5)], 10);
+        // The narrower entry wins whatever the order.
+        assert_eq!(blocks[&(59, 3)], 20);
+        assert_eq!(blocks[&(59, 7)], 21);
+        assert_eq!(blocks[&(35, 14)], 30);
+        assert_eq!(blocks[&(35, 0)], 31);
+        assert_eq!(blocks[&(89, 9)], 40);
+        assert!(!blocks.contains_key(&(1, 0)));
+        let prelude = block_prelude(&blocks);
+        assert!(
+            prelude.contains("(block == 59 && metadata == 7)"),
+            "{prelude}"
+        );
+        assert!(prelude.contains("block == 89"), "{prelude}");
+
+        let entities = entity_ids(&report);
+        assert_eq!(entities["creeper"], 5);
+        assert_eq!(entities["zombie"], 5);
+        assert_eq!(entities["zombie_pigman"], 6);
+        let items = item_ids(&report);
+        assert_eq!(items[&50], 7);
+        assert_eq!(items[&327], 7);
+        assert_eq!(items[&276], 8);
+    }
 }

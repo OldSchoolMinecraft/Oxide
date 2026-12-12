@@ -338,6 +338,8 @@ impl App {
                     && !self.hud.sleeping
                     && self.gui.shows_world(),
             );
+            #[cfg(debug_assertions)]
+            renderer.set_prism_hud_hidden(!self.hud_visible);
             renderer.update_hand(
                 &self.hud,
                 inventory,

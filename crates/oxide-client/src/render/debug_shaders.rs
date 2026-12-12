@@ -284,6 +284,22 @@ impl PackOptions {
         let mut settings = path.as_os_str().to_owned();
         settings.push(".options");
         let settings = Path::new(&settings);
+        // A renamed archive keeps its settings: the names may differ in case.
+        let renamed = (!settings.exists())
+            .then(|| {
+                let wanted = settings.file_name()?.to_str()?.to_lowercase();
+                std::fs::read_dir(settings.parent()?)
+                    .ok()?
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|path| {
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.to_lowercase() == wanted)
+                    })
+            })
+            .flatten();
+        let settings = renamed.as_deref().unwrap_or(settings);
         let contents = match text(settings) {
             Ok(contents) => contents,
             Err(error)
@@ -363,7 +379,11 @@ fn convert_pack(path: &Path, dimension: i8) -> Result<Candidate> {
     if options.terrain_pipeline {
         std::fs::create_dir(&output)?;
         let result = terrain_pack::Pack::load(&cli, path, &output, dimension, &options);
-        let _ = std::fs::remove_dir_all(output);
+        // The plan, the contract and the linked programs, for a look at
+        // what a pack was given.
+        if std::env::var_os("OXIDE_KEEP_PACK_IMPORT").is_none() {
+            let _ = std::fs::remove_dir_all(output);
+        }
         let terrain = result?;
         // Name the program behind the sky hook so a fallback is visible.
         let sky = terrain

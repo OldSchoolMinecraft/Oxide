@@ -219,6 +219,19 @@ impl Renderer {
         self.upload_entities(mesh, Some(origin));
     }
     pub fn replace_lightning(&mut self, mesh: &Mesh) {
+        // For a pack's `lightningBoltPosition`: the lowest point of a bolt.
+        #[cfg(debug_assertions)]
+        {
+            self.prism_environment.lightning = mesh
+                .vertices
+                .iter()
+                .filter(|vertex| vertex.mode == 43.)
+                .map(|vertex| {
+                    glam::Vec3::from_array(vertex.position).as_dvec3()
+                        + glam::Vec3::from_array(vertex.position_low).as_dvec3()
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y));
+        }
         // A shader pack's lightning program draws the bolts (mode 43). A
         // charged creeper's glow (mode 45) stays with the native pipeline.
         #[cfg(debug_assertions)]
@@ -678,6 +691,12 @@ impl Renderer {
         upload_mesh(&self.device, &self.queue, &mut self.crosshair, mesh);
     }
 
+    /// F1 for a shader pack's `hideGUI`.
+    #[cfg(debug_assertions)]
+    pub fn set_prism_hud_hidden(&mut self, hidden: bool) {
+        self.prism_environment.hud_hidden = hidden;
+    }
+
     pub fn update_hand(
         &mut self,
         hud: &crate::hud::Hud,
@@ -691,6 +710,10 @@ impl Renderer {
                 .held()
                 .and_then(|stack| u8::try_from(stack.id).ok())
                 .map_or(0, |id| crate::lighting::properties(id).emission);
+            self.prism_environment.held_item = _inventory
+                .held()
+                .and_then(|stack| u16::try_from(stack.id).ok())
+                .unwrap_or_default();
         }
         #[cfg(debug_assertions)]
         {

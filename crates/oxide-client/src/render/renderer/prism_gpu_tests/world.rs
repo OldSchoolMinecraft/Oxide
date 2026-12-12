@@ -223,7 +223,8 @@ fn seus_sky_weather_and_particles() -> Result<()> {
     )?;
     assert_eq!(sky_program(&full), Some("gbuffers_skybasic"));
     assert_eq!(sky_program(&basic), Some("gbuffers_basic"));
-    assert_eq!(sky_program(&none), None);
+    // With no program on the hook Oxide's stand-in draws the pass.
+    assert_eq!(sky_program(&none), Some("oxide_default/basic"));
     assert!(
         basic.note.ends_with("sky program: gbuffers_basic"),
         "{}",
@@ -1078,8 +1079,9 @@ fn seus_history_resets_and_resources() -> Result<()> {
         "",
         &[],
     )?;
-    // SEUS ships no textures. A pack that declares one is refused, not faked.
-    let refused = load_with(
+    // SEUS ships no textures. One that is declared and missing is reported
+    // and the pack still loads.
+    let missing = load_with(
         &archive,
         &evidence,
         "resources",
@@ -1088,12 +1090,17 @@ fn seus_history_resets_and_resources() -> Result<()> {
         "\ntexture.composite.colortex7=textures/lut.png\n",
         &[],
     );
-    let refusal = format!(
-        "{:#}",
-        refused.err().context("A custom texture must be refused")?
+    let missing = missing?;
+    let notes = &missing
+        .terrain
+        .as_ref()
+        .context("No terrain pipeline")?
+        .notes;
+    println!("SEUS with a declared custom texture: {notes:?}");
+    assert!(
+        notes.iter().any(|note| note.contains("textures/lut.png")),
+        "{notes:?}"
     );
-    println!("SEUS with a declared custom texture: {refusal}");
-    assert!(refusal.contains("custom textures"), "{refusal}");
 
     let terrain = platform(true);
     let atlas = Atlas::load(None, true)?;
@@ -1510,7 +1517,8 @@ fn seus_entities_use_pack_program() -> Result<()> {
     assert_eq!(entity_program(&full), Some("gbuffers_entities"));
     assert_eq!(entity_program(&fallback), Some("gbuffers_textured_lit"));
     // Oxide draws block entities as terrain, which is right only while the
-    // pack's block-entity hook falls back to its terrain program.
+    // pack's block-entity hook falls back to its terrain program. A pack
+    // with its own still loads, and says so.
     let own_block = load_with(
         &archive,
         &evidence,
@@ -1520,11 +1528,16 @@ fn seus_entities_use_pack_program() -> Result<()> {
         "",
         &[("gbuffers_terrain", "gbuffers_block")],
     );
-    let refusal = format!(
-        "{:#}",
-        own_block.err().context("gbuffers_block must be refused")?
+    let own_block = own_block?;
+    let notes = &own_block
+        .terrain
+        .as_ref()
+        .context("No terrain pipeline")?
+        .notes;
+    assert!(
+        notes.iter().any(|note| note.contains("gbuffers_block")),
+        "{notes:?}"
     );
-    assert!(refusal.contains("gbuffers_block"), "{refusal}");
 
     let terrain = platform(false);
     let mut atlas = Atlas::load(None, true)?;
@@ -2342,7 +2355,7 @@ fn seus_sun_and_moon() -> Result<()> {
     )?;
     assert_eq!(celestial_program(&full), Some("gbuffers_skytextured"));
     assert_eq!(celestial_program(&textured), Some("gbuffers_textured"));
-    assert_eq!(celestial_program(&none), None);
+    assert_eq!(celestial_program(&none), Some("oxide_default/textured"));
     let sun_rotation = full.terrain.as_ref().unwrap().shadow.sun_rotation;
 
     // Four opaque quadrants per body, so position, orientation and the blend
@@ -2529,8 +2542,9 @@ fn seus_sun_and_moon() -> Result<()> {
     assert_eq!((above, below), (1, 1));
     println!("SEUS sun at {time}: drawn above the horizon, cut below it");
 
-    // With no program on the hook the sky keeps its colour, and the final
-    // image differs from the one with the sun texture.
+    // With no program on the hook Oxide's stand-in adds the sun texture as
+    // Beta's fixed pipeline does, and the final image differs from the one
+    // the pack's program draws.
     let turned = turn(6000);
     let camera = facing(turned * Vec3::Y);
     renderer.install_debug_shaders(&full)?;
@@ -2541,9 +2555,10 @@ fn seus_sun_and_moon() -> Result<()> {
     renderer.update_camera(&camera);
     let without_sun = renderer.capture_image()?;
     let bare = albedo(&renderer, &camera, turned * Vec3::new(15., 100., 15.))?;
+    let stand_in = added(fog_of(&renderer), quadrant(&sun_colors, 0.75, 0.75));
     assert!(
-        distance(bare, fog_of(&renderer)) < 0.01,
-        "No celestial program: {bare:?}"
+        distance(bare, stand_in) < 0.01,
+        "No celestial program: {bare:?} vs {stand_in:?}"
     );
     let sun_pixels = changed(&with_sun, &without_sun);
     println!("SEUS sun texture changed {sun_pixels} pixels of the final image");
@@ -3199,7 +3214,7 @@ fn seus_stars_and_sunrise() -> Result<()> {
     for pass in [SUNRISE, STARS] {
         assert_eq!(pass_program(&full, pass), Some("gbuffers_skybasic"));
         assert_eq!(pass_program(&basic, pass), Some("gbuffers_basic"));
-        assert_eq!(pass_program(&none, pass), None);
+        assert_eq!(pass_program(&none, pass), Some("oxide_default/basic"));
     }
 
     let terrain = platform(false);
@@ -4195,5 +4210,236 @@ fn seus_spider_eyes_use_pack_program() -> Result<()> {
         "SEUS spider eyes: {eye_texels} eye texels in the dark, {model_texels} material texels, \
          {lit_eyes} in the light"
     );
+    Ok(())
+}
+
+/// A pack Oxide owns whose programs write what they are given: the block ID
+/// and metadata, the tangent, the material maps, the entity ID and the
+/// uniforms no other test reads back.
+fn id_probe_pack(root: &Path) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = root.join(format!("owned-id-probe-{}.zip", std::process::id()));
+    let fullscreen = "#version 120\nvarying vec2 uv;\n\
+        void main(){uv=gl_MultiTexCoord0.xy;gl_Position=ftransform();}";
+    let terrain_vertex = "#version 120\nattribute vec4 mc_Entity;attribute vec4 at_tangent;\n\
+        varying vec2 uv;varying vec4 ids;varying vec4 tangent;\n\
+        void main(){uv=gl_MultiTexCoord0.xy;\n\
+        ids=vec4(mc_Entity.x/255.0,mc_Entity.z/255.0,0.0,1.0);\n\
+        tangent=vec4(at_tangent.xyz*0.5+0.5,at_tangent.w);gl_Position=ftransform();}";
+    let terrain_fragment = "#version 120\nuniform sampler2D normals;uniform sampler2D specular;\n\
+        varying vec2 uv;varying vec4 ids;varying vec4 tangent;\n\
+        /* DRAWBUFFERS:0123 */\n\
+        void main(){gl_FragData[0]=ids;gl_FragData[1]=texture2D(normals,uv);\n\
+        gl_FragData[2]=texture2D(specular,uv);gl_FragData[3]=tangent;}";
+    let entity_fragment = "#version 120\nuniform int entityId;varying vec2 uv;\n\
+        /* DRAWBUFFERS:0 */\n\
+        void main(){gl_FragData[0]=vec4(float(entityId)/255.0,0.0,1.0,1.0);}";
+    let composite = "#version 120\nuniform int heldItemId;uniform bool hideGUI;\n\
+        uniform vec4 lightningBoltPosition;uniform vec3 playerLookVector;varying vec2 uv;\n\
+        /* DRAWBUFFERS:45 */\n\
+        void main(){gl_FragData[0]=vec4(float(heldItemId)/255.0,hideGUI?1.0:0.0,\n\
+        lightningBoltPosition.w,playerLookVector.y*0.5+0.5);\n\
+        gl_FragData[1]=vec4(lightningBoltPosition.xyz/32.0+0.5,1.0);}";
+    let final_fragment = "#version 120\nuniform sampler2D colortex0;varying vec2 uv;\n\
+        void main(){gl_FragColor=vec4(texture2D(colortex0,uv).rgb,1.0);}";
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path)?);
+    for (name, body) in [
+        ("shaders/gbuffers_terrain.vsh", terrain_vertex),
+        ("shaders/gbuffers_terrain.fsh", terrain_fragment),
+        ("shaders/gbuffers_entities.vsh", fullscreen),
+        ("shaders/gbuffers_entities.fsh", entity_fragment),
+        ("shaders/composite.vsh", fullscreen),
+        ("shaders/composite.fsh", composite),
+        ("shaders/final.vsh", fullscreen),
+        ("shaders/final.fsh", final_fragment),
+        (
+            "shaders/block.properties",
+            "block.100=minecraft:grass_block\nblock.101=wool:14\nblock.102=minecraft:wool\n\
+             block.103=minecraft:wheat:age=7\n",
+        ),
+        ("shaders/entity.properties", "entity.40=minecraft:pig\n"),
+        ("shaders/item.properties", "item.60=minecraft:torch\n"),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+        zip.write_all(body.as_bytes())?;
+    }
+    zip.finish()?;
+    std::fs::write(
+        path.with_extension("zip.options"),
+        r#"{"terrain_pipeline":true}"#,
+    )?;
+    Ok(path)
+}
+
+/// What a pack's shaders are handed for the IDs its `*.properties` map, the
+/// texture pack's material maps, the tangent, and the uniforms Oxide fills
+/// from the game: each is written to an attachment and read back.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "GPU: unattended shader tests run on Linux/Vulkan only"
+)]
+fn pack_reads_ids_material_maps_and_uniforms() -> Result<()> {
+    use crate::entities::{Entities, Kind, Update};
+    let Some(_turn) =
+        super::super::prism_tests::can_run("pack_reads_ids_material_maps_and_uniforms", true)
+    else {
+        return Ok(());
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
+    std::fs::create_dir_all(&root)?;
+    let archive = id_probe_pack(&root)?;
+    let candidate = crate::debug_shaders::load(&archive, 0);
+    let _ = std::fs::remove_file(archive.with_extension("zip.options"));
+    let _ = std::fs::remove_file(&archive);
+    let candidate = candidate?;
+
+    // Stone, with one block each of what the pack's block.properties tells
+    // apart: by name, by legacy metadata, and by a state that is metadata.
+    let mut terrain = platform(false);
+    let blocks: [(i32, u8, u8, [u8; 2]); 5] = [
+        (3, crate::block::GRASS, 0, [100, 0]),
+        (5, crate::block::WOOL, 14, [101, 14]),
+        (7, crate::block::WOOL, 3, [102, 3]),
+        (9, crate::block::STONE, 0, [1, 0]),
+        (11, crate::block::WOOL, 0, [102, 0]),
+    ];
+    {
+        let chunk = terrain.chunks.get_mut(&(0, 0)).context("Fixture chunk")?;
+        let chunk = std::sync::Arc::get_mut(chunk).context("Fixture chunk owner")?;
+        for (x, id, metadata, _) in blocks {
+            chunk.set_block(IVec3::new(x, 60, 8), id, metadata);
+        }
+    }
+    let mut atlas = Atlas::load(None, true)?;
+    let (width, height) = atlas.pixels.dimensions();
+    let (normal, specular) = ([200, 100, 50, 255], [30, 60, 90, 128]);
+    atlas.material_maps = [normal, specular].map(|color| {
+        Some(image::RgbaImage::from_pixel(
+            width,
+            height,
+            image::Rgba(color),
+        ))
+    });
+    let mut renderer = pollster::block_on(Renderer::new_with_backend(
+        None,
+        &Mesh::default(),
+        &atlas,
+        (320, 240),
+        GraphicsBackend::Vulkan,
+        false,
+    ))?;
+    renderer.replace_chunk((0, 0), &Mesh::build_chunk(&terrain, (0, 0)));
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 68., 12.), Vec3::new(8., 61., 8.));
+    renderer.set_environment(&terrain, 6000, 0., camera.position);
+    renderer.install_debug_shaders(&candidate)?;
+    let bolt = camera.precise_position() + DVec3::new(4., -8., -12.);
+    renderer.prism_environment.held_item = u16::from(crate::block::TORCH);
+    renderer.prism_environment.lightning = Some(bolt);
+    renderer.set_prism_hud_hidden(true);
+    renderer.update_camera(&camera);
+    renderer.capture_image()?;
+    let names: Vec<_> = renderer
+        .prism_terrain
+        .as_ref()
+        .context("Terrain pipeline")?
+        .debug_attachments
+        .keys()
+        .cloned()
+        .collect();
+    // The image a pass leaves colour buffer `index` in.
+    let image = |index: usize, pass: &str| -> Result<String> {
+        let name = format!("color{index}_{pass}");
+        ensure!(names.contains(&name), "No image {name} among {names:?}");
+        Ok(name)
+    };
+    let bytes = |color: [f32; 4]| color.map(|channel| (channel * 255.).round() as u8);
+
+    for (x, _, _, [id, metadata]) in blocks {
+        let pixel = pixel_of(&renderer, &camera, Vec3::new(x as f32 + 0.5, 61., 8.5));
+        let ids = bytes(texel(&renderer, &image(0, "gbuffers_terrain")?, pixel)?);
+        assert_eq!(
+            [ids[0], ids[1]],
+            [id, metadata],
+            "mc_Entity at x {x}: {ids:?}"
+        );
+        assert_eq!(
+            bytes(texel(&renderer, &image(1, "gbuffers_terrain")?, pixel)?),
+            normal
+        );
+        assert_eq!(
+            bytes(texel(&renderer, &image(2, "gbuffers_terrain")?, pixel)?),
+            specular
+        );
+        // A top face's U axis is +X.
+        let tangent = texel(&renderer, &image(3, "gbuffers_terrain")?, pixel)?;
+        assert!(
+            distance(tangent, [1., 0.5, 0.5, 1.]) < 0.01 && tangent[3] > 0.99,
+            "at_tangent at x {x}: {tangent:?}"
+        );
+    }
+    println!("Block IDs, metadata, material maps and tangents reach the terrain program");
+
+    let uniforms = texel(&renderer, &image(4, "composite")?, (160, 120))?;
+    let look = (Vec3::new(8., 61., 8.) - Vec3::new(8., 68., 12.)).normalize();
+    assert_eq!(bytes(uniforms)[..3], [60, 255, 255], "{uniforms:?}");
+    assert!(
+        (uniforms[3] - (look.y * 0.5 + 0.5)).abs() < 0.01,
+        "playerLookVector.y {} vs {}",
+        uniforms[3],
+        look.y * 0.5 + 0.5
+    );
+    let relative = texel(&renderer, &image(5, "composite")?, (160, 120))?;
+    let expected = [4. / 32. + 0.5, -8. / 32. + 0.5, -12. / 32. + 0.5, 1.];
+    assert!(distance(relative, expected) < 0.01, "{relative:?}");
+    println!("heldItemId, hideGUI, lightningBoltPosition and playerLookVector are supplied");
+
+    // A pig is the pack's entity 40; a cow, which it does not name, is 0.
+    let origin = camera.precise_position();
+    let now = std::time::Instant::now();
+    for (kind, id) in [(90, 40u8), (92, 0), (90, 40)] {
+        let mut entities = Entities::default();
+        entities.apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Mob(kind),
+                position: DVec3::new(8., 61., 10.),
+                yaw: 40.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+        let mob = crate::entity_mesh::build_world_view(
+            &entities,
+            now,
+            0.,
+            Some(&terrain),
+            origin,
+            camera.forward(),
+        );
+        renderer.replace_relative_entities(&mob, origin);
+        // The pack's uniforms follow the entity mesh's origin from here.
+        renderer.update_camera(&camera);
+        renderer.capture_image()?;
+        let colors = read_colors(
+            &renderer,
+            &renderer.prism_terrain.as_ref().unwrap().debug_attachments[&image(0, "entities")?],
+        )?;
+        // The entity program writes green 0 and blue 1: the terrain program
+        // writes blue 0, and the sky has green.
+        let drawn: Vec<_> = colors
+            .iter()
+            .filter(|color| color[2] > 0.99 && color[1] < 0.01)
+            .collect();
+        assert!(drawn.len() > 50, "The mob covers {} texels", drawn.len());
+        assert!(
+            drawn.iter().all(|color| bytes(**color)[0] == id),
+            "entityId for mob {kind}: {:?}",
+            drawn.first()
+        );
+    }
+    println!("entityId follows entity.properties per mob");
     Ok(())
 }

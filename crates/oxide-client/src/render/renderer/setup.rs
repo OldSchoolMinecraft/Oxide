@@ -114,6 +114,8 @@ impl Renderer {
             std::slice::from_ref(&atlas.pixels),
         );
         let skins = asset_texture(&device, &queue, "Classic entity skins", &atlas.skins);
+        #[cfg(debug_assertions)]
+        let prism_material_maps = super::material_maps(&device, &queue, atlas);
         let ui_texture = asset_texture(
             &device,
             &queue,
@@ -497,6 +499,8 @@ impl Renderer {
             prism_lightning_mesh: DynamicMesh::default(),
             #[cfg(debug_assertions)]
             prism_skins: skins.clone(),
+            #[cfg(debug_assertions)]
+            prism_material_maps,
             #[cfg(debug_assertions)]
             prism_sheets: [paintings.clone(), particles.clone()],
             particles_pipeline,

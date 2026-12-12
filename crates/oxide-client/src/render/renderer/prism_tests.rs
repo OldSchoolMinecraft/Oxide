@@ -441,6 +441,81 @@ fn debug_shader_graph_runs_all_stages() -> Result<()> {
     Ok(())
 }
 
+/// Loads one pack through the terrain pipeline, whatever its settings file
+/// says, and draws a generated world with it. The frame is saved for a look;
+/// the test only requires that the pack loads, links and draws something
+/// other than one flat colour.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "GPU/local pack: set OXIDE_TEST_SHADERPACK; requires built prism-cli"]
+fn shader_pack_draws_a_world() -> Result<()> {
+    let path = std::env::var_os("OXIDE_TEST_SHADERPACK")
+        .or_else(|| std::env::var_os("OXIDE_TEST_SEUS_ZIP"))
+        .context("Set OXIDE_TEST_SHADERPACK")?;
+    let path = Path::new(&path);
+    let name = path
+        .file_stem()
+        .context("Expected shaderpack name")?
+        .to_string_lossy()
+        .into_owned();
+    let work = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
+    std::fs::create_dir_all(&work)?;
+    let local = work.join(format!("survey-{}.zip", std::process::id()));
+    let options = local.with_extension("zip.options");
+    std::fs::copy(path, &local)?;
+    std::fs::write(&options, r#"{"terrain_pipeline":true}"#)?;
+    let candidate = crate::debug_shaders::load(&local, 0);
+    std::fs::remove_file(&options)?;
+    // The copy stays while frames draw: custom uniforms are read from it.
+    struct Copy(std::path::PathBuf);
+    impl Drop for Copy {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _copy = Copy(local.clone());
+    let candidate = candidate?;
+    println!("{}", candidate.note);
+    let pack = candidate.terrain.as_ref().context("No terrain pipeline")?;
+    for program in &pack.programs {
+        println!("{} <- {}", program.info["name"], program.source);
+    }
+    let atlas = Atlas::load(None, true)?;
+    let mut terrain = crate::terrain::Terrain::generate(173, (0, 0), 4);
+    terrain.lighting.greedy = false;
+    let mut renderer = pollster::block_on(Renderer::new_with_backend(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (640, 400),
+        GraphicsBackend::Vulkan,
+        false,
+    ))?;
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(glam::Vec3::new(8., 67., 8.), glam::Vec3::new(40., 61., 34.));
+    let time = std::env::var("OXIDE_TEST_SHADERPACK_TIME").map_or(Ok(4000), |v| v.parse())?;
+    renderer.set_environment(&terrain, time, 0., camera.position);
+    renderer.update_camera(&camera);
+    let native = renderer.capture_image()?;
+    renderer.install_debug_shaders(&candidate)?;
+    let mut frame = native.clone();
+    // Packs settle exposure and history over their first frames.
+    for _ in 0..4 {
+        renderer.update_camera(&camera);
+        frame = renderer.capture_image()?;
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/prism/survey");
+    std::fs::create_dir_all(&output)?;
+    native.save(output.join("native.png"))?;
+    frame.save(output.join(format!("{name}.png")))?;
+    let first = *frame.get_pixel(0, 0);
+    let varied = frame.pixels().filter(|pixel| **pixel != first).count();
+    println!("{varied}/256000 pixels differ from the corner");
+    assert!(varied > 2560, "{name} drew one flat colour");
+    Ok(())
+}
+
 #[cfg(debug_assertions)]
 #[test]
 #[ignore = "GPU/local pack: set OXIDE_TEST_SHADERPACK or OXIDE_TEST_SEUS_ZIP; requires built prism-cli"]

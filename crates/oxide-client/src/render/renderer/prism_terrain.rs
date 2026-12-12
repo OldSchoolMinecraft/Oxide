@@ -3,9 +3,10 @@ use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic, draw_dynamic_rang
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
-        CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LIGHTNING, LINES,
-        LINES_EARLY, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH, SHADOW_RAW,
-        SIGN_TEXT, SKY, SPIDER_EYES, STARS, SUNRISE, SURFACE, WEATHER,
+        BLACK, CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LIGHTNING, LINES,
+        LINES_EARLY, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH,
+        SHADOW_DEPTH_OPAQUE, SHADOW_RAW, SHADOW_RAW_ALL, SIGN_TEXT, SKY, SPIDER_EYES, STARS,
+        SUNRISE, SURFACE, WEATHER,
     },
     mesh::PrismVertex,
 };
@@ -33,6 +34,12 @@ pub(super) struct Environment {
     pub eye_light: Option<[u8; 2]>,
     pub eye_fluid: u8,
     pub held_light: u8,
+    /// The Beta ID of the held item; zero for an empty hand.
+    pub held_item: u16,
+    /// F1: the HUD is off.
+    pub hud_hidden: bool,
+    /// Where a lightning bolt drawn this frame strikes.
+    pub lightning: Option<DVec3>,
 }
 
 #[derive(Clone, Copy)]
@@ -135,13 +142,96 @@ struct Frame {
     smoothed_eye_light: [i32; 2],
     eye_fluid: i32,
     held_light: i32,
+    /// The pack's IDs for the held item and for a sign.
+    held_item: i32,
+    sign_id: i32,
+    hud_hidden: bool,
+    /// The bolt from the eye, if one is drawn.
+    lightning: Option<Vec3>,
     width: f32,
     height: f32,
     far: f32,
     atlas_size: [i32; 2],
+    /// Frames drawn since the pack was installed.
+    counter: i32,
+    /// Seconds since the previous frame.
+    delta: f32,
+    /// Whole days of world time.
+    day: i32,
+    /// This frame's values of the pack's custom uniforms, as bytes.
+    custom: BTreeMap<String, Vec<u8>>,
 }
 
 impl Frame {
+    /// What a pack's custom uniform expressions may read.
+    fn inputs(&self) -> serde_json::Value {
+        use serde_json::json;
+        let view = self.current.view;
+        let reported = |position: DVec3| (position - self.shift).as_vec3().to_array();
+        let light = if self.angle < 0.5 {
+            self.sun
+        } else {
+            -self.sun
+        };
+        let toward = |direction: Vec3| view.transform_vector3(direction * 100.).to_array();
+        let mut inputs = json!({
+            "sunAngle":{"f":[self.angle]},
+            "shadowAngle":{"f":[self.angle % 0.5]},
+            "frameCounter":{"i":[self.counter]},
+            "frameTime":{"f":[self.delta]},
+            "frameTimeCounter":{"f":[self.elapsed]},
+            "worldTime":{"i":[self.time]},
+            "worldDay":{"i":[self.day]},
+            "moonPhase":{"i":[self.day.rem_euclid(8)]},
+            "cameraPosition":{"f":reported(self.current.position)},
+            "previousCameraPosition":{"f":reported(self.previous.position)},
+            "eyeAltitude":{"f":[self.current.position.y as f32]},
+            "eyeBrightness":{"i":self.eye_light},
+            "eyeBrightnessSmooth":{"i":self.smoothed_eye_light},
+            "isEyeInWater":{"i":[self.eye_fluid]},
+            "heldBlockLightValue":{"i":[self.held_light]},
+            "rainStrength":{"f":[self.rain]},
+            "wetness":{"f":[self.wetness]},
+            "viewWidth":{"f":[self.width]},
+            "viewHeight":{"f":[self.height]},
+            "aspectRatio":{"f":[self.width / self.height]},
+            "near":{"f":[WORLD_NEAR]},
+            "far":{"f":[self.far]},
+            "sunPosition":{"f":toward(self.sun)},
+            "moonPosition":{"f":toward(-self.sun)},
+            "shadowLightPosition":{"f":toward(light)},
+            "upPosition":{"f":toward(Vec3::Y)},
+            "fogColor":{"f":self.fog.truncate().to_array()},
+            "skyColor":{"f":self.sky.to_array()},
+            "screenBrightness":{"f":[0.5]},
+            // Beta's biomes have no IDs a pack knows: plains, where it rains.
+            "biome":{"i":[1]},
+            "biome_category":{"i":[0]},
+            "biome_precipitation":{"i":[1]},
+            "temperature":{"f":[0.8]},
+            "rainfall":{"f":[0.4]},
+        });
+        // Column-major, as GLSL reads `matrix.column.row`.
+        for (name, matrix) in [
+            ("gbufferModelView", view),
+            ("gbufferModelViewInverse", view.inverse()),
+            ("gbufferProjection", self.current.projection),
+            (
+                "gbufferProjectionInverse",
+                self.current.projection.inverse(),
+            ),
+            ("gbufferPreviousModelView", self.previous.view),
+            ("gbufferPreviousProjection", self.previous.projection),
+            ("shadowModelView", self.shadow_view),
+            ("shadowModelViewInverse", self.shadow_view.inverse()),
+            ("shadowProjection", self.shadow_projection),
+            ("shadowProjectionInverse", self.shadow_projection.inverse()),
+        ] {
+            inputs[name] = json!({"f":matrix.to_cols_array()});
+        }
+        inputs
+    }
+
     /// Writes the pass's uniform block and returns what it wrote.
     fn write(&self, pass: &Pass, queue: &wgpu::Queue) -> Vec<u8> {
         let Some(buffer) = &pass.gpu.uniform else {
@@ -185,7 +275,13 @@ impl Frame {
             SKY | SUNRISE | CELESTIAL | STARS | WEATHER | LINES | LINES_EARLY | SIGN_TEXT => {
                 (view, projection)
             }
-            _ => (Mat4::IDENTITY, Mat4::IDENTITY),
+            // Fullscreen passes draw the unit square under the loaders'
+            // glOrtho(0, 1, 0, 1, 0, 1), so `ftransform()` and
+            // `gl_Vertex.xy * 2.0 - 1.0` both cover the target.
+            _ => (
+                Mat4::IDENTITY,
+                Mat4::orthographic_rh_gl(0., 1., 0., 1., 0., 1.),
+            ),
         };
         // RenderGlobal.renderSky fogs from the eye to 80% of the far plane.
         let (fog_start, fog_end) = if pass.name == SKY {
@@ -207,7 +303,17 @@ impl Frame {
                 "modelViewMatrix" => write(&model.to_cols_array()),
                 "projectionMatrix" => write(&clip.to_cols_array()),
                 "normalMatrix" => write(bytemuck::cast_slice(&normal)),
-                "textureMatrix0" | "textureMatrix1" => write(&Mat4::IDENTITY.to_cols_array()),
+                "modelViewMatrixInverse" => write(&model.inverse().to_cols_array()),
+                "projectionMatrixInverse" => write(&clip.inverse().to_cols_array()),
+                "textureMatrix0" => write(&Mat4::IDENTITY.to_cols_array()),
+                // The light pair reaches legacy programs in OpenGL's 0..240
+                // range; EntityRenderer's lightmap matrix scales it by 1/256
+                // and moves it half a texel in.
+                "textureMatrix1" => write(
+                    &(Mat4::from_translation(Vec3::new(8. / 256., 8. / 256., 0.))
+                        * Mat4::from_scale(Vec3::new(1. / 256., 1. / 256., 1.)))
+                    .to_cols_array(),
+                ),
                 "gbufferModelView" => write(&view.to_cols_array()),
                 "gbufferModelViewInverse" => write(&view.inverse().to_cols_array()),
                 "gbufferProjection" => write(&projection.to_cols_array()),
@@ -231,6 +337,53 @@ impl Frame {
                 "sunPosition" => write(&view.transform_vector3(self.sun * 100.).to_array()),
                 "moonPosition" => write(&view.transform_vector3(-self.sun * 100.).to_array()),
                 "upPosition" => write(&view.transform_vector3(Vec3::Y * 100.).to_array()),
+                "shadowLightPosition" => {
+                    let light = if self.angle < 0.5 {
+                        self.sun
+                    } else {
+                        -self.sun
+                    };
+                    write(&view.transform_vector3(light * 100.).to_array());
+                }
+                "shadowAngle" => write(&[self.angle % 0.5]),
+                "frameTime" => write(&[self.delta]),
+                "frameCounter" => write(&[f32::from_bits(self.counter as u32)]),
+                "worldDay" => write(&[f32::from_bits(self.day as u32)]),
+                "moonPhase" => write(&[f32::from_bits(self.day.rem_euclid(8) as u32)]),
+                "terrainTextureSize" => write(&self.atlas_size.map(|v| f32::from_bits(v as u32))),
+                "terrainIconSize" => write(&[f32::from_bits(16)]),
+                "alphaTestRef" => write(&[0.1]),
+                "screenBrightness" => write(&[0.5]),
+                // Nothing is in focus nearer than the far plane.
+                "centerDepthSmooth" => write(&[1.]),
+                "eyePosition" => write(&reported(self.current.position)),
+                // Iris splits the camera position so packs keep precision.
+                "cameraPositionFract" | "previousCameraPositionFract" => {
+                    let position = if name.starts_with("previous") {
+                        self.previous.position
+                    } else {
+                        self.current.position
+                    } - self.shift;
+                    write(&(position - position.floor()).as_vec3().to_array());
+                }
+                "cameraPositionInt" | "previousCameraPositionInt" => {
+                    let position = if name.starts_with("previous") {
+                        self.previous.position
+                    } else {
+                        self.current.position
+                    } - self.shift;
+                    write(
+                        &position
+                            .floor()
+                            .as_ivec3()
+                            .to_array()
+                            .map(|v| f32::from_bits(v as u32)),
+                    );
+                }
+                // Beta's clouds: EntityRenderer draws them at 108.33.
+                "cloudHeight" => write(&[108.33]),
+                "heightLimit" | "logicalHeightLimit" => write(&[f32::from_bits(128)]),
+                "isRightHanded" => write(&[f32::from_bits(1)]),
                 "eyeAltitude" => write(&[self.current.position.y as f32]),
                 "aspectRatio" => write(&[self.width / self.height]),
                 "near" => write(&[WORLD_NEAR]),
@@ -263,6 +416,24 @@ impl Frame {
                 "atlasSize" => write(&self.atlas_size.map(|v| f32::from_bits(v as u32))),
                 "isEyeInWater" => write(&[f32::from_bits(self.eye_fluid as u32)]),
                 "heldBlockLightValue" => write(&[f32::from_bits(self.held_light as u32)]),
+                // Beta has one hand; `heldItemId2` stays zero.
+                "heldItemId" => write(&[f32::from_bits(self.held_item as u32)]),
+                "currentRenderedItemId" if pass.name == HAND => {
+                    write(&[f32::from_bits(self.held_item as u32)]);
+                }
+                // Signs are the block entities a pack program draws.
+                "blockEntityId" if pass.name == SIGN_TEXT => {
+                    write(&[f32::from_bits(self.sign_id as u32)]);
+                }
+                "hideGUI" => write(&[f32::from_bits(u32::from(self.hud_hidden))]),
+                "playerLookVector" => {
+                    write(&view.inverse().transform_vector3(Vec3::NEG_Z).to_array());
+                }
+                "lightningBoltPosition" => {
+                    if let Some(bolt) = self.lightning {
+                        write(&bolt.extend(1.).to_array());
+                    }
+                }
                 "fogMode" => {
                     // RenderGlobal.renderSky disables GL_FOG after the sky
                     // plane: the sunrise fan, sun, moon and stars are unfogged.
@@ -275,7 +446,13 @@ impl Frame {
                     };
                     write(&[f32::from_bits(mode)]);
                 }
-                _ => unreachable!("validated host uniform {name}"),
+                // `allocate` keeps only the names `uniform_size` knows and
+                // the pack's own.
+                _ => {
+                    if let Some(value) = self.custom.get(name) {
+                        write(&bytemuck::pod_collect_to_vec::<u8, f32>(value));
+                    }
+                }
             };
         }
         queue.write_buffer(buffer, 0, &bytes);
@@ -289,6 +466,8 @@ fn uniform_size(name: &str) -> Option<usize> {
         | "projectionMatrix"
         | "textureMatrix0"
         | "textureMatrix1"
+        | "modelViewMatrixInverse"
+        | "projectionMatrixInverse"
         | "gbufferModelView"
         | "gbufferModelViewInverse"
         | "gbufferProjection"
@@ -300,16 +479,26 @@ fn uniform_size(name: &str) -> Option<usize> {
         | "shadowProjection"
         | "shadowProjectionInverse" => 64,
         "normalMatrix" => 48,
-        "fixedFogColor" | "entityColor" => 16,
+        "fixedFogColor" | "entityColor" | "lightningBoltPosition" => 16,
         "chunkOffset"
         | "cameraPosition"
         | "previousCameraPosition"
         | "sunPosition"
         | "moonPosition"
         | "upPosition"
+        | "shadowLightPosition"
+        | "eyePosition"
+        | "cameraPositionFract"
+        | "playerLookVector"
+        // First person: the eye is the camera. Beta has no End.
+        | "relativeEyePosition"
+        | "endFlashPosition"
+        | "previousCameraPositionFract"
+        | "cameraPositionInt"
+        | "previousCameraPositionInt"
         | "fogColor"
         | "skyColor" => 12,
-        "eyeBrightness" | "eyeBrightnessSmooth" | "atlasSize" => 8,
+        "eyeBrightness" | "eyeBrightnessSmooth" | "atlasSize" | "terrainTextureSize" => 8,
         "eyeAltitude"
         | "aspectRatio"
         | "near"
@@ -328,6 +517,39 @@ fn uniform_size(name: &str) -> Option<usize> {
         | "isEyeInWater"
         | "heldBlockLightValue"
         | "entityId"
+        | "shadowAngle"
+        | "frameTime"
+        | "frameCounter"
+        | "worldDay"
+        | "moonPhase"
+        | "terrainIconSize"
+        | "alphaTestRef"
+        | "screenBrightness"
+        | "centerDepthSmooth"
+        | "cloudHeight"
+        | "heightLimit"
+        | "logicalHeightLimit"
+        | "isRightHanded"
+        | "heldItemId"
+        | "heldItemId2"
+        | "currentRenderedItemId"
+        | "blockEntityId"
+        | "hideGUI"
+        // Zero is the value in Beta: no potions, no offhand, no elytra, no
+        // mood or darkness, bedrock at zero, no End, no distant terrain.
+        | "nightVision"
+        | "blindness"
+        | "darknessFactor"
+        | "darknessLightFactor"
+        | "heldBlockLightValue2"
+        | "bedrockLevel"
+        | "endFlashIntensity"
+        | "isElytraFlying"
+        | "playerMood"
+        // A mod's uniform that packs default to false.
+        | "heavyFog"
+        | "dhRenderDistance"
+        | "vxRenderDistance"
         | "fogMode" => 4,
         _ => return None,
     })
@@ -456,6 +678,9 @@ const PACK_FRONT_FACE: wgpu::FrontFace = wgpu::FrontFace::Cw;
 /// their own origin and no single texture.
 const SHADOW_ENTITIES: &str = "shadow_entities";
 
+/// A one-texel opaque white image, for draws that have no texture.
+const WHITE: &str = "white";
+
 /// What a colour attachment holds before the first pass of a frame draws.
 #[derive(Clone, Copy)]
 enum Clear {
@@ -523,6 +748,9 @@ struct Pass {
     /// Owned vertices and their count, for passes that draw no scene mesh.
     vertices: Option<(wgpu::Buffer, u32)>,
     before: Vec<Transfer>,
+    /// Images this pass both samples and draws into, and the copies it
+    /// samples instead. Each is copied before the pass begins.
+    snapshots: Vec<(wgpu::Texture, wgpu::Texture)>,
 }
 
 #[derive(Clone, Copy)]
@@ -816,6 +1044,16 @@ pub(super) struct Pipeline {
     terrain_depth: wgpu::TextureView,
     // Copies are made immediately after the producing draw, before later passes sample them.
     opaque_shadow_copy: Transfer,
+    /// The same moment's depth as a depth image, for `sampler2DShadow shadowtex1`.
+    opaque_shadow_depth_copy: Option<Transfer>,
+    /// The finished shadow depth as a float image, for `sampler2D shadowtex0`.
+    all_shadow_copy: Option<Transfer>,
+    /// Copied when a frame ends: a kept colour buffer's last image, and the
+    /// image the next frame reads it from.
+    history: Vec<(wgpu::Texture, wgpu::Texture)>,
+    lightmap: wgpu::Texture,
+    /// The sky darkening and Brightness setting the lightmap was drawn for.
+    lightmap_light: Option<(u8, u8)>,
     /// Draws entity meshes into the shadow maps before the opaque copy.
     entity_shadow: Option<Pass>,
     /// The translucent program with colour writes off, for Fancy graphics.
@@ -876,6 +1114,14 @@ pub(super) struct Pipeline {
     /// The pack's origin on X and Z, carried between frames: `camera_shift`.
     camera_shift: DVec3,
     started: Instant,
+    frames: u32,
+    /// Evaluates the pack's custom uniforms; started with the first frame.
+    custom: Option<super::prism_uniforms::Server>,
+    custom_slots: BTreeMap<String, usize>,
+    custom_values: BTreeMap<String, Vec<u8>>,
+    custom_error_reported: bool,
+    /// Uniforms the pack declares that the client has no value for.
+    pub(crate) unsupplied: BTreeSet<String>,
     #[cfg(test)]
     pub(crate) debug_sunlight: Option<wgpu::Texture>,
     #[cfg(test)]
@@ -915,6 +1161,15 @@ impl Pipeline {
         if let Some(error) = memory_error.or(validation_error) {
             bail!("Allocating Prism terrain pipeline: {error}");
         }
+        if let Ok(pipeline) = &result {
+            for note in &pipeline.pack.notes {
+                eprintln!("Shader pack: {note}");
+            }
+            if !pipeline.unsupplied.is_empty() {
+                let names: Vec<_> = pipeline.unsupplied.iter().map(String::as_str).collect();
+                eprintln!("Shader pack uniforms left at zero: {}", names.join(", "));
+            }
+        }
         result
     }
 
@@ -939,7 +1194,7 @@ impl Pipeline {
             "Unsupported terrain shadow projection or resolution"
         );
         ensure!(
-            (1..=256).contains(&pack.noise_size),
+            (1..=2048).contains(&pack.noise_size),
             "Unsupported noise texture size"
         );
 
@@ -987,24 +1242,48 @@ impl Pipeline {
             ("atlas".to_owned(), renderer.atlas_texture.clone()),
             (
                 "normals".to_owned(),
-                upload_texture(
-                    device,
-                    queue,
-                    "Default flat normal",
-                    1,
-                    &[128, 128, 255, 255],
-                ),
+                renderer.prism_material_maps[0].clone().unwrap_or_else(|| {
+                    upload_texture(
+                        device,
+                        queue,
+                        "Default flat normal",
+                        1,
+                        &[128, 128, 255, 255],
+                    )
+                }),
             ),
             (
                 "specular".to_owned(),
-                upload_texture(device, queue, "Default matte specular", 1, &[0, 0, 0, 0]),
+                renderer.prism_material_maps[1].clone().unwrap_or_else(|| {
+                    upload_texture(device, queue, "Default matte specular", 1, &[0, 0, 0, 0])
+                }),
             ),
             (
                 "lightmap".to_owned(),
-                upload_texture(device, queue, "Default white lightmap", 1, &[255; 4]),
+                super::asset_texture(
+                    device,
+                    queue,
+                    "Prism lightmap",
+                    &[lightmap_image(renderer.sky_subtracted, dimension)],
+                ),
+            ),
+            (
+                WHITE.to_owned(),
+                upload_texture(device, queue, "Opaque white", 1, &[255; 4]),
+            ),
+            // What an unbound OpenGL sampler returns.
+            (
+                BLACK.to_owned(),
+                upload_texture(device, queue, "Opaque black", 1, &[0, 0, 0, 255]),
             ),
             ("noisetex".to_owned(), noise(device, queue, pack.noise_size)),
         ]);
+        for (name, image) in &pack.textures {
+            textures.insert(
+                name.clone(),
+                super::asset_texture(device, queue, name, std::slice::from_ref(image)),
+            );
+        }
         let mut descriptors = Vec::new();
         let mut budget = u64::from(size.0) * u64::from(size.1) * 4;
         for name in used {
@@ -1040,7 +1319,7 @@ impl Pipeline {
             descriptors.push((name, dims, mips, format));
         }
         ensure!(
-            budget <= 512 * 1024 * 1024,
+            budget <= 1024 * 1024 * 1024,
             "Terrain pipeline requires {} MiB of attachments",
             budget.div_ceil(1024 * 1024)
         );
@@ -1076,6 +1355,9 @@ impl Pipeline {
         let mut terrain_sheets = None;
         let mut shadow_sheets = None;
         let mut generated = BTreeSet::new();
+        let mut unsupplied = BTreeSet::new();
+        // The narrowest slot any program gives each custom uniform.
+        let mut custom_slots = BTreeMap::<String, usize>::new();
         let shadow_depth = &textures[SHADOW_DEPTH];
         let opaque_shadow_copy = transfers.copy_depth(shadow_depth, &textures[SHADOW_RAW]);
         let shadow_mips = transfers
@@ -1091,6 +1373,40 @@ impl Pipeline {
                     .collect::<Vec<_>>(),
             )
             .collect();
+        let opaque_shadow_depth_copy = textures
+            .get(SHADOW_DEPTH_OPAQUE)
+            .map(|target| transfers.copy_depth(shadow_depth, target));
+        let all_shadow_copy = textures
+            .get(SHADOW_RAW_ALL)
+            .map(|target| transfers.copy_depth(shadow_depth, target));
+        // Until a shadow pass draws, and for a pack with none, nothing is
+        // nearer the light than the far plane.
+        {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for name in [
+                SHADOW_DEPTH,
+                SHADOW_DEPTH_OPAQUE,
+                SHADOW_RAW,
+                SHADOW_RAW_ALL,
+                "shadowcolor0",
+                "shadowcolor1",
+            ] {
+                let Some(image) = textures.get(name) else {
+                    continue;
+                };
+                let view = mip_view(image, 0);
+                let depth = image.format() == DEPTH;
+                let mut color = color_attachment(&view);
+                color.ops.load = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Prism shadow reset"),
+                    color_attachments: &[(!depth).then_some(color)],
+                    depth_stencil_attachment: depth.then(|| depth_attachment(&view)),
+                    ..Default::default()
+                });
+            }
+            queue.submit([encoder.finish()]);
+        }
         let opaque_copy = transfers.copy_depth(&terrain_depth, &textures[OPAQUE_DEPTH]);
         let scene_copy = transfers.copy_depth(&terrain_depth, &textures[SCENE_DEPTH]);
         for program in &pack.programs {
@@ -1115,6 +1431,12 @@ impl Pipeline {
             );
             let lines = matches!(name, LINES | LINES_EARLY);
             let outputs = writes(program)?;
+            // OpenGL lets a program sample an image it also draws into, and
+            // packs do for geometry that blends over the scene. Here the
+            // program samples a copy made just before it draws.
+            let mut snapshots = Vec::new();
+            let all_textures = &textures;
+            let mut textures = textures.clone();
             for resource in bindings(program)? {
                 if resource["kind"] == "texture" {
                     let read = resource["attachment"]
@@ -1125,12 +1447,27 @@ impl Pipeline {
                             .get(name)
                             .map_or(name, |owner| owner.as_str())
                     };
-                    ensure!(
-                        outputs.iter().all(|&output| image(output) != image(read)),
-                        "{name} samples a live render target"
-                    );
+                    if outputs.iter().any(|&output| image(output) == image(read))
+                        && !snapshots.iter().any(|(name, _, _)| *name == read)
+                    {
+                        let source = all_textures[read].clone();
+                        let copy = texture(
+                            device,
+                            "Prism feedback copy",
+                            (source.width(), source.height()),
+                            1,
+                            source.format(),
+                        );
+                        textures.insert(read.to_owned(), copy.clone());
+                        snapshots.push((read, source, copy));
+                    }
                 }
             }
+            let snapshots: Vec<_> = snapshots
+                .into_iter()
+                .map(|(_, source, copy)| (source, copy))
+                .collect();
+            let textures = &textures;
             let attrs = geometry.then(|| terrain_attributes(program)).transpose()?;
             let uniform_bytes = number(&program.info["uniform_bytes"])? as usize;
             let uniforms: Vec<_> = program.info["uniforms"]
@@ -1140,28 +1477,41 @@ impl Pipeline {
                 .map(|field| {
                     let uniform = field["name"].as_str().context("Missing uniform name")?;
                     let start = number(&field["offset"])? as usize;
-                    let bytes = uniform_size(uniform)
-                        .with_context(|| format!("Missing host input {name}.{uniform}"))?;
-                    ensure!(
-                        bytes <= number(&field["slot_bytes"])? as usize
-                            && start + bytes <= uniform_bytes,
-                        "Invalid reflected uniform slot {name}.{uniform}"
-                    );
-                    Ok((uniform.to_owned(), start))
+                    // A uniform the client has no value for, or one the pack
+                    // declares narrower than the loaders do, stays zero as an
+                    // unset GL uniform would.
+                    let slot = field["slot_bytes"].as_u64().unwrap_or(0) as usize;
+                    let custom = pack
+                        .custom_uniforms
+                        .as_ref()
+                        .is_some_and(|(names, _)| names.contains(uniform));
+                    if custom && start + slot <= uniform_bytes {
+                        let narrowest = custom_slots.entry(uniform.to_owned()).or_insert(slot);
+                        *narrowest = (*narrowest).min(slot);
+                        return Ok(Some((uniform.to_owned(), start)));
+                    }
+                    let known = uniform_size(uniform)
+                        .filter(|&bytes| bytes <= slot && start + bytes <= uniform_bytes);
+                    if known.is_none() {
+                        unsupplied.insert(uniform.to_owned());
+                    }
+                    Ok(known.map(|_| (uniform.to_owned(), start)))
                 })
+                .filter_map(Result::transpose)
                 .collect::<Result<_>>()?;
             let state = RenderState::of(name);
             let mut mipmaps = pack.shadow.mipmaps.clone();
             mipmaps.extend(program.sampling.mipmaps.iter().cloned());
             let mut linear = pack.shadow.linear.clone();
             linear.insert("noisetex".into());
+            linear.insert("lightmap".into());
+            linear.extend(pack.repeat.iter().cloned());
             linear.extend(program.sampling.linear.iter().cloned());
             // The rain and snow sheets scroll, so their UVs run past 1.
-            let repeat: BTreeSet<String> = if name == WEATHER {
-                ["atlas".into()].into()
-            } else {
-                Default::default()
-            };
+            let mut repeat = pack.repeat.clone();
+            if name == WEATHER {
+                repeat.insert("atlas".into());
+            }
             let gpu = prism_link::link(
                 device,
                 &program.info,
@@ -1231,6 +1581,7 @@ impl Pipeline {
                     colors: Vec::new(),
                     vertices: None,
                     before: Vec::new(),
+                    snapshots: Vec::new(),
                 });
             }
             if matches!(name, "shadow" | "gbuffers_terrain") {
@@ -1241,6 +1592,8 @@ impl Pipeline {
                     linear: linear.clone(),
                     sheets: Default::default(),
                     overlay_offset: None,
+                    id_offset: None,
+                    entity_ids: BTreeMap::new(),
                     overlays: Vec::new(),
                     overlays_used: 0,
                 });
@@ -1255,7 +1608,7 @@ impl Pipeline {
                 // single `tex` sampler cannot follow them. Bind opaque white:
                 // every lit entity vertex casts, whatever its texel alpha.
                 let mut opaque = textures.clone();
-                opaque.insert("atlas".into(), textures["lightmap"].clone());
+                opaque.insert("atlas".into(), textures[WHITE].clone());
                 let gpu = prism_link::link(
                     device,
                     &program.info,
@@ -1288,6 +1641,8 @@ impl Pipeline {
                     linear: linear.clone(),
                     sheets: Default::default(),
                     overlay_offset: None,
+                    id_offset: None,
+                    entity_ids: BTreeMap::new(),
                     overlays: Vec::new(),
                     overlays_used: 0,
                 });
@@ -1298,6 +1653,7 @@ impl Pipeline {
                     colors: Vec::new(),
                     vertices: None,
                     before: Vec::new(),
+                    snapshots: Vec::new(),
                 });
             }
             let mut before = Vec::new();
@@ -1436,7 +1792,7 @@ impl Pipeline {
                     .position(|file| *file == "font/default.png")
                     .context("No font layer")?;
                 let font = sheet_view(renderer, Sheet::Ui(font as u32)).context("No font")?;
-                let white = mip_view(&textures["lightmap"], 0);
+                let white = mip_view(&textures[WHITE], 0);
                 let bind = |view: &wgpu::TextureView| {
                     prism_link::rebind(
                         device,
@@ -1475,6 +1831,15 @@ impl Pipeline {
                                 .map(|(_, start)| *start)
                         })
                         .flatten(),
+                    id_offset: (name == ENTITIES)
+                        .then(|| {
+                            uniforms
+                                .iter()
+                                .find(|(uniform, _)| uniform == "entityId")
+                                .map(|(_, start)| *start)
+                        })
+                        .flatten(),
+                    entity_ids: pack.entity_ids.clone(),
                     overlays: Vec::new(),
                     overlays_used: 0,
                 });
@@ -1492,6 +1857,7 @@ impl Pipeline {
                 colors,
                 vertices,
                 before,
+                snapshots,
             });
         }
         let terrain = pack
@@ -1510,6 +1876,14 @@ impl Pipeline {
                 )
             })
             .context("Missing terrain pass")?;
+        let history = pack
+            .history
+            .iter()
+            .filter_map(|(last, next)| {
+                Some((textures.get(last)?.clone(), textures.get(next)?.clone()))
+            })
+            .collect();
+        let lightmap = textures["lightmap"].clone();
         let mut pipeline = Self {
             pack,
             dimension,
@@ -1517,6 +1891,11 @@ impl Pipeline {
             shadow_depth: mip_view(shadow_depth, 0),
             terrain_depth: mip_view(&terrain_depth, 0),
             opaque_shadow_copy,
+            opaque_shadow_depth_copy,
+            all_shadow_copy,
+            history,
+            lightmap,
+            lightmap_light: None,
             entity_shadow,
             water_depth,
             entity_program,
@@ -1552,6 +1931,12 @@ impl Pipeline {
             previous: None,
             camera_shift: DVec3::ZERO,
             started: Instant::now(),
+            frames: 0,
+            unsupplied,
+            custom: None,
+            custom_slots,
+            custom_values: BTreeMap::new(),
+            custom_error_reported: false,
             #[cfg(test)]
             debug_sunlight: textures.get("color5_composite1").cloned(),
             #[cfg(test)]
@@ -1616,6 +2001,20 @@ impl Pipeline {
             // The sheet's triangles are left out of the pack's passes.
             eprintln!("Shader pack sign texture: {error:#}");
             self.sheet_error_reported = true;
+        }
+        let light = (renderer.sky_subtracted, crate::lighting::display_gamma());
+        if self.lightmap_light != Some(light) {
+            self.lightmap_light = Some(light);
+            renderer.queue.write_texture(
+                self.lightmap.as_image_copy(),
+                &lightmap_image(light.0, self.dimension),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(64),
+                    rows_per_image: None,
+                },
+                self.lightmap.size(),
+            );
         }
         let (width, height) = (renderer.size.0 as f32, renderer.size.1 as f32);
         let far = renderer.render_distance.max(16.);
@@ -1701,7 +2100,8 @@ impl Pipeline {
                 SHADOW_FAR,
             ),
         };
-        let frame = Frame {
+        let mut frame = Frame {
+            custom: BTreeMap::new(),
             current,
             previous: previous.map_or(current, |history| history.transforms),
             shift: self.camera_shift,
@@ -1711,6 +2111,9 @@ impl Pipeline {
             angle: sun_angle,
             time: environment.time.rem_euclid(24000) as i32,
             elapsed: self.started.elapsed().as_secs_f32() % 3600.,
+            counter: (self.frames % 720720) as i32,
+            delta: previous.map_or(0., |history| now.duration_since(history.at).as_secs_f32()),
+            day: environment.time.div_euclid(24000) as i32,
             rain: environment.rain,
             wetness,
             sky: Vec4::from_array(renderer.sky_color).truncate(),
@@ -1734,6 +2137,17 @@ impl Pipeline {
             smoothed_eye_light: smoothed_eye_light.map(|value| value.round() as i32),
             eye_fluid: i32::from(environment.eye_fluid),
             held_light: i32::from(environment.held_light),
+            held_item: self
+                .pack
+                .item_ids
+                .get(&environment.held_item)
+                .copied()
+                .unwrap_or_default(),
+            sign_id: self.pack.sign_id,
+            hud_hidden: environment.hud_hidden,
+            lightning: environment
+                .lightning
+                .map(|bolt| (bolt - camera.precise_position()).as_vec3()),
             width,
             height,
             far,
@@ -1742,6 +2156,36 @@ impl Pipeline {
                 renderer.atlas_texture.height() as i32,
             ],
         };
+        if let Some((_, command)) = &self.pack.custom_uniforms {
+            let report = |error: anyhow::Error, reported: &mut bool| {
+                if !*reported {
+                    eprintln!("Shader pack custom uniforms: {error:#}");
+                    *reported = true;
+                }
+            };
+            if self.custom.is_none() && !self.custom_error_reported {
+                match super::prism_uniforms::Server::start(command) {
+                    Ok(server) => self.custom = Some(server),
+                    Err(error) => report(error, &mut self.custom_error_reported),
+                }
+            }
+            if let Some(server) = &mut self.custom {
+                match server.frame(frame.delta, &frame.inputs()) {
+                    Ok(values) => {
+                        self.custom_values = values
+                            .into_iter()
+                            .filter_map(|(name, mut bytes)| {
+                                bytes.truncate(*self.custom_slots.get(&name)?);
+                                Some((name, bytes))
+                            })
+                            .collect();
+                    }
+                    // The last good values stay.
+                    Err(error) => report(error, &mut self.custom_error_reported),
+                }
+            }
+            frame.custom = self.custom_values.clone();
+        }
         for pass in self.entity_shadow.iter().chain(&self.water_depth) {
             frame.write(pass, &renderer.queue);
         }
@@ -1828,6 +2272,7 @@ impl Pipeline {
             self.sign_view = Some((written, view, current.position));
             self.refresh_sign_text(renderer);
         }
+        self.frames = self.frames.wrapping_add(1);
         self.previous = Some(History {
             transforms: current,
             at: now,
@@ -1843,16 +2288,18 @@ impl Pipeline {
         let Some(program) = &self.entity_program else {
             return;
         };
-        let Some(offset) = program.overlay_offset else {
-            return;
+        let fits = |offset: Option<usize>, bytes: usize| {
+            offset.filter(|offset| self.entity_uniform.len() >= offset + bytes)
         };
-        if self.entity_uniform.len() < offset + 16 {
-            return;
-        }
         let mut bytes = self.entity_uniform.clone();
         for slot in &program.overlays[..program.overlays_used] {
-            let color = slot.color.map(|channel| f32::from(channel) / 255.);
-            bytes[offset..offset + 16].copy_from_slice(bytemuck::cast_slice(&color));
+            if let Some(offset) = fits(program.overlay_offset, 16) {
+                let color = slot.color.map(|channel| f32::from(channel) / 255.);
+                bytes[offset..offset + 16].copy_from_slice(bytemuck::cast_slice(&color));
+            }
+            if let Some(offset) = fits(program.id_offset, 4) {
+                bytes[offset..offset + 4].copy_from_slice(&slot.entity.to_ne_bytes());
+            }
             queue.write_buffer(&slot.uniform, 0, &bytes);
         }
     }
@@ -1879,23 +2326,28 @@ impl Pipeline {
         };
         program.overlays_used = 0;
         let linked = &self.passes[program.pass].gpu;
-        let (Some(_), Some(base)) = (program.overlay_offset, &linked.uniform) else {
+        let (true, Some(base)) = (
+            program.overlay_offset.is_some() || program.id_offset.is_some(),
+            &linked.uniform,
+        ) else {
             return Ok(());
         };
         for (sheet, overlay, _) in draws {
-            if *overlay == [0; 4] {
+            let entity = program.entity_id(*sheet);
+            if *overlay == [0; 4] && entity == 0 {
                 continue;
             }
             let used = program.overlays_used;
             let slot = match program.overlays[..used]
                 .iter()
-                .position(|slot| slot.color == *overlay)
+                .position(|slot| slot.color == *overlay && slot.entity == entity)
             {
                 Some(slot) => slot,
                 None => {
                     if used == program.overlays.len() {
                         program.overlays.push(OverlaySlot {
                             color: *overlay,
+                            entity,
                             uniform: renderer.device.create_buffer(&wgpu::BufferDescriptor {
                                 label: Some("Prism entity overlay"),
                                 size: base.size(),
@@ -1906,6 +2358,7 @@ impl Pipeline {
                         });
                     }
                     program.overlays[used].color = *overlay;
+                    program.overlays[used].entity = entity;
                     program.overlays_used += 1;
                     used
                 }
@@ -2319,6 +2772,13 @@ impl Pipeline {
             if let Some(timer) = &self.pass_timer {
                 encoder.write_timestamp(&timer.queries, index as u32);
             }
+            for (source, copy) in &pass.snapshots {
+                encoder.copy_texture_to_texture(
+                    source.as_image_copy(),
+                    copy.as_image_copy(),
+                    copy.size(),
+                );
+            }
             match pass.name.as_str() {
                 "shadow" => {
                     pass.encode(
@@ -2400,6 +2860,9 @@ impl Pipeline {
                         draw_dynamic(&mut casters, &renderer.prism_shadow_only);
                     }
                     self.opaque_shadow_copy.encode(encoder);
+                    if let Some(copy) = &self.opaque_shadow_depth_copy {
+                        copy.encode(encoder);
+                    }
                     if let Some(vertices) = &renderer.water_mesh.vertices
                         && !self.shadow_water_indices.is_empty()
                     {
@@ -2426,6 +2889,9 @@ impl Pipeline {
                             water.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                             water.draw_indexed(0..(indices.size() / 4) as u32, 0, 0..1);
                         }
+                    }
+                    if let Some(copy) = &self.all_shadow_copy {
+                        copy.encode(encoder);
                     }
                     for transfer in &self.shadow_mips {
                         transfer.encode(encoder);
@@ -2723,6 +3189,15 @@ impl Pipeline {
                 }
             }
         }
+        if passes.len() == self.passes.len() {
+            for (last, next) in &self.history {
+                encoder.copy_texture_to_texture(
+                    last.as_image_copy(),
+                    next.as_image_copy(),
+                    next.size(),
+                );
+            }
+        }
         #[cfg(test)]
         if let Some(timer) = &self.pass_timer
             && passes.len() == self.passes.len()
@@ -2765,6 +3240,13 @@ fn terrain_attributes(program: &Program) -> Result<Vec<wgpu::VertexAttribute>> {
                 Some("texcoord0") => (Float32x2, start + offset_of!(PrismVertex, atlas_uv)),
                 Some("lightcoord") => (Unorm8x2, start + offset_of!(PrismVertex, light)),
                 Some("mc_Entity") => (Float32, start + offset_of!(PrismVertex, material)),
+                // Beta's meshes carry none of these. A sprite's centre reads
+                // as the vertex's own texel, the tangent as the normal (a
+                // flat normal map then leaves the normal as it is) and the
+                // offset to the block's centre as zero.
+                Some("mc_midTexCoord") => (Float32x2, start + offset_of!(PrismVertex, atlas_uv)),
+                Some("at_tangent") => (Snorm8x4, start + offset_of!(PrismVertex, normal)),
+                Some("at_midBlock") => (Unorm8x2, start + offset_of!(PrismVertex, light) + 2),
                 _ => bail!("Missing pack vertex attribute {}", attr["name"]),
             };
             Ok(wgpu::VertexAttribute {
@@ -2788,7 +3270,7 @@ struct PackedVertex {
 const FULLSCREEN: [PackedVertex; 3] = {
     const fn corner(x: f32, y: f32) -> PackedVertex {
         PackedVertex {
-            position: [x * 2. - 1., y * 2. - 1., 0., 1.],
+            position: [x, y, 0., 1.],
             uv: [x, y],
             color: [1.; 4],
         }
@@ -2882,6 +3364,9 @@ fn packed_vertex_data(program: &Program, vertices: &[PackedVertex]) -> Result<Ve
                 Some("vertexColor") => data.extend(vertex.color),
                 Some("vertexNormal") => data.extend([0., 0., 1.]),
                 Some("lightcoord") => data.extend([0., 1., 0., 1.]),
+                Some("mc_midTexCoord") => data.extend([vertex.uv[0], vertex.uv[1], 0., 1.]),
+                Some("at_tangent") => data.extend([1., 0., 0., 1.]),
+                Some("mc_Entity" | "at_midBlock") => data.extend([0.; 4]),
                 _ => bail!("Unsupported packed attribute {}", attr["name"]),
             }
         }
@@ -2929,8 +3414,19 @@ fn texture(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+    })
+}
+
+/// The lightmap a legacy program samples: block light across, sky light up,
+/// each texel Beta's brightness for the brighter of the two.
+fn lightmap_image(sky_subtracted: u8, dimension: i8) -> image::RgbaImage {
+    image::RgbaImage::from_fn(16, 16, |block, sky| {
+        let level = (block as u8).max((sky as u8).saturating_sub(sky_subtracted));
+        let value = (crate::lighting::display_brightness(level, dimension) * 255.).round() as u8;
+        image::Rgba([value, value, value, 255])
     })
 }
 
@@ -3207,6 +3703,9 @@ struct EntityProgram {
     /// Where `entityColor` lies in the program's uniform block, if it is
     /// the entity hook's program and declares one.
     overlay_offset: Option<usize>,
+    /// Where `entityId` lies in it, and the pack's ID for each entity.
+    id_offset: Option<usize>,
+    entity_ids: BTreeMap<&'static str, i32>,
     /// Reused from one upload of the entity mesh to the next; the first
     /// `overlays_used` belong to the mesh now uploaded.
     overlays: Vec<OverlaySlot>,
@@ -3230,6 +3729,8 @@ struct SignText {
 /// the program bound to it once per texture.
 struct OverlaySlot {
     color: Overlay,
+    /// The `entityId` of what is drawn with it.
+    entity: i32,
     uniform: wgpu::Buffer,
     sheets: std::collections::HashMap<Sheet, Vec<wgpu::BindGroup>>,
 }
@@ -3239,13 +3740,46 @@ const ENTITY_OVERLAYS: usize = 16;
 
 impl EntityProgram {
     /// The bind groups for one sheet drawn with one overlay.
+    /// The pack's `entityId` for what is drawn from `sheet`; zero for an
+    /// entity the pack does not name. Each Beta mob has its own skin.
+    fn entity_id(&self, sheet: Sheet) -> i32 {
+        if self.id_offset.is_none() {
+            return 0;
+        }
+        let entity = match sheet {
+            Sheet::Player(_) | Sheet::Skin(0 | 19..=28) => "player",
+            Sheet::Skin(1) => "pig",
+            Sheet::Skin(2) => "cow",
+            Sheet::Skin(3 | 13) => "sheep",
+            Sheet::Skin(4) => "chicken",
+            Sheet::Skin(5 | 35) => "creeper",
+            Sheet::Skin(6) => "zombie",
+            Sheet::Skin(7) => "skeleton",
+            Sheet::Skin(8 | 18) => "spider",
+            Sheet::Skin(9 | 15 | 16) => "wolf",
+            Sheet::Skin(10) => "slime",
+            Sheet::Skin(11 | 17) => "ghast",
+            Sheet::Skin(12) => "squid",
+            Sheet::Skin(14) => "zombie_pigman",
+            Sheet::Skin(29) => "boat",
+            Sheet::Skin(30) => "minecart",
+            Sheet::Skin(31) => "sign",
+            Sheet::Skin(32) => "arrow",
+            Sheet::Paintings => "painting",
+            Sheet::Atlas | Sheet::Ui(2) => "item",
+            _ => return 0,
+        };
+        self.entity_ids.get(entity).copied().unwrap_or_default()
+    }
+
     fn groups(&self, sheet: Sheet, overlay: Overlay) -> Option<&Vec<wgpu::BindGroup>> {
-        if overlay == [0; 4] {
+        let entity = self.entity_id(sheet);
+        if overlay == [0; 4] && entity == 0 {
             return self.sheets.get(&sheet);
         }
         self.overlays[..self.overlays_used]
             .iter()
-            .find(|slot| slot.color == overlay)
+            .find(|slot| slot.color == overlay && slot.entity == entity)
             .and_then(|slot| slot.sheets.get(&sheet))
     }
 }

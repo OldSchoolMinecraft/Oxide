@@ -853,7 +853,7 @@ impl Mesh {
                         }
                     }
                     #[cfg(debug_assertions)]
-                    mesh.set_prism_attributes(terrain, pos, id, start);
+                    mesh.set_prism_attributes(terrain, pos, id, state, start);
                 }
             }
         }
@@ -867,6 +867,7 @@ impl Mesh {
         terrain: &Terrain,
         cell: IVec3,
         id: u8,
+        state: u8,
         (first_vertex, first_index): (usize, usize),
     ) {
         if first_index == self.indices.len() {
@@ -940,7 +941,9 @@ impl Mesh {
                     color: [r, g, b, 255],
                     light: [block_light, sky_light].map(|level| 8 + 16 * level),
                     padding: [0; 2],
-                    material: f32::from(id),
+                    // The metadata rides in sixteenths, which a float holds
+                    // exactly; the pack's vertex stage takes the two apart.
+                    material: f32::from(id) + f32::from(state & 15) / 16.,
                 };
             }
         }

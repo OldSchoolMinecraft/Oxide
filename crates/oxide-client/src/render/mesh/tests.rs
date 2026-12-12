@@ -332,7 +332,7 @@ fn buried_culling_keeps_mesh_bytes() {
                 BoundingBox::CUBE,
             );
             #[cfg(debug_assertions)]
-            expected.set_prism_attributes(&terrain, pos, id, start);
+            expected.set_prism_attributes(&terrain, pos, id, terrain.block_state(pos).1, start);
         }
         assert_eq!(actual.indices, expected.indices);
         assert_eq!(
@@ -450,7 +450,7 @@ fn pack_sign_reads_its_own_image() {
     let sign: Vec<_> = mesh
         .vertices
         .iter()
-        .filter(|vertex| vertex.prism.material == f32::from(block::SIGN))
+        .filter(|vertex| vertex.prism.material.floor() == f32::from(block::SIGN))
         .collect();
     // A board and a post, six faces each.
     assert_eq!(sign.len(), 48);

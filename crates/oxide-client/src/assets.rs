@@ -26,6 +26,10 @@ pub struct Atlas {
     /// Nothing supplied a terrain atlas: the default pack is missing and no pack or
     /// installation replaced it, so only the built-in fallbacks are showing.
     pub missing_textures: bool,
+    /// `terrain_n.png` and `terrain_s.png` of the source `pixels` came from:
+    /// the normal and specular atlases a shader pack samples beside it.
+    #[cfg(debug_assertions)]
+    pub material_maps: [Option<RgbaImage>; 2],
 }
 
 pub(crate) const UI_FILES: [&str; 23] = [
@@ -794,6 +798,15 @@ impl Atlas {
             );
             self.pixels = pixels;
             found = true;
+            // The maps belong to one terrain atlas: another source's are
+            // for other pixels.
+            #[cfg(debug_assertions)]
+            for (index, name) in ["terrain_n.png", "terrain_s.png"].iter().enumerate() {
+                self.material_maps[index] = read(name)
+                    .ok()
+                    .flatten()
+                    .filter(|map| map.dimensions() == (width, height));
+            }
         }
         for (index, name) in SKIN_FILES.iter().enumerate() {
             if let Some(pixels) = read(name)? {
@@ -866,6 +879,8 @@ impl Atlas {
             pixels,
             animations: Vec::new(),
             missing_textures: false,
+            #[cfg(debug_assertions)]
+            material_maps: Default::default(),
             colors: crate::biome::ColorMaps::default(),
             source: "built-in preview colors".into(),
             skins: preview_skins(),

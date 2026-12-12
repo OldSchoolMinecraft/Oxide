@@ -477,6 +477,9 @@ pub struct Renderer {
     /// path only reaches through its bind group.
     #[cfg(debug_assertions)]
     prism_skins: wgpu::Texture,
+    /// The texture pack's normal and specular atlases, if it has them.
+    #[cfg(debug_assertions)]
+    prism_material_maps: [Option<wgpu::Texture>; 2],
     #[cfg(debug_assertions)]
     prism_sheets: [wgpu::Texture; 2],
     player_textures: wgpu::Texture,
@@ -919,6 +922,7 @@ impl Renderer {
         {
             self.prism_skins = skins;
             self.prism_sheets = [paintings, particles];
+            self.prism_material_maps = material_maps(&self.device, &self.queue, atlas);
             self.rebuild_prism_terrain();
         }
         self.hand_sprite_sizes = [
@@ -1408,6 +1412,27 @@ mod prism_entities;
 mod prism_link;
 #[cfg(debug_assertions)]
 mod prism_terrain;
+#[cfg(debug_assertions)]
+mod prism_uniforms;
 
 #[cfg(all(test, debug_assertions))]
 mod prism_gpu_tests;
+
+/// Uploads the texture pack's normal and specular atlases.
+#[cfg(debug_assertions)]
+fn material_maps(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas: &crate::assets::Atlas,
+) -> [Option<wgpu::Texture>; 2] {
+    ["Texture pack normals", "Texture pack specular"]
+        .into_iter()
+        .zip(&atlas.material_maps)
+        .map(|(name, map)| {
+            map.as_ref()
+                .map(|map| asset_texture(device, queue, name, std::slice::from_ref(map)))
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("two maps")
+}
