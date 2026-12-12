@@ -307,6 +307,8 @@ impl ApplicationHandler for App {
         }
         #[cfg(debug_assertions)]
         self.sync_debug_shaders();
+        // The mods' timers, events and ticks, before the player moves.
+        self.update_mods(paused);
         if !paused {
             self.update_commands();
             self.update_player();

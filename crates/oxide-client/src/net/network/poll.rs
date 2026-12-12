@@ -390,7 +390,12 @@ impl Session {
                 if let Some(disguise) = self_disguise_message(&message) {
                     self.own_disguise = disguise;
                 }
-                println!("Server: {}", crate::auto_login::redact(&message));
+                let redacted = crate::auto_login::redact(&message);
+                println!("Server: {redacted}");
+                // The `chat` event; lines nobody collects do not pile up.
+                if self.mod_chat.len() < 64 {
+                    self.mod_chat.push(redacted);
+                }
                 self.chat.push_back((message, Instant::now()));
                 while self.chat.len() > 100 {
                     self.chat.pop_front();

@@ -1160,7 +1160,9 @@ impl App {
                 if matches!(self.gui.screen, Screen::Chat | Screen::Sleep) {
                     let sleeping = self.gui.screen == Screen::Sleep;
                     let message = self.gui.submitted();
-                    if self.remote.as_ref().is_some_and(|s| s.is_local()) {
+                    if self.mods_command(&message) {
+                        // `/mods ...` is the client's own: it is sent nowhere.
+                    } else if self.remote.as_ref().is_some_and(|s| s.is_local()) {
                         // EntityPlayerSP.sendChatMessage: SinglePlayerCommands.
                         self.run_command(&message);
                     } else if !message.is_empty()

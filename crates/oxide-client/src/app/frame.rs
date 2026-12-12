@@ -31,6 +31,7 @@ impl App {
         self.build_particles(&view, dt);
         self.build_effects(&view, now);
         self.gui.minimap_access = self.multiplayer_minimap_access();
+        self.mods_frame(f64::from(dt));
         self.build_ui(&view, now);
         // The textures of the emote models this frame's meshes drew for the first time.
         if let Some(renderer) = &mut self.renderer {
@@ -685,6 +686,11 @@ impl App {
             let size = window.inner_size();
             self.emote_editor_mesh(view, (size.width, size.height))
         });
+        // The mods' HUD layers, drawn over the game's HUD and chat and under its menus.
+        let mods_ui = self.window.as_ref().and_then(|window| {
+            let size = window.inner_size();
+            self.mods_hud_mesh((size.width, size.height))
+        });
         let inventory = self
             .remote
             .as_ref()
@@ -794,6 +800,9 @@ impl App {
                     || inventory.window.is_some())
             {
                 ui.append(chat_ui);
+            }
+            if let Some(mods_ui) = mods_ui {
+                ui.append(mods_ui);
             }
             ui.append(extra);
             // HowManyItems' screens and its recipe viewer stand in for the container.

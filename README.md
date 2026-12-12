@@ -23,6 +23,8 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Creative mode** in singleplayer: release 1.6.4's, with only Beta 1.7.3's blocks and items, and a choice of 1.6.4's or 1.0's Creative inventory.
 - **Languages:** release 1.6.4's translations, chosen under Options > Language.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
+- **Lua mods:** optional mods written in Luau, each sandboxed, added by dropping a folder into
+  the data folder. See [Lua mods](#lua-mods).
 - **Texture packs**, including HD packs.
 - **Skins and cloaks**, including slim (Alex) skins.
 - **Emotes and pets:** an emote wheel, and a cat, a rabbit, a parrot that dances to music, a farm animal, a mini ghast, enderman, Herobrine or dragon, or a mini you that plays your emotes with you, that follows you about.
@@ -39,7 +41,8 @@ Ready-made builds for Windows, Linux and macOS are on the
 
 ## Build from source
 
-You need a current stable [Rust toolchain](https://rustup.rs) with edition 2024 support.
+You need a current stable [Rust toolchain](https://rustup.rs) with edition 2024 support, and a
+C++ compiler (MSVC, Clang or GCC): the Luau VM that runs Lua mods is built from source.
 
 ```bash
 cargo run --release --locked -p oxide-client
@@ -57,6 +60,8 @@ This opens the main menu. Useful options:
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
 | `--offline` | Never downloads textures, sounds or languages |
+| `--mod-dev folder` | Loads the unpacked Lua mod in `folder`, and again whenever a file in it is saved |
+| `--no-mods` | Runs without any Lua mods |
 
 The default textures are not in the source tree either: the client downloads them
 once (about 450 KB) into its data folder and shows them as the "Default" texture pack.
@@ -401,6 +406,21 @@ looked for again every fifteen seconds.
 Discord itself must be running on the same computer, with sharing your activity turned on in
 its Activity Privacy settings. A build made with an empty ID and given none has nothing to
 show, whatever Discord Status says: Oxide Settings then says so under its buttons.
+
+## Lua mods
+
+A Lua mod is a folder with a `mod.json` and Luau scripts. Put it in `mods/local/` in the data
+folder (`%LOCALAPPDATA%\OxideClient` on Windows, `~/.local/share/oxide-client` on Linux,
+`~/Library/Application Support/OxideClient` on macOS) and start the client. In a world,
+`/mods` in chat lists the mods; `/mods disable <id>` switches one off, and
+`/mods bind <id> <binding> <key>` changes one of its keys.
+
+Each mod runs in its own sandboxed VM with limits on its time and memory. It has no access to
+files, the network or other programs, and a mod that fails is stopped without stopping the
+game. The web build has no mods.
+
+[docs/MODDING.md](docs/MODDING.md) is the guide to writing one and the reference for the API,
+which is version 0.1 and not yet frozen.
 
 ## Development checks
 
