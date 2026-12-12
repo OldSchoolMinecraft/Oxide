@@ -725,7 +725,19 @@ impl App {
                 open_folder(&path)?;
             }
             Action::Mods => self.open_mods_screen(),
-            Action::ToggleMod => self.toggle_selected_mod(),
+            Action::CheckMod(row) => {
+                if let Some(row) = self.gui.mods.get_mut(row).filter(|row| row.usable) {
+                    row.checked = !row.checked;
+                }
+            }
+            Action::SwitchMods(enable) => self.switch_checked_mods(enable),
+            Action::CheckAllMods => {
+                // Everything ticked already is cleared; otherwise everything is ticked.
+                let all = self.gui.mods.iter().all(|row| row.checked || !row.usable);
+                for row in &mut self.gui.mods {
+                    row.checked = row.usable && !all;
+                }
+            }
             Action::OpenModsFolder => self.open_mods_folder()?,
             Action::ModsDone => self.gui.screen = Screen::Main,
             Action::RetryTextures => {

@@ -223,10 +223,13 @@ pub enum Action {
     TexturePacks,
     PackDone,
     OpenPackFolder,
-    /// The Mods screen, and its buttons: the selected mod on or off, the folder mods are put
-    /// in, and back to the title.
+    /// The Mods screen. A click on a mod ticks its box or clears it; Enable and Disable (the
+    /// flag) switch every ticked mod; the last three tick or clear them all, show the folder
+    /// mods are put in, and go back to the title.
     Mods,
-    ToggleMod,
+    CheckMod(usize),
+    SwitchMods(bool),
+    CheckAllMods,
     OpenModsFolder,
     ModsDone,
     /// The missing-textures screen: download the default pack again, then look for added packs.

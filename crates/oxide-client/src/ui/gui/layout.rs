@@ -902,28 +902,42 @@ fn texture_packs_buttons(add: &mut Add<'_>, w: f32, h: f32) {
     );
 }
 
-/// The Mods screen: the selected mod on or off and the mods folder, with Done under them.
+/// The Mods screen: Enable and Disable for the ticked mods and a button that ticks or clears
+/// them all, then the mods folder and Done.
 fn mods_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let middle = (w / 2.).floor();
-    let selected = gui.selected.and_then(|row| gui.mods.get(row));
+    let ticked = || gui.mods.iter().filter(|row| row.usable && row.checked);
+    let usable = gui.mods.iter().filter(|row| row.usable).count();
     add(
-        [middle - 154., h - 52., 150., 20.],
-        if selected.is_some_and(|row| row.on) {
-            "Disable"
-        } else {
-            "Enable"
-        },
-        selected.is_some_and(|row| row.usable),
-        Action::ToggleMod,
+        [middle - 154., h - 52., 100., 20.],
+        "Enable",
+        ticked().any(|row| !row.on),
+        Action::SwitchMods(true),
     );
     add(
-        [middle + 4., h - 52., 150., 20.],
+        [middle - 50., h - 52., 100., 20.],
+        "Disable",
+        ticked().any(|row| row.on),
+        Action::SwitchMods(false),
+    );
+    add(
+        [middle + 54., h - 52., 100., 20.],
+        if usable > 0 && ticked().count() == usable {
+            "Select none"
+        } else {
+            "Select all"
+        },
+        usable > 0,
+        Action::CheckAllMods,
+    );
+    add(
+        [middle - 154., h - 28., 150., 20.],
         "Open mods folder",
         true,
         Action::OpenModsFolder,
     );
     add(
-        [middle - 75., h - 28., 150., 20.],
+        [middle + 4., h - 28., 150., 20.],
         "Done",
         true,
         Action::ModsDone,
