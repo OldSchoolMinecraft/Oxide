@@ -53,7 +53,7 @@ This opens the main menu. Useful options:
 | `--server host:port` | Joins a server directly |
 | `--graphics-backend vulkan` | Picks `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
-| `--pet-textures path` | Copies pet textures: the cats', the rabbits', the parrots', the enderman's and the dragon's from a Minecraft JAR (1.2 or later; 1.8 or later for the rabbits, 1.12 for the parrots) or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
+| `--pet-textures path` | Copies pet textures: the cats', the rabbits', the parrots', the enderman's and the dragon's from a Minecraft JAR (1.2 or later; 1.8 or later for the rabbits, 1.12 for the parrots) or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP, and in a debug build the dogs from the Better Dogs pack's folder or ZIP. With a JAR a launcher installed, the pets' sounds are copied from that launcher's assets too |
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
 | `--offline` | Never downloads textures, sounds or languages |
@@ -172,6 +172,24 @@ by a jukebox: its head rocking and the whole bird circling. Music is a record pl
 jukebox within 32 blocks, or the game's own music, at a volume above nothing. It flies up
 again to follow you when you move off, and when the music ends.
 
+**Dogs** are in debug builds only: a release build has none, on its Pets screen or beside
+anyone. They are a resource pack's, the Better Dogs pack by MrBlueYeti, whose models and
+textures are its author's, so they are neither part of Oxide nor downloaded by it; in a debug
+build you bring the pack in yourself. Drop its folder or its ZIP on the Pets screen, or start
+Oxide once with
+`--pet-textures <the pack's folder or ZIP>`. A **Dog** square then joins the grid. There are
+over a hundred dogs, so they have a screen of their own, which that square opens: **Dogs**.
+On its left are the pack's breeds by name (labs, huskies, corgis, pugs, dalmatians and more
+than thirty others), a screen's worth at a time; the mouse wheel and the two arrows beside
+the list go through them. Click a breed, and its colors are in a row under the list, each
+drawn as it looks: click the one you want. The chosen dog turns under its name on the right.
+**Done**, or Escape, goes back to the Pets screen for its name and age. A dog is
+drawn with the pack's own model for its breed and moves as the pack has it move, ears, tail
+and tongue. It follows you as a cat does, sits down beside you when you stay, and sits with
+its head on one side when you pat it. Without the pack there are no dogs: none on the Pets
+screen, and another player's dog is drawn only if you have the pack too. The pack's glowing
+eyes, collars and wolf armor are not drawn.
+
 Three walk upright, all at half their size. **Mini Me** is you over again: the player's own
 model in your own skin, just under a block tall. When you play an emote it plays the same
 one, begun at the same moment, so the two of you keep time, and it stops when you stop. The
@@ -195,17 +213,51 @@ digit where the cursor is, as chat colors are written, so `&6Sir &bTom` shows a 
 an aqua "Tom", and `&r` goes back to white. The digits are `0` to `9` and `a` to `f`. The
 picture shows the name as it will look over the pet while you type. Leave it empty for none.
 
+**Patting.** Sneak and right-click a pet with an empty hand to pat it: your arm swings, it
+turns to look at you, and hearts rise about it as they do about an animal in love in later
+Minecraft: seven at once, and one more every half second while you hold the button. A pig, a
+sheep, a cow, a chicken, a flying pig, a flying cow, a sheepuff or a dog answers with Beta's
+own sound for it. A cat purrs and a mini enderman makes an enderman's sound; Beta has neither,
+so those are a later Minecraft's (see **Textures and sounds** below), and are heard once you
+have them. Some make more of it:
+
+- a cat or a dog sits down and holds its head on one side;
+- a rabbit hops where it is;
+- a chicken beats its wings;
+- a sheepuff and an aerbunny puff up;
+- a **mini ghast turns into a happy ghast**, grown or young: its tears are gone, its brows
+  are up and it smiles, its tentacles are the short ones of Minecraft 1.21.6's happy ghast,
+  and it has that ghast's voice (a young one a ghastling's). It stays one for half a minute
+  after its last pat. The face is Oxide's own, painted over the ghast's own texture, so it
+  needs no file and a texture pack's ghast wears it too. Without the happy ghast's sounds
+  it moans as Beta's ghast does.
+
+Every pet can be patted but the two that are people, Mini Me and the Mini Herobrine, and the
+parrots, which are on the wing. Another player's pet can be patted as well as your own.
+Without sneaking, or with something in your hand, the click does what it always did, so a pet
+in the way never stops you building or eating. Other players see your arm swing and, where
+they see your pet at all, your own cat or dog sit, rabbit hop or ghast turn happy, but not the
+hearts.
+
 A pet cannot be hurt, and it is your own client that moves it. On servers that run
 HydraProtocol other Oxide players see it beside you, with its name; on any other server only
 you do.
 
-**Textures.** The cats', the rabbits', the enderman's and the dragon's textures are Minecraft's
-and the Aether animals' are the Aether mod's; none is part of Oxide, and nor is Herobrine's
-skin. On launch the client downloads the ones it does not have into `pets` in its data folder
-(`pets/cat`, `pets/rabbit`, `pets/parrot`, `pets/aether`, `pets/dragon`, `pets/enderman` and
-`pets/herobrine`), as it downloads the default textures. Mr Chonks's coat, which is Oxide's
-own, comes with them. A texture already there is never replaced, so your own
-drawings stay, and `--offline` downloads nothing.
+**Textures and sounds.** The cats', the rabbits', the enderman's and the dragon's textures
+are Minecraft's and the Aether animals' are the Aether mod's; none is part of Oxide, and nor
+is Herobrine's skin. Nor are the sounds the patted make that Beta has none for: a cat's purr,
+an enderman's idle sound, and a happy ghast's and a ghastling's voices. On launch the client
+downloads what it does not have into `pets` in its data folder (`pets/cat`, `pets/rabbit`,
+`pets/parrot`, `pets/aether`, `pets/dragon`, `pets/enderman`, `pets/herobrine` and
+`pets/sounds`), as it downloads the default textures. Mr Chonks's coat, which is Oxide's
+own, comes with them. A file already there is never replaced, so your own drawings stay, and
+`--offline` downloads nothing.
+
+The sounds are `cat/purr1.ogg` to `purr3.ogg`, `enderman/idle1.ogg` to `idle5.ogg`,
+`happy_ghast/ambient1.ogg` to `ambient14.ogg` and `ghastling/ambient1.ogg` to `ambient7.ogg`
+in `pets/sounds`. `--pet-textures <a Minecraft JAR>` copies them, where the JAR is one a
+launcher installed (Minecraft 1.21.6 or later has them all), out of that launcher's assets
+beside it (the Minecraft launcher's, MultiMC's or Prism's `assets` folder).
 
 Without the download, the first time a pet is shown the client looks for the cats' in the
 versions the Minecraft launcher has installed (releases 1.2 to 1.13 first, which have the cats
@@ -302,7 +354,9 @@ is drawn, on every screen that names one: your inventory, chests and the other c
 the Creative inventory, HowManyItems and its recipes, and the Pets screen's notes. The other
 notes that appear under the pointer are drawn in the same box: the list of players when you
 point at a server's player count, and the hints of the Video Settings and Performance
-screens, where every option says what it does while the pointer is on it.
+screens, where every option says what it does while the pointer is on it. A hint is beside
+the pointer and follows it, as a button's tooltip does in later Minecraft: a little to its
+right and above it, or to its left where the screen ends.
 
 - **Classic** is Beta 1.7.3's: the name in white on a plain dark box.
 - **Modern** is release 1.6.4's: a dark box with a purple edge, turned to the pointer's other

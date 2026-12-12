@@ -122,6 +122,59 @@ fn powered_creeper_glows_separately() {
     };
     assert!((top(&glow) - top(&plain) - 2. / 16.).abs() < 1e-4);
 }
+/// A pet dog's model hangs on WolfModel's parts: where release 1.20 has each, standing and
+/// sitting, with the body turned a quarter turn (under a radian when it sits, which is how
+/// a pack's animations tell), the legs swinging in pairs and the head looking where it looks.
+#[test]
+fn a_dogs_parts_are_posed_as_wolf_model_poses_them() {
+    use super::dog::{Stance, wolf_parts};
+    use std::f32::consts::FRAC_PI_2;
+    let standing = wolf_parts(Stance::default());
+    let places: Vec<[f32; 3]> = standing.iter().map(|part| part.t).collect();
+    assert_eq!(
+        places,
+        [
+            [-1., 13.5, -7.],
+            [0., 14., 2.],
+            [-1., 14., -3.],
+            [-2.5, 16., 7.],
+            [0.5, 16., 7.],
+            [-2.5, 16., -4.],
+            [0.5, 16., -4.],
+            [-1., 12., 8.],
+        ]
+    );
+    assert_eq!((standing[1].r[0], standing[2].r[0]), (FRAC_PI_2, FRAC_PI_2));
+    assert!(standing.iter().all(|part| part.s == [1.; 3]));
+    // At rest the legs hang straight; walking, each swings against the one beside it and
+    // with the one across from it, and the tail swings with them.
+    assert!(standing[3..7].iter().all(|leg| leg.r == [0.; 3]));
+    let walking = wolf_parts(Stance {
+        limb_swing: 1.,
+        limb_speed: 1.,
+        head_pitch: 0.2,
+        head_turn: -0.3,
+        head_roll: 0.1,
+        ..Stance::default()
+    });
+    let swing = (0.6662_f32).cos() * 1.4;
+    for (leg, expected) in [(3, swing), (4, -swing), (5, -swing), (6, swing)] {
+        assert!((walking[leg].r[0] - expected).abs() < 1e-3, "leg {leg}");
+    }
+    assert!((walking[7].r[1] - swing).abs() < 1e-3);
+    assert_eq!(walking[0].r, [0.2, -0.3, 0.1]);
+    // Sitting: the body and what is on it lower and tilted, the hind legs out before it.
+    let sitting = wolf_parts(Stance {
+        sitting: true,
+        ..Stance::default()
+    });
+    assert!(sitting[1].r[0] < 1. && standing[1].r[0] > 1.);
+    assert_eq!(sitting[1].t, [0., 18., 0.]);
+    assert_eq!(sitting[3].t, [-2.5, 22.7, 2.]);
+    assert_eq!(sitting[7].t, [-1., 21., 6.]);
+    assert_eq!(sitting[0], standing[0]);
+}
+
 #[test]
 fn ghast_tentacles_use_entity_age() -> anyhow::Result<()> {
     use super::*;

@@ -32,6 +32,8 @@ pub struct MobAnimation {
     previous_hop: f32,
     hop: f32,
     hop_airborne: bool,
+    /// The pat a pet rabbit last hopped to (`pet::PATTED_DATA`).
+    pat: u8,
     /// EntityParrot's flap and flapSpeed, a tick ago and now, and its flapping.
     previous_flap: f32,
     flap: f32,
@@ -113,9 +115,12 @@ impl MobAnimation {
     }
 
     /// EntityRabbit.onLivingUpdate: a jump begins as the rabbit leaves the ground, and runs
-    /// its ticks whether or not it has come down.
-    pub fn tick_rabbit(&mut self, airborne: bool) {
-        let leaving = airborne && !self.hop_airborne;
+    /// its ticks whether or not it has come down. A pet's begins at each new pat as well
+    /// (`patted` is its `pet::PATTED_DATA`), so that one this client does not move, and
+    /// cannot have leave the ground, still goes through the hop.
+    pub fn tick_rabbit(&mut self, airborne: bool, patted: u8) {
+        let leaving = (airborne && !self.hop_airborne) || (patted != 0 && patted != self.pat);
+        self.pat = patted;
         self.hop_airborne = airborne;
         self.previous_hop = self.hop;
         if self.hop > 0. || leaving {
@@ -240,6 +245,11 @@ impl MobAnimation {
         self.tilt(interested);
         (self.previous_shake, self.shake) = shake;
         self.wet = wet;
+    }
+    /// A pet cat's tick: its head goes over on one side while it is patted, as a wolf's does
+    /// with interest (`interest_angle`), and comes back after.
+    pub fn tick_patted(&mut self, patted: bool) {
+        self.tilt(patted);
     }
     fn tilt(&mut self, interested: bool) {
         self.previous_interest = self.interest;

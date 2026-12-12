@@ -106,6 +106,12 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             );
             add(layout.done(), "Done", true, Action::PetsDone);
         }
+        Screen::Dogs => add(
+            crate::pets_menu::dogs::Layout::new(w, h).done(),
+            "Done",
+            true,
+            Action::DogsDone,
+        ),
         Screen::Controls => controls_buttons(gui, &mut add, w, h),
         Screen::ItemsOptions => item_options_buttons(gui, &mut add, w, h),
         Screen::ItemsControls => item_controls_buttons(gui, &mut add, w, h),

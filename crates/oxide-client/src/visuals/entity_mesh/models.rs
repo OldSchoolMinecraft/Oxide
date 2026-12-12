@@ -493,7 +493,8 @@ pub(super) fn chicken(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], tim
             ),
         );
     }
-    let flap = if entity.airborne {
+    // A pet chicken beats its wings while it is patted too (`pet::PATTED_DATA`).
+    let flap = if entity.airborne || entity.byte(crate::pet::PATTED_DATA) != 0 {
         (time * 40.).sin() + 1.
     } else {
         0.
@@ -730,6 +731,11 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
             Mat4::from_translation(Vec3::new(0., -1.5, 3.)) * Mat4::from_scale(Vec3::splat(0.75)),
         );
     }
+    // A patted cat holds its head on one side, as a wolf does at the sight of a bone
+    // (ModelWolf.setLivingAnimations): into the hand.
+    let tilt = entity
+        .mob_animation
+        .interest_angle(entity.partial_tick(now));
     for (min, size, uv) in [
         ([-2.5, -2., -3.], [5., 4., 5.], [0, 0]),
         ([-1.5, 0., -4.], [3., 2., 2.], [0, 24]),
@@ -738,7 +744,7 @@ pub(super) fn cat(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
     ] {
         b.add(
             Part::java([0., head[0], head[1]], min, size, uv)
-                .java_rotate(b.angles.pitch, b.angles.head_turn, 0.)
+                .java_rotate(b.angles.pitch, b.angles.head_turn, tilt)
                 .scaled(head_size),
         );
     }
@@ -819,7 +825,9 @@ pub(super) fn aether(
         pet::SHEEPUFF => {
             let wool = layer(Sheet::SheepuffWool)?;
             b.material = layer(Sheet::Sheepuff)?;
-            quadruped(b, entity, swing, 91, wool, entity.airborne);
+            // It puffs up while it is patted as it does in the air.
+            let patted = entity.byte(pet::PATTED_DATA) != 0;
+            quadruped(b, entity, swing, 91, wool, entity.airborne || patted);
         }
         _ => {
             b.material = layer(Sheet::Aerbunny)?;
@@ -884,7 +892,9 @@ fn aerbunny(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         ));
     }
     // The body, the tail and the fluff about them.
-    let puff = if entity.airborne { 1.5 } else { 1. };
+    // Patted, it puffs up as it does in the air.
+    let patted = entity.byte(crate::pet::PATTED_DATA) != 0;
+    let puff = if entity.airborne || patted { 1.5 } else { 1. };
     for (min, size, uv, scale) in [
         ([-3., -4., -3.], [6., 8., 6.], [0, 10], 1.),
         ([-2., 4., -2.], [4., 3., 4.], [0, 24], 1.),

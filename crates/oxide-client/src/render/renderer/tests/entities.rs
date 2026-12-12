@@ -2242,6 +2242,223 @@ fn pet_rabbits_render() -> Result<()> {
     Ok(())
 }
 
+/// The pet dogs: a row of breeds standing, a row sitting and a row of young ones, beside a
+/// wolf for their size. There are dogs only where `OXIDE_TEST_PETS` names a pets folder with
+/// the Better Dogs pack in its `dog` (`pet::dog`'s `the_better_dogs_pack_is_read_whole`
+/// leaves it there); `OXIDE_TEST_DOGS` names the skins to show, by their numbers. It is run
+/// by itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the pet dogs; needs OXIDE_TEST_PETS with the Better Dogs pack"]
+fn pet_dogs_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::DOG,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    anyhow::ensure!(
+        crate::pet::dog::pack().is_some(),
+        "OXIDE_TEST_PETS names no pets folder with a dog pack in it"
+    );
+    let skins: Vec<u8> = std::env::var("OXIDE_TEST_DOGS")
+        .unwrap_or_else(|_| "1 38 6 13 19 24 26 135".to_owned())
+        .split_whitespace()
+        .filter_map(|skin| skin.parse().ok())
+        .collect();
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    terrain.chunks.insert((1, 0), crate::chunk::Chunk::new());
+    for x in 0..32 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // Three rows, facing the camera a little to one side: standing, sitting and young.
+    let across = skins.len() as f64;
+    let spot = |row: usize, index: usize| {
+        DVec3::new(
+            8. + (index as f64 - (across - 1.) / 2.) * 3.,
+            1.,
+            12. - row as f64 * 4.,
+        )
+    };
+    let mut id = 0;
+    for (row, (young, sitting)) in [(false, false), (false, true), (true, false)]
+        .into_iter()
+        .enumerate()
+    {
+        for (index, skin) in skins.iter().enumerate() {
+            id += 1;
+            entities.apply(
+                Update::Spawn {
+                    id,
+                    kind: Kind::Mob(DOG),
+                    position: spot(row, index),
+                    yaw: 0.5,
+                    pitch: 0.,
+                    metadata: Metadata::from([
+                        (12, u8::from(young)),
+                        (16, u8::from(sitting)),
+                        (18, *skin),
+                    ]),
+                },
+                start,
+            )?;
+        }
+    }
+    // Beta's own wolf, tamed, at the row's end.
+    entities.apply(
+        Update::Spawn {
+            id: 1000,
+            kind: Kind::Mob(95),
+            position: spot(0, skins.len()),
+            yaw: 0.5,
+            pitch: 0.,
+            metadata: Metadata::from([(16, 4)]),
+        },
+        start,
+    )?;
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1600, 900),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    for _ in 0..10 {
+        now += Duration::from_millis(50);
+        entities.advance(now, &terrain);
+    }
+    let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+    assert!(!mesh.vertices.is_empty());
+    renderer.replace_entities(&mesh);
+    for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+        renderer.upload_player_texture(layer, &pixels);
+    }
+    // All of them from above, and then each by itself from before it and from its side.
+    let mut shots = vec![(
+        "all".to_owned(),
+        Vec3::new(8., 9., 20.),
+        Vec3::new(8., 1., 7.),
+    )];
+    for (row, pose) in ["standing", "sitting", "young"].into_iter().enumerate() {
+        for (index, skin) in skins.iter().enumerate() {
+            let at = spot(row, index).as_vec3();
+            let middle = at + Vec3::Y * 0.45;
+            shots.push((
+                format!("{skin}-{pose}-front"),
+                at + Vec3::new(-0.9, 0.9, 1.7),
+                middle,
+            ));
+            shots.push((
+                format!("{skin}-{pose}-side"),
+                at + Vec3::new(1.9, 0.6, -0.4),
+                middle,
+            ));
+        }
+    }
+    for (name, eye, target) in shots {
+        camera.look_at(eye, target);
+        renderer.update_camera(&camera);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("dogs-{name}.png")))?;
+    }
+    Ok(())
+}
+
+/// The mini ghast as it is and as the happy ghast a pat makes it, grown and young. The happy
+/// ones wear the face painted over the ghast's own texture, which is read with the atlas.
+/// It is run by itself, as `pet_dragons_render` is.
+#[test]
+#[ignore = "GPU: captures the mini ghast and the happy ghast"]
+fn pet_happy_ghast_renders() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Metadata, Update},
+        pet::MINI_GHAST,
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    use std::time::Instant;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 2, 0);
+        }
+    }
+    let start = Instant::now();
+    let mut entities = Entities::default();
+    // A grown one and a young one as they are, and each as a pat has it.
+    let spots = [
+        (5., false, false),
+        (7., false, true),
+        (9., true, false),
+        (11., true, true),
+    ];
+    for (index, (x, young, happy)) in spots.into_iter().enumerate() {
+        entities.apply(
+            Update::Spawn {
+                id: index as i32 + 1,
+                kind: Kind::Mob(MINI_GHAST),
+                position: DVec3::new(x, 2., 8.),
+                yaw: 0.4,
+                pitch: 0.,
+                metadata: Metadata::from([(12, u8::from(young)), (16, u8::from(happy))]),
+            },
+            start,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    crate::emote::model::layers::renderer_replaced();
+    let mut camera = Camera::new(&terrain);
+    let mut now = start;
+    for _ in 0..10 {
+        now += Duration::from_millis(50);
+        entities.advance(now, &terrain);
+    }
+    let mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), DVec3::ZERO);
+    let happy = crate::pet::ghast::texture().is_some();
+    // A happy ghast has nine tentacles under its body as a ghast has.
+    assert!(
+        happy,
+        "the atlas read no ghast texture to paint the happy face on"
+    );
+    assert!(mesh.vertices.len() >= 4 * 10 * 24);
+    renderer.replace_entities(&mesh);
+    for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+        renderer.upload_player_texture(layer, &pixels);
+    }
+    for (name, eye, target) in [
+        ("front", Vec3::new(8., 3.2, 12.5), Vec3::new(8., 2.4, 8.)),
+        ("below", Vec3::new(8.6, 1.3, 11.5), Vec3::new(8., 2.6, 8.)),
+        ("grown", Vec3::new(6.4, 3., 10.4), Vec3::new(6., 2.5, 8.)),
+        ("young", Vec3::new(10.4, 2.8, 9.8), Vec3::new(10., 2.4, 8.)),
+    ] {
+        camera.look_at(eye, target);
+        renderer.update_camera(&camera);
+        let image = renderer.capture_image()?;
+        let kind = if happy { "happy" } else { "plain" };
+        image.save(dir.join(format!("ghast-{kind}-{name}.png")))?;
+    }
+    Ok(())
+}
+
 /// The pets that walk upright: the mini Herobrine and its baby, and the mini enderman grown
 /// and young, beside a zombie for their size. Herobrine wears the default skin and the
 /// enderman is plain unless `OXIDE_TEST_PETS` names a pets folder with their textures. It is

@@ -105,7 +105,7 @@ fn every_pet_has_a_number_of_its_own() {
     let mut numbers = std::collections::BTreeSet::new();
     for pet in Pet::choices() {
         assert!(numbers.insert(pet.number()), "{pet:?} shares its number");
-        assert_eq!(Pet::from_number(pet.number()), *pet);
+        assert_eq!(Pet::from_number(pet.number()), pet);
     }
     assert_eq!(Pet::None.number(), 0);
     // The numbers the first clients to tell of their pets sent: they are not to change.
@@ -202,6 +202,497 @@ fn the_other_players_pets_keep_to_their_owners() {
     assert!(others.companion(8).is_some());
     others.clear();
     assert_eq!(others.drawn().count(), 0);
+}
+
+/// A look from two blocks off and a block up at the middle of `bounds`: the eye, and the
+/// way it looks.
+fn look_at(bounds: BoundingBox) -> (DVec3, DVec3) {
+    let middle = (bounds.min + bounds.max) / 2.;
+    let eye = middle + DVec3::new(0., 1., -2.);
+    (eye, (middle - eye).normalize())
+}
+
+/// A hand reaches a pet by its box, where it is drawn and at its size, grown or young: an
+/// animal's, for the two that are people are not patted. Not from beyond its reach, and not
+/// with the look turned away.
+#[test]
+fn a_hand_reaches_an_animal_and_not_a_person() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let mut patted = 0;
+    for pet in Pet::choices().iter().copied() {
+        for young in [false, true] {
+            let mut companion = Companion::default();
+            let mut now = Instant::now();
+            for _ in 0..40 {
+                now += TICK;
+                companion.update(pet, young, Some(here), Some(&terrain), now);
+            }
+            let Some(bounds) = companion.bounds(pet, young, now) else {
+                assert_eq!(pet, Pet::None, "{pet:?} is in the world");
+                continue;
+            };
+            let (half, height) = pet.size(young);
+            let drawn = companion.entities.tracked[&ID].transform(now).0;
+            assert!((bounds.min - (drawn - DVec3::new(half, 0., half))).length() < 1e-9);
+            assert!((bounds.size() - DVec3::new(half * 2., height, half * 2.)).length() < 1e-9);
+            let (eye, look) = look_at(bounds);
+            let reached = companion.reached(pet, young, (eye, look), 3., now);
+            // The two that are people are not patted, and nor is a parrot, which is on
+            // the wing.
+            let spared = matches!(pet, Pet::MiniPlayer | Pet::Herobrine | Pet::Parrot(_));
+            assert_eq!(reached.is_some(), !spared, "{pet:?}");
+            assert_eq!(pet.pattable(), !spared, "{pet:?}");
+            if let Some(distance) = reached {
+                // Its box is met before its middle is, and not far before.
+                let middle = eye.distance((bounds.min + bounds.max) / 2.);
+                assert!(distance < middle && distance > middle - 1.5, "{pet:?}");
+                patted += 1;
+            }
+            assert_eq!(
+                companion.reached(pet, young, (eye, look), 0.5, now),
+                None,
+                "{pet:?} is out of reach"
+            );
+            assert_eq!(
+                companion.reached(pet, young, (eye, -look), 3., now),
+                None,
+                "{pet:?} is behind the look"
+            );
+        }
+    }
+    // Every choice but none, the two people and the five parrots, grown and young.
+    assert_eq!(patted, (Pet::choices().len() - 3 - Plumage::ALL.len()) * 2);
+    // No pet in the world is not reached, whatever was chosen.
+    let nowhere = Companion::default();
+    let now = Instant::now();
+    assert!(nowhere.bounds(CAT_PET, false, now).is_none());
+    assert_eq!(
+        nowhere.reached(CAT_PET, false, (DVec3::ZERO, DVec3::Z), 3., now),
+        None
+    );
+}
+
+/// A patted pet looks at whoever patted it, its owner or another player, and a stroll it
+/// was on waits. An animal Beta has a sound for makes it, pitched up when it is young, and
+/// not at every pat of a hand that stays on it.
+#[test]
+fn a_patted_pet_looks_at_who_patted_it() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    // Another player's eyes, four blocks off.
+    let patter = DVec3::new(0.5, 2.62, 4.5);
+    let mut companion = Companion {
+        sights: vec![(9, patter)],
+        ..Companion::default()
+    };
+    let mut now = Instant::now();
+    // Nothing to pat yet.
+    assert_eq!(companion.patted(Pet::Pig, false, Some(9), now), None);
+    for _ in 0..20 {
+        now += TICK;
+        companion.update(Pet::Pig, false, Some(here), Some(&terrain), now);
+    }
+    let body = companion.body.as_mut().unwrap();
+    assert_eq!(body.gaze, Gaze::Owner);
+    body.stroll = Some(Stroll::To(body.position + DVec3::X));
+    body.idle = 0;
+    let pat = companion
+        .patted(Pet::Pig, false, Some(9), now)
+        .expect("a pig to pat");
+    assert_eq!(pat.hearts, HEARTS);
+    let voice = pat.voice.expect("a pig says something");
+    assert_eq!((voice.name, voice.volume), ("mob.pig", 1.));
+    assert!((0.8..=1.2).contains(&voice.pitch), "{}", voice.pitch);
+    let body = companion.body.as_ref().unwrap();
+    assert_eq!((body.gaze, body.gaze_for), (Gaze::Other(9), PATTED));
+    assert!(body.stroll.is_none() && body.idle >= PATTED);
+    // A hand that stays on it pats it again a quarter of a second on: it has only just
+    // spoken, and says nothing, and its hearts have only just risen.
+    assert_eq!(
+        companion.patted(Pet::Pig, false, Some(9), now + TICK * 5),
+        Some(Pat {
+            hearts: 0,
+            voice: None
+        })
+    );
+    // It turns to them, and is still looking most of two seconds on.
+    for _ in 0..PATTED - 5 {
+        now += TICK;
+        companion.update(Pet::Pig, false, Some(here), Some(&terrain), now);
+    }
+    let body = companion.body.as_ref().unwrap();
+    assert_eq!(body.gaze, Gaze::Other(9));
+    assert!(body.stroll.is_none());
+    let eyes = body.position + DVec3::Y * Pet::Pig.size(false).1 * 0.8;
+    assert!(shortest_turn(body.yaw, yaw_toward(patter - eyes)).abs() < 0.05);
+    // Its owner's pat has it look at its owner, and by now it speaks again.
+    let pat = companion.patted(Pet::Pig, false, None, now).unwrap();
+    assert!(pat.voice.is_some());
+    assert_eq!(companion.body.as_ref().unwrap().gaze, Gaze::Owner);
+    // A young one speaks higher.
+    now += VOICE_EVERY;
+    let voice = companion
+        .patted(Pet::Pig, true, None, now)
+        .and_then(|pat| pat.voice)
+        .expect("it speaks again");
+    assert!((1.3..=1.7).contains(&voice.pitch), "{}", voice.pitch);
+    // What each animal says: Beta's own sound for it; for a cat and an enderman, which Beta
+    // has not, the pets' own; and nothing where there is neither.
+    for (pet, name) in [
+        (Pet::Pig, Some("mob.pig")),
+        (Pet::Phyg, Some("mob.pig")),
+        (Pet::Sheep, Some("mob.sheep")),
+        (Pet::Sheepuff, Some("mob.sheep")),
+        (Pet::Cow, Some("mob.cow")),
+        (Pet::FlyingCow, Some("mob.cow")),
+        (Pet::Chicken, Some("mob.chicken")),
+        (Pet::Dog(3), Some("mob.wolf.panting")),
+        (CAT_PET, Some("pet.cat.purr")),
+        (Pet::Cat(Coat::Chonks), Some("pet.cat.purr")),
+        (Pet::Enderman, Some("pet.enderman.idle")),
+        (Pet::Ghast, Some("pet.happy_ghast.ambient")),
+        (Pet::Rabbit(Fur::Brown), None),
+        (Pet::Parrot(Plumage::Red), None),
+        (Pet::Aerbunny, None),
+        (Pet::EnderDragon, None),
+    ] {
+        let voice = pet.voice(false);
+        assert_eq!(voice.map(|voice| voice.name), name, "{pet:?}");
+        // A pet's own sound may not be there: only the ghast has another to make then.
+        let fallback = voice.and_then(|voice| voice.fallback);
+        assert_eq!(fallback.is_some(), pet == Pet::Ghast, "{pet:?}");
+    }
+    // A patted mini ghast is a happy ghast, and a young one a ghastling, with their voices;
+    // where those are not to be had, it moans as Beta's ghast does, as high as it did.
+    let grown = Pet::Ghast.voice(false).unwrap();
+    let young = Pet::Ghast.voice(true).unwrap();
+    assert_eq!(young.name, "pet.ghastling.ambient");
+    assert_eq!(grown.fallback, Some(("mob.ghast.moan", 1.5)));
+    assert_eq!(young.fallback, Some(("mob.ghast.moan", 1.5)));
+    // The mini enderman's voice is as much higher as it is smaller, and a kitten's purr
+    // is higher than a cat's.
+    assert_eq!(Pet::Enderman.voice(false).unwrap().pitch, 1.5);
+    assert_eq!(
+        (
+            CAT_PET.voice(false).unwrap().pitch,
+            CAT_PET.voice(true).unwrap().pitch
+        ),
+        (1., 1.5)
+    );
+}
+
+/// Another player's pet is patted as one's own is: the nearest under the look, by its
+/// owner's entity. It looks at the player who patted it, as it looks at any player about.
+#[test]
+fn another_players_pet_is_patted_too() {
+    let terrain = flat();
+    let mut others = Others::default();
+    let theirs = |owner: i32, pet: Pet, x: f64| Theirs {
+        owner,
+        pet,
+        young: false,
+        name: String::new(),
+        at: self::owner(x, 0.5),
+        told: None,
+        look: None,
+        emote: None,
+    };
+    // This client's player, entity 3, stands between the two owners.
+    let me = (3, DVec3::new(0.5, 2.62, 0.5));
+    let mut now = Instant::now();
+    for _ in 0..20 {
+        now += TICK;
+        others.update(
+            vec![theirs(7, Pet::Sheep, -6.5), theirs(8, Pet::MiniPlayer, 6.5)],
+            &[me],
+            &terrain,
+            now,
+        );
+    }
+    let sheep = others.bounds(7, now).expect("the first player's sheep");
+    let mini = others
+        .bounds(8, now)
+        .expect("the second player's mini player");
+    assert_eq!(
+        others
+            .reached(look_at(sheep), 3., now)
+            .map(|(owner, _)| owner),
+        Some(7)
+    );
+    // The mini player is a person: the look goes through it.
+    assert_eq!(others.reached(look_at(mini), 3., now), None);
+    let pat = others.patted(7, me.0, now).expect("a sheep to pat");
+    assert_eq!(pat.hearts, HEARTS);
+    assert_eq!(pat.voice.map(|voice| voice.name), Some("mob.sheep"));
+    let body = others.companion(7).unwrap().body.as_ref().unwrap();
+    assert_eq!(body.gaze, Gaze::Other(3));
+    // A pet that is not there is not patted.
+    assert_eq!(others.patted(99, me.0, now), None);
+    assert!(others.bounds(99, now).is_none());
+}
+
+/// A dog is a pet as a cat is: it appears beside its owner as an entity of its own kind that
+/// carries its skin, comes after them, sits down beside one who stays, and sits to be patted,
+/// with a wolf's panting for what it says.
+#[test]
+fn a_dog_follows_and_sits_as_a_cat_does() {
+    let terrain = flat();
+    let mut here = owner(0.5, 0.5);
+    let dog = Pet::Dog(19);
+    let frames = |companion: &mut Companion, here: Owner, start: Instant, ticks: u32| {
+        let mut now = start;
+        for _ in 0..ticks {
+            now += TICK;
+            companion.update(dog, false, Some(here), Some(&terrain), now);
+        }
+        now
+    };
+    let mut companion = Companion::default();
+    let mut now = frames(&mut companion, here, Instant::now(), 20);
+    let entity = &companion.entities.tracked[&ID];
+    assert!(matches!(entity.kind, Kind::Mob(DOG)));
+    assert_eq!((entity.byte(18), entity.byte(16)), (19, 0));
+    assert!(beside(position(&companion), here) < 4.);
+    // Patted, it sits, and pants.
+    let pat = companion.patted(dog, false, None, now).unwrap();
+    assert_eq!(pat.voice.map(|voice| voice.name), Some("mob.wolf.panting"));
+    now = frames(&mut companion, here, now, 1);
+    assert_eq!(data(&companion, 16), 1);
+    assert!(companion.pose().unwrap().0.sitting);
+    // Its owner walks off: it gets up and comes after them.
+    for _ in 0..60 {
+        here.feet.x += 0.2;
+        now = frames(&mut companion, here, now, 1);
+    }
+    assert_eq!(data(&companion, 16), 0);
+    now = frames(&mut companion, here, now, 60);
+    assert!(beside(position(&companion), here) < 4.);
+    // And left to itself beside them it sits down in the end, as a cat does.
+    let mut sat = false;
+    for _ in 0..2000 {
+        now = frames(&mut companion, here, now, 1);
+        sat |= data(&companion, 16) == 1;
+    }
+    assert!(sat);
+    // A young one is half the size, and both are a wolf's.
+    assert_eq!(dog.size(false), (0.3, 0.85));
+    assert_eq!(dog.size(true), (0.15, 0.425));
+    assert_eq!(dog.standing(true).unwrap().1[&12], 1);
+}
+
+/// The hearts of a pat are an animal's in love: seven as it begins, and one every half
+/// second while the hand stays on the pet, however often it pats. A pat after a pause is a
+/// new one.
+#[test]
+fn a_pat_gives_a_burst_of_hearts_and_then_one_now_and_then() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let mut companion = Companion::default();
+    let mut now = run(&mut companion, here, &terrain, Instant::now(), 20);
+    let mut hearts = Vec::new();
+    // Held for two seconds: a pat every five ticks.
+    for _ in 0..9 {
+        let pat = companion.patted(CAT_PET, false, None, now).unwrap();
+        hearts.push(pat.hearts);
+        now = run(&mut companion, here, &terrain, now, 5);
+    }
+    assert_eq!(hearts, [HEARTS, 0, 1, 0, 1, 0, 1, 0, 1]);
+    // In Creative the pats come every four ticks: the hearts come no faster.
+    now = run(&mut companion, here, &terrain, now, 40);
+    let mut hearts = Vec::new();
+    for _ in 0..11 {
+        hearts.push(companion.patted(CAT_PET, false, None, now).unwrap().hearts);
+        now = run(&mut companion, here, &terrain, now, 4);
+    }
+    assert_eq!(hearts, [HEARTS, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+}
+
+/// The data of the entity that draws `companion`'s pet.
+fn data(companion: &Companion, index: u8) -> u8 {
+    companion.entities.tracked[&ID].byte(index)
+}
+
+/// Each animal makes much of a pat in its own way, for as long as it looks at whoever
+/// patted it: a cat sits down, a rabbit hops where it is, a parrot comes down and dances,
+/// and the entity of every one of them says it is patted, for its model to show: a
+/// chicken's wings beat, and a sheepuff and an aerbunny puff up.
+#[test]
+fn each_animal_makes_much_of_a_pat_in_its_own_way() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let frames = |companion: &mut Companion, pet: Pet, start: Instant, ticks: u32| {
+        let mut now = start;
+        for _ in 0..ticks {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        now
+    };
+
+    // A cat sits, as it would of itself after a while, and stays sat when the pat is over.
+    let mut cat = Companion::default();
+    let now = frames(&mut cat, CAT_PET, Instant::now(), 20);
+    assert_eq!((data(&cat, 16) & 1, data(&cat, PATTED_DATA)), (0, 0));
+    cat.patted(CAT_PET, false, None, now).unwrap();
+    let now = frames(&mut cat, CAT_PET, now, 1);
+    assert_eq!((data(&cat, 16) & 1, data(&cat, PATTED_DATA)), (1, 2));
+    // Its owner's client tells the others that it sits, as of any sitting.
+    assert!(cat.pose().unwrap().0.sitting);
+    // Each pat is told from the last, and when they are over the entity says so.
+    cat.patted(CAT_PET, false, None, now).unwrap();
+    let now = frames(&mut cat, CAT_PET, now, 1);
+    assert_eq!(data(&cat, PATTED_DATA), 1);
+    let now = frames(&mut cat, CAT_PET, now, PATTED);
+    assert_eq!((data(&cat, 16) & 1, data(&cat, PATTED_DATA)), (1, 0));
+    // One that is after its owner does not stop to sit.
+    let mut far = here;
+    far.feet.x += 6.;
+    cat.update(CAT_PET, false, Some(far), Some(&terrain), now + TICK);
+    cat.patted(CAT_PET, false, None, now + TICK).unwrap();
+    cat.update(CAT_PET, false, Some(far), Some(&terrain), now + TICK * 2);
+    assert_eq!(data(&cat, 16) & 1, 0);
+
+    // A rabbit hops where it is: up, and down again on the spot.
+    let rabbit = Pet::Rabbit(Fur::Brown);
+    let mut hopper = Companion::default();
+    let mut now = frames(&mut hopper, rabbit, Instant::now(), 20);
+    let from = position(&hopper);
+    hopper.patted(rabbit, false, None, now).unwrap();
+    let mut top = from.y;
+    for _ in 0..12 {
+        now = frames(&mut hopper, rabbit, now, 1);
+        top = top.max(position(&hopper).y);
+    }
+    let landed = position(&hopper);
+    assert!(top > from.y + 0.25 && top < from.y + 0.6, "{top}");
+    assert!((landed - from).length() < 1e-6, "{landed} {from}");
+
+    // A mini ghast is a happy ghast from its pat on, where it hovers, for half a minute
+    // from the last pat: its entity says so, and so does what the other players are told.
+    let mut ghast = Companion::default();
+    let now = frames(&mut ghast, Pet::Ghast, Instant::now(), 60);
+    let hovering = position(&ghast).y;
+    assert!(hovering > here.feet.y + 0.9, "{hovering}");
+    assert_eq!(data(&ghast, 16), 0);
+    assert!(!ghast.pose().unwrap().0.dancing);
+    ghast.patted(Pet::Ghast, false, None, now).unwrap();
+    let now = frames(&mut ghast, Pet::Ghast, now, 1);
+    assert_eq!(data(&ghast, 16), 1, "it is a happy ghast");
+    assert!(ghast.pose().unwrap().0.dancing);
+    // Long after it has stopped looking at who patted it, and it has not come down.
+    let now = frames(&mut ghast, Pet::Ghast, now, HAPPY - 40);
+    assert_eq!((data(&ghast, 16), data(&ghast, PATTED_DATA)), (1, 0));
+    assert!(position(&ghast).y > here.feet.y + 0.9);
+    // Another pat and it is happy for as long again; then it is as it was.
+    ghast.patted(Pet::Ghast, false, None, now).unwrap();
+    let now = frames(&mut ghast, Pet::Ghast, now, HAPPY - 2);
+    assert_eq!(data(&ghast, 16), 1);
+    let now = frames(&mut ghast, Pet::Ghast, now, 4);
+    assert_eq!(data(&ghast, 16), 0);
+    assert!(!ghast.pose().unwrap().0.dancing);
+    let _ = now;
+
+    // A parrot is not patted: one that were would not dance for it, as it dances to music.
+    let parrot = Pet::Parrot(Plumage::Red);
+    let mut bird = Companion::default();
+    let now = frames(&mut bird, parrot, Instant::now(), 60);
+    assert_eq!(
+        bird.reached(
+            parrot,
+            false,
+            look_at(bird.bounds(parrot, false, now).unwrap()),
+            3.,
+            now
+        ),
+        None
+    );
+    bird.patted(parrot, false, None, now);
+    let now = frames(&mut bird, parrot, now, 30);
+    assert_eq!(data(&bird, 16), 0);
+    assert!(!bird.pose().unwrap().0.dancing);
+    assert!(position(&bird).y > here.feet.y + 0.9);
+    let _ = now;
+
+    // The rest is the model's: patted on the ground, a chicken's wings are out from its
+    // sides, and a sheepuff and an aerbunny are as broad as they are in the air.
+    for pet in [Pet::Chicken, Pet::Sheepuff, Pet::Aerbunny] {
+        let mut companion = Companion::default();
+        let now = frames(&mut companion, pet, Instant::now(), 20);
+        // The same animal at the same moments, as it is and as its entity says it is
+        // patted. Several moments: a chicken's wings beat, and are not out at every one.
+        let moments: Vec<Instant> = (0..10).map(|n| now + TICK * n / 10).collect();
+        let drawn = |companion: &Companion| -> Vec<_> {
+            moments.iter().map(|at| mesh(companion, *at).0).collect()
+        };
+        let plain = drawn(&companion);
+        let patted = Update::Metadata {
+            id: ID,
+            values: Metadata::from([(PATTED_DATA, 1)]),
+        };
+        companion.entities.apply(patted, now).unwrap();
+        let moved = plain
+            .iter()
+            .zip(drawn(&companion))
+            .flat_map(|(plain, patted)| {
+                assert_eq!(plain.vertices.len(), patted.vertices.len(), "{pet:?}");
+                let pairs = plain.vertices.iter().zip(patted.vertices);
+                pairs
+                    .map(|(a, b)| glam::Vec3::from(a.position).distance(b.position.into()))
+                    .collect::<Vec<_>>()
+            })
+            .fold(0_f32, f32::max);
+        assert!(moved > 0.05, "{pet:?}: {moved}");
+        // And a pat is what has its entity say so, for as long as it makes much of it.
+        let mut companion = Companion::default();
+        let now = frames(&mut companion, pet, Instant::now(), 20);
+        companion.patted(pet, false, None, now).unwrap();
+        let now = frames(&mut companion, pet, now, PATTED - 1);
+        assert_ne!(data(&companion, PATTED_DATA), 0, "{pet:?}");
+        frames(&mut companion, pet, now, 2);
+        assert_eq!(data(&companion, PATTED_DATA), 0, "{pet:?}");
+    }
+}
+
+/// Another player's pet that their client moves makes much of a pat on this screen too,
+/// as far as that can be shown without moving it: a cat that stays where it is sits for as
+/// long as the pat lasts, whatever is told of it, and then is as it is told again.
+#[test]
+fn a_pet_that_is_led_still_shows_a_pat() {
+    let terrain = flat();
+    let mut others = Others::default();
+    let here = owner(0.5, 0.5);
+    let mut now = Instant::now();
+    let mut frames = |others: &mut Others, ticks: u32| {
+        for _ in 0..ticks {
+            now += TICK;
+            let theirs = Theirs {
+                owner: 8,
+                pet: CAT_PET,
+                young: false,
+                name: String::new(),
+                at: here,
+                // Standing two blocks off, and staying there.
+                told: Some(told_at(2., 1., sync::STILL)),
+                look: None,
+                emote: None,
+            };
+            others.update(vec![theirs], &[], &terrain, now);
+        }
+        now
+    };
+    let at = frames(&mut others, 5);
+    let seat = position(others.companion(8).unwrap());
+    assert_eq!(data(others.companion(8).unwrap(), 16) & 1, 0);
+    others.patted(8, 3, at).unwrap();
+    frames(&mut others, 1);
+    let cat = others.companion(8).unwrap();
+    assert_eq!(data(cat, 16) & 1, 1, "it sits to the pat");
+    assert_ne!(data(cat, PATTED_DATA), 0);
+    assert_eq!(position(cat), seat, "where its owner's client has it");
+    frames(&mut others, PATTED);
+    let cat = others.companion(8).unwrap();
+    assert_eq!((data(cat, 16) & 1, data(cat, PATTED_DATA)), (0, 0));
 }
 
 fn pose_at(position: DVec3) -> sync::Pose {

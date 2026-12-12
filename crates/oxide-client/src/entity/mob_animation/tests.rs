@@ -115,13 +115,13 @@ fn rabbit_stretches_through_a_jump_from_leaving_the_ground() {
     let mut animation = MobAnimation::default();
     // On the ground there is no jump to be part-way through.
     for _ in 0..5 {
-        animation.tick_rabbit(false);
+        animation.tick_rabbit(false, 0);
         assert_eq!(animation.hop(1.), 0.);
     }
     // It leaves the ground: the jump runs its eight ticks, whether or not it has landed.
     let mut last = 0.;
     for tick in 1..=8 {
-        animation.tick_rabbit(tick < 6);
+        animation.tick_rabbit(tick < 6, 0);
         let now = animation.hop(1.);
         assert!(
             (now - tick as f32 / 8.).abs() < 1e-6,
@@ -132,19 +132,62 @@ fn rabbit_stretches_through_a_jump_from_leaving_the_ground() {
         last = now;
     }
     // Then it is over, until it leaves the ground again.
-    animation.tick_rabbit(false);
+    animation.tick_rabbit(false, 0);
     assert_eq!((animation.hop(0.), animation.hop(1.)), (0., 0.));
-    animation.tick_rabbit(false);
+    animation.tick_rabbit(false, 0);
     assert_eq!(animation.hop(1.), 0.);
-    animation.tick_rabbit(true);
+    animation.tick_rabbit(true, 0);
     assert!(animation.hop(1.) > 0.);
     // Staying in the air, as in a long fall, does not begin another.
     for _ in 0..8 {
-        animation.tick_rabbit(true);
+        animation.tick_rabbit(true, 0);
     }
     assert_eq!(animation.hop(1.), 0.);
-    animation.tick_rabbit(true);
+    animation.tick_rabbit(true, 0);
     assert_eq!(animation.hop(1.), 0.);
+}
+
+/// A patted pet rabbit goes through a hop at each new pat, on the ground as well: one whose
+/// owner's client moves it cannot be made to leave it here. A pat that is still the same one
+/// begins no other.
+#[test]
+fn a_rabbit_hops_at_each_new_pat() {
+    let mut animation = MobAnimation::default();
+    animation.tick_rabbit(false, 1);
+    assert!((animation.hop(1.) - 0.125).abs() < 1e-6);
+    // The same pat for the rest of the hop and after it: the one hop.
+    for _ in 0..8 {
+        animation.tick_rabbit(false, 1);
+    }
+    assert_eq!(animation.hop(1.), 0.);
+    animation.tick_rabbit(false, 1);
+    assert_eq!(animation.hop(1.), 0.);
+    // The next pat is told apart from it, and so is one after the pats are over.
+    animation.tick_rabbit(false, 2);
+    assert!(animation.hop(1.) > 0.);
+    for _ in 0..10 {
+        animation.tick_rabbit(false, 0);
+    }
+    assert_eq!(animation.hop(1.), 0.);
+    animation.tick_rabbit(false, 2);
+    assert!(animation.hop(1.) > 0.);
+}
+
+/// A patted cat's head goes over on one side, as far as a wolf's does with interest, and
+/// comes back when the pat is over.
+#[test]
+fn a_patted_cat_holds_its_head_on_one_side() {
+    let mut animation = MobAnimation::default();
+    assert_eq!(animation.interest_angle(1.), 0.);
+    for _ in 0..20 {
+        animation.tick_patted(true);
+    }
+    let over = animation.interest_angle(1.);
+    assert!((over - 0.15 * std::f32::consts::PI).abs() < 1e-3, "{over}");
+    for _ in 0..20 {
+        animation.tick_patted(false);
+    }
+    assert!(animation.interest_angle(1.) < 1e-3);
 }
 
 #[test]

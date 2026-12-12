@@ -47,6 +47,9 @@ pub enum Screen {
     /// Oxide's Pets screen: the pets to pick from, and the chosen one's name and age
     /// (`pets_menu`).
     Pets,
+    /// The Dogs screen, which the Pets screen's Dog square opens: the breeds of the dogs'
+    /// pack and their skins (`pets_menu::dogs`).
+    Dogs,
     LoginSettings,
     SaveLogin,
     Performance,
@@ -193,6 +196,9 @@ pub enum Action {
     /// Opens the Pets screen, and leaves it, keeping the name typed there.
     Pets,
     PetsDone,
+    /// Opens the Dogs screen from the Pets screen, and goes back to it.
+    Dogs,
+    DogsDone,
     PickPet(crate::pet::Pet),
     /// A click on a color under the pet's name: the digit that follows its `&`.
     PetColor(char),
@@ -266,6 +272,8 @@ pub struct Gui {
     pub pending_link: Option<String>,
     /// The pets the Pets screen draws.
     pub pet_showcase: crate::pets_menu::Showcase,
+    /// The first line the Dogs screen's list of breeds shows.
+    pub dog_scroll: usize,
     /// File names of the screenshots chat has announced: only these lines link to the folder,
     /// so a server's look-alike message stays plain text.
     pub screenshots: Vec<String>,
@@ -406,6 +414,7 @@ impl Gui {
             | Screen::Credits
             | Screen::LogoText
             | Screen::Pets
+            | Screen::Dogs
             | Screen::Performance
             | Screen::Language
             | Screen::Controls => self.options_parent != Screen::Main,
@@ -454,6 +463,30 @@ impl Gui {
         self.pet_showcase.reset();
         self.focus(false);
     }
+    /// Opens the Dogs screen over the Pets screen, whose typed name waits there. With no
+    /// dog chosen yet the first of the first breed is, and the list shows the chosen dog's
+    /// breed. Without the dogs' pack there is no such screen to open.
+    pub fn open_dogs(&mut self, size: (u32, u32)) {
+        let breeds = crate::pet::dog::breeds();
+        let Some(first) = breeds.first().and_then(|breed| breed.skins.first()) else {
+            return;
+        };
+        let breed = crate::pets_menu::dogs::breed_of(&breeds, self.options.pet);
+        if breed.is_none() {
+            self.options.pet = crate::pet::Pet::Dog(*first);
+        }
+        let (_, (w, h)) = gui_size(size);
+        let layout = crate::pets_menu::dogs::Layout::new(w, h);
+        self.dog_scroll = layout.showing(self.dog_scroll, breed.unwrap_or(0), breeds.len());
+        self.screen = Screen::Dogs;
+    }
+    /// Goes through the Dogs screen's list: `lines` further on, or back when negative.
+    pub fn scroll_dogs(&mut self, lines: i32, size: (u32, u32)) {
+        let (_, (w, h)) = gui_size(size);
+        let most = crate::pets_menu::dogs::Layout::new(w, h).most(crate::pet::dog::breeds().len());
+        let scroll = self.dog_scroll.min(most) as i32 + lines;
+        self.dog_scroll = scroll.clamp(0, most as i32) as usize;
+    }
     /// Leaves the Pets screen for Oxide Settings, keeping the name typed there. The pet and
     /// its age were set as they were chosen.
     pub fn close_pets(&mut self) {
@@ -476,6 +509,7 @@ impl Gui {
             debug_shaders: Default::default(),
             pending_link: None,
             pet_showcase: Default::default(),
+            dog_scroll: 0,
             screenshots: Vec::new(),
             chat_link_hits: Default::default(),
             chat_max_scroll: Default::default(),
@@ -1380,40 +1414,27 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
     }
 }
 
-/// Where the hint of the button under the pointer goes, on the Performance screen and in
-/// Video Settings: under the button, or over it when the screen ends first. Returns the
-/// plate and its lines; `tooltip::frame` draws its box.
-fn hint_plate(
-    gui: &Gui,
-    b: &Builder<'_>,
-    w: f32,
-    h: f32,
-    mouse: [f32; 2],
-) -> Option<([f32; 4], Vec<String>)> {
+/// How wide a button's hint is before it goes onto another line: later Minecraft's 170
+/// (Tooltip.MAX_WIDTH).
+const HINT_WIDTH: f32 = 170.;
+
+/// The hint of the button under the pointer, on the Performance screen and in Video
+/// Settings, in lines no wider than `HINT_WIDTH`. `tooltip::draw` puts them beside the
+/// pointer, which they follow as later Minecraft's tooltips do: there is none while a
+/// slider is dragged, which the pointer is busy with.
+fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Option<Vec<String>> {
     if !matches!(gui.screen, Screen::Performance | Screen::VideoSettings)
         || gui.active_slider.is_some()
     {
         return None;
     }
-    let (rect, hint) = buttons(gui, w, h).into_iter().find_map(|button| {
+    let hint = buttons(gui, w, h).into_iter().find_map(|button| {
         if !inside(mouse, button.rect) {
             return None;
         }
-        button_hint(gui.screen, button.action).map(|hint| (button.rect, hint))
+        button_hint(gui.screen, button.action)
     })?;
-    let lines = wrap_words(hint, b, 192.);
-    let width = lines.iter().map(|line| b.width(line)).fold(0., f32::max) + 8.;
-    let height = lines.len() as f32 * 10. + 6.;
-    let below = rect[1] + rect[3] + 2.;
-    let top = if below + height <= h - 2. {
-        below
-    } else {
-        (rect[1] - height - 2.).max(2.)
-    };
-    let left = (rect[0] + (rect[2] - width) / 2.)
-        .floor()
-        .clamp(2., (w - width - 2.).max(2.));
-    Some(([left, top, width, height], lines))
+    Some(wrap_words(hint, b, HINT_WIDTH))
 }
 
 fn performance_grid_top(height: f32) -> f32 {

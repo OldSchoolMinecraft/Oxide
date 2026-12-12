@@ -40,7 +40,8 @@ pub const SITTING: u8 = 1;
 pub const SNEAKING: u8 = 2;
 /// It runs.
 pub const SPRINTING: u8 = 4;
-/// It dances to the music.
+/// It dances to the music; or, for a mini ghast, it has been patted and is a happy ghast
+/// (`Body::dancing`).
 pub const DANCING: u8 = 8;
 /// It stays where it is: if its distance from its owner changed, that was the owner.
 pub const STILL: u8 = 16;

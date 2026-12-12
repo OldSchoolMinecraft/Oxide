@@ -19,6 +19,7 @@ use glam::{DVec3, Quat};
 use std::sync::Mutex;
 use web_time::Instant;
 
+pub mod dogs;
 mod order;
 
 /// Kinds of pet in a row of the grid: the seventeen and none take three rows of six.
@@ -176,9 +177,12 @@ impl Layout {
 
     /// The variants the row under the grid shows for the chosen pet: none for a kind that has
     /// only itself.
+    ///
+    /// Nor for a dog: the dogs come by the hundred, and have a screen of their own to be
+    /// chosen on (`dogs`), which their square opens.
     pub fn variants(chosen: Pet) -> Vec<Pet> {
         let variants = chosen.variants();
-        if variants.len() > 1 {
+        if variants.len() > 1 && !matches!(chosen, Pet::Dog(_)) {
             variants
         } else {
             Vec::new()
@@ -186,7 +190,7 @@ impl Layout {
     }
 
     /// Whether the pointer is on a kind's square, rather than on a variant's or on nothing.
-    fn on_kind(&self, p: [f32; 2]) -> bool {
+    pub fn on_kind(&self, p: [f32; 2]) -> bool {
         (0..Pet::kinds().len()).any(|index| inside(p, self.tile(index)))
     }
 
@@ -208,12 +212,16 @@ struct State {
     entities: Entities,
     terrain: Terrain,
     opened: Instant,
+    /// How many choices the entities were made for: the dogs come with their pack, which
+    /// may be brought in while the screen is open.
+    choices: usize,
 }
 
 impl State {
     fn new(now: Instant) -> Self {
         let mut entities = Entities::default();
-        for (index, pet) in Pet::choices().iter().enumerate() {
+        let choices = Pet::choices();
+        for (index, pet) in choices.iter().enumerate() {
             for young in [false, true] {
                 let Some((mob, metadata)) = pet.standing(young) else {
                     continue;
@@ -235,6 +243,7 @@ impl State {
             entities,
             terrain: Terrain::empty(),
             opened: now,
+            choices: choices.len(),
         }
     }
 }
@@ -249,11 +258,18 @@ impl Showcase {
     /// argument is how long the screen has been open, in seconds.
     fn with<R>(&self, now: Instant, draw: impl FnOnce(&Entities, f32) -> R) -> R {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let choices = Pet::choices();
+        if state
+            .as_ref()
+            .is_some_and(|state| state.choices != choices.len())
+        {
+            *state = None;
+        }
         let state = state.get_or_insert_with(|| State::new(now));
         state.entities.advance(now, &state.terrain);
         // The screen's world is empty, so nothing in it has ground under it. A pet that walks
         // stands all the same, as it does beside its owner: a chicken's wings stay folded.
-        for (index, pet) in Pet::choices().iter().enumerate() {
+        for (index, pet) in choices.iter().enumerate() {
             if pet.flies() {
                 continue;
             }
@@ -476,8 +492,11 @@ pub fn draw_note(
     size: [f32; 2],
 ) {
     let line = if let Some(pet) = layout.pet_at(mouse, chosen) {
-        // A kind's square names the kind; a variant's names the variant.
-        if layout.on_kind(mouse) {
+        // A kind's square names the kind; a variant's names the variant. The dogs' square
+        // opens their own screen.
+        if layout.on_kind(mouse) && matches!(pet, Pet::Dog(_)) {
+            "Dog: click to choose a breed".to_owned()
+        } else if layout.on_kind(mouse) {
             pet.kind_label().to_owned()
         } else {
             pet.label().to_owned()

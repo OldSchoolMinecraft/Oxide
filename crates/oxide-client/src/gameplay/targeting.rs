@@ -154,6 +154,8 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             164 => (0.3, 1.45),
             // The mini player (`pet::MINI_PLAYER`).
             165 => (0.3, 0.9),
+            // A dog (`pet::DOG`).
+            166 => (0.6, 0.85),
             _ => return None,
         },
         Kind::Object { kind: 1, .. } => (1.5, 0.6),

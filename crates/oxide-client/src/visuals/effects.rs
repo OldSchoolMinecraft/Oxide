@@ -29,6 +29,8 @@ pub struct Effects {
     /// Signals each time a running sound download has more files ready.
     download: Option<std::sync::mpsc::Receiver<()>>,
     sounds: BTreeMap<String, Vec<rodio::buffer::SamplesBuffer>>,
+    /// `pet::sounds::generation` when the pets' own sounds were last read.
+    pet_sounds: u64,
     sinks: Vec<ActiveSound>,
     sound_volume: f32,
     music_volume: f32,
@@ -119,6 +121,7 @@ impl Effects {
             roots,
             download,
             sounds: BTreeMap::new(),
+            pet_sounds: 0,
         }
     }
     /// Pick up files a running download has finished since the last frame.
@@ -397,29 +400,10 @@ impl Effects {
         if self.audio.is_none() || self.sound_volume == 0. || self.sinks.len() >= 256 {
             return;
         }
-        if !self.sounds.contains_key(name) {
-            let clips: Vec<_> = crate::audio_assets::clips(&self.roots, name)
-                .into_iter()
-                .filter_map(|bytes| {
-                    let source = decode_clip(bytes)?;
-                    // Like Paulscode's SoundBuffer, keep decoded PCM continuous
-                    // across Vorbis packets and share it between overlapping plays.
-                    Some(rodio::buffer::SamplesBuffer::new(
-                        source.channels(),
-                        source.sample_rate(),
-                        source.collect::<Vec<_>>(),
-                    ))
-                })
-                .collect();
-            if clips.is_empty() && self.download.is_none() {
-                eprintln!("Missing local sound: {name}");
-            }
-            self.sounds.insert(name.into(), clips);
-        }
-        let clips = &self.sounds[name];
-        if clips.is_empty() {
+        if !self.load(name) {
             return;
         }
+        let clips = &self.sounds[name];
         // Paulscode clamps pitch before playback. Apply it before any mixer
         // format queries, rather than changing a sink's rate lazily.
         // SoundPool has its own java.util.Random and calls nextInt(size),
@@ -451,6 +435,54 @@ impl Effects {
             volume,
             spatial,
         });
+    }
+
+    /// Whether there is a recording of the sound `name` to play, reading its files the first
+    /// time it is asked for. A pet's own sound (`pet::sounds`) is looked for where those are
+    /// kept, and is no cause for complaint when it is not there: it is had or not as the
+    /// player has brought it in, and is read again when what is there changes.
+    fn load(&mut self, name: &str) -> bool {
+        use crate::pet::sounds;
+        let pets = name.strip_prefix(sounds::PREFIX);
+        if pets.is_some() && self.pet_sounds != sounds::generation() {
+            self.pet_sounds = sounds::generation();
+            self.sounds
+                .retain(|name, _| !name.starts_with(sounds::PREFIX));
+        }
+        if !self.sounds.contains_key(name) {
+            let files = match pets {
+                Some(name) => crate::audio_assets::clips(&[sounds::root()], name),
+                None => crate::audio_assets::clips(&self.roots, name),
+            };
+            let clips: Vec<_> = files
+                .into_iter()
+                .filter_map(|bytes| {
+                    let source = decode_clip(bytes)?;
+                    // Like Paulscode's SoundBuffer, keep decoded PCM continuous
+                    // across Vorbis packets and share it between overlapping plays.
+                    Some(rodio::buffer::SamplesBuffer::new(
+                        source.channels(),
+                        source.sample_rate(),
+                        source.collect::<Vec<_>>(),
+                    ))
+                })
+                .collect();
+            if clips.is_empty() && self.download.is_none() && pets.is_none() {
+                eprintln!("Missing local sound: {name}");
+            }
+            self.sounds.insert(name.into(), clips);
+        }
+        !self.sounds[name].is_empty()
+    }
+
+    /// Plays what a patted pet says (`pet::Voice`) where the pet is: its own sound, or the
+    /// one it has to fall back on where there is no recording of that.
+    pub fn pet_voice(&mut self, voice: crate::pet::Voice, position: DVec3, listener: DVec3) {
+        let (name, pitch) = match voice.fallback {
+            Some(fallback) if self.audio.is_some() && !self.load(voice.name) => fallback,
+            _ => (voice.name, voice.pitch),
+        };
+        self.sound(name, voice.volume, pitch, position, listener);
     }
     pub fn build(
         &self,

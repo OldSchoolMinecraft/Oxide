@@ -216,7 +216,13 @@ fn model_root<'a>(posed: &crate::emote::PosedModel, placed: &'a [Mat4]) -> Optio
 
 /// ModelBox's corners and faces (+X, -X, -Y, +Y, -Z, +Z), as `model_box::cuboid` has them, for
 /// a cube of any size with its texture counted in the model's own texels.
-fn cube_faces(b: &mut Builder<'_>, transform: Mat4, cube: &Cube, uv_size: [f32; 2], layer: u32) {
+pub(super) fn cube_faces(
+    b: &mut Builder<'_>,
+    transform: Mat4,
+    cube: &Cube,
+    uv_size: [f32; 2],
+    layer: u32,
+) {
     let transform = if cube.rotation == [0.; 3] {
         transform
     } else {

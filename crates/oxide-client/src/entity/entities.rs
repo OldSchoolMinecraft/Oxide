@@ -395,8 +395,14 @@ impl Entity {
             if matches!(self.kind, Kind::Mob(50)) {
                 self.mob_animation.tick_fuse(self.byte(16) as i8);
             }
+            // What a pet's model shows of a pat (`pet::PATTED_DATA`): a cat's head goes over
+            // on one side, and a rabbit's legs go through a hop at each new pat.
+            let patted = self.byte(crate::pet::PATTED_DATA);
+            if matches!(self.kind, Kind::Mob(crate::pet::CAT | crate::pet::DOG)) {
+                self.mob_animation.tick_patted(patted != 0);
+            }
             if matches!(self.kind, Kind::Mob(crate::pet::RABBIT)) {
-                self.mob_animation.tick_rabbit(self.airborne);
+                self.mob_animation.tick_rabbit(self.airborne, patted);
             }
             if matches!(self.kind, Kind::Mob(crate::pet::PARROT)) {
                 self.mob_animation.tick_parrot(self.airborne);

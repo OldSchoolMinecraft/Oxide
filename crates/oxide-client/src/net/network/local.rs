@@ -406,7 +406,7 @@ impl Session {
                 Command::Entity { id, attack: true } => {
                     world.attack_entity(id, &mut session.inventory)
                 }
-                Command::Hit(_) | Command::Mining(_) | Command::Release => {}
+                Command::Hit(_) | Command::Mining(_) | Command::Release | Command::Pat => {}
             }
             if held.is_some() {
                 session.inventory.slots[index] = held;

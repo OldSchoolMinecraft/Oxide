@@ -2243,11 +2243,17 @@ fn nearby_drops_merge() -> Result<()> {
     for _ in 0..30 {
         world.tick()?;
     }
+    // Only the drops lying on the floor count. The world around it keeps ticking on a clock
+    // seed, and tall grass a random tick pops there now and then leaves seeds.
+    let on_floor = |position: DVec3| {
+        let from = position - floor.as_dvec3();
+        (-2. ..5.).contains(&from.x) && (1. ..3.).contains(&from.y) && (-2. ..3.).contains(&from.z)
+    };
     let mut counts: Vec<(u16, u8)> = world
         .entities
         .values()
         .filter_map(|e| match e.kind {
-            Kind::Item { stack, .. } => Some((stack.id, stack.count)),
+            Kind::Item { stack, .. } if on_floor(e.position) => Some((stack.id, stack.count)),
             _ => None,
         })
         .collect();

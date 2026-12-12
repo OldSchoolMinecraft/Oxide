@@ -85,6 +85,45 @@ pub fn draw<S: AsRef<str>>(b: &mut Builder<'_>, lines: &[S], mouse: [i32; 2], si
     }
 }
 
+/// A button's hint beside the pointer at `mouse`, which it follows: several lines that are
+/// all of a kind, ten pixels apart, in the box of the style chosen. It is placed as later
+/// Minecraft places a button's tooltip (DefaultTooltipPositioner): twelve pixels right of
+/// the pointer and twelve up, to the pointer's left where that would leave the screen's
+/// right, and kept within the screen above and below.
+pub fn hint<S: AsRef<str>>(b: &mut Builder<'_>, lines: &[S], mouse: [i32; 2], size: [i32; 2]) {
+    if lines.is_empty() {
+        return;
+    }
+    let [x, y, width, height] = hint_place(b, lines, mouse, size);
+    frame(b, [x as f32, y as f32, width as f32, height as f32]);
+    for (row, line) in lines.iter().enumerate() {
+        b.text(
+            line.as_ref(),
+            x as f32,
+            (y + row as i32 * 10) as f32,
+            [1.; 3],
+        );
+    }
+}
+
+/// Where `hint` puts its lines: their corner, and how wide and high they are together. The
+/// box is four pixels larger all round.
+pub fn hint_place<S: AsRef<str>>(
+    b: &Builder<'_>,
+    lines: &[S],
+    mouse: [i32; 2],
+    size: [i32; 2],
+) -> [i32; 4] {
+    let (width, height) = extent(b, lines);
+    let width = width.ceil() as i32;
+    let mut x = mouse[0] + 12;
+    if x + width + 4 > size[0] {
+        x = (mouse[0] - 12 - width).max(4);
+    }
+    let y = (mouse[1] - 12).min(size[1] - height - 4).max(4);
+    [x, y, width, height]
+}
+
 /// The box of the style chosen, about text that takes up `[x, y, width, height]` in GUI
 /// pixels: the text is the caller's to draw.
 pub fn frame(b: &mut Builder<'_>, [x, y, width, height]: [f32; 4]) {

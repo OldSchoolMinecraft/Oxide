@@ -93,6 +93,14 @@ fn kinds_are_one_of_each_animal_and_variants_its_coats() {
     assert_eq!(Layout::variants(Pet::Cat(Coat::Tabby)).len(), 5);
 }
 
+/// The dogs have no row under the grid, however many there are: they are chosen on a
+/// screen of their own (`dogs`).
+#[test]
+fn a_dog_has_no_row_of_variants() {
+    assert!(Layout::variants(Pet::Dog(1)).is_empty());
+    assert!(Layout::variants(Pet::Dog(77)).is_empty());
+}
+
 #[test]
 fn pointer_finds_the_pet_and_the_color_under_it() {
     let layout = Layout::new(427., 240.);
