@@ -1044,7 +1044,7 @@ impl Gui {
     /// between the list and the buttons when something needs saying.
     fn draw_mods(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let l = crate::menus::Layout::mods(w, h, self.mods.len());
-        crate::menus::mods(b, &l, self.list.scrolled, &self.mods, self.selected);
+        crate::menus::mods(b, &l, self.list.scrolled, &self.mods);
         let middle = (w / 2.).floor();
         b.center("Mods", middle, 16., [1.; 3]);
         if self.mods.is_empty() {

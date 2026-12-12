@@ -108,43 +108,59 @@ fn mods_screen_renders() -> Result<()> {
     gui.screen = Screen::Mods;
     let empty = capture(&gui, "empty")?;
     assert_ne!(title, empty);
+    let row = |id: &str, name: &str, version: &str, description: &str| ModRow {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        description: description.into(),
+        detail: id.into(),
+        on: true,
+        usable: true,
+        ..ModRow::default()
+    };
     gui.mods = vec![
+        row(
+            "toggle-sneak",
+            "ToggleSneak",
+            "1.1.1",
+            "A key that turns sneaking on and off.",
+        ),
         ModRow {
-            id: "toggle-sneak".into(),
-            name: "ToggleSneak".into(),
-            version: "1.1.1".into(),
-            description: "A key that turns sneaking on and off.".into(),
-            detail: "toggle-sneak".into(),
-            on: true,
-            usable: true,
-        },
-        ModRow {
-            id: "compass".into(),
-            name: "Compass Strip".into(),
-            version: "0.3.0".into(),
-            description: "A compass across the top of the screen, with a much longer \
-                          description than the row has room for."
-                .into(),
-            detail: "compass".into(),
             on: false,
-            usable: true,
+            ..row(
+                "compass",
+                "Compass Strip",
+                "0.3.0",
+                "A compass across the top of the screen, with a much longer description \
+                 than the row has room for.",
+            )
         },
         ModRow {
-            id: "broken".into(),
-            name: "broken".into(),
-            version: String::new(),
-            description: String::new(),
-            detail: "Not loaded: mod.json is not JSON".into(),
+            on: false,
+            failed: true,
+            detail: "Stopped: too many errors: main.luau:12: attempt to index nil".into(),
+            ..row("clock", "Clock", "2.0.0", "The time of day on the HUD.")
+        },
+        ModRow {
             on: false,
             usable: false,
+            failed: true,
+            detail: "Not loaded: mod.json is not JSON".into(),
+            ..row("broken", "broken", "", "")
         },
     ];
-    gui.selected = Some(0);
     let listed = capture(&gui, "listed")?;
     assert_ne!(empty, listed);
-    gui.selected = Some(1);
+    // Two ticked, one of them on and one off: both buttons are live.
+    gui.mods[0].checked = true;
+    gui.mods[1].checked = true;
+    let ticked = capture(&gui, "ticked")?;
+    assert_ne!(listed, ticked);
+    for row in gui.mods.iter_mut().filter(|row| row.usable) {
+        row.checked = true;
+    }
     gui.mods_notice = "Compass Strip cannot run: it needs the mod osm.core".into();
-    assert_ne!(listed, capture(&gui, "second-selected")?);
+    assert_ne!(ticked, capture(&gui, "all-ticked")?);
     Ok(())
 }
 

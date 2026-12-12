@@ -20,8 +20,9 @@ Put the mod's folder, or its `.oxmod` file, in `mods/local/` in Oxide's data fol
 | macOS | `~/Library/Application Support/OxideClient` |
 
 The title screen's **Mods** button, beside Texture Packs, opens the Mods screen: the mods
-installed, each with its name, version and what it says of itself, and ON or OFF. Select one
-and press **Disable** or **Enable** (or click it twice) to switch it; the choice is kept.
+installed, each with a tick box, its name, version and what it says of itself, and ON or OFF.
+Click a mod to tick it, tick as many as you like (or **Select all**), and press **Disable** or
+**Enable** to switch all the ticked ones at once; the choices are kept.
 **Open mods folder** shows the folder above, and a mod put there while the screen is open
 joins the list and starts without a restart. A mod that could not be loaded is listed in red
 with the reason.

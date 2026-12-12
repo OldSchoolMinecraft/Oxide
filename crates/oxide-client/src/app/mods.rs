@@ -163,7 +163,8 @@ impl App {
     pub(super) fn open_mods_screen(&mut self) {
         self.mods.rescan();
         self.gui.list = Default::default();
-        self.gui.selected = None;
+        // Nothing is ticked when the screen opens.
+        self.gui.mods.clear();
         self.gui.mods_notice = if self.mods.active() {
             String::new()
         } else {
@@ -181,13 +182,15 @@ impl App {
         self.sync_mods_screen();
     }
 
-    /// The Mods screen's rows from the host's, with the same mod still selected.
+    /// The Mods screen's rows from the host's, with the same mods still ticked.
     fn sync_mods_screen(&mut self) {
-        let chosen = self
+        let ticked: Vec<String> = self
             .gui
-            .selected
-            .and_then(|row| self.gui.mods.get(row))
-            .map(|row| row.id.clone());
+            .mods
+            .iter()
+            .filter(|row| row.checked)
+            .map(|row| row.id.clone())
+            .collect();
         self.gui.mods = self
             .mods
             .rows()
@@ -197,14 +200,18 @@ impl App {
                     mod_host::Source::Local => row.id.clone(),
                     mod_host::Source::Dev => format!("{} (--mod-dev)", row.id),
                 };
-                let (detail, usable) = match &row.status {
-                    mod_host::Status::Enabled | mod_host::Status::Disabled => (from, true),
-                    mod_host::Status::Faulted(reason) => (format!("Stopped: {reason}"), true),
-                    mod_host::Status::Rejected(reason) => (format!("Not loaded: {reason}"), false),
+                let (detail, usable, failed) = match &row.status {
+                    mod_host::Status::Enabled | mod_host::Status::Disabled => (from, true, false),
+                    mod_host::Status::Faulted(reason) => (format!("Stopped: {reason}"), true, true),
+                    mod_host::Status::Rejected(reason) => {
+                        (format!("Not loaded: {reason}"), false, true)
+                    }
                 };
                 menus::ModRow {
                     on: row.status == mod_host::Status::Enabled,
                     usable,
+                    failed,
+                    checked: usable && ticked.contains(&row.id),
                     detail,
                     id: row.id,
                     name: row.name,
@@ -213,23 +220,25 @@ impl App {
                 }
             })
             .collect();
-        self.gui.selected = chosen
-            .and_then(|id| self.gui.mods.iter().position(|row| row.id == id))
-            .or((!self.gui.mods.is_empty()).then_some(0));
     }
 
-    /// The Mods screen's Enable or Disable: the selected mod is switched, and the choice kept.
-    pub(super) fn toggle_selected_mod(&mut self) {
-        let Some(row) = self.gui.selected.and_then(|row| self.gui.mods.get(row)) else {
-            return;
-        };
-        if !row.usable {
-            return;
+    /// The Mods screen's Enable or Disable: every ticked mod that is not already so is
+    /// switched, and the choices kept. The boxes stay ticked, to switch them back.
+    pub(super) fn switch_checked_mods(&mut self, enable: bool) {
+        let ids: Vec<String> = self
+            .gui
+            .mods
+            .iter()
+            .filter(|row| row.usable && row.checked && row.on != enable)
+            .map(|row| row.id.clone())
+            .collect();
+        let mut problems = Vec::new();
+        for id in ids {
+            if let Err(problem) = self.mods.set_enabled(&id, enable) {
+                problems.push(problem);
+            }
         }
-        self.gui.mods_notice = match self.mods.set_enabled(&row.id.clone(), !row.on) {
-            Ok(_) => String::new(),
-            Err(problem) => problem,
-        };
+        self.gui.mods_notice = problems.join(" ");
         self.sync_mods_screen();
     }
 
@@ -306,7 +315,7 @@ impl App {
     }
     pub(super) fn open_mods_screen(&mut self) {}
     pub(super) fn refresh_mods_screen(&mut self) {}
-    pub(super) fn toggle_selected_mod(&mut self) {}
+    pub(super) fn switch_checked_mods(&mut self, _enable: bool) {}
     pub(super) fn open_mods_folder(&mut self) -> Result<()> {
         Ok(())
     }

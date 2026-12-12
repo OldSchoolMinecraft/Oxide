@@ -342,12 +342,11 @@ impl Gui {
                     return Some(Action::Select(row));
                 }
             }
-            // A click selects a mod; a second click on it switches it.
+            // A click anywhere on a mod's row ticks its box, or clears it.
             Screen::Mods => {
                 let l = crate::menus::Layout::mods(w, h, self.mods.len());
-                if let Press::Slot(row, again) = self.list.press(&l, p) {
-                    self.selected = Some(row);
-                    return again.then_some(Action::ToggleMod);
+                if let Press::Slot(row, _) = self.list.press(&l, p) {
+                    return Some(Action::CheckMod(row));
                 }
             }
             Screen::Language => {
