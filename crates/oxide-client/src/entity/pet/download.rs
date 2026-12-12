@@ -13,7 +13,7 @@
 //! The manifest of the archive the client was built with is compiled in
 //! (`assets/pets/pets.json`), and is the one followed when the server has none to give: the
 //! archive alone on the server is enough.
-use super::{Coat, Fur, Plumage, Sheet, dragon, upright, valid_texture};
+use super::{Coat, Fur, Plumage, Sheet, dragon, sounds, upright, valid_texture};
 use crate::assets::default_textures::{agent, get, sha256, write};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -52,6 +52,9 @@ fn wanted() -> impl Iterator<Item = Wanted> {
         .chain(upright::ENDERMAN_FILES.map(|file| ("enderman", file)))
         .chain([("herobrine", upright::HEROBRINE_FILE)])
         .chain(Plumage::ALL.map(|plumage| ("parrot", plumage.file())))
+        // What the patted say that Beta has no sound for: filed with the textures, and
+        // fetched with them.
+        .chain(sounds::files().map(|(folder, file, _)| (folder, file)))
 }
 
 /// The textures `folder` does not have.

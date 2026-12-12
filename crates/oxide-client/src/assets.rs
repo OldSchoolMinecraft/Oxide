@@ -833,6 +833,8 @@ impl Atlas {
                     image::imageops::resize(skin, side, side, image::imageops::FilterType::Nearest);
             }
         }
+        // A patted pet ghast is a happy one, whose face is painted over this ghast's own.
+        crate::pet::ghast::set_skin(&self.skins[Skin::Ghast as usize]);
     }
 
     fn preview() -> Self {

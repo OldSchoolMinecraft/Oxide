@@ -469,17 +469,18 @@ impl App {
             return Ok(());
         };
         let creative = self.remote.as_ref().is_some_and(|s| s.creative());
+        let reach = if creative {
+            targeting::Reach::CREATIVE
+        } else {
+            targeting::Reach::SURVIVAL
+        };
         self.target = targeting::pick_within(
             terrain,
             self.remote.as_ref().map(|s| &s.entities),
             self.camera.eye(),
             self.camera.forward().as_dvec3(),
             now,
-            if creative {
-                targeting::Reach::CREATIVE
-            } else {
-                targeting::Reach::SURVIVAL
-            },
+            reach,
         );
         let inventory = self
             .remote
@@ -493,9 +494,16 @@ impl App {
                     && s.health > 0
                     && s.spawn.is_some()
             });
+        // A sneaking player's right click of an empty hand on a pet pats it. The pets are no
+        // server's entities, so `target` knows nothing of them.
+        let pat = (allowed && self.using_item && self.sneaking() && inventory.held().is_none())
+            .then(|| self.pet_under_hand(terrain, reach.entity, now))
+            .flatten();
+        let mut patted = false;
         let input = interactions::InteractionInput {
             attack: allowed && self.attacking && self.hand.can_mine(),
             use_item: allowed && self.using_item,
+            pat: pat.is_some(),
             target: self.target,
             held: inventory.held(),
             in_water: interactions::eyes_in_water(
@@ -677,6 +685,8 @@ impl App {
                         queued.push(command);
                     }
                 }
+                // The game's own: the session is told nothing of it.
+                Command::Pat => patted = true,
                 _ => {
                     if let interactions::Command::Entity { id, attack: true } = command {
                         self.last_entity_attack = Some((id, now));
@@ -737,6 +747,9 @@ impl App {
         }
         if used_item {
             self.swing_arm();
+        }
+        if let Some(whose) = pat.filter(|_| patted) {
+            self.pat(whose, now);
         }
         Ok(())
     }

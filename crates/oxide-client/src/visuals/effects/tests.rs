@@ -1,5 +1,44 @@
 use super::*;
 
+/// The pets' own sounds (`pet::sounds`) are a later Minecraft's recordings: each of those in
+/// `OXIDE_TEST_PETS`' `sounds` is read as Beta's are, into sound of some length. And a sound
+/// is found by the name the game plays it by.
+#[test]
+#[ignore = "needs the pets' sounds: OXIDE_TEST_PETS names a pets folder with them in its sounds"]
+fn pet_sounds_are_read_as_betas_are() {
+    use crate::pet::sounds;
+    let root = std::path::PathBuf::from(std::env::var("OXIDE_TEST_PETS").expect("OXIDE_TEST_PETS"))
+        .join(sounds::FOLDER);
+    let mut read = 0;
+    for name in [
+        sounds::CAT_PURR,
+        sounds::ENDERMAN_IDLE,
+        sounds::HAPPY_GHAST,
+        sounds::GHASTLING,
+    ] {
+        let place = name.strip_prefix(sounds::PREFIX).unwrap();
+        let clips = crate::audio_assets::clips(std::slice::from_ref(&root), place);
+        assert!(
+            !clips.is_empty(),
+            "{name} has no files under {}",
+            root.display()
+        );
+        for (index, bytes) in clips.into_iter().enumerate() {
+            let source = decode_clip(bytes).unwrap_or_else(|| panic!("{name} {index} is not read"));
+            let (channels, rate) = (source.channels(), source.sample_rate());
+            let samples: Vec<f32> = source.collect();
+            let seconds = samples.len() as f32 / f32::from(channels) / rate as f32;
+            assert!(
+                (0.1..30.).contains(&seconds) && samples.iter().any(|sample| sample.abs() > 0.01),
+                "{name} {index}: {seconds} s"
+            );
+            read += 1;
+        }
+    }
+    println!("{read} sounds read");
+    assert_eq!(read, sounds::files().count());
+}
+
 #[test]
 #[ignore = "requires local Java PCM oracle and user-owned Ogg resources"]
 fn compare_java_ogg_pcm() {

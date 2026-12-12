@@ -879,14 +879,16 @@ fn build_filtered_into<'a>(
                 52 => Skin::Spider,
                 53 | 54 => Skin::Zombie,
                 55 => Skin::Slime,
-                // 156 is a pet's mini ghast (`pet::MINI_GHAST`).
-                56 | 156 => {
+                56 => {
                     if entity.byte(16) != 0 {
                         Skin::GhastFire
                     } else {
                         Skin::Ghast
                     }
                 }
+                // A pet's mini ghast (`pet::MINI_GHAST`), whose 16 is not a fireball's
+                // charge: a patted one is a happy ghast, and never an angry one.
+                156 => Skin::Ghast,
                 57 => Skin::PigZombie,
                 90 => Skin::Pig,
                 91 => Skin::Sheep,
@@ -1034,6 +1036,13 @@ fn build_filtered_into<'a>(
                 b.material = Material::Wide(layer);
                 cat(&mut b, entity, now);
             }
+            // A dog is its pack's: without the pack, or a layer for each page of its skin,
+            // there is none to draw.
+            Kind::Mob(crate::pet::DOG) => {
+                if dog::dog(&mut b, entity, now).is_none() {
+                    continue;
+                }
+            }
             Kind::Mob(crate::pet::RABBIT) => {
                 // A rabbit waits for a layer as the cat does.
                 let fur = crate::pet::rabbit::Fur::from_index(entity.byte(18));
@@ -1099,15 +1108,22 @@ fn build_filtered_into<'a>(
                     (_, 0) => crate::pet::GHAST_SCALE.0,
                     _ => crate::pet::GHAST_SCALE.1,
                 };
-                b.add(Part::java(
-                    [0., 8., 0.],
-                    [-8., -8., -8.],
-                    [16., 16., 16.],
-                    [0, 0],
-                ));
+                // A pet's 16 says it has been patted into a happy ghast: it is drawn as
+                // one where the happy ghast's texture is to be had.
+                let happy = *id == crate::pet::MINI_GHAST
+                    && entity.byte(16) != 0
+                    && ghast::happy(&mut b, entity, now).is_some();
+                if !happy {
+                    b.add(Part::java(
+                        [0., 8., 0.],
+                        [-8., -8., -8.],
+                        [16., 16., 16.],
+                        [0, 0],
+                    ));
+                }
                 let mut random = crate::biome::JavaRandom::new(1660);
                 let age = now.saturating_duration_since(entity.created).as_secs_f32() * 20.;
-                for i in 0..9 {
+                for i in 0..if happy { 0 } else { 9 } {
                     let length = (8 + random.int(7)) as f32;
                     b.add(
                         Part::java(
@@ -2055,7 +2071,9 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
     (terrain, entities)
 }
 
+mod dog;
 mod dragon;
+mod ghast;
 mod models;
 mod parrot;
 mod props;

@@ -109,6 +109,18 @@ impl Gui {
             let layout = crate::pets_menu::Layout::new(w, h);
             crate::pets_menu::draw_note(&mut b, &layout, self.options.pet, mouse, [w, h]);
         }
+        if self.screen == Screen::Dogs {
+            use crate::pets_menu::dogs;
+            dogs::draw_note(
+                &mut b,
+                &dogs::Layout::new(w, h),
+                &crate::pet::dog::breeds(),
+                self.options.pet,
+                self.dog_scroll,
+                mouse,
+                [w, h],
+            );
+        }
         if self.screen == Screen::Achievements {
             // Keyboard.getKeyName of the inventory key, for the first achievement's note.
             let key = format!("{:?}", self.options.bindings[6]);
@@ -133,12 +145,14 @@ impl Gui {
         if self.screen == Screen::Multiplayer && self.settings_error.is_empty() {
             self.draw_server_note(&mut b, w, h, mouse);
         }
-        if let Some(([x, y, width, height], lines)) = hint_plate(self, &b, w, h, mouse) {
-            // The box every tooltip has, about the lines four pixels inside the plate.
-            crate::tooltip::frame(&mut b, [x + 4., y + 4., width - 8., height - 8.]);
-            for (row, line) in lines.iter().enumerate() {
-                b.text(line, x + 4., y + 4. + row as f32 * 10., [1.; 3]);
-            }
+        if let Some(lines) = hint_lines(self, &b, w, h, mouse) {
+            // Beside the pointer and going where it goes, in the box every tooltip has.
+            crate::tooltip::hint(
+                &mut b,
+                &lines,
+                mouse.map(|v| v as i32),
+                [w as i32, h as i32],
+            );
         }
 
         self.draw_error(&mut b, w, h);
@@ -202,6 +216,7 @@ impl Gui {
                     | Screen::Credits
                     | Screen::LogoText
                     | Screen::Pets
+                    | Screen::Dogs
                     | Screen::Performance
                     | Screen::Controls
             ) && self.options_parent == Screen::Main)
@@ -228,6 +243,7 @@ impl Gui {
                 | Screen::Credits
                 | Screen::LogoText
                 | Screen::Pets
+                | Screen::Dogs
                 | Screen::Performance
                 | Screen::Controls
                 | Screen::Statistics
@@ -270,6 +286,18 @@ impl Gui {
             Screen::Pause => self.draw_pause(b, w, h),
             Screen::LogoText => self.draw_logo_text(b, w),
             Screen::Pets => self.draw_pets(b, w, h, mouse),
+            Screen::Dogs => {
+                use crate::pets_menu::dogs;
+                dogs::draw(
+                    b,
+                    &dogs::Layout::new(w, h),
+                    &self.pet_showcase,
+                    &crate::pet::dog::breeds(),
+                    (self.options.pet, self.options.pet_kitten),
+                    self.dog_scroll,
+                    mouse,
+                );
+            }
             Screen::Waypoints => self.draw_waypoints(b, w),
             Screen::AddWaypoint => {
                 b.center("Add Waypoint", w / 2., 48., [1.; 3]);

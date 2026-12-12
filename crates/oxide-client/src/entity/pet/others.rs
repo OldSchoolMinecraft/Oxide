@@ -16,8 +16,11 @@
 //! than a name may be, with nothing in it but what can be typed and the colors of its `&`
 //! codes. The server has already put it through its chat filter.
 
-use super::{Companion, Owner, Pet, SIGHT, Sight, name_text, sync};
-use crate::{emote::Playing, entities::Entities, player_appearance::Look, terrain::Terrain};
+use super::{Companion, Owner, Pat, Pet, SIGHT, Sight, name_text, sync};
+use crate::{
+    emote::Playing, entities::Entities, geometry::BoundingBox, player_appearance::Look,
+    terrain::Terrain,
+};
 use glam::DVec3;
 use std::collections::BTreeMap;
 use web_time::Instant;
@@ -49,6 +52,9 @@ pub struct Theirs {
 #[derive(Default)]
 struct Other {
     companion: Companion,
+    /// Which pet it is, and whether it is a young one.
+    pet: Pet,
+    young: bool,
     /// What is kept to put it where its owner's client says it is.
     follower: sync::Follower,
     look: Option<Look>,
@@ -130,6 +136,7 @@ impl Others {
                 .companion
                 .mirror_emote(their.pet, their.emote.as_ref());
             other.look = their.look;
+            (other.pet, other.young) = (their.pet, their.young);
             other.lift = their.pet.name_height(their.young);
             if other.name != their.name {
                 other.label = name_text(&their.name);
@@ -151,6 +158,43 @@ impl Others {
             name: &other.label,
             lift: other.lift,
         })
+    }
+
+    /// The nearest of them that a look from `eye` along `look` meets within `reach`, of
+    /// those that are patted (`Companion::reached`): its owner's entity, and how far it is.
+    pub fn reached(
+        &self,
+        (eye, look): (DVec3, DVec3),
+        reach: f64,
+        now: Instant,
+    ) -> Option<(i32, f64)> {
+        self.pets
+            .iter()
+            .filter_map(|(owner, other)| {
+                let distance =
+                    other
+                        .companion
+                        .reached(other.pet, other.young, (eye, look), reach, now)?;
+                Some((*owner, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The box of the pet of the player whose entity is `owner`, where it is drawn now
+    /// (`Companion::bounds`).
+    pub fn bounds(&self, owner: i32, now: Instant) -> Option<BoundingBox> {
+        let other = self.pets.get(&owner)?;
+        other.companion.bounds(other.pet, other.young, now)
+    }
+
+    /// That pet was patted by the player whose entity is `by`: what comes of it
+    /// (`Companion::patted`). On this screen only: its owner's client moves it, and is told
+    /// nothing of the pat.
+    pub fn patted(&mut self, owner: i32, by: i32, now: Instant) -> Option<Pat> {
+        let other = self.pets.get_mut(&owner)?;
+        other
+            .companion
+            .patted(other.pet, other.young, Some(by), now)
     }
 
     /// The portal particles the mini endermen among them gave off since this was last asked

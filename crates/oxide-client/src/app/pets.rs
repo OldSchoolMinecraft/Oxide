@@ -3,6 +3,13 @@
 
 use super::*;
 
+/// Whose pet the hand is on: the player's own, or that of the player with this entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Patted {
+    Own,
+    Of(i32),
+}
+
 impl App {
     /// Whether the player may have a pet with them here: always in singleplayer, and on a
     /// server only with `oxide.pets`, which a Hydra server grants.
@@ -121,6 +128,81 @@ impl App {
         ));
         self.other_pets
             .update(theirs, &sights, &session.terrain, now);
+    }
+
+    /// The pet the player looks at within `reach`, if it is one that is patted
+    /// (`pet::Pet::pattable`) and nothing of the world is in the way: no block, and no mob
+    /// or player. The nearest, of the player's own and the other players'.
+    pub(super) fn pet_under_hand(
+        &self,
+        terrain: &crate::terrain::Terrain,
+        reach: f64,
+        now: Instant,
+    ) -> Option<Patted> {
+        let eye = self.camera.eye();
+        let look = self.camera.forward().as_dvec3().try_normalize()?;
+        let options = &self.gui.options;
+        let own = self
+            .pet
+            .reached(options.pet, options.pet_kitten, (eye, look), reach, now)
+            .map(|distance| (Patted::Own, distance));
+        let theirs = self
+            .other_pets
+            .reached((eye, look), reach, now)
+            .map(|(owner, distance)| (Patted::Of(owner), distance));
+        let (whose, distance) = match (own, theirs) {
+            (Some(own), Some(theirs)) if theirs.1 < own.1 => theirs,
+            (own, theirs) => own.or(theirs)?,
+        };
+        // What the look meets before it meets the pet is what the click is for.
+        let nearer = targeting::pick_within(
+            terrain,
+            self.remote.as_ref().map(|s| &s.entities),
+            eye,
+            look,
+            now,
+            targeting::Reach {
+                block: distance,
+                entity: distance,
+            },
+        );
+        nearer.is_none().then_some(whose)
+    }
+
+    /// Pats a pet: the arm swings, hearts rise about the pet unless particles are off, it
+    /// looks at the player and makes much of it in its own way, and an animal Beta has a
+    /// sound for makes it. The hearts and the sound are this client's own: the other players
+    /// see the swing, as they see any, and what the player's own pet then does.
+    pub(super) fn pat(&mut self, whose: Patted, now: Instant) {
+        let options = &self.gui.options;
+        let (bounds, pat) = match whose {
+            Patted::Own => (
+                self.pet.bounds(options.pet, options.pet_kitten, now),
+                self.pet.patted(options.pet, options.pet_kitten, None, now),
+            ),
+            Patted::Of(owner) => {
+                // The player as the other players' pets know them (`update_other_pets`).
+                let own = self.remote.as_ref().and_then(|s| s.entities.own_id);
+                (
+                    self.other_pets.bounds(owner, now),
+                    self.other_pets.patted(owner, own.unwrap_or(i32::MIN), now),
+                )
+            }
+        };
+        let (Some(bounds), Some(pat)) = (bounds, pat) else {
+            return;
+        };
+        self.swing_arm();
+        if self.gui.options.particles != 2 {
+            self.ambient.pat(bounds, pat.hearts);
+        }
+        if let Some(voice) = pat.voice {
+            self.effects.pet_voice(
+                voice,
+                (bounds.min + bounds.max) / 2.,
+                self.camera.precise_position(),
+            );
+        }
     }
 
     /// A file dropped on Oxide Settings: a Minecraft jar or a resource pack with the cats'

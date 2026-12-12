@@ -375,9 +375,28 @@ impl Gui {
         if self.screen == Screen::DirectConnect {
             self.focus(false);
         }
+        if self.screen == Screen::Dogs {
+            use crate::pets_menu::dogs;
+            let layout = dogs::Layout::new(w, h);
+            let breeds = crate::pet::dog::breeds();
+            if let Some(up) = layout.arrow_at(p) {
+                // An arrow goes most of a screen's worth of breeds at a time.
+                let lines = layout.rows.saturating_sub(2).max(1) as i32;
+                self.scroll_dogs(if up { -lines } else { lines }, size);
+                return None;
+            }
+            if let Some(pet) = dogs::pet_at(&layout, &breeds, self.options.pet, self.dog_scroll, p)
+            {
+                return Some(Action::PickPet(pet));
+            }
+        }
         if self.screen == Screen::Pets {
             let layout = crate::pets_menu::Layout::new(w, h);
             if let Some(pet) = layout.pet_at(p, self.options.pet) {
+                // The dogs' square opens their screen, where a breed is chosen.
+                if matches!(pet, crate::pet::Pet::Dog(_)) && layout.on_kind(p) {
+                    return Some(Action::Dogs);
+                }
                 return Some(Action::PickPet(pet));
             }
             if let Some(code) = layout.color_at(p) {
@@ -473,6 +492,11 @@ impl Gui {
             Screen::Statistics => {
                 let l = self.stats.layout(w, h);
                 self.stats.lists[self.stats.tab].wheel(&l, notches);
+            }
+            // The list of breeds goes three lines to the notch, as chat does.
+            Screen::Dogs if notches != 0. => {
+                let lines = (notches.abs() * 3.).ceil() as i32;
+                self.scroll_dogs(if notches > 0. { -lines } else { lines }, size);
             }
             _ => {}
         }

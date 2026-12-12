@@ -1399,15 +1399,39 @@ fn performance_and_video_hover_hints() {
         for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
             for action in actions {
                 let mouse = over(&gui, *action, w, h);
-                let ([x, y, width, height], lines) = hint_plate(&gui, &b, w, h, mouse)
+                let lines = hint_lines(&gui, &b, w, h, mouse)
                     .unwrap_or_else(|| panic!("{action:?} has no hint"));
-                assert!(!lines.is_empty() && lines.iter().all(|line| b.width(line) <= 192.));
-                assert!(x >= 0. && y >= 0. && x + width <= w && y + height <= h);
-                // The plate leaves the button it describes readable.
-                assert!(y > mouse[1] + 17. || y + height < mouse[1] - 3.);
+                assert!(!lines.is_empty() && lines.iter().all(|line| b.width(line) <= 170.));
+                // It is beside the pointer, as later Minecraft's is: twelve pixels to its
+                // right and twelve up, or to its left where the screen ends, and its box
+                // (four pixels about it) is on the screen whole.
+                let at = |mouse: [f32; 2]| {
+                    let size = [w as i32, h as i32];
+                    crate::tooltip::hint_place(&b, &lines, mouse.map(|v| v as i32), size)
+                };
+                let [x, y, width, height] = at(mouse);
+                assert!(
+                    x >= 4 && y >= 4 && x + width + 4 <= w as i32 && y + height + 4 <= h as i32
+                );
+                let pointer = mouse.map(|v| v as i32);
+                let beside = x == pointer[0] + 12 || x + width <= pointer[0] - 12;
+                assert!(beside || x == 4, "{action:?}");
+                assert!(y <= pointer[1] - 12 || y == 4, "{action:?}");
             }
         }
     }
+    // It goes where the pointer goes, and turns to the pointer's left at the screen's right.
+    let short = ["Smooth", "Lighting"];
+    let place = |mouse| crate::tooltip::hint_place(&b, &short, mouse, [320, 240]);
+    assert_eq!(place([100, 100]), [112, 88, 48, 18]);
+    assert_eq!(place([105, 103]), [117, 91, 48, 18]);
+    assert_eq!(place([300, 100]), [300 - 12 - 48, 88, 48, 18]);
+    // Nor does it leave the screen above or below, or where it fits on neither side.
+    assert_eq!(place([100, 5])[1], 4);
+    assert_eq!(place([100, 238])[1], 240 - 18 - 4);
+    let long = ["a".repeat(50)];
+    let [x, _, width, _] = crate::tooltip::hint_place(&b, &long, [160, 100], [320, 240]);
+    assert_eq!((x, width), (4, 300));
     // The two screens that share Render Distance say the same of it.
     assert_eq!(
         button_hint(
@@ -1421,9 +1445,9 @@ fn performance_and_video_hover_hints() {
     let hovered = over(&gui, Action::Change(Setting::RenderScale), 320., 240.);
     let plain = gui.build(size, [1., 1.], &widths, None).vertices.len();
     assert!(gui.build(size, hovered, &widths, None).vertices.len() > plain);
-    assert!(hint_plate(&gui, &b, 320., 240., [1., 1.]).is_none());
+    assert!(hint_lines(&gui, &b, 320., 240., [1., 1.]).is_none());
     let done = over(&gui, Action::SettingsDone, 320., 240.);
-    assert!(hint_plate(&gui, &b, 320., 240., done).is_none());
+    assert!(hint_lines(&gui, &b, 320., 240., done).is_none());
     // The hint is drawn in the box every tooltip has: release 1.6.4's has a purple edge.
     let purple = |gui: &Gui| {
         gui.build(size, hovered, &widths, None)
@@ -1441,13 +1465,13 @@ fn performance_and_video_hover_hints() {
         over(&gui, Action::Change(Setting::GraphicsQuality), 320., 240.),
         size,
     );
-    assert!(hint_plate(&gui, &b, 320., 240., hovered).is_none());
+    assert!(hint_lines(&gui, &b, 320., 240., hovered).is_none());
     gui.release_slider();
     // The other screens' buttons have none: the same option on Options says nothing.
     gui.screen = Screen::Options;
     for button in buttons(&gui, 320., 240.) {
         let [x, y, ..] = button.rect;
-        assert!(hint_plate(&gui, &b, 320., 240., [x + 3., y + 3.]).is_none());
+        assert!(hint_lines(&gui, &b, 320., 240., [x + 3., y + 3.]).is_none());
         assert_eq!(button_hint(Screen::Options, button.action), None);
     }
 }

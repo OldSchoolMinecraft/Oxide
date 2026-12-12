@@ -74,6 +74,26 @@ enderman's two, Herobrine's skin and Mr Chonks's coat are fetched that way. Unti
 has an archive with the new texture in it, that pet is drawn in plain colors. The red dragon
 needs no file: it is painted from the ender dragon's.
 
+The archive also carries what the patted say that Beta has no sound for, filed the same way
+and fetched the same way: twenty-nine sounds under `sounds/` (`sounds/cat/purr1.ogg` to
+`purr3.ogg`, `sounds/enderman/idle1.ogg` to `idle5.ogg`, `sounds/happy_ghast/ambient1.ogg` to
+`ambient14.ogg` and `sounds/ghastling/ambient1.ogg` to `ambient7.ogg`; `pets.json` counts
+them as `ogg_count`). The script packs those the folder has. A folder gets them from a
+Minecraft installation with `oxide-client --pet-textures <a launcher's Minecraft 1.21.6+
+JAR>`, which copies them out of the launcher's `assets` beside the JAR. Until the server's
+archive has them, a patted cat and enderman are silent, a happy ghast moans as Beta's ghast
+does, and every client asks for `pets.json` once a launch.
+
+The happy ghast a patted mini ghast turns into has no texture to publish: its face is
+Oxide's own, kept in the client as the thirty-two pixels that differ from Beta's ghast
+(`pet::ghast::FACE`), and painted over whatever ghast texture is in use.
+
+The dogs are not in the archive and must not be put there: they are the Better Dogs resource
+pack's models and textures, whose author keeps all rights to them. They are in debug builds
+only (`pet::dog::ENABLED`), where the pack is brought in by hand
+(`--pet-textures <the pack's folder or ZIP>`, into `pets/dog`); a release build has no dogs
+and reads nothing from that folder.
+
 The web build downloads none of these, so Mr Chonks's coat is compiled into it; the other
 builds have it only from the archive.
 

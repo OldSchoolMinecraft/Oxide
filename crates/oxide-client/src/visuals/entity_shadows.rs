@@ -55,6 +55,8 @@ fn properties(entity: &Entity) -> Option<(f32, f32, f32)> {
             157 | 158 => (0.35, 1., 0.3),
             159 => (0.7, 1., 0.65),
             160 => (0.3, 1., 0.25),
+            // A pet dog: RenderWolf's 0.5, and half of it under a young one.
+            166 => (if entity.byte(12) != 0 { 0.25 } else { 0.5 }, 1., 0.4),
             _ => return None,
         },
         _ => return None,

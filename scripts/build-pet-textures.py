@@ -4,7 +4,10 @@
 Give it a folder laid out as the client's own `pets` folder is: `cat/` with the four coats,
 `aether/` with the Aether animals' six sheets, `dragon/` with the ender dragon's two,
 `rabbit/` with the rabbits' eight, `enderman/` with the enderman's two, `herobrine/` with
-Herobrine's skin and `parrot/` with the parrots' five.
+Herobrine's skin and `parrot/` with the parrots' five; and `sounds/` with the sounds the
+patted make (`sounds/cat/purr1.ogg` and the rest). The happy ghast has no file: the client
+paints its face over the ghast's own texture.
+The dogs are not packed: `dog/` is a resource pack's, whose author keeps all rights to it.
 Mr Chonks's coat is Oxide's own: it is taken from assets/pets/mr_chonks.png in this
 repository, and not from the folder.
 Upload the two files it writes to
@@ -54,6 +57,14 @@ TEXTURES = {
         "parrot_yellow_blue.png",
         "parrot_grey.png",
     ],
+}
+# What the patted say that Beta has no sound for (sounds::SETS in entity/pet/sounds.rs): a
+# folder under `sounds`, the files' stem and how many there are, numbered from 1.
+SOUNDS = {
+    "cat": ("purr", 3),
+    "enderman": ("idle", 5),
+    "happy_ghast": ("ambient", 14),
+    "ghastling": ("ambient", 7),
 }
 # The textures that are Oxide's own, and where this repository keeps them: these are packed
 # from here, whatever the folder given has under their names.
@@ -110,6 +121,20 @@ def main():
             files.append((f"{kind}/{name}", data))
     if not files:
         parser.error(f"{args.pets} has no pet textures in its folders")
+    textures = len(files)
+    for kind, (stem, count) in SOUNDS.items():
+        for number in range(1, count + 1):
+            name = f"sounds/{kind}/{stem}{number}.ogg"
+            path = args.pets / name
+            if not path.is_file():
+                absent.append(name)
+                continue
+            data = path.read_bytes()
+            if data[:4] != b"OggS":
+                parser.error(f"{path} is not an Ogg sound")
+            if len(data) > MAX_TEXTURE:
+                parser.error(f"{path} is larger than the client reads ({MAX_TEXTURE} bytes)")
+            files.append((name, data))
     args.output.mkdir(parents=True, exist_ok=True)
     bundle = args.output / "pets.zip"
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as output:
@@ -124,8 +149,9 @@ def main():
     text = (
         json.dumps(
             {
-                "purpose": "Pet textures: the cats' and Mr Chonks's, the Aether animals', the ender dragon's, the rabbits', the enderman's, the parrots' and Herobrine's skin",
-                "png_count": len(files),
+                "purpose": "Pet textures: the cats' and Mr Chonks's, the Aether animals', the ender dragon's, the rabbits', the enderman's, the parrots' and Herobrine's skin; and the sounds the patted make that Beta has none for",
+                "png_count": textures,
+                "ogg_count": len(files) - textures,
                 "bundle_sha256": digest,
                 "files": [name for name, _ in files],
             },
@@ -135,11 +161,14 @@ def main():
     )
     manifest.write_text(text)
     BUILT_IN.write_text(text)
-    print(f"{len(files)} textures in {bundle} ({bundle.stat().st_size} bytes)")
+    print(f"{textures} textures and {len(files) - textures} sounds in {bundle} ({bundle.stat().st_size} bytes)")
     print(f"bundle_sha256 {digest} in {manifest}")
     print(f"and in {BUILT_IN}, which the client compiles in: commit it")
     for name in absent:
-        print(f"warning: {name} is not there; that pet is drawn in plain colors", file=sys.stderr)
+        if name.startswith("sounds/"):
+            print(f"warning: {name} is not there; that pet is patted without it", file=sys.stderr)
+        else:
+            print(f"warning: {name} is not there; that pet is drawn in plain colors", file=sys.stderr)
 
 
 if __name__ == "__main__":

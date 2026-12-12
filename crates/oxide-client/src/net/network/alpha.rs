@@ -493,7 +493,7 @@ impl Session {
             Command::Use(Some(hit)) => self.alpha_use_block(hit),
             Command::Use(None) => self.alpha_use_item(),
             Command::Entity { id, attack } => self.alpha_entity(id, attack),
-            Command::Dig { .. } | Command::Hit(_) => Ok(()),
+            Command::Dig { .. } | Command::Hit(_) | Command::Pat => Ok(()),
         }
     }
 

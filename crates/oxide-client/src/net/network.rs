@@ -1057,7 +1057,7 @@ impl Session {
                 }
                 Ok(())
             }
-            Command::Hit(_) | Command::Mining(_) | Command::Release => Ok(()),
+            Command::Hit(_) | Command::Mining(_) | Command::Release | Command::Pat => Ok(()),
         }
     }
 
@@ -1118,7 +1118,7 @@ impl Session {
                 }
                 Ok(())
             }
-            Command::Dig { .. } | Command::Hit(_) => Ok(()),
+            Command::Dig { .. } | Command::Hit(_) | Command::Pat => Ok(()),
         }
     }
 

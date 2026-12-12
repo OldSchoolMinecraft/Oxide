@@ -295,6 +295,28 @@ impl Ambient {
         }
     }
 
+    /// A pat's hearts, as an animal's are in release 1.6.4 and every release since
+    /// (EntityAnimal.handleHealthUpdate and onLivingUpdate; later, Animal.handleEntityEvent
+    /// and aiStep): each within the width of the animal to either side of its middle, and
+    /// from half a block over its feet to half a block over its head. `bounds` is the pet's
+    /// box.
+    pub fn pat(&mut self, bounds: BoundingBox, hearts: u8) {
+        let (center, size) = ((bounds.min + bounds.max) / 2., bounds.size());
+        for _ in 0..hearts {
+            let velocity = DVec3::new(
+                self.random.gaussian() * 0.02,
+                self.random.gaussian() * 0.02,
+                self.random.gaussian() * 0.02,
+            );
+            let at = DVec3::new(
+                center.x + f64::from(self.random.float() * 2. - 1.) * size.x,
+                bounds.min.y + 0.5 + f64::from(self.random.float()) * size.y,
+                center.z + f64::from(self.random.float() * 2. - 1.) * size.z,
+            );
+            self.spawn(Kind::Heart, at, velocity, false, None);
+        }
+    }
+
     pub fn count(&self) -> usize {
         self.particles.len()
     }

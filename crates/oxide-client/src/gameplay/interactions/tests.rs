@@ -222,6 +222,54 @@ fn right_click_repeats_every_five_ticks() {
     );
 }
 
+/// A pet under the empty hand takes the right click: it is patted on the press and, held,
+/// as often as a held click repeats, and the block behind it is not clicked. With the pet
+/// gone from under the hand the click is the block's again.
+#[test]
+fn a_right_click_pats_the_pet_under_the_hand() {
+    let (terrain, hit) = fixture();
+    let input = InteractionInput {
+        use_item: true,
+        on_ground: true,
+        target: Some(Target::Block(hit)),
+        pat: true,
+        ..Default::default()
+    };
+    let mut controller = Controller::default();
+    controller.press_use();
+    assert_eq!(
+        controller.advance(0.001, input, &terrain),
+        vec![Command::Pat]
+    );
+    let held: Vec<_> = (0..10)
+        .flat_map(|tick| {
+            let commands = controller.advance(0.05, input, &terrain);
+            commands.into_iter().map(move |command| (tick, command))
+        })
+        .collect();
+    assert_eq!(held, [(4, Command::Pat), (9, Command::Pat)]);
+    let block = InteractionInput {
+        pat: false,
+        ..input
+    };
+    let after: Vec<_> = (0..5)
+        .flat_map(|_| controller.advance(0.05, block, &terrain))
+        .collect();
+    assert_eq!(after, [Command::Use(Some(hit))]);
+    // A pet is patted with the right button alone: the left one mines through it as before.
+    let mut controller = Controller::default();
+    let mining = InteractionInput {
+        attack: true,
+        use_item: false,
+        ..input
+    };
+    controller.press_attack();
+    assert_eq!(
+        controller.advance(0.05, mining, &terrain)[0],
+        Command::Dig { status: 0, hit }
+    );
+}
+
 #[test]
 fn clicked_block_keeps_break_progress() {
     use crate::block::{BUTTON, LEVER, REDSTONE_ORE, REDSTONE_ORE_LIT, TRAPDOOR, WOOD_DOOR};

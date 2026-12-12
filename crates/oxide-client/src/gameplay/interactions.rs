@@ -22,6 +22,9 @@ pub enum Command {
     Mining(BlockHit),
     /// Alpha's PlayerControllerMP.func_6468_a: the button let go of the block it held.
     Release,
+    /// A right click on the pet under the hand (`InteractionInput::pat`). It is the game's
+    /// own: no server hears of it.
+    Pat,
 }
 #[derive(Clone, Copy)]
 struct Mining {
@@ -158,6 +161,12 @@ impl Controller {
             // Beta clicks again every 5 ticks held; release 1.6.4's rightClickDelayTimer,
             // which Creative mode keeps, every 4.
             self.use_delay = if self.creative { 4 } else { 5 };
+            // A pet under an empty hand takes the click, as an entity in the way does: it is
+            // patted.
+            if input.pat {
+                out.push(Command::Pat);
+                return out;
+            }
             match input.target {
                 Some(Target::Entity(id)) => out.push(Command::Entity { id, attack: false }),
                 Some(Target::Block(h)) => out.push(Command::Use(Some(h))),
@@ -406,6 +415,9 @@ pub struct InteractionInput {
     pub held: Option<ItemStack>,
     pub in_water: bool,
     pub on_ground: bool,
+    /// A pet that can be patted is under the empty hand of a sneaking player, nearer than
+    /// `target`: a right click pats it instead of reaching what is behind it.
+    pub pat: bool,
 }
 
 pub fn eyes_in_water(terrain: &Terrain, eye: DVec3) -> bool {

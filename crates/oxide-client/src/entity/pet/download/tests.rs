@@ -13,11 +13,13 @@ fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
 }
 
 /// A texture of the shape its kind has: a dragon's sheet is square, the others' are wide.
+/// What is filed under `sounds` is no texture: an Ogg, as far as its first bytes say.
 fn texture(kind: &str, shade: u8) -> Vec<u8> {
     match kind {
         "dragon" => png(256, 256, shade),
         "herobrine" => png(64, 64, shade),
         "parrot" => png(32, 32, shade),
+        _ if kind.starts_with(sounds::FOLDER) => [b"OggS".as_slice(), &[shade]].concat(),
         _ => png(64, 32, shade),
     }
 }
@@ -190,7 +192,7 @@ fn server_is_asked_for_the_archive_again_only_when_it_has_another() {
 fn offline_without_an_archive_asks_nothing_and_adds_nothing() {
     let folder = folder("offline");
     sync(&folder, None, &built_in()).unwrap();
-    assert_eq!(missing(&folder).len(), 29);
+    assert_eq!(missing(&folder).len(), 58);
     assert!(!folder.exists());
 }
 
@@ -364,9 +366,16 @@ fn every_texture_has_a_name_of_its_own_in_the_archive() {
     let names: Vec<String> = wanted()
         .map(|(kind, file)| format!("{kind}/{file}"))
         .collect();
-    assert_eq!(names.len(), 29);
+    // Twenty-nine textures of the pets, and the twenty-nine sounds the patted make that
+    // Beta has none for. The happy ghast has no file: its face is painted on the ghast's.
+    assert_eq!(names.len(), 29 + 29);
     let unique: std::collections::HashSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len());
+    assert!(!names.iter().any(|name| name.starts_with("ghast/")));
+    assert!(names.contains(&"sounds/cat/purr3.ogg".to_owned()));
+    assert!(names.contains(&"sounds/enderman/idle1.ogg".to_owned()));
+    assert!(names.contains(&"sounds/happy_ghast/ambient14.ogg".to_owned()));
+    assert!(names.contains(&"sounds/ghastling/ambient7.ogg".to_owned()));
     assert!(names.contains(&"cat/black.png".to_owned()));
     assert!(names.contains(&"cat/mr_chonks.png".to_owned()));
     assert!(names.contains(&"aether/Mob_FlyingCowBase.png".to_owned()));

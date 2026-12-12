@@ -51,6 +51,16 @@
 //! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
 //! what follows (`name_text`).
 //!
+//! An animal can be patted: a sneaking player's right click on it with an empty hand, one's
+//! own or another player's (`Pet::pattable`, `Companion::reached`, `Companion::patted`). The
+//! two that are people, the mini player and Herobrine, are not. A patted pet looks at whoever
+//! patted it, hearts rise about it as they do about an animal in love, and one that Beta has
+//! a sound for makes it. Some make more of it: a cat sits with its head on one side, a rabbit
+//! hops where it is, a parrot comes down and dances, a chicken beats its wings, and a
+//! sheepuff and an aerbunny puff up (`Body::patted`, `PATTED_DATA`). No server is told of a
+//! pat: the other players see the arm swing, and what one's own pet does of itself (it sits,
+//! hops or dances where their clients are told it does), but not the hearts.
+//!
 //! Textures. Neither Minecraft's nor the mod's are in the source tree. A coat is read from
 //! `pets/cat/{ocelot,black,red,siamese}.png` in the data folder: ModelOcelot's sheet, twice as
 //! wide as it is high. Those the folder lacks are downloaded at start-up, as the default
@@ -73,12 +83,16 @@ use std::{
 };
 use web_time::{Duration, Instant};
 
+pub mod cem;
+pub mod dog;
 #[cfg(not(target_arch = "wasm32"))]
 mod download;
 pub mod dragon;
+pub mod ghast;
 pub mod others;
 pub mod parrot;
 pub mod rabbit;
+pub mod sounds;
 pub mod sync;
 pub mod upright;
 #[cfg(not(target_arch = "wasm32"))]
@@ -114,6 +128,8 @@ pub const HEROBRINE: u8 = 163;
 pub const ENDERMAN: u8 = 164;
 /// And the mini player.
 pub const MINI_PLAYER: u8 = 165;
+/// A dog, which is a resource pack's model and textures (`dog`): its entity's 18 is its skin.
+pub const DOG: u8 = 166;
 /// How large the phyg and the flying cow are drawn against the pig and the cow.
 pub const MINI: f32 = 0.5;
 
@@ -259,6 +275,9 @@ pub enum Pet {
     Chicken,
     Rabbit(Fur),
     Parrot(Plumage),
+    /// A dog of the Better Dogs pack's, by its skin's number there (`dog`): there are dogs
+    /// only where that pack has been brought in, and as many as it has skins.
+    Dog(u8),
     /// Its owner, mini.
     MiniPlayer,
     Herobrine,
@@ -321,6 +340,7 @@ impl Pet {
             Self::Chicken => "chicken",
             Self::Rabbit(fur) => fur.key(),
             Self::Parrot(plumage) => plumage.key(),
+            Self::Dog(skin) => dog::intern(format!("dog_{skin}")),
             Self::MiniPlayer => "mini_player",
             Self::Herobrine => "herobrine",
             Self::Enderman => "enderman",
@@ -334,20 +354,39 @@ impl Pet {
         }
     }
 
+    /// A dog is kept by its skin's number, whether or not the pack is there to draw it: the
+    /// choice outlasts the pack's being taken away and brought back. A build without dogs
+    /// (`dog::ENABLED`) reads one as no pet.
     pub fn from_key(key: &str) -> Self {
         Self::CYCLE
             .into_iter()
             .find(|pet| pet.key() == key)
+            .or_else(|| Self::dog_of_key(key, dog::ENABLED))
             .unwrap_or_default()
+    }
+
+    /// The dog an options file's key names (`dog_17`), where there are dogs.
+    fn dog_of_key(key: &str, dogs: bool) -> Option<Self> {
+        let skin = key.strip_prefix("dog_")?.parse().ok()?;
+        (dogs && (1..=dog::MAX_SKIN).contains(&skin)).then_some(Self::Dog(skin))
+    }
+
+    /// The dog a status's number is (100 to 250), where there are dogs.
+    fn dog_of_number(number: u8, dogs: bool) -> Option<Self> {
+        (dogs && (100..100 + dog::MAX_SKIN).contains(&number)).then(|| Self::Dog(number - 99))
     }
 
     /// The pet's number in the status a Hydra server passes on to the other players, where 0
     /// is no pet. A number stays its pet's for good, for clients of different versions meet:
     /// a new pet takes one that was never used, and each kind's are kept together with room
-    /// to grow (a cat's from 1, a rabbit's from 32, a parrot's from 48).
+    /// to grow (a cat's from 1, a rabbit's from 32, a parrot's from 48, a dog's from 100).
     pub fn number(self) -> u8 {
         match self {
             Self::None => 0,
+            // The pack's skins are numbered from 1; one past what a status holds is no pet,
+            // and nor is any in a build without dogs.
+            Self::Dog(skin) if dog::ENABLED && (1..=dog::MAX_SKIN).contains(&skin) => 99 + skin,
+            Self::Dog(_) => 0,
             Self::Cat(coat) => 1 + coat as u8,
             Self::Pig => 16,
             Self::Sheep => 17,
@@ -368,8 +407,12 @@ impl Pet {
         }
     }
 
-    /// The pet a number is; none for one this client does not know, a later client's.
+    /// The pet a number is; none for one this client does not know, a later client's, and
+    /// for a dog in a build without dogs.
     pub fn from_number(number: u8) -> Self {
+        if let Some(dog) = Self::dog_of_number(number, dog::ENABLED) {
+            return dog;
+        }
         Self::CYCLE
             .into_iter()
             .find(|pet| pet.number() == number)
@@ -386,6 +429,7 @@ impl Pet {
             Self::Chicken => "Chicken",
             Self::Rabbit(fur) => fur.label(),
             Self::Parrot(plumage) => plumage.label(),
+            Self::Dog(skin) => dog::label(skin),
             Self::MiniPlayer => "Mini Me",
             Self::Herobrine => "Mini Herobrine",
             Self::Enderman => "Mini Enderman",
@@ -399,22 +443,24 @@ impl Pet {
         }
     }
 
-    /// Every choice, in the order the Pets screen shows them: none first.
-    pub fn choices() -> &'static [Self] {
-        &Self::CYCLE
+    /// Every choice, in the order the Pets screen shows them: none first, and last the dogs,
+    /// where the pack they are drawn from is there (`dog::choices`).
+    pub fn choices() -> Vec<Self> {
+        let dogs = dog::choices().into_iter().map(Self::Dog);
+        Self::CYCLE.into_iter().chain(dogs).collect()
     }
 
-    /// Whether two are the one kind of pet: the same animal, whatever its coat, fur or
-    /// plumage.
+    /// Whether two are the one kind of pet: the same animal, whatever its coat, fur, plumage
+    /// or breed.
     pub fn same_kind(self, other: Self) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)
     }
 
-    /// One of each kind, none first: the Pets screen's grid. A cat, a rabbit and a parrot
-    /// stand for all of theirs.
+    /// One of each kind, none first: the Pets screen's grid. A cat, a rabbit, a parrot and a
+    /// dog stand for all of theirs.
     pub fn kinds() -> Vec<Self> {
         let mut kinds: Vec<Self> = Vec::new();
-        for pet in Self::CYCLE {
+        for pet in Self::choices() {
             if !kinds.iter().any(|kind| kind.same_kind(pet)) {
                 kinds.push(pet);
             }
@@ -423,9 +469,9 @@ impl Pet {
     }
 
     /// Every choice of this one's kind: a cat's coats, a rabbit's furs, a parrot's plumages,
-    /// and of the others itself alone.
+    /// a dog's breeds and their skins, and of the others itself alone.
     pub fn variants(self) -> Vec<Self> {
-        Self::CYCLE
+        Self::choices()
             .into_iter()
             .filter(|pet| pet.same_kind(self))
             .collect()
@@ -438,6 +484,7 @@ impl Pet {
             Self::Cat(_) => "Cat",
             Self::Rabbit(_) => "Rabbit",
             Self::Parrot(_) => "Parrot",
+            Self::Dog(_) => "Dog",
             _ => self.label(),
         }
     }
@@ -454,8 +501,27 @@ impl Pet {
         // A rabbit's 18 is its fur, as EntityRabbit's is its type.
         let coat = match self {
             Self::Cat(coat) => coat,
+            // A dog's 18 is its skin in the pack, and its 16 is 1 while it sits.
+            Self::Dog(skin) => {
+                return Metadata::from([
+                    (0, 0),
+                    (12, u8::from(young)),
+                    (16, u8::from(sitting)),
+                    (18, skin),
+                ]);
+            }
             Self::Rabbit(fur) => {
                 return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, fur as u8)]);
+            }
+            // A mini ghast's 16 is 1 while it is a happy ghast. (Beta's own ghast's is 1 while
+            // it charges a fireball, which a pet never does.)
+            Self::Ghast => {
+                return Metadata::from([
+                    (0, 0),
+                    (12, u8::from(young)),
+                    (16, u8::from(sitting)),
+                    (18, 0),
+                ]);
             }
             // A parrot's 18 is its plumage, as EntityParrot's is its variant, and its 16 is 1
             // while it dances.
@@ -488,6 +554,7 @@ impl Pet {
             Self::Chicken => 93,
             Self::Rabbit(_) => RABBIT,
             Self::Parrot(_) => PARROT,
+            Self::Dog(_) => DOG,
             Self::MiniPlayer => MINI_PLAYER,
             Self::Herobrine => HEROBRINE,
             Self::Enderman => ENDERMAN,
@@ -512,6 +579,65 @@ impl Pet {
                 | Self::RedDragon
                 | Self::Parrot(_)
         )
+    }
+
+    /// Whether it is patted with a sneaking player's right click of an empty hand: every
+    /// animal but a parrot, which is on the wing and not to be handled. The two that are
+    /// people, the mini player and Herobrine, are not patted either.
+    pub fn pattable(self) -> bool {
+        !matches!(
+            self,
+            Self::None | Self::MiniPlayer | Self::Herobrine | Self::Parrot(_)
+        )
+    }
+
+    /// What it says when it is patted, how loud and how high (`Voice`, before its pitch is
+    /// shaken). Most say Beta's own sound for the animal, as loud as EntityLiving's
+    /// getSoundVolume has it, the young and the mini pitched up as a young animal is. Beta
+    /// has no cat or enderman to make a sound: those two say a later Minecraft's, a purr and
+    /// an enderman's idle, which are the pets' own sounds (`sounds`) and are heard only where
+    /// they have been brought in. So is a happy ghast's, which a patted mini ghast is; without
+    /// it, it moans as Beta's ghast does. The rest say nothing.
+    fn voice(self, young: bool) -> Option<Voice> {
+        let up = |mini: bool| if young || mini { 1.5 } else { 1. };
+        let beta = |name, volume, mini| Voice {
+            name,
+            volume,
+            pitch: up(mini),
+            fallback: None,
+        };
+        Some(match self {
+            Self::Pig => beta("mob.pig", 1., false),
+            Self::Phyg => beta("mob.pig", 1., true),
+            Self::Sheep | Self::Sheepuff => beta("mob.sheep", 1., false),
+            Self::Cow => beta("mob.cow", 0.4, false),
+            Self::FlyingCow => beta("mob.cow", 0.4, true),
+            Self::Chicken => beta("mob.chicken", 1., false),
+            // EntityWolf's own, as loud as it has it: a tamed wolf that is well pants.
+            Self::Dog(_) => beta("mob.wolf.panting", 0.4, false),
+            // EntityCat purrs at six tenths; a kitten higher.
+            Self::Cat(_) => beta(sounds::CAT_PURR, 0.6, false),
+            // An enderman a quarter the height has a voice to match.
+            Self::Enderman => beta(sounds::ENDERMAN_IDLE, 0.6, true),
+            // A ghast is heard across the Nether; a mini one beside its owner is not. A
+            // young one is a ghastling, with a ghastling's voice.
+            Self::Ghast => Voice {
+                name: if young {
+                    sounds::GHASTLING
+                } else {
+                    sounds::HAPPY_GHAST
+                },
+                volume: 0.5,
+                pitch: if young { 1. } else { 1.2 },
+                fallback: Some(("mob.ghast.moan", 1.5)),
+            },
+            _ => return None,
+        })
+    }
+
+    /// Whether it sits down beside an owner who stays, and to be patted: a cat and a dog.
+    fn sits(self) -> bool {
+        matches!(self, Self::Cat(_) | Self::Dog(_))
     }
 
     /// Whether it dances while there is music to hear: a parrot.
@@ -542,6 +668,8 @@ impl Pet {
             Self::Rabbit(_) => (0.6, 0.7),
             // EntityParrot's 0.5 across; its model is 9 pixels high.
             Self::Parrot(_) => (0.5, 0.6),
+            // EntityWolf.setSize in the releases the pack is made for.
+            Self::Dog(_) => (0.6, 0.85),
             // A player's 0.6 by 1.8 and an enderman's 0.6 by 2.9, at half the size.
             Self::MiniPlayer | Self::Herobrine => (0.3, 0.9),
             Self::Enderman => (0.3, 1.45),
@@ -573,6 +701,9 @@ impl Pet {
             Self::Rabbit(_) => (17., 12.),
             // The top of its crest.
             Self::Parrot(_) => (12., 7.2),
+            // A wolf's ears; the breeds are a little over and under it. A young one's head
+            // is as large, five pixels lower.
+            Self::Dog(_) => (15., 10.),
             // A player's 30 pixels at half the size; the baby's 12 of body and 8 of head, at
             // `upright::BABY`.
             Self::MiniPlayer | Self::Herobrine => (15., 9.),
@@ -684,6 +815,8 @@ fn reload_textures() {
     rabbit::forget();
     parrot::forget();
     upright::forget();
+    dog::forget();
+    sounds::changed();
 }
 
 fn load_textures() -> [Arc<Texture>; 5] {
@@ -871,6 +1004,10 @@ fn chonks() -> Arc<Texture> {
 /// the cats', the rabbits' and the dragon's from a Minecraft jar (release 1.2 or later; the
 /// rabbits are in 1.8 and later) or a resource pack, the Aether animals' from the Aether mod's
 /// ZIP or a jar it was put into. Returns how many it had.
+///
+/// The dogs are brought in here too, from the Better Dogs pack's folder or its ZIP
+/// (`dog::import`): its model and its skins, which are its author's and are neither in the
+/// source tree nor downloaded.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_textures(source: &std::path::Path) -> Result<usize> {
     let count = import_into(source, &folder())?;
@@ -886,6 +1023,8 @@ fn valid_texture(kind: &str, bytes: &[u8]) -> Result<()> {
         "dragon" => dragon::check(bytes).map(|_| ()),
         "parrot" => parrot::check(bytes).map(|_| ()),
         "herobrine" => upright::check_skin(bytes).map(|_| ()),
+        // What is filed with the pets' textures and is not one: a pet's sound.
+        _ if kind.starts_with(sounds::FOLDER) => sounds::check(bytes),
         _ => wide_texture(bytes).map(|_| ()),
     }
 }
@@ -929,6 +1068,26 @@ fn rabbit_archive_names(file: &str) -> [String; 2] {
 #[cfg(not(target_arch = "wasm32"))]
 fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usize> {
     use std::io::Read;
+    // A pack of dogs has none of the other pets' textures, and may be a folder. A build
+    // without dogs (`dog::ENABLED`) brings none in.
+    let dogs = if dog::ENABLED {
+        dog::import(source, folder)?
+    } else {
+        0
+    };
+    if dogs > 0 || source.is_dir() {
+        ensure!(
+            dog::ENABLED,
+            "{} is a folder: pet textures are read from a JAR or a ZIP",
+            source.display()
+        );
+        ensure!(
+            dogs > 0,
+            "{} has no dogs: a folder is read as the Better Dogs pack's, with its wolf.jem under assets/minecraft/optifine/cem",
+            source.display()
+        );
+        return Ok(dogs);
+    }
     let file = std::fs::File::open(source)
         .with_context(|| format!("Could not open {}", source.display()))?;
     let mut archive = zip::ZipArchive::new(file)
@@ -945,7 +1104,9 @@ fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usi
             let name = format!("assets/minecraft/textures/entity/parrot/{}", plumage.file());
             ("parrot", plumage.file(), [name.clone(), name])
         }));
-    let mut found = 0;
+    // The pets' sounds are in no jar: a launcher keeps them beside it, with its other
+    // assets.
+    let mut found = sounds::import_beside(source, folder);
     for (kind, file, names) in wanted {
         for name in names {
             let Ok(entry) = archive.by_name(&name) else {
@@ -1063,6 +1224,27 @@ const HOP_SHORT: (f64, f64, u8) = (0.25, 0.2, 8);
 /// is pushed that way each tick.
 const FLIT: (u32, u32) = (30, 70);
 const FLIT_PUSH: f64 = 0.012;
+/// The ticks a patted pet looks at whoever patted it, stays where it is for them, and makes
+/// much of it: a cat and a dog sit with their heads on one side, a chicken beats its wings,
+/// and a sheepuff and an aerbunny puff up.
+const PATTED: u32 = 60;
+/// The ticks a patted mini ghast is a happy ghast: half a minute from its last pat.
+const HAPPY: u32 = 600;
+/// Where a pet's entity carries that it is being patted, for its model to show: 0 while it
+/// is not, and 1 or 2 while it is, the other of the two at each new pat.
+pub const PATTED_DATA: u8 = 19;
+/// A pat after this long without one is a new one, met with a burst of hearts; one sooner is
+/// the same hand still on the pet.
+const PAT_AGAIN: Duration = Duration::from_millis(400);
+/// EntityAnimal.handleHealthUpdate's seven hearts as an animal falls in love, and the one
+/// every ten ticks EntityAnimal.onLivingUpdate gives while it stays so.
+const HEARTS: u8 = 7;
+const HEART_EVERY: Duration = Duration::from_millis(500);
+/// The least time between two of a patted pet's sounds: a hand that is held on it pats it
+/// four times a second.
+const VOICE_EVERY: Duration = Duration::from_millis(1500);
+/// Entity.getCollisionBorderSize: how far outside its box a look still meets it.
+const BORDER: f64 = 0.1;
 
 /// The mini ghast's size against the 16-pixel block its model is made in (Beta's ghast is 4.5),
 /// grown and young.
@@ -1084,6 +1266,26 @@ pub struct Owner {
 
 /// A mob or a player near enough for a pet to look at: its entity's id and where its eyes are.
 pub type Sight = (i32, DVec3);
+
+/// What a patted pet says, for the game to sound where the pet is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Voice {
+    pub name: &'static str,
+    pub volume: f32,
+    pub pitch: f32,
+    /// What it says instead where `name` is a sound there is no file for, and how high: a
+    /// pet's own sound that has not been brought in (`sounds`).
+    pub fallback: Option<(&'static str, f32)>,
+}
+
+/// What comes of a pat, for the game to show and sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pat {
+    /// The hearts that rise about the pet: release 1.6.4's and every later one's seven as the
+    /// pat begins, and one now and then while the hand stays on it.
+    pub hearts: u8,
+    pub voice: Option<Voice>,
+}
 
 /// The mobs and the other players within `SIGHT` and a little of `near`, for the pet there to
 /// look at: `Companion::sights`. The dying are not looked at.
@@ -1175,8 +1377,12 @@ struct Body {
     blocked: bool,
     gait: Gait,
     sitting: bool,
-    /// A parrot's: it has come down beside its owner to dance to the music.
+    /// A parrot's: it has come down beside its owner to dance to the music. And a mini
+    /// ghast's: it has been patted, and is a happy ghast. Either is what a pet's state calls
+    /// dancing (`sync::DANCING`), and its entity's 16.
     dancing: bool,
+    /// The ticks a mini ghast is still a happy one (`HAPPY`).
+    happy: u32,
     resting: u32,
     stuck: u32,
     /// Ticks on the ground before a rabbit's next hop.
@@ -1192,6 +1398,10 @@ struct Body {
     idle: u32,
     /// It did not move in its last tick (`sync::stays`).
     still: bool,
+    /// The ticks it still makes much of having been patted (`PATTED`), and how many pats it
+    /// has had, for its entity to tell one from the next (`PATTED_DATA`).
+    patted: u32,
+    pats: u8,
     /// Where the entity that draws it was last sent.
     sent: DVec3,
 }
@@ -1214,6 +1424,11 @@ pub struct Companion {
     pub sights: Vec<Sight>,
     /// What it looks at and where it strolls are drawn from this.
     whim: Chance,
+    /// When it was last patted (`PAT_AGAIN`), when hearts last rose from it (`HEART_EVERY`),
+    /// and when it last said something to a pat (`VOICE_EVERY`).
+    patted: Option<Instant>,
+    hearted: Option<Instant>,
+    voiced: Option<Instant>,
 }
 
 /// An enderman's particles that wait to be taken: more than a few ticks' worth are not kept.
@@ -1370,6 +1585,7 @@ impl Body {
             gait: Gait::Rest,
             sitting: false,
             dancing: false,
+            happy: 0,
             resting: 0,
             stuck: 0,
             pause: 0,
@@ -1380,6 +1596,8 @@ impl Body {
             strolls: 1,
             idle: STROLL_AFTER.1,
             still: false,
+            patted: 0,
+            pats: 0,
             sent: position,
         }
     }
@@ -1407,6 +1625,8 @@ impl Body {
         if leapt {
             *self = Self::new(pose.position, owner);
         }
+        self.patted = self.patted.saturating_sub(1);
+        self.happy = self.happy.saturating_sub(1);
         self.position = pose.position;
         self.velocity = DVec3::NEG_Y * 0.08;
         self.yaw = pose.yaw;
@@ -1481,6 +1701,33 @@ impl Body {
         (yaw_toward(to), -(to.y.atan2(to.x.hypot(to.z)) as f32))
     }
 
+    /// It was patted, by its owner or by the player whose entity is `by`: it looks at them a
+    /// while, and a stroll it was on or about to take waits. One that is after its owner
+    /// goes on after them, and one that is led is still put where it is told.
+    ///
+    /// It makes much of it for as long (`PATTED`), each animal in its own way. A cat or a
+    /// dog at rest sits down, as a tamed one does when it is told to, and stays sat until it
+    /// next has somewhere to go; a rabbit at rest hops where it is; a mini ghast is a happy
+    /// ghast for a good while after (`HAPPY`, `fly`). The rest of it is its model's
+    /// (`PATTED_DATA`).
+    fn patted(&mut self, pet: Pet, by: Option<i32>) {
+        self.gaze = by.map_or(Gaze::Owner, Gaze::Other);
+        self.gaze_for = PATTED;
+        self.stroll = None;
+        self.idle = self.idle.max(PATTED);
+        self.patted = PATTED;
+        self.pats = self.pats.wrapping_add(1);
+        if pet == Pet::Ghast {
+            self.happy = HAPPY;
+        }
+        if self.gait == Gait::Rest && self.grounded {
+            self.sitting |= pet.sits();
+            if pet.hops() {
+                self.velocity.y = HOP_SHORT.1;
+            }
+        }
+    }
+
     /// Following is over: beside its owner again, it has its strolls to take before it
     /// settles down.
     fn arrive(&mut self, whim: &mut Chance) {
@@ -1522,8 +1769,12 @@ impl Body {
         // A parrot at rest beside an owner who hears music comes down to their feet, where it
         // dances, as EntityParrot does by a jukebox; it flies up again to follow them, or when
         // the music stops.
-        self.dancing = pet.dances() && owner.music && self.gait == Gait::Rest;
-        let hover = owner.feet + DVec3::Y * if self.dancing { 0. } else { HOVER };
+        let party = pet.dances() && owner.music && self.gait == Gait::Rest;
+        // A patted mini ghast is a happy ghast, where it hovers: what is told of the one is
+        // told of the other.
+        self.happy = self.happy.saturating_sub(1);
+        self.dancing = party || (pet == Pet::Ghast && self.happy > 0);
+        let hover = owner.feet + DVec3::Y * if party { 0. } else { HOVER };
         let to_owner = hover - self.position;
         let distance = to_owner.length();
         if !loaded || distance > TELEPORT || self.stuck > STUCK {
@@ -1559,7 +1810,7 @@ impl Body {
         };
         // Beside an owner who stays it flits around them to another side now and then, and
         // after a few of those keeps its place. One that dances stays where it dances.
-        if follow || self.dancing {
+        if follow || party {
             self.stroll = None;
         } else if followed {
             self.arrive(whim);
@@ -1608,7 +1859,7 @@ impl Body {
         };
         self.velocity += inward * pull.clamp(-0.08, limit) + around * FLIT_PUSH;
         // It is drawn toward its height the same way, and over what stops it.
-        let bob = if self.dancing {
+        let bob = if party {
             0.
         } else {
             (f64::from(self.resting) * 0.1).sin() * BOB
@@ -1648,6 +1899,7 @@ impl Body {
         sights: &[Sight],
         whim: &mut Chance,
     ) -> bool {
+        self.patted = self.patted.saturating_sub(1);
         if pet.flies() {
             return self.fly(pet, young, owner, terrain, sights, whim);
         }
@@ -1710,8 +1962,8 @@ impl Body {
             self.resting = 0;
         } else {
             self.resting += 1;
-            // A cat sits once it has had its strolls.
-            self.sitting |= cat && self.strolls == 0 && self.resting > SIT_AFTER;
+            // A cat sits once it has had its strolls, and so does a dog.
+            self.sitting |= pet.sits() && self.strolls == 0 && self.resting > SIT_AFTER;
         }
         // It looks at its owner while it follows them, and so along its way, as it looks
         // along the way it strolls: EntityMoveHelper turns a mob 30 degrees a tick,
@@ -1842,7 +2094,15 @@ impl Body {
             Gait::Sprint => 8,
             _ => 0,
         };
-        pet.metadata(young, gait, self.sitting || self.dancing)
+        // A cat or a dog sits to a pat where it rests, and a mini ghast is a happy one,
+        // whatever their owner's client has them do: it moves them, and knows nothing of
+        // another player's pat.
+        let fond = self.patted > 0;
+        let posed = (fond && self.gait == Gait::Rest && pet.sits())
+            || (pet == Pet::Ghast && self.happy > 0);
+        let mut data = pet.metadata(young, gait, self.sitting || self.dancing || posed);
+        data.insert(PATTED_DATA, if fond { 1 + self.pats % 2 } else { 0 });
+        data
     }
 }
 
@@ -1900,6 +2160,69 @@ impl Companion {
                 self.particles.push((end, start));
             }
         }
+    }
+
+    /// The pet's box where it is drawn now, for a hand to reach it by and for its hearts to
+    /// rise over. None while there is no pet.
+    pub fn bounds(&self, pet: Pet, young: bool, now: Instant) -> Option<BoundingBox> {
+        self.body.as_ref()?;
+        let entity = self.entities.tracked.get(&ID)?;
+        let (half, height) = pet.size(young);
+        Some(bounds(entity.transform(now).0, half, height))
+    }
+
+    /// How far along `look` (a unit vector) from `eye` the pet is, if the look meets it
+    /// within `reach` and it is one that is patted (`Pet::pattable`). A pet is met as
+    /// EntityRenderer.getMouseOver meets an entity: by its box and a little about it.
+    pub fn reached(
+        &self,
+        pet: Pet,
+        young: bool,
+        (eye, look): (DVec3, DVec3),
+        reach: f64,
+        now: Instant,
+    ) -> Option<f64> {
+        if !pet.pattable() {
+            return None;
+        }
+        let bounds = self.bounds(pet, young, now)?.inflate(DVec3::splat(BORDER));
+        crate::targeting::ray_box(eye, look, bounds, reach).map(|(distance, _)| distance)
+    }
+
+    /// The pet was patted, by its owner or by the player whose entity is `by`: it looks at
+    /// them and makes much of it (`Body::patted`). What comes of the pat besides: its hearts,
+    /// as an animal's are in every release since 1.0 (a burst as the pat begins, as when an
+    /// animal falls in love, and one every half second while the hand stays on it, as while
+    /// it stays in love), and what it says, if it is an animal with a sound of its own that
+    /// has not just made it. None while there is no pet.
+    pub fn patted(&mut self, pet: Pet, young: bool, by: Option<i32>, now: Instant) -> Option<Pat> {
+        self.body.as_mut()?.patted(pet, by);
+        let within = |last: Option<Instant>, time: Duration| {
+            last.is_some_and(|last| now.saturating_duration_since(last) < time)
+        };
+        let hearts = if !within(self.patted, PAT_AGAIN) {
+            HEARTS
+        } else {
+            u8::from(!within(self.hearted, HEART_EVERY))
+        };
+        self.patted = Some(now);
+        if hearts > 0 {
+            self.hearted = Some(now);
+        }
+        let voice = pet
+            .voice(young)
+            .filter(|_| !within(self.voiced, VOICE_EVERY))
+            .map(|voice| {
+                self.voiced = Some(now);
+                // EntityLiving.getSoundPitch: a fifth either way about the animal's own.
+                let shake = ((self.chance() - self.chance()) * 0.2) as f32;
+                Voice {
+                    pitch: voice.pitch + shake,
+                    fallback: voice.fallback.map(|(name, pitch)| (name, pitch + shake)),
+                    ..voice
+                }
+            });
+        Some(Pat { hearts, voice })
     }
 
     /// The pet as it is now and when its last tick was, for the other players' clients to be

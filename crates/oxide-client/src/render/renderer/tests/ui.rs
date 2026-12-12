@@ -2172,6 +2172,71 @@ fn pets_screen_renders() -> Result<()> {
     Ok(())
 }
 
+/// The Dogs screen at two window sizes: a breed chosen, the list gone along with the pointer
+/// on a skin, and the Pets screen with a dog on it. There are dogs only where
+/// `OXIDE_TEST_PETS` names a pets folder with the Better Dogs pack in its `dog`, and they are
+/// among the choices only with `OXIDE_TEST_DOG_CHOICES` set. It is run by itself, as
+/// `pets_screen_renders` is.
+#[test]
+#[ignore = "GPU: captures the Dogs screen; needs OXIDE_TEST_PETS and OXIDE_TEST_DOG_CHOICES"]
+fn dogs_screen_renders() -> Result<()> {
+    use crate::{
+        gui::{Gui, Screen},
+        pet::Pet,
+        pets_menu::dogs::Layout,
+    };
+    let breeds = crate::pet::dog::breeds();
+    anyhow::ensure!(
+        !breeds.is_empty(),
+        "OXIDE_TEST_PETS names no dog pack, or OXIDE_TEST_DOG_CHOICES is not set"
+    );
+    let atlas = vanilla_test_atlas()?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/pets");
+    std::fs::create_dir_all(&dir)?;
+    for size in [(854, 480), (640, 480)] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+        crate::emote::model::layers::renderer_replaced();
+        let (scale, (w, h)) = crate::hud::gui_size(size);
+        let layout = Layout::new(w, h);
+        let middle = |[x, y, w, h]: [f32; 4]| [(x + w / 2.) * scale, (y + h / 2.) * scale];
+        let mut gui = Gui::new(true);
+        let mut shoot = |gui: &Gui, name: &str, mouse: [f32; 2]| -> Result<()> {
+            // Twice: the first asks for the models' texture layers, which are then uploaded.
+            for _ in 0..2 {
+                let mesh = gui.build(size, mouse, &atlas.ui.glyph_widths, None);
+                for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                    renderer.upload_player_texture(layer, &pixels);
+                }
+                renderer.replace_ui(&mesh, true);
+            }
+            let image = renderer.capture_image()?;
+            image.save(dir.join(format!("dogs-screen-{}x{}-{name}.png", size.0, size.1)))?;
+            Ok(())
+        };
+        // The Pets screen with no pet: the dogs' square is in its grid.
+        gui.options.pet = Pet::None;
+        gui.open_pets();
+        shoot(&gui, "pets-none", [0.; 2])?;
+        // Opened with no dog chosen, the Dogs screen chooses the first of the first breed.
+        gui.open_dogs(size);
+        assert_eq!(gui.screen, Screen::Dogs);
+        assert_eq!(gui.options.pet, Pet::Dog(breeds[0].skins[0]));
+        shoot(&gui, "first", [0.; 2])?;
+        // A breed far down the list, the list gone along to it, and the pointer on a skin.
+        let far = breeds.len() * 3 / 4;
+        gui.options.pet = Pet::Dog(*breeds[far].skins.last().unwrap());
+        gui.screen = Screen::Pets;
+        gui.open_dogs(size);
+        assert!(gui.dog_scroll > 0);
+        shoot(&gui, "far", middle(layout.skin(0)))?;
+        // And back on the Pets screen, the dog is the chosen pet.
+        gui.screen = Screen::Pets;
+        shoot(&gui, "pets-dog", [0.; 2])?;
+    }
+    Ok(())
+}
+
 /// An item's name in the survival inventory and the Pets screen's note, in Beta's tooltip and
 /// in release 1.6.4's.
 #[test]

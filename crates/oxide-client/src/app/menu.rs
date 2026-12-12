@@ -458,6 +458,12 @@ impl App {
                 self.gui.close_pets();
                 self.persist_options();
             }
+            Action::Dogs => {
+                let size = self.window_size();
+                self.gui.open_dogs(size);
+            }
+            // The Pets screen is as it was left, the name typed there too.
+            Action::DogsDone => self.gui.screen = Screen::Pets,
             Action::PickPet(pet) => self.gui.options.pet = pet,
             Action::PetColor(code) => self.gui.text(&format!("&{code}")),
             Action::ClearAppearanceCache => {
@@ -1101,6 +1107,7 @@ impl App {
                 Screen::AddWaypoint => self.menu_action(Action::CancelWaypoint, event_loop),
                 Screen::LogoText => self.menu_action(Action::CancelLogoText, event_loop),
                 Screen::Pets => self.menu_action(Action::PetsDone, event_loop),
+                Screen::Dogs => self.menu_action(Action::DogsDone, event_loop),
                 Screen::LoginSettings => self.menu_action(Action::LoginBack, event_loop),
                 Screen::SaveLogin => self.menu_action(Action::LoginDecline, event_loop),
                 // GuiScreen.keyTyped: Escape closes the options to the game, or to the title.
@@ -1191,6 +1198,8 @@ impl App {
                     self.menu_action(Action::SaveLogoText, event_loop);
                 } else if self.gui.screen == Screen::Pets {
                     self.menu_action(Action::PetsDone, event_loop);
+                } else if self.gui.screen == Screen::Dogs {
+                    self.menu_action(Action::DogsDone, event_loop);
                 } else if self.gui.screen == Screen::LoginSettings {
                     self.menu_action(Action::LoginSave, event_loop);
                 } else if self.gui.screen == Screen::CreateWorld {
