@@ -19,6 +19,24 @@ pub const VERTEX_OFFSET: &str = prism_minecraft::shaderpack::CHUNK_OFFSET;
 /// The Minecraft version every pack command reports to the shaders.
 pub const MC_VERSION: &str = "10703";
 
+/// The macros OptiFine and Iris define for every pack, as a Linux host
+/// with no vendor workarounds reports them.
+pub fn environment() -> std::collections::BTreeMap<String, String> {
+    [
+        ("MC_VERSION", MC_VERSION),
+        ("MC_RENDER_QUALITY", "1.0"),
+        ("MC_SHADOW_QUALITY", "1.0"),
+        ("MC_HAND_DEPTH", "0.125"),
+        ("MC_GL_VERSION", "320"),
+        ("MC_GLSL_VERSION", "150"),
+        ("MC_OS_LINUX", "1"),
+        ("MC_GL_VENDOR_OTHER", "1"),
+        ("MC_GL_RENDERER_OTHER", "1"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .into()
+}
+
 /// The first line of every final-v1 WGSL artifact.
 pub fn final_header() -> Vec<u8> {
     format!("// {FINAL}\n").into_bytes()

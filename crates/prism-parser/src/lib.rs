@@ -199,7 +199,7 @@ pub fn parse(source: Source, stage: ShaderStage, options: &ParseOptions) -> Resu
     for (name, value) in &options.defines {
         glsl.defines.insert(name.clone(), value.clone());
     }
-    let module = naga::front::glsl::Frontend::default()
+    let mut module = naga::front::glsl::Frontend::default()
         .parse(&glsl, &source.text)
         .map_err(|e| {
             let mut diagnostic = e.emit_to_string(&source.text);
@@ -215,11 +215,229 @@ pub fn parse(source: Source, stage: ShaderStage, options: &ParseOptions) -> Resu
             }
             Error::new("parse", diagnostic)
         })?;
+    member_arrays(&module.types, &mut module.global_expressions);
+    for (_, function) in module.functions.iter_mut() {
+        member_arrays(&module.types, &mut function.expressions);
+    }
+    for entry in &mut module.entry_points {
+        member_arrays(&module.types, &mut entry.function.expressions);
+    }
+    order_functions(&mut module);
+    for (_, function) in module.functions.iter_mut() {
+        unfold_fall_through(&mut function.body);
+    }
+    for entry in &mut module.entry_points {
+        unfold_fall_through(&mut entry.function.body);
+    }
+    for (_, function) in module.functions.iter_mut() {
+        if let Some(result) = &function.result {
+            let zero = function.expressions.append(
+                naga::Expression::ZeroValue(result.ty),
+                naga::Span::UNDEFINED,
+            );
+            return_zero(&mut function.body, zero);
+        }
+    }
     Ok(Ast {
         source,
         module,
         stage,
     })
+}
+
+/// The frontend lays a struct's members out as std140, so `float a[6]` in a
+/// struct is a wider-strided type than the `float[6](..)` a constructor
+/// passes for it. The constructor's array takes the member's type.
+fn member_arrays(
+    types: &naga::UniqueArena<naga::Type>,
+    expressions: &mut naga::Arena<naga::Expression>,
+) {
+    use naga::{Expression, TypeInner};
+    let mut retyped = Vec::new();
+    for (_, expression) in expressions.iter() {
+        let Expression::Compose { ty, components } = expression else {
+            continue;
+        };
+        let TypeInner::Struct { members, .. } = &types[*ty].inner else {
+            continue;
+        };
+        for (member, component) in members.iter().zip(components) {
+            let (TypeInner::Array { base, size, .. }, Expression::Compose { ty: passed, .. }) =
+                (&types[member.ty].inner, &expressions[*component])
+            else {
+                continue;
+            };
+            if let TypeInner::Array {
+                base: passed_base,
+                size: passed_size,
+                ..
+            } = &types[*passed].inner
+                && passed_base == base
+                && passed_size == size
+                && *passed != member.ty
+            {
+                retyped.push((*component, member.ty));
+            }
+        }
+    }
+    for (component, member) in retyped {
+        if let Expression::Compose { ty, .. } = &mut expressions[component] {
+            *ty = member;
+        }
+    }
+}
+
+fn calls(block: &mut naga::Block, visit: &mut impl FnMut(&mut naga::Handle<naga::Function>)) {
+    use naga::Statement;
+    for statement in block.iter_mut() {
+        match statement {
+            Statement::Call { function, .. } => visit(function),
+            Statement::Block(body) => calls(body, visit),
+            Statement::If { accept, reject, .. } => {
+                calls(accept, visit);
+                calls(reject, visit);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    calls(&mut case.body, visit);
+                }
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                calls(body, visit);
+                calls(continuing, visit);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A GLSL prototype lets a function be called above its definition. The
+/// validator wants every callee ahead of its callers, so the functions are
+/// put in that order when a program uses one.
+fn order_functions(module: &mut naga::Module) {
+    let mut callees = Vec::new();
+    for (_, function) in module.functions.iter_mut() {
+        let mut list = Vec::new();
+        calls(&mut function.body, &mut |callee| list.push(callee.index()));
+        callees.push(list);
+    }
+    if callees
+        .iter()
+        .enumerate()
+        .all(|(caller, list)| list.iter().all(|callee| *callee < caller))
+    {
+        return;
+    }
+    // Depth-first, callees first. Recursion is not GLSL; a cycle is left
+    // for the validator to report.
+    fn visit(index: usize, callees: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<usize>) {
+        if std::mem::replace(&mut seen[index], true) {
+            return;
+        }
+        for &callee in &callees[index] {
+            visit(callee, callees, seen, order);
+        }
+        order.push(index);
+    }
+    let mut seen = vec![false; callees.len()];
+    let mut order = Vec::new();
+    for index in 0..callees.len() {
+        visit(index, &callees, &mut seen, &mut order);
+    }
+    let mut old: Vec<_> = module
+        .functions
+        .drain()
+        .map(|(_, function, span)| Some((function, span)))
+        .collect();
+    let mut moved = vec![None; old.len()];
+    for index in order {
+        let (function, span) = old[index].take().expect("each function is ordered once");
+        moved[index] = Some(module.functions.append(function, span));
+    }
+    let mut remap = |handle: &mut naga::Handle<naga::Function>| {
+        *handle = moved[handle.index()].expect("every function was moved");
+    };
+    let mut fix = |function: &mut naga::Function| {
+        calls(&mut function.body, &mut remap);
+        for (_, expression) in function.expressions.iter_mut() {
+            if let naga::Expression::CallResult(callee) = expression {
+                remap(callee);
+            }
+        }
+    };
+    for (_, function) in module.functions.iter_mut() {
+        fix(function);
+    }
+    for entry in &mut module.entry_points {
+        fix(&mut entry.function);
+    }
+}
+
+/// WGSL has no fall-through. The frontend marks every case that does not
+/// end in `break` as falling through, including one that returns; such a
+/// case never reaches the next one.
+fn unfold_fall_through(block: &mut naga::Block) {
+    use naga::Statement;
+    for statement in block.iter_mut() {
+        match statement {
+            Statement::Block(body) => unfold_fall_through(body),
+            Statement::If { accept, reject, .. } => {
+                unfold_fall_through(accept);
+                unfold_fall_through(reject);
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                unfold_fall_through(body);
+                unfold_fall_through(continuing);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases.iter_mut() {
+                    unfold_fall_through(&mut case.body);
+                    if case.fall_through
+                        && matches!(
+                            case.body.last(),
+                            Some(Statement::Return { .. } | Statement::Kill | Statement::Continue)
+                        )
+                    {
+                        case.fall_through = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// GLSL lets a function with a result end without returning one, and the
+/// frontend closes it with an empty `return`. The value is undefined there;
+/// zero is returned.
+fn return_zero(block: &mut naga::Block, zero: naga::Handle<naga::Expression>) {
+    use naga::Statement;
+    for statement in block.iter_mut() {
+        match statement {
+            Statement::Return { value } if value.is_none() => *value = Some(zero),
+            Statement::Block(body) => return_zero(body, zero),
+            Statement::If { accept, reject, .. } => {
+                return_zero(accept, zero);
+                return_zero(reject, zero);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    return_zero(&mut case.body, zero);
+                }
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                return_zero(body, zero);
+                return_zero(continuing, zero);
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

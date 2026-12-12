@@ -4,7 +4,7 @@ use prism_core::{Binding, Error, Result};
 use prism_minecraft::{
     HostLayout, UniformType,
     shaderpack::{
-        ClipSpace, ImportedPass, InterfaceField, PackManifest, PackPass, ProgramInterface,
+        ClipSpace, Derive, ImportedPass, InterfaceField, PackManifest, PackPass, ProgramInterface,
         Shaderpack,
     },
 };
@@ -44,6 +44,8 @@ fn ty(value: &Value) -> Result<UniformType> {
         Some("bool") => UniformType::Bool,
         Some("vec2") => UniformType::Vec2,
         Some("ivec2") => UniformType::IVec2,
+        Some("ivec3") => UniformType::IVec3,
+        Some("ivec4") => UniformType::IVec4,
         Some("vec3") => UniformType::Vec3,
         Some("vec4") => UniformType::Vec4,
         Some("mat3") => UniformType::Mat3,
@@ -113,6 +115,33 @@ pub fn parse(value: &Value) -> Result<PackManifest> {
                             .ok_or_else(|| Error::new("manifest", "alpha_cutoff must be in 0..=1"))
                     })
                     .transpose()?,
+                compat: Default::default(),
+                flat: Default::default(),
+                prelude: p
+                    .get("prelude")
+                    .map(string)
+                    .transpose()?
+                    .unwrap_or_default(),
+                legacy: match p.get("legacy") {
+                    Some(legacy) => object(legacy)?
+                        .iter()
+                        .map(|(k, v)| Ok((k.clone(), string(v)?)))
+                        .collect::<Result<_>>()?,
+                    None => Default::default(),
+                },
+            },
+            derive: match p.get("derive") {
+                None | Some(Value::Null) => None,
+                Some(derive) => Some(Derive {
+                    shadow_reads: match derive.get("shadow_reads") {
+                        Some(reads) => object(reads)?
+                            .iter()
+                            .map(|(k, v)| Ok((k.clone(), string(v)?)))
+                            .collect::<Result<_>>()?,
+                        None => Default::default(),
+                    },
+                    fallback_read: derive.get("fallback_read").map(string).transpose()?,
+                }),
             },
         });
     }
@@ -199,6 +228,15 @@ pub fn run(args: Vec<String>) -> Result<()> {
         None => BTreeMap::new(),
     };
     let pack = Shaderpack::open(&args[0])?;
+    let pack = match json.get("sources") {
+        Some(sources) => pack.with_defaults(
+            object(sources)?
+                .iter()
+                .map(|(path, source)| Ok((path.clone(), string(source)?)))
+                .collect::<Result<_>>()?,
+        ),
+        None => pack,
+    };
     let pack = if json.get("profile").is_some() || json.get("options").is_some() {
         let profile = json.get("profile").map(string).transpose()?;
         let options = match json.get("options") {

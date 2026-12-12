@@ -25,6 +25,18 @@ impl UniformValue {
 
     fn component(&self, index: usize) -> Result<Self> {
         let values: &[f32] = match self {
+            UniformValue::Mat4(columns) => {
+                return columns
+                    .get(index)
+                    .map(|column| Vec4(*column))
+                    .ok_or_else(|| error("matrix column out of range"));
+            }
+            UniformValue::Mat3(columns) => {
+                return columns
+                    .get(index)
+                    .map(|column| Vec3(*column))
+                    .ok_or_else(|| error("matrix column out of range"));
+            }
             Vec2(values) => values,
             Vec3(values) => values,
             Vec4(values) => values,
@@ -157,13 +169,17 @@ impl<'a> Parser<'a> {
                 let valid = match word {
                     "if" => count >= 3 && count % 2 == 1,
                     "in" => count >= 2,
-                    "sin" | "cos" | "frac" | "abs" | "floor" | "ceil" | "sqrt" => count == 1,
-                    "min" | "max" | "pow" | "vec2" => count == 2,
-                    "clamp" | "between" | "vec3" => count == 3,
+                    "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "frac" | "abs" | "floor"
+                    | "ceil" | "round" | "signum" | "sqrt" | "exp" | "log" | "exp2" | "log2"
+                    | "exp10" | "log10" | "torad" | "todeg" => count == 1,
+                    "pow" | "vec2" | "atan2" | "fmod" => count == 2,
+                    "min" | "max" => count >= 2,
+                    "clamp" | "between" | "vec3" | "mix" => count == 3,
                     "vec4" => count == 4,
-                    // The four-argument form carries the OptiFine ID. Iris
-                    // keeps separate history for each call site.
-                    "smooth" => count == 1 || count == 4,
+                    // smooth([id], value, [fadeUp, [fadeDown]]). An integer
+                    // literal in front is the OptiFine ID; Iris keeps
+                    // separate history for each call site either way.
+                    "smooth" => (1..=4).contains(&count),
                     _ => false,
                 };
                 if !valid {
@@ -181,6 +197,27 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(error(format!("unexpected token {word}"))),
         };
+        // `matrix.column.row`: the lexer reads `.0` as a number.
+        while let Some(indices) = self
+            .words
+            .next_if(|(word, kind)| {
+                *kind == TokenKind::Number
+                    && word.starts_with('.')
+                    && word[1..]
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map(|(word, _)| word)
+        {
+            for index in indices[1..].split('.') {
+                let index = index
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|index| *index < 4)
+                    .ok_or_else(|| error("matrix index out of range"))?;
+                left = Expr::Component(Box::new(left), index);
+            }
+        }
         while self.eat(".") {
             let index = match self.words.next().map(|(word, _)| word) {
                 Some("x" | "r") => 0,
@@ -427,15 +464,20 @@ impl Evaluation<'_, '_> {
                 return Ok(Bool(false));
             }
             Expr::Call(name, args, site) if name == "smooth" => {
-                let (target, up, down) = match args.as_slice() {
-                    [target] => (self.eval(target)?.number()?, 1.0, 1.0),
-                    [_, target, up, down] => (
-                        self.eval(target)?.number()?,
-                        self.eval(up)?.number()?,
-                        self.eval(down)?.number()?,
-                    ),
-                    _ => unreachable!(),
+                let args = match args.as_slice() {
+                    [Expr::Literal(Int(_)), rest @ ..] if !rest.is_empty() => rest,
+                    [_, rest @ ..] if rest.len() == 3 => rest,
+                    args => args,
                 };
+                let mut numbers = [1.0; 3];
+                for (number, expr) in numbers.iter_mut().zip(args) {
+                    *number = self.eval(expr)?.number()?;
+                }
+                let [target, up, mut down] = numbers;
+                // One fade time serves both directions.
+                if args.len() == 2 {
+                    down = up;
+                }
                 if up < 0.0 || down < 0.0 {
                     return Err(error("negative smoothing half-life"));
                 }
@@ -512,6 +554,7 @@ fn call(name: &str, args: &[UniformValue]) -> Result<UniformValue> {
         ("abs", [Int(n)]) => return Ok(Int(n.wrapping_abs())),
         ("min", [Int(a), Int(b)]) => return Ok(Int(*a.min(b))),
         ("max", [Int(a), Int(b)]) => return Ok(Int(*a.max(b))),
+        ("signum", [Int(n)]) => return Ok(Int(n.signum())),
         ("clamp", [Int(n), Int(lo), Int(hi)]) if lo <= hi => {
             return Ok(Int((*n).clamp(*lo, *hi)));
         }
@@ -533,8 +576,25 @@ fn call(name: &str, args: &[UniformValue]) -> Result<UniformValue> {
         ("ceil", [n]) => Float(n.ceil()),
         ("sqrt", [n]) => Float(n.sqrt()),
         ("pow", [a, b]) => Float(a.powf(*b)),
-        ("min", [a, b]) => Float(a.min(*b)),
-        ("max", [a, b]) => Float(a.max(*b)),
+        ("min", [first, rest @ ..]) => Float(rest.iter().fold(*first, |a, b| a.min(*b))),
+        ("max", [first, rest @ ..]) => Float(rest.iter().fold(*first, |a, b| a.max(*b))),
+        ("tan", [n]) => Float(n.tan()),
+        ("asin", [n]) => Float(n.asin()),
+        ("acos", [n]) => Float(n.acos()),
+        ("atan", [n]) => Float(n.atan()),
+        ("atan2", [y, x]) => Float(y.atan2(*x)),
+        ("round", [n]) => Float(n.round()),
+        ("signum", [n]) => Float(if *n == 0.0 { 0.0 } else { n.signum() }),
+        ("exp", [n]) => Float(n.exp()),
+        ("log", [n]) => Float(n.ln()),
+        ("exp2", [n]) => Float(n.exp2()),
+        ("log2", [n]) => Float(n.log2()),
+        ("exp10", [n]) => Float(10f32.powf(*n)),
+        ("log10", [n]) => Float(n.log10()),
+        ("torad", [n]) => Float(n.to_radians()),
+        ("todeg", [n]) => Float(n.to_degrees()),
+        ("fmod", [a, b]) => Float(a - b * (a / b).floor()),
+        ("mix", [a, b, t]) => Float(a + (b - a) * t),
         ("clamp", [n, lo, hi]) if lo <= hi => Float(n.clamp(*lo, *hi)),
         ("between", [n, lo, hi]) => Bool(lo <= n && n <= hi),
         _ => return Err(error(format!("invalid arguments for {name}"))),

@@ -2,6 +2,7 @@ mod abi;
 mod import;
 mod plan;
 mod preview;
+mod uniforms;
 use prism_api::ShaderBackend;
 use prism_core::{Error, Result, ShaderStage};
 use prism_parser::{ParseOptions, SourceLoader};
@@ -45,6 +46,9 @@ fn run() -> Result<()> {
     }
     if command == "pack-plan" {
         return plan::run(args.collect());
+    }
+    if command == "pack-uniforms" {
+        return uniforms::run(args.collect());
     }
     if command == "pack-import" {
         return import::run(args.collect());
@@ -132,13 +136,12 @@ fn usage() {
         "prism-cli pack-preview PACK.zip OUTPUT_DIRECTORY [--dimension world0|world-1|world1] [--profile NAME] [--option NAME=VALUE]\nprism-cli pack-plan PACK.zip [--profile NAME] [--option NAME=VALUE] [--define NAME=VALUE] [--output report.json]\nprism-cli pack-report PACK.zip [--output report.json] [--define NAME=VALUE]\nprism-cli pack-final PACK.zip PROGRAM OUTPUT.wgsl [--glsl OUTPUT.glsl] [--define NAME=VALUE]"
     );
     println!(
-        "prism-cli pack-import PACK.zip MANIFEST.json OUTPUT_DIRECTORY\nprism-cli abi\nPrism shader tools\nprism-cli <validate|inspect|compile> ROOT FILE <vert|frag|comp>\n  [--define NAME=VALUE] [--target spirv|wgsl|hlsl|dxil] [--output PATH] [--dxc PATH]"
+        "prism-cli pack-import PACK.zip MANIFEST.json OUTPUT_DIRECTORY\nprism-cli pack-uniforms PACK.zip [--profile NAME] [--option NAME=VALUE] [--define NAME=VALUE]\n  (serves custom uniform values: one JSON frame a line on stdin)\nprism-cli abi\nPrism shader tools\nprism-cli <validate|inspect|compile> ROOT FILE <vert|frag|comp>\n  [--define NAME=VALUE] [--target spirv|wgsl|hlsl|dxil] [--output PATH] [--dxc PATH]"
     );
 }
 
 fn pack_tools(command: &str, args: Vec<String>) -> Result<()> {
     use prism_minecraft::shaderpack::Shaderpack;
-    use std::collections::BTreeMap;
     let mut args = args.into_iter();
     let archive = args
         .next()
@@ -159,10 +162,7 @@ fn pack_tools(command: &str, args: Vec<String>) -> Result<()> {
         None
     };
     // Explicit host environment, not a claim to implement all Iris macros.
-    let mut defines = BTreeMap::from([
-        ("MC_VERSION".into(), abi::MC_VERSION.into()),
-        ("MC_RENDER_QUALITY".into(), "1.0".into()),
-    ]);
+    let mut defines = crate::abi::environment();
     let mut report_output = None;
     let mut glsl_output = None;
     let mut preprocessed_output = None;

@@ -594,7 +594,9 @@ mod tests {
                 .iter()
                 .any(|d| d.declaration.contains("inactive"))
         );
-        assert!(pack.preprocess("composite.csh", &BTreeMap::new()).is_err());
+        // The extension is reported above and left out of what is converted.
+        let converted = pack.preprocess("composite.csh", &BTreeMap::new())?;
+        assert!(!converted.contains("#extension"));
         Ok(())
     }
 }

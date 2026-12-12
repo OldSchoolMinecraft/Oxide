@@ -45,14 +45,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         }
     }
     let pack = Shaderpack::open(archive)?;
-    let settings = pack.resolve_settings(
-        BTreeMap::from([
-            ("MC_VERSION".into(), crate::abi::MC_VERSION.into()),
-            ("MC_RENDER_QUALITY".into(), "1.0".into()),
-        ]),
-        profile.as_deref(),
-        options,
-    )?;
+    let settings = pack.resolve_settings(crate::abi::environment(), profile.as_deref(), options)?;
     let properties = pack.properties(&settings)?;
     let pack = pack.configured(&settings)?;
     let programs = pack.programs_for_dimension(&dimension, &properties, &settings)?;

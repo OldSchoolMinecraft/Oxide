@@ -41,6 +41,29 @@ pub struct ProgramInterface {
     pub clip_space: ClipSpace,
     /// Optional legacy GL_GREATER test of the first float output's alpha.
     pub alpha_cutoff: Option<f32>,
+    /// Compatibility varyings (`gl_FogFragCoord`, `gl_Color`, `gl_TexCoord[n]`)
+    /// that either stage of the program uses, so both stages declare them.
+    pub compat: BTreeSet<String>,
+    /// Host expressions for legacy vertex built-ins, replacing the default
+    /// attribute mapping. They apply when the program has the
+    /// `lightcoord` attribute these expressions are written over.
+    pub legacy: BTreeMap<String, String>,
+    /// Host GLSL declared ahead of the vertex stage, for what the `legacy`
+    /// expressions call.
+    pub prelude: String,
+    /// Varyings either stage declares `flat`. A stage that does not declare
+    /// one still has to agree with the other about it.
+    pub flat: BTreeSet<String>,
+}
+/// Lets the importer complete a pass's interface from its two stages: the
+/// uniforms and varyings they declare, and only the samplers they declare.
+#[derive(Clone, Debug, Default)]
+pub struct Derive {
+    /// Attachments for samplers declared `sampler2DShadow`. `reads` holds
+    /// the candidates for plain `sampler2D` declarations.
+    pub shadow_reads: BTreeMap<String, String>,
+    /// The attachment for a `sampler2D` the host has no resource for.
+    pub fallback_read: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct PackPass {
@@ -54,6 +77,9 @@ pub struct PackPass {
     /// Attachment names in fragment output-location order.
     pub writes: Vec<String>,
     pub interface: ProgramInterface,
+    /// `Some` treats `reads` and the interface as what the host can supply,
+    /// and takes what the program needs from its declarations.
+    pub derive: Option<Derive>,
 }
 impl PackPass {
     /// Resource slots are stable even if a stage does not use every declared read.
@@ -146,7 +172,31 @@ impl Shaderpack {
         let mut ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut imported = Vec::new();
         for index in order {
-            let pass = &manifest.passes[index];
+            let declared = &manifest.passes[index];
+            let context = |stage: &str, error: Error| {
+                Error::new(
+                    error.phase,
+                    format!("{} ({stage}): {}", declared.name, error.message),
+                )
+            };
+            let mut source_dependencies = BTreeSet::new();
+            let mut load_stage = |file: &str| {
+                let expanded = self.expand_with_defines(file, defines)?;
+                source_dependencies.extend(expanded.dependencies);
+                preprocess(&expanded.source, defines)
+            };
+            let vertex_source = load_stage(&declared.vertex).map_err(|e| context("vertex", e))?;
+            let fragment_source =
+                load_stage(&declared.fragment).map_err(|e| context("fragment", e))?;
+            let derived;
+            let pass = match &declared.derive {
+                Some(derive) => {
+                    derived = derive_pass(declared, derive, &vertex_source, &fragment_source)
+                        .map_err(|e| context("interface", e))?;
+                    &derived
+                }
+                None => declared,
+            };
             let mut dependencies = BTreeSet::new();
             for after in &pass.after {
                 dependencies.insert(after.clone());
@@ -176,14 +226,6 @@ impl Shaderpack {
                 .iter()
                 .map(|(sampler, attachment)| (sampler.as_str(), manifest.attachments[attachment]))
                 .collect();
-            let mut source_dependencies = BTreeSet::new();
-            let mut load_stage = |file: &str| {
-                let expanded = self.expand_with_defines(file, defines)?;
-                source_dependencies.extend(expanded.dependencies);
-                preprocess(&expanded.source, defines)
-            };
-            let vertex_source = load_stage(&pass.vertex)?;
-            let fragment_source = load_stage(&pass.fragment)?;
             let is_shadow = |name: &str| reads.get(name) == Some(&TargetFormat::Depth32Float);
             let vertex_mips = samplers::shadow_mips(&vertex_source, is_shadow)?;
             let fragment_mips = samplers::shadow_mips(&fragment_source, is_shadow)?;
@@ -211,10 +253,21 @@ impl Shaderpack {
                     &shadow_mips,
                     stage_mips,
                 )?;
+                // PRISM_DUMP_GLSL names a directory that receives what the
+                // GLSL frontend is given, one file per pass and stage.
+                if let Some(directory) = std::env::var_os("PRISM_DUMP_GLSL") {
+                    let _ = std::fs::write(
+                        std::path::Path::new(&directory)
+                            .join(format!("{}.{stage:?}.glsl", pass.name)),
+                        &glsl,
+                    );
+                }
                 prism_compiler::compile(Source::inline(glsl), stage, &ParseOptions::default())
             };
-            let vertex = compile_stage(&vertex_source, ShaderStage::Vertex, &vertex_mips)?;
-            let fragment = compile_stage(&fragment_source, ShaderStage::Fragment, &fragment_mips)?;
+            let vertex = compile_stage(&vertex_source, ShaderStage::Vertex, &vertex_mips)
+                .map_err(|e| context("vertex", e))?;
+            let fragment = compile_stage(&fragment_source, ShaderStage::Fragment, &fragment_mips)
+                .map_err(|e| context("fragment", e))?;
             let vertex_attributes = pass
                 .interface
                 .attributes
@@ -251,7 +304,8 @@ impl Shaderpack {
                     max_color_targets: 8,
                     ..Default::default()
                 },
-            )?;
+            )
+            .map_err(|e| context("link", e))?;
             imported.push(ImportedPass {
                 specification: pass.clone(),
                 vertex,
@@ -312,12 +366,302 @@ pub fn convert_program_targets(
     )
 }
 
-fn varying_width(ty: UniformType) -> u32 {
-    match ty {
-        UniformType::Mat3 => 3,
-        UniformType::Mat4 => 4,
-        _ => 1,
+/// One `uniform`, `attribute`, `varying`, `in` or `out` statement at global
+/// scope, as far as the importer reads it.
+struct Declaration<'a> {
+    qualifier: &'a str,
+    flat: bool,
+    location: Option<usize>,
+    ty: &'a str,
+    /// Each declared name, and whether it is an array.
+    names: Vec<(&'a str, bool)>,
+    /// The index after the closing `;`.
+    end: usize,
+}
+
+/// Reads the declaration that starts at `words[start]`, which must be at
+/// brace and parenthesis depth zero. `Ok(None)` is any other statement.
+fn global_declaration<'a>(words: &[&'a str], start: usize) -> Result<Option<Declaration<'a>>> {
+    let mut i = start;
+    let mut location = None;
+    let mut flat = false;
+    let mut qualifier = None;
+    loop {
+        match words.get(i).copied() {
+            Some("layout") if words.get(i + 1) == Some(&"(") => {
+                let close = words[i..]
+                    .iter()
+                    .position(|w| *w == ")")
+                    .ok_or_else(|| Error::new("convert", "unterminated layout qualifier"))?;
+                location = location.or(words[i..i + close]
+                    .windows(3)
+                    .find(|w| w[0] == "location" && w[1] == "=")
+                    .and_then(|w| w[2].parse::<usize>().ok()));
+                i += close + 1;
+            }
+            Some("flat") => {
+                flat = true;
+                i += 1;
+            }
+            Some(
+                "smooth" | "noperspective" | "centroid" | "invariant" | "highp" | "mediump"
+                | "lowp" | "precise",
+            ) => i += 1,
+            Some(word @ ("uniform" | "varying" | "in" | "out" | "attribute"))
+                if qualifier.is_none() =>
+            {
+                qualifier = Some(word);
+                i += 1;
+            }
+            _ => break,
+        }
     }
+    let Some(qualifier) = qualifier else {
+        return Ok(None);
+    };
+    let ty = *words
+        .get(i)
+        .ok_or_else(|| Error::new("convert", "missing declaration type"))?;
+    i += 1;
+    if words.get(i) == Some(&"{") {
+        return Err(Error::new(
+            "convert",
+            format!("interface block {qualifier} {ty} requires explicit porting"),
+        ));
+    }
+    let mut names = Vec::new();
+    loop {
+        let name = *words
+            .get(i)
+            .ok_or_else(|| Error::new("convert", "incomplete declaration"))?;
+        i += 1;
+        let mut array = false;
+        if words.get(i) == Some(&"[") {
+            array = true;
+            while words.get(i).is_some_and(|w| *w != "]") {
+                i += 1;
+            }
+            i += 1;
+        }
+        if words.get(i) == Some(&"=") {
+            // An initializer on an interface variable has no effect on what
+            // the host supplies. Skip to the end of this declarator.
+            let mut nesting = 0usize;
+            while let Some(word) = words.get(i) {
+                match *word {
+                    "(" | "[" | "{" => nesting += 1,
+                    ")" | "]" | "}" => nesting = nesting.saturating_sub(1),
+                    "," | ";" if nesting == 0 => break,
+                    _ => (),
+                }
+                i += 1;
+            }
+        }
+        names.push((name, array));
+        match words.get(i).copied() {
+            Some(";") => {
+                i += 1;
+                break;
+            }
+            Some(",") => i += 1,
+            _ => {
+                return Err(Error::new(
+                    "convert",
+                    format!("unreadable declaration of {qualifier} {ty} {name}"),
+                ));
+            }
+        }
+    }
+    Ok(Some(Declaration {
+        qualifier,
+        flat,
+        location,
+        ty,
+        names,
+        end: i,
+    }))
+}
+
+/// Every interface declaration at global scope, in source order.
+fn global_declarations<'a>(words: &[&'a str]) -> Result<Vec<Declaration<'a>>> {
+    let mut found = Vec::new();
+    let (mut braces, mut parens) = (0i32, 0i32);
+    let mut i = 0;
+    while i < words.len() {
+        if braces == 0
+            && parens == 0
+            && let Some(declaration) = global_declaration(words, i)?
+        {
+            i = declaration.end;
+            found.push(declaration);
+            continue;
+        }
+        match words[i] {
+            "{" => braces += 1,
+            "}" => braces -= 1,
+            "(" => parens += 1,
+            ")" => parens -= 1,
+            _ => (),
+        }
+        i += 1;
+    }
+    Ok(found)
+}
+
+fn uniform_type(name: &str) -> Option<UniformType> {
+    Some(match name {
+        "float" => UniformType::Float,
+        "int" => UniformType::Int,
+        "bool" => UniformType::Bool,
+        "vec2" => UniformType::Vec2,
+        "ivec2" => UniformType::IVec2,
+        "ivec3" => UniformType::IVec3,
+        "ivec4" => UniformType::IVec4,
+        "vec3" => UniformType::Vec3,
+        "vec4" => UniformType::Vec4,
+        "mat3" | "mat3x3" => UniformType::Mat3,
+        "mat4" | "mat4x4" => UniformType::Mat4,
+        "mat2" | "mat2x2" => UniformType::Mat2,
+        "mat2x3" => UniformType::Mat2x3,
+        "mat2x4" => UniformType::Mat2x4,
+        "mat3x2" => UniformType::Mat3x2,
+        "mat3x4" => UniformType::Mat3x4,
+        "mat4x2" => UniformType::Mat4x2,
+        "mat4x3" => UniformType::Mat4x3,
+        _ => return None,
+    })
+}
+
+/// The compatibility varyings a stage uses, by the names `ProgramInterface`
+/// records them under.
+fn compat_uses(words: &[&str], stage: ShaderStage) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    for (i, word) in words.iter().enumerate() {
+        match *word {
+            "gl_FogFragCoord" => {
+                used.insert("gl_FogFragCoord".to_owned());
+            }
+            "gl_FrontColor" => {
+                used.insert("gl_Color".to_owned());
+            }
+            "gl_Color" if stage == ShaderStage::Fragment => {
+                used.insert("gl_Color".to_owned());
+            }
+            "gl_TexCoord" => {
+                if let Some(["[", unit, "]"]) = words.get(i + 1..i + 4)
+                    && unit.parse::<u8>().is_ok_and(|unit| unit < 4)
+                {
+                    used.insert(format!("gl_TexCoord{unit}"));
+                }
+            }
+            _ => (),
+        }
+    }
+    used
+}
+
+/// Completes `pass` from its preprocessed stages: see [Derive].
+fn derive_pass(pass: &PackPass, derive: &Derive, vertex: &str, fragment: &str) -> Result<PackPass> {
+    let mut derived = pass.clone();
+    derived.derive = None;
+    let mut reads = BTreeMap::new();
+    let mut varyings = BTreeMap::<String, (UniformType, bool)>::new();
+    for (source, stage) in [
+        (vertex, ShaderStage::Vertex),
+        (fragment, ShaderStage::Fragment),
+    ] {
+        let tokens = lex(source)?;
+        let words: Vec<_> = tokens.iter().map(|t| &source[t.span.clone()]).collect();
+        derived.interface.compat.extend(compat_uses(&words, stage));
+        for declaration in global_declarations(&words)? {
+            let Declaration {
+                qualifier,
+                flat,
+                ty,
+                ref names,
+                ..
+            } = declaration;
+            for &(name, array) in names {
+                let unsupported = |what: &str| {
+                    Error::new(
+                        "convert",
+                        format!("{what} {qualifier} {ty} {name} requires explicit porting"),
+                    )
+                };
+                match (qualifier, stage) {
+                    ("uniform", _) if ty.contains("sampler") => {
+                        if array {
+                            return Err(unsupported("sampler array"));
+                        }
+                        let attachment = match ty {
+                            "sampler2D" => pass.reads.get(name).or(derive.fallback_read.as_ref()),
+                            "sampler2DShadow" => derive.shadow_reads.get(name),
+                            _ => return Err(unsupported("sampler type")),
+                        }
+                        .ok_or_else(|| unsupported("unknown resource"))?;
+                        reads.insert(name.to_owned(), attachment.clone());
+                    }
+                    ("uniform", _) => {
+                        let ty = uniform_type(ty)
+                            .filter(|ty| !array && ty.uniform())
+                            .ok_or_else(|| unsupported("uniform type"))?;
+                        if derived
+                            .interface
+                            .host
+                            .fields
+                            .insert(name.to_owned(), ty)
+                            .is_some_and(|previous| previous != ty)
+                        {
+                            return Err(unsupported("conflicting"));
+                        }
+                    }
+                    ("attribute", _) | ("in", ShaderStage::Vertex) => {
+                        let ty = uniform_type(ty)
+                            .filter(|_| !array)
+                            .ok_or_else(|| unsupported("attribute type"))?;
+                        // The host offers its vertex data by name; the stage
+                        // chooses how many components it reads.
+                        derived
+                            .interface
+                            .attributes
+                            .get_mut(name)
+                            .ok_or_else(|| unsupported("unknown vertex data"))?
+                            .ty = ty;
+                    }
+                    // A fragment output is an attachment, not a varying.
+                    ("out", ShaderStage::Fragment) => (),
+                    _ => {
+                        let ty = uniform_type(ty)
+                            .filter(|_| !array)
+                            .ok_or_else(|| unsupported("varying type"))?;
+                        let entry = varyings.entry(name.to_owned()).or_insert((ty, flat));
+                        if entry.0 != ty {
+                            return Err(unsupported("conflicting"));
+                        }
+                        entry.1 |= flat;
+                    }
+                }
+            }
+        }
+    }
+    derived.reads = reads;
+    let mut location = 0;
+    derived.interface.varyings.clear();
+    for (name, (ty, flat)) in varyings {
+        if flat {
+            derived.interface.flat.insert(name.clone());
+        }
+        derived
+            .interface
+            .varyings
+            .insert(name, InterfaceField { location, ty });
+        location += varying_width(ty);
+    }
+    Ok(derived)
+}
+
+fn varying_width(ty: UniformType) -> u32 {
+    ty.matrix().map_or(1, |(columns, _)| columns)
 }
 
 fn read_binding(index: usize) -> Binding {
@@ -325,6 +669,126 @@ fn read_binding(index: usize) -> Binding {
         group: 1 + (index / 8) as u32,
         binding: 2 * (index % 8) as u32,
     }
+}
+
+/// Gives `T[] name = T[](a, b, c)` its length. GLSL takes the size of an
+/// unsized array from its initializer; the frontend reads `T[]` as an array
+/// sized at run time, which no variable may be.
+fn size_array_initializers(source: &str) -> Result<String> {
+    let tokens = lex(source)?;
+    let words: Vec<_> = tokens.iter().map(|t| &source[t.span.clone()]).collect();
+    // Byte offsets just after an empty `[`, and the length to write there.
+    let mut sizes = Vec::new();
+    let mut statement = 0;
+    let mut i = 0;
+    while i < words.len() {
+        match words[i] {
+            ";" | "{" | "}" => statement = i + 1,
+            // The constructor: `] (` straight after its brackets.
+            "(" if i > 0 && words[i - 1] == "]" => {
+                let mut depth = 0usize;
+                let mut arguments = 0usize;
+                let mut any = false;
+                let mut end = i;
+                for (j, word) in words.iter().enumerate().skip(i) {
+                    match *word {
+                        "(" | "[" => depth += 1,
+                        ")" | "]" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = j;
+                                break;
+                            }
+                        }
+                        "," if depth == 1 => arguments += 1,
+                        _ => any = true,
+                    }
+                }
+                if any {
+                    for j in statement..i {
+                        if words[j] == "[" && words.get(j + 1) == Some(&"]") {
+                            sizes.push((tokens[j].span.end, arguments + 1));
+                        }
+                    }
+                }
+                i = end;
+            }
+            _ => (),
+        }
+        i += 1;
+    }
+    let mut out = source.to_owned();
+    for (offset, size) in sizes.into_iter().rev() {
+        out.insert_str(offset, &size.to_string());
+    }
+    Ok(out)
+}
+
+const TEXTURE_GATHER: &str = "\
+vec4 prism_textureGather(sampler2D s, vec2 uv, int c) {
+vec2 size = vec2(textureSize(s, 0)); vec2 t = 1.0 / size;
+vec2 p = (floor(uv * size - 0.5) + 0.5) * t;
+return vec4(textureLod(s, p + vec2(0.0, t.y), 0.0)[c], textureLod(s, p + t, 0.0)[c],
+textureLod(s, p + vec2(t.x, 0.0), 0.0)[c], textureLod(s, p, 0.0)[c]); }
+vec4 prism_textureGather(sampler2D s, vec2 uv) { return prism_textureGather(s, uv, 0); }
+vec4 prism_textureGather(sampler2DShadow s, vec2 uv, float r) {
+vec2 size = vec2(textureSize(s, 0)); vec2 t = 1.0 / size;
+vec2 p = (floor(uv * size - 0.5) + 0.5) * t;
+return vec4(texture(s, vec3(p + vec2(0.0, t.y), r)), texture(s, vec3(p + t, r)),
+texture(s, vec3(p + vec2(t.x, 0.0), r)), texture(s, vec3(p, r))); }
+";
+
+/// Rewrites `m[i].x = e;` on a matrix through a temporary column: the
+/// frontend cannot assign to a component of a matrix column.
+fn split_column_writes(source: &str) -> Result<String> {
+    let tokens = lex(source)?;
+    let words: Vec<_> = tokens.iter().map(|t| &source[t.span.clone()]).collect();
+    // Every name the program declares as a matrix, and its column height.
+    let mut matrices = BTreeMap::new();
+    for pair in words.windows(2) {
+        if let Some((_, rows)) = uniform_type(pair[0]).and_then(UniformType::matrix) {
+            matrices.insert(pair[1], rows);
+        }
+    }
+    let mut edits = Vec::new();
+    for i in 0..words.len() {
+        let Some(rows) = matrices.get(words[i]) else {
+            continue;
+        };
+        if words.get(i + 1) != Some(&"[") || !(i == 0 || matches!(words[i - 1], ";" | "{" | "}")) {
+            continue;
+        }
+        let Some(close) = (i + 2..words.len()).find(|&j| words[j] == "]") else {
+            continue;
+        };
+        if words.get(close + 1) != Some(&".") || close + 3 >= words.len() {
+            continue;
+        }
+        let Some(end) = (close + 3..words.len()).find(|&j| words[j] == ";") else {
+            continue;
+        };
+        let rest = source[tokens[close + 2].span.end..tokens[end].span.start].trim();
+        let assigns = ["=", "+=", "-=", "*=", "/="]
+            .iter()
+            .any(|op| rest.starts_with(op))
+            && !rest.starts_with("==");
+        if !assigns {
+            continue;
+        }
+        let column = &source[tokens[i].span.start..tokens[close].span.end];
+        let field = words[close + 2];
+        edits.push((
+            tokens[i].span.start..tokens[end].span.end,
+            format!(
+                "{{ vec{rows} prism_column = {column}; prism_column.{field} {rest}; {column} = prism_column; }}"
+            ),
+        ));
+    }
+    let mut out = source.to_owned();
+    for (span, text) in edits.into_iter().rev() {
+        out.replace_range(span, &text);
+    }
+    Ok(out)
 }
 
 fn convert_typed_program(
@@ -336,6 +800,91 @@ fn convert_typed_program(
     shadow_mips: &[ShadowMipBinding],
     stage_mips: &BTreeSet<(String, u32)>,
 ) -> Result<String> {
+    let mut source = size_array_initializers(source)?;
+    let gathers: Vec<_> = lex(&source)?
+        .into_iter()
+        .filter(|token| &source[token.span.clone()] == "textureGather")
+        .map(|token| token.span.start)
+        .collect();
+    if !gathers.is_empty() {
+        // The frontend has no `textureGather`. With linear filtering a
+        // sample at a texel's centre is that texel, so four samples stand in.
+        for at in gathers.into_iter().rev() {
+            source.insert_str(at, "prism_");
+        }
+        let at = if source.starts_with("#version") {
+            source.find('\n').map_or(source.len(), |at| at + 1)
+        } else {
+            0
+        };
+        source.insert_str(at, TEXTURE_GATHER);
+    }
+    source = split_column_writes(&source)?;
+    // `modf(x, v.y)`: an `out` argument cannot be a vector component in
+    // WGSL, so the whole part is assigned where the call stands.
+    let modfs: Vec<_> = {
+        let tokens = lex(&source)?;
+        let words: Vec<_> = tokens.iter().map(|t| &source[t.span.clone()]).collect();
+        let mut found = Vec::new();
+        for i in 0..words.len() {
+            if words[i] != "modf" || words.get(i + 1) != Some(&"(") {
+                continue;
+            }
+            let (mut depth, mut comma, mut close) = (0usize, None, None);
+            for j in i + 1..words.len() {
+                match words[j] {
+                    "(" | "[" => depth += 1,
+                    ")" | "]" => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(j);
+                            break;
+                        }
+                    }
+                    "," if depth == 1 && comma.is_none() => comma = Some(j),
+                    _ => (),
+                }
+            }
+            if let (Some(comma), Some(close)) = (comma, close)
+                && close > comma + 2
+            {
+                let value = &source[tokens[i + 1].span.end..tokens[comma].span.start];
+                let whole = &source[tokens[comma].span.end..tokens[close].span.start];
+                found.push((
+                    tokens[i].span.start..tokens[close].span.end,
+                    format!("(({value}) - (({whole}) = trunc({value})))"),
+                ));
+            }
+        }
+        found
+    };
+    // From the end, so spans stay valid. A call around one already
+    // rewritten keeps the `out` overload.
+    let mut rewritten = usize::MAX;
+    for (span, text) in modfs.into_iter().rev() {
+        if span.end <= rewritten {
+            rewritten = span.start;
+            source.replace_range(span, &text);
+        }
+    }
+    // The frontend drops what follows a `discard` in its block and then
+    // misses the expressions later statements share with it.
+    let discards: Vec<_> = {
+        let tokens = lex(&source)?;
+        let words: Vec<_> = tokens.iter().map(|t| &source[t.span.clone()]).collect();
+        (0..words.len())
+            .filter(|&i| {
+                words[i] == "discard"
+                    && words.get(i + 1) == Some(&";")
+                    && words.get(i + 2).is_some_and(|next| *next != "}")
+            })
+            .map(|i| tokens[i].span.start)
+            .collect()
+    };
+    for at in discards.into_iter().rev() {
+        source.insert_str(at, "if (true) ");
+    }
+    let source = &source;
     let outputs = targets.len();
     if targets.contains(&TargetFormat::Depth32Float) {
         return Err(Error::new("convert", "depth format used as color output"));
@@ -349,7 +898,14 @@ fn convert_typed_program(
         .fields
         .keys()
         .chain(interface.attributes.keys())
-        .chain(interface.varyings.keys())
+        // A pack may name a varying as the host names an attribute
+        // (`position`); the attribute is then declared under another name.
+        .chain(
+            interface
+                .varyings
+                .keys()
+                .filter(|name| !interface.attributes.contains_key(*name)),
+        )
         .map(String::as_str)
         .chain(reads.keys().copied())
     {
@@ -360,6 +916,13 @@ fn convert_typed_program(
             ));
         }
     }
+    let attribute_name = |name: &str| {
+        if interface.varyings.contains_key(name) {
+            format!("prism_attribute_{name}")
+        } else {
+            name.to_owned()
+        }
+    };
     let mut glsl = String::from("#version 450\n");
     // Anonymous block members keep GLSL's lexical scoping. A function may
     // declare a parameter or local with the same name as a pack uniform.
@@ -392,30 +955,36 @@ fn convert_typed_program(
             "alpha cutoff needs a value in 0..=1 and a floating first color output",
         ));
     }
-    let wrap_entry = packed_vertex_outputs || adapt_clip || alpha_cutoff.is_some();
-    let entry = if wrap_entry {
-        "prism_pack_main"
-    } else {
-        "main"
-    };
-    if wrap_entry {
-        replacements.insert("main".into(), entry.into());
-    }
+    // The pack's `main` always runs inside a wrapper, which is where matrix
+    // varyings, clip space, narrow outputs and the alpha test are finished.
+    let wrap_entry = true;
+    let _ = packed_vertex_outputs;
+    let entry = "prism_pack_main";
+    replacements.insert("main".into(), entry.into());
     let mut legacy_locations = (0..32).filter(|location| !varying_locations.contains(location));
-    for (legacy, ty, name) in [
-        ("gl_FogFragCoord", "float", "prism_fog_coord"),
+    let color_word = if stage == ShaderStage::Vertex {
+        "gl_FrontColor"
+    } else {
+        "gl_Color"
+    };
+    let own_compat = compat_uses(&words, stage);
+    for (key, legacy, ty, name) in [
         (
-            if stage == ShaderStage::Vertex {
-                "gl_FrontColor"
-            } else {
-                "gl_Color"
-            },
-            "vec4",
-            "prism_front_color",
+            "gl_FogFragCoord",
+            "gl_FogFragCoord",
+            "float",
+            "prism_fog_coord",
         ),
+        ("gl_Color", color_word, "vec4", "prism_front_color"),
+        ("gl_TexCoord0", "", "vec4", "prism_texcoord_0"),
+        ("gl_TexCoord1", "", "vec4", "prism_texcoord_1"),
+        ("gl_TexCoord2", "", "vec4", "prism_texcoord_2"),
+        ("gl_TexCoord3", "", "vec4", "prism_texcoord_3"),
     ] {
+        // Every candidate takes its location whether or not it is used, so
+        // the two stages of a program agree.
         let location = legacy_locations.next();
-        if words.contains(&legacy) {
+        if own_compat.contains(key) || interface.compat.contains(key) {
             let location = location
                 .ok_or_else(|| Error::new("convert", "no location for compatibility varying"))?;
             let direction = if stage == ShaderStage::Vertex {
@@ -426,6 +995,24 @@ fn convert_typed_program(
             glsl.push_str(&format!(
                 "layout(location={location}) {direction} {ty} {name};\n"
             ));
+            if !legacy.is_empty() {
+                replacements.insert(legacy.into(), name.into());
+            }
+        }
+    }
+    if interface.host.fields.get("modelViewMatrix") == Some(&UniformType::Mat4)
+        && interface.host.fields.get("projectionMatrix") == Some(&UniformType::Mat4)
+    {
+        replacements.insert(
+            "gl_ModelViewProjectionMatrix".into(),
+            "(projectionMatrix * modelViewMatrix)".into(),
+        );
+    }
+    for (legacy, name) in [
+        ("gl_ModelViewMatrixInverse", "modelViewMatrixInverse"),
+        ("gl_ProjectionMatrixInverse", "projectionMatrixInverse"),
+    ] {
+        if interface.host.fields.get(name) == Some(&UniformType::Mat4) {
             replacements.insert(legacy.into(), name.into());
         }
     }
@@ -458,9 +1045,15 @@ fn convert_typed_program(
             .is_some_and(|field| field.ty == UniformType::Vec4))
     .then(|| {
         if interface.host.fields.get(CHUNK_OFFSET) == Some(&UniformType::Vec3) {
-            format!("vec4 {LEGACY_VERTEX} {{ return position + vec4({CHUNK_OFFSET}, 0.0); }}\n")
+            format!(
+                "vec4 {LEGACY_VERTEX} {{ return {} + vec4({CHUNK_OFFSET}, 0.0); }}\n",
+                attribute_name("position")
+            )
         } else {
-            format!("vec4 {LEGACY_VERTEX} {{ return position; }}\n")
+            format!(
+                "vec4 {LEGACY_VERTEX} {{ return {}; }}\n",
+                attribute_name("position")
+            )
         }
     });
     if stage == ShaderStage::Vertex {
@@ -470,6 +1063,7 @@ fn convert_typed_program(
             ("gl_Color", "color"),
             ("gl_MultiTexCoord0", "texcoord0"),
             ("gl_MultiTexCoord1", "lightcoord"),
+            ("gl_MultiTexCoord2", "lightcoord"),
         ] {
             let explicit = match legacy {
                 "gl_Color" => "vertexColor",
@@ -484,9 +1078,31 @@ fn convert_typed_program(
                 let expression = if legacy == "gl_Vertex" && legacy_vertex.is_some() {
                     LEGACY_VERTEX.to_owned()
                 } else {
-                    name.clone()
+                    attribute_name(name)
                 };
                 replacements.insert(legacy.into(), expression);
+            }
+        }
+        // The core-profile names Iris gives the same attributes. A pack built
+        // for every version reads them in programs older versions never ran.
+        for (core, legacy, swizzle) in [
+            ("vaPosition", "gl_Vertex", "xyz"),
+            ("vaNormal", "gl_Normal", "xyz"),
+            ("vaColor", "gl_Color", "rgba"),
+            ("vaUV0", "gl_MultiTexCoord0", "xy"),
+        ] {
+            if !interface.attributes.contains_key(core)
+                && let Some(expression) = replacements.get(legacy).cloned()
+            {
+                replacements.insert(core.into(), format!("({expression}.{swizzle})"));
+            }
+        }
+        if interface.attributes.contains_key("lightcoord") {
+            for (legacy, expression) in &interface.legacy {
+                // An attribute's replacement needs the attribute.
+                if legacy.starts_with("gl_") || interface.attributes.contains_key(legacy) {
+                    replacements.insert(legacy.clone(), format!("({expression})"));
+                }
             }
         }
     } else {
@@ -562,6 +1178,8 @@ fn convert_typed_program(
         }
     }
     let mut explicit_outputs = BTreeSet::new();
+    let mut fragment_outputs = 0usize;
+    let mut narrow_outputs = String::new();
     let mut ignored_outputs = BTreeSet::new();
     let mut flat_varyings = BTreeSet::new();
     let mut body = String::new();
@@ -570,42 +1188,69 @@ fn convert_typed_program(
     let mut parens = 0i32;
     let mut local_array_lengths = Vec::<BTreeMap<&str, &str>>::new();
     while i < words.len() {
-        let mut declaration = i;
-        if braces == 0 && parens == 0 && words[i] == "layout" {
-            while declaration < words.len() && words[declaration] != ")" {
-                declaration += 1;
-            }
-            declaration += 1;
-        }
-        let flat = words.get(declaration) == Some(&"flat");
-        declaration += usize::from(flat);
         if braces == 0
             && parens == 0
-            && words
-                .get(declaration)
-                .is_some_and(|w| matches!(*w, "uniform" | "varying" | "in" | "out" | "attribute"))
+            && let Some(declaration) = global_declaration(&words, i)?
         {
-            let qualifier = words[declaration];
-            let ty = *words
-                .get(declaration + 1)
-                .ok_or_else(|| Error::new("convert", "missing declaration type"))?;
-            if flat
-                && !matches!(
-                    (stage, qualifier),
-                    (ShaderStage::Vertex, "out") | (ShaderStage::Fragment, "in")
-                )
-            {
-                return Err(Error::new("convert", "flat requires a stage varying"));
-            }
-            let declared_location = words[i..declaration]
-                .windows(3)
-                .find(|w| w[0] == "location" && w[1] == "=")
-                .and_then(|w| w[2].parse::<usize>().ok());
-            i = declaration + 2;
-            loop {
-                let name = *words
-                    .get(i)
-                    .ok_or_else(|| Error::new("convert", "incomplete declaration"))?;
+            let Declaration {
+                qualifier,
+                flat,
+                location: declared_location,
+                ty,
+                ref names,
+                end,
+            } = declaration;
+            for &(name, array) in names {
+                let undeclared = || {
+                    Error::new(
+                        "convert",
+                        format!("undeclared host/interface requirement {qualifier} {ty} {name}"),
+                    )
+                };
+                if qualifier == "out" && stage == ShaderStage::Fragment {
+                    // Without a layout qualifier the outputs take the draw
+                    // buffers in declaration order.
+                    let location = declared_location.unwrap_or(fragment_outputs);
+                    fragment_outputs += 1;
+                    let target = targets
+                        .get(location)
+                        .map(|target| match target.scalar_type() {
+                            prism_ir::ScalarType::Uint => "uvec4",
+                            prism_ir::ScalarType::Sint => "ivec4",
+                            _ => "vec4",
+                        });
+                    if array {
+                        return Err(undeclared());
+                    }
+                    if target.is_some() && !explicit_outputs.insert(location) {
+                        return Err(Error::new(
+                            "convert",
+                            "duplicate explicit fragment output location",
+                        ));
+                    }
+                    match target {
+                        Some(target) if target == ty => {
+                            replacements.insert(name.into(), format!("prism_output_{location}"));
+                        }
+                        // A narrower output keeps its own global; the wrapper
+                        // widens it into the attachment.
+                        Some("vec4") if matches!(ty, "float" | "vec2" | "vec3") => {
+                            glsl.push_str(&format!("{ty} {name};\n"));
+                            let fill = match ty {
+                                "float" => "0.0, 0.0, 1.0",
+                                "vec2" => "0.0, 1.0",
+                                _ => "1.0",
+                            };
+                            narrow_outputs.push_str(&format!(
+                                "prism_output_{location} = vec4({name}, {fill});\n"
+                            ));
+                        }
+                        Some(_) => return Err(undeclared()),
+                        // No draw buffer: GL discards what is written here.
+                        None => glsl.push_str(&format!("{ty} {name};\n")),
+                    }
+                    continue;
+                }
                 let expected = match qualifier {
                     "uniform" if reads.contains_key(name) => {
                         if reads[name] == TargetFormat::Depth32Float {
@@ -627,53 +1272,23 @@ fn convert_typed_program(
                     "in" if stage == ShaderStage::Vertex => {
                         interface.attributes.get(name).map(|f| f.ty.glsl())
                     }
-                    "out" if stage == ShaderStage::Fragment => {
-                        if let Some(location) =
-                            declared_location.filter(|location| *location < targets.len())
-                        {
-                            if !explicit_outputs.insert(location) {
-                                return Err(Error::new(
-                                    "convert",
-                                    "duplicate explicit fragment output location",
-                                ));
-                            }
-                            let ty = match targets[location].scalar_type() {
-                                prism_ir::ScalarType::Uint => "uvec4",
-                                prism_ir::ScalarType::Sint => "ivec4",
-                                _ => "vec4",
-                            };
-                            replacements.insert(name.into(), format!("prism_output_{location}"));
-                            Some(ty)
-                        } else {
-                            None
-                        }
-                    }
                     _ => interface.varyings.get(name).map(|f| f.ty.glsl()),
                 };
-                if expected != Some(ty) {
-                    return Err(Error::new(
-                        "convert",
-                        format!("undeclared host/interface requirement {qualifier} {ty} {name}"),
-                    ));
+                // `mat2x2` and `mat2` are one type.
+                let ty = match ty {
+                    "mat2x2" => "mat2",
+                    "mat3x3" => "mat3",
+                    "mat4x4" => "mat4",
+                    ty => ty,
+                };
+                if expected != Some(ty) || array {
+                    return Err(undeclared());
                 }
                 if flat {
                     flat_varyings.insert(name);
                 }
-                i += 1;
-                match words.get(i) {
-                    Some(&";") => {
-                        i += 1;
-                        break;
-                    }
-                    Some(&",") => i += 1,
-                    _ => {
-                        return Err(Error::new(
-                            "convert",
-                            "arrays, blocks and initializers require explicit porting",
-                        ));
-                    }
-                }
             }
+            i = end;
             continue;
         }
         if words[i] == "gl_FragData" {
@@ -706,6 +1321,16 @@ fn convert_typed_program(
             continue;
         }
         let word = words[i];
+        if word == "gl_TexCoord" {
+            let unit = match words.get(i + 1..i + 4) {
+                Some(["[", unit, "]"]) => unit.parse::<u8>().ok().filter(|&unit| unit < 4),
+                _ => None,
+            }
+            .ok_or_else(|| Error::new("convert", "gl_TexCoord requires a constant unit in 0..4"))?;
+            body.push_str(&format!("prism_texcoord_{unit} "));
+            i += 4;
+            continue;
+        }
         if word == "gl_TextureMatrix" {
             let unit = match words.get(i + 1..i + 4) {
                 Some(["[", unit, "]"]) => unit.parse::<u8>().ok().filter(|&unit| unit < 8),
@@ -811,8 +1436,18 @@ fn convert_typed_program(
         let mapped = match word {
             "texture2D" => "texture",
             "texture2DLod" => "textureLod",
-            "texture2DGrad" => "textureGrad",
+            "texture2DGrad" | "texture2DGradARB" => "textureGrad",
             "texture2DProj" => "textureProj",
+            "texture2DLodARB" => "textureLod",
+            "texture2DProjLod" => "textureProjLod",
+            "texture2DOffset" => "textureOffset",
+            "texture2DLodOffset" => "textureLodOffset",
+            "texelFetch2D" => "texelFetch",
+            "texelFetch2DOffset" => "texelFetchOffset",
+            "textureSize2D" => "textureSize",
+            // WGSL has neither; the overloads are added below.
+            "isnan" if words.get(i + 1) == Some(&"(") => "prism_isnan",
+            "isinf" if words.get(i + 1) == Some(&"(") => "prism_isinf",
             "const" if words.get(i + 1) == Some(&"in") => {
                 i += 1;
                 "const"
@@ -872,13 +1507,17 @@ fn convert_typed_program(
                 ));
             }
             let attribute = std::ptr::eq(fields, &interface.attributes);
-            if field.ty == UniformType::IVec2
-                || attribute && (field.ty == UniformType::Int || width > 1)
+            if matches!(
+                field.ty,
+                UniformType::IVec2 | UniformType::IVec3 | UniformType::IVec4
+            ) || attribute && (field.ty == UniformType::Int || width > 1)
             {
                 return Err(Error::new("convert", "unsupported stage interface type"));
             }
             let interpolation = if !attribute
-                && (field.ty == UniformType::Int || flat_varyings.contains(name.as_str()))
+                && (field.ty == UniformType::Int
+                    || flat_varyings.contains(name.as_str())
+                    || interface.flat.contains(name))
             {
                 "flat "
             } else {
@@ -886,6 +1525,11 @@ fn convert_typed_program(
             };
             let ty = field.ty.glsl();
             if width == 1 {
+                let name = if attribute {
+                    attribute_name(name)
+                } else {
+                    name.clone()
+                };
                 glsl.push_str(&format!(
                     "layout(location={}) {interpolation}{qualifier} {ty} {name};\n",
                     field.location
@@ -895,7 +1539,8 @@ fn convert_typed_program(
                 let mut columns = Vec::new();
                 for (column, location) in (field.location..end).enumerate() {
                     let component = format!("prism_matrix_column_{location}");
-                    glsl.push_str(&format!("layout(location={location}) {interpolation}{qualifier} vec{width} {component};\n"));
+                    let rows = field.ty.matrix().map_or(width, |(_, rows)| rows);
+                    glsl.push_str(&format!("layout(location={location}) {interpolation}{qualifier} vec{rows} {component};\n"));
                     if stage == ShaderStage::Vertex {
                         matrix_outputs.push_str(&format!("{component} = {name}[{column}];\n"));
                     }
@@ -925,6 +1570,7 @@ fn convert_typed_program(
                 glsl.push_str("gl_Position.y = -gl_Position.y;\n");
             }
         }
+        glsl.push_str(&narrow_outputs);
         if let Some(cutoff) = alpha_cutoff {
             glsl.push_str(&format!("if (prism_output_0.a <= {cutoff:?}) discard;\n"));
         }
@@ -938,6 +1584,67 @@ fn convert_typed_program(
         }
     }
     glsl.insert_str("#version 450\n".len(), &resource_declarations);
+    // GLSL built-ins the frontend lacks, as overloads beside its own:
+    // `modf`, and the scalar forms of the geometric functions.
+    let mut builtins = String::new();
+    if words.contains(&"modf") {
+        for ty in ["float", "vec2", "vec3", "vec4"] {
+            builtins.push_str(&format!(
+                "{ty} modf({ty} x, out {ty} whole) {{ whole = trunc(x); return x - whole; }}\n"
+            ));
+        }
+    }
+    for (name, definition) in [
+        ("dot", "float dot(float a, float b) { return a * b; }\n"),
+        ("length", "float length(float a) { return abs(a); }\n"),
+        (
+            "distance",
+            "float distance(float a, float b) { return abs(a - b); }\n",
+        ),
+        (
+            "normalize",
+            "float normalize(float a) { return sign(a); }\n",
+        ),
+    ] {
+        if words.contains(&name) {
+            builtins.push_str(definition);
+        }
+    }
+    // GLSL converts the int; the frontend finds two candidates instead.
+    if words.contains(&"uint") {
+        for name in ["min", "max"] {
+            if words.contains(&name) {
+                builtins.push_str(&format!(
+                    "uint {name}(uint a, int b) {{ return {name}(a, uint(b)); }}\nuint {name}(int a, uint b) {{ return {name}(uint(a), b); }}\n"
+                ));
+            }
+        }
+    }
+    for (name, test) in [("isnan", ">"), ("isinf", "==")] {
+        if words.contains(&name) {
+            builtins.push_str(&format!(
+                "bool prism_{name}(float x) {{ return (floatBitsToUint(x) & 0x7fffffffu) {test} 0x7f800000u; }}\n"
+            ));
+            for (n, parts) in [
+                (2, "x.x, x.y"),
+                (3, "x.x, x.y, x.z"),
+                (4, "x.x, x.y, x.z, x.w"),
+            ] {
+                let calls: Vec<_> = parts
+                    .split(", ")
+                    .map(|part| format!("prism_{name}({part})"))
+                    .collect();
+                builtins.push_str(&format!(
+                    "bvec{n} prism_{name}(vec{n} x) {{ return bvec{n}({}); }}\n",
+                    calls.join(", ")
+                ));
+            }
+        }
+    }
+    if stage == ShaderStage::Vertex {
+        builtins.push_str(&interface.prelude);
+    }
+    glsl.insert_str("#version 450\n".len(), &builtins);
     if words.contains(&"shadow2D") {
         // Legacy luminance-mode comparison replicates the result into RGB.
         glsl.insert_str(
@@ -1100,6 +1807,7 @@ mod tests {
                 after: vec![],
                 reads: [("shadow".into(), "depth".into())].into(),
                 writes: vec!["scene".into()],
+                derive: None,
                 interface: ProgramInterface {
                     host: HostLayout {
                         fields: [("fixedFogColor".into(), UniformType::Vec4)].into(),
@@ -1189,6 +1897,7 @@ mod tests {
                     reads: [("texture".into(), "texture".into())].into(),
                     writes: vec!["albedo".into(), "normal".into()],
                     interface: interface.clone(),
+                    derive: None,
                 },
                 PackPass {
                     name: "composite".into(),
@@ -1202,6 +1911,7 @@ mod tests {
                     .into(),
                     writes: vec!["scene".into()],
                     interface,
+                    derive: None,
                 },
             ],
         };
@@ -1300,7 +2010,9 @@ mod tests {
             &BTreeMap::new(),
             1,
         )?;
-        let main = &converted[converted.find("void main").expect("converted entry")..];
+        let main = &converted[converted
+            .find("void prism_pack_main")
+            .expect("converted entry")..];
         assert!(
             main.contains(&format!("modelViewMatrix * {LEGACY_VERTEX}")),
             "{main}"
@@ -1487,6 +2199,7 @@ mod integer_tests {
                 reads: Default::default(),
                 writes: vec!["data".into()],
                 interface: Default::default(),
+                derive: None,
             }],
         };
         let imported = pack.import(&manifest, &BTreeMap::new())?;

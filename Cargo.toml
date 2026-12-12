@@ -36,3 +36,8 @@ all = "warn"
 [patch.crates-io]
 # Keep conditional expansion identical in pack inspection, include loading, and Naga.
 pp-rs = { path = "vendor/pp-rs" }
+
+# Oxide's debug client runs target/debug/prism-cli on whole shader packs. An
+# unoptimized converter takes minutes on the large ones.
+[profile.dev]
+opt-level = 2

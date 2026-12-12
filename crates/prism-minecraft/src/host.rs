@@ -8,10 +8,20 @@ pub enum UniformType {
     Bool,
     Vec2,
     IVec2,
+    IVec3,
+    IVec4,
     Vec3,
     Vec4,
     Mat3,
     Mat4,
+    // Stage interface types only: these have no host uniform layout.
+    Mat2,
+    Mat2x3,
+    Mat2x4,
+    Mat3x2,
+    Mat3x4,
+    Mat4x2,
+    Mat4x3,
 }
 impl UniformType {
     pub fn glsl(self) -> &'static str {
@@ -21,11 +31,39 @@ impl UniformType {
             Self::Bool => "bool",
             Self::Vec2 => "vec2",
             Self::IVec2 => "ivec2",
+            Self::IVec3 => "ivec3",
+            Self::IVec4 => "ivec4",
             Self::Vec3 => "vec3",
             Self::Vec4 => "vec4",
             Self::Mat3 => "mat3",
             Self::Mat4 => "mat4",
+            Self::Mat2 => "mat2",
+            Self::Mat2x3 => "mat2x3",
+            Self::Mat2x4 => "mat2x4",
+            Self::Mat3x2 => "mat3x2",
+            Self::Mat3x4 => "mat3x4",
+            Self::Mat4x2 => "mat4x2",
+            Self::Mat4x3 => "mat4x3",
         }
+    }
+    /// Columns and rows of a matrix type.
+    pub fn matrix(self) -> Option<(u32, u32)> {
+        Some(match self {
+            Self::Mat3 => (3, 3),
+            Self::Mat4 => (4, 4),
+            Self::Mat2 => (2, 2),
+            Self::Mat2x3 => (2, 3),
+            Self::Mat2x4 => (2, 4),
+            Self::Mat3x2 => (3, 2),
+            Self::Mat3x4 => (3, 4),
+            Self::Mat4x2 => (4, 2),
+            Self::Mat4x3 => (4, 3),
+            _ => return None,
+        })
+    }
+    /// Whether a host uniform block can hold the type.
+    pub fn uniform(self) -> bool {
+        self.matrix().is_none() || matches!(self, Self::Mat3 | Self::Mat4)
     }
     pub fn size(self) -> usize {
         match self {
@@ -104,7 +142,7 @@ impl HostLayout {
             let components = match ty {
                 UniformType::Float | UniformType::Int | UniformType::Bool => 1,
                 UniformType::Vec2 | UniformType::IVec2 => 2,
-                UniformType::Vec3 => 3,
+                UniformType::Vec3 | UniformType::IVec3 => 3,
                 _ => 4,
             };
             for component in components..4 {

@@ -31,6 +31,18 @@ pub struct Shaderpack {
     sources: BTreeMap<String, String>,
 }
 impl Shaderpack {
+    /// The text of one file under `shaders/`, as loaded.
+    pub fn file(&self, path: &str) -> Option<&str> {
+        self.sources.get(path).map(String::as_str)
+    }
+    /// Adds host-supplied sources, such as the programs a loader runs when
+    /// a pack ships none. A pack file of the same path wins.
+    pub fn with_defaults(mut self, sources: BTreeMap<String, String>) -> Self {
+        for (path, source) in sources {
+            self.sources.entry(path).or_insert(source);
+        }
+        self
+    }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut zip =
             zip::ZipArchive::new(std::fs::File::open(path)?).map_err(|e| Error::new("pack", e))?;
@@ -59,7 +71,10 @@ impl Shaderpack {
                 continue;
             };
             let relative = normalize("", relative)?;
-            if ![
+            // Programs, properties and the usual include suffixes must be
+            // text. Any other file is kept only if it turns out to be text:
+            // packs include `.h`, `.inc`, `.frag` and suffixless files too.
+            let source_file = [
                 "glsl",
                 "fsh",
                 "vsh",
@@ -70,17 +85,31 @@ impl Shaderpack {
                 "properties",
             ]
             .iter()
-            .any(|ext| relative.ends_with(&format!(".{ext}")))
-            {
+            .any(|ext| relative.ends_with(&format!(".{ext}")));
+            if file.size() > MAX_SOURCE as u64 {
+                if source_file {
+                    return Err(Error::new("pack", "source exceeds 2 MiB"));
+                }
                 continue;
             }
-            if file.size() > MAX_SOURCE as u64 {
-                return Err(Error::new("pack", "source exceeds 2 MiB"));
-            }
-            let mut source = String::new();
+            let mut raw = Vec::new();
             file.by_ref()
                 .take(MAX_SOURCE as u64 + 1)
-                .read_to_string(&mut source)?;
+                .read_to_end(&mut raw)?;
+            let source = match String::from_utf8(raw) {
+                Ok(source) => source,
+                // Some packs carry Latin-1 comments in their sources.
+                Err(error) if source_file => {
+                    error.into_bytes().into_iter().map(char::from).collect()
+                }
+                Err(_) => continue,
+            };
+            // GLSL is ASCII. Other characters occur in comments, in text a
+            // driver never sees, and in language files; none carries meaning.
+            let source: String = source
+                .chars()
+                .map(|c| if c.is_ascii() { c } else { '?' })
+                .collect();
             bytes += source.len();
             if source.len() > MAX_SOURCE || bytes > 64 * 1024 * 1024 {
                 return Err(Error::new("pack", "ZIP text budget exceeded"));
@@ -370,12 +399,11 @@ fn preprocess_tokens(
         let word = if let V::Extension(extension) = token.value {
             if inspection {
                 extensions.insert(format!("{extension:?}"));
-                continue;
             }
-            return Err(Error::new(
-                "convert",
-                "active GLSL extension requires explicit porting",
-            ));
+            // What packs enable (texture LOD, integer and bit operations,
+            // explicit locations) is core in the dialect they are converted
+            // to. Anything else fails when the converted source compiles.
+            continue;
         } else {
             let Some(word) = shader_word(token.value)? else {
                 continue;

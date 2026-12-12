@@ -272,17 +272,11 @@ impl<'a> DirectiveProcessor<'a> {
             token = self.get_lexer_token()?;
         }
 
-        // Defines are allowed to be redefined if they are exactly the same up to token locations.
-        if let Some(previous_define) = self.defines.get(&define.name) {
-            if legal_redefinition(&*previous_define, &define) {
-                Ok(())
-            } else {
-                Err(StepExit::Error((
-                    PreprocessorError::DefineRedefined,
-                    name_location,
-                )))
-            }
-        } else {
+        // The GLSL specification rejects a different redefinition. The
+        // drivers shader packs are written against accept it and keep the
+        // newer body, so the newer body wins here too.
+        let _ = (legal_redefinition, name_location);
+        {
             self.defines.insert(define.name.clone(), Rc::new(define));
             Ok(())
         }

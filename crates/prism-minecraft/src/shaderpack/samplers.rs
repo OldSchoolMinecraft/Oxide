@@ -6,6 +6,8 @@ use std::{
     ops::Range,
 };
 type Pair = (String, String);
+/// Prefix of the sampler half of a `sampler2DShadow` parameter.
+const SHADOW_ARGUMENT: &str = "prism_arg_shadow_";
 type Signatures = BTreeMap<(String, usize), Vec<bool>>;
 pub(super) struct ReadSampler {
     pub texture: String,
@@ -147,11 +149,7 @@ fn pair(words: &[&str], calls: Calls<'_>) -> Result<Pair> {
         if let Some(pair) = calls.scope.get(name) {
             return Ok(pair.clone());
         }
-        if let Some(sampler) = calls
-            .globals
-            .get(name)
-            .filter(|sampler| !sampler.comparison)
-        {
+        if let Some(sampler) = calls.globals.get(name) {
             return Ok((sampler.texture.clone(), sampler.sampler.clone()));
         }
     }
@@ -288,7 +286,12 @@ fn rewrite(words: &[&str], calls: Calls<'_>, depth: usize) -> Result<String> {
             i = end + 1;
         } else {
             if let Some((texture, sampler)) = calls.scope.get(name) {
-                out.push_str(&format!("sampler2D ( {texture} , {sampler} ) "));
+                let ty = if sampler.starts_with(SHADOW_ARGUMENT) {
+                    "sampler2DShadow"
+                } else {
+                    "sampler2D"
+                };
+                out.push_str(&format!("{ty} ( {texture} , {sampler} ) "));
             } else {
                 out.push_str(words[i]);
                 out.push(' ');
@@ -346,20 +349,29 @@ pub(super) fn lower_reads(
         let mut slots = Vec::new();
         for param in &params {
             let p = &words[param.clone()];
-            let sampler = p.contains(&"sampler2D");
+            let sampler = p.contains(&"sampler2D") || p.contains(&"sampler2DShadow");
             slots.push(sampler);
             if sampler {
                 let p = p.strip_prefix(&["const"]).unwrap_or(p);
                 let p = p.strip_prefix(&["in"]).unwrap_or(p);
-                if p.len() != 2 || p[0] != "sampler2D" || !crate::host::identifier(p[1]) {
+                if p.len() != 2
+                    || !matches!(p[0], "sampler2D" | "sampler2DShadow")
+                    || !crate::host::identifier(p[1])
+                {
                     return Err(unsupported());
                 }
+                // The name of the sampler half says which kind it is.
+                let kind = if p[0] == "sampler2DShadow" {
+                    SHADOW_ARGUMENT
+                } else {
+                    "prism_arg_sampler_"
+                };
                 if samplers
                     .insert(
                         p[1].into(),
                         (
                             format!("prism_arg_texture_{}", p[1]),
-                            format!("prism_arg_sampler_{}", p[1]),
+                            format!("{kind}{}", p[1]),
                         ),
                     )
                     .is_some()
@@ -398,9 +410,14 @@ pub(super) fn lower_reads(
         let mut params = Vec::new();
         for param in function.params {
             let p = &words[param];
-            if p.contains(&"sampler2D") {
+            if p.contains(&"sampler2D") || p.contains(&"sampler2DShadow") {
                 let (texture, sampler) = &function.samplers[*p.last().ok_or_else(unsupported)?];
-                params.push(format!("texture2D {texture}, sampler {sampler}"));
+                let ty = if sampler.starts_with(SHADOW_ARGUMENT) {
+                    "samplerShadow"
+                } else {
+                    "sampler"
+                };
+                params.push(format!("texture2D {texture}, {ty} {sampler}"));
             } else {
                 params.push(p.join(" "));
             }

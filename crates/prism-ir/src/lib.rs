@@ -56,7 +56,16 @@ impl ShaderModule {
             naga::valid::Capabilities::empty(),
         )
         .validate(&module)
-        .map_err(|e| Error::new("validate", e.to_string()))?;
+        .map_err(|e| {
+            // The cause is down the chain; the top names only the function.
+            let mut message = e.to_string();
+            let mut cause = std::error::Error::source(&e);
+            while let Some(error) = cause {
+                message.push_str(&format!(": {error}"));
+                cause = error.source();
+            }
+            Error::new("validate", message)
+        })?;
         let mut layouter = naga::proc::Layouter::default();
         layouter
             .update(module.to_ctx())

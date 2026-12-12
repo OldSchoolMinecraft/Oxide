@@ -793,7 +793,10 @@ fn pack_plan_reports_geometry_fallbacks_and_fragment_outputs() -> Result<()> {
             "#version 120\n/* DRAWBUFFERS:02 */\nvoid main(){gl_FragData[0]=vec4(1);gl_FragData[1]=vec4(0);}",
         ),
         // A lone fragment stage is not a usable program.
-        ("gbuffers_skybasic.fsh", "#version 120\nvoid main(){gl_FragData[0]=vec4(1);}"),
+        (
+            "gbuffers_skybasic.fsh",
+            "#version 120\nvoid main(){gl_FragData[0]=vec4(1);}",
+        ),
     ] {
         writer
             .start_file(
@@ -844,7 +847,10 @@ fn pack_plan_reports_geometry_fallbacks_and_fragment_outputs() -> Result<()> {
     assert!(basic["draw_buffers"].is_null());
     assert_eq!(basic["fragment_data"], serde_json::json!([0, 1]));
     let textured = fragment("gbuffers_textured");
-    assert_eq!(textured["draw_buffers"]["targets"], serde_json::json!([0, 2]));
+    assert_eq!(
+        textured["draw_buffers"]["targets"],
+        serde_json::json!([0, 2])
+    );
     assert_eq!(textured["fragment_data"], serde_json::json!([0, 1]));
     Ok(())
 }

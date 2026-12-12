@@ -33,10 +33,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let archive = args
         .next()
         .ok_or_else(|| Error::new("cli", "missing ZIP path"))?;
-    let mut environment = BTreeMap::from([
-        ("MC_VERSION".into(), crate::abi::MC_VERSION.into()),
-        ("MC_RENDER_QUALITY".into(), "1.0".into()),
-    ]);
+    let mut environment = crate::abi::environment();
     let mut profile = None;
     let mut options = BTreeMap::new();
     let mut output = None;
@@ -71,6 +68,26 @@ pub fn run(args: Vec<String>) -> Result<()> {
         }),
         Err(e) => json!({"status":"blocked","phase":e.phase,"diagnostic":e.message}),
     };
+    // What the pack calls each block, entity and item: `block.<id> = <names
+    // or numeric ids>`. The host maps its own onto these for `mc_Entity`,
+    // `entityId` and the held-item uniforms.
+    let ids = |file: &str, prefix: &str| -> BTreeMap<String, String> {
+        pack.file(file)
+            .and_then(|text| {
+                prism_minecraft::shaderpack::PackProperties::parse(text, &settings.macros()).ok()
+            })
+            .map(|properties| {
+                properties
+                    .values
+                    .into_iter()
+                    .filter_map(|(key, value)| Some((key.strip_prefix(prefix)?.to_owned(), value)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let block_ids = ids("block.properties", "block.");
+    let entity_ids = ids("entity.properties", "entity.");
+    let item_ids = ids("item.properties", "item.");
     let pack = pack.configured(&settings)?;
     let mut directories = Vec::new();
     let mut inspected = std::collections::BTreeSet::new();
@@ -96,11 +113,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
         let geometry_programs: serde_json::Map<_, _> = GEOMETRY_HOOKS
             .iter()
             .map(|hook| {
-                let program = prism_minecraft::shaderpack::geometry_fallback(
-                    hook,
-                    &directory_programs,
-                );
-                ((*hook).to_owned(), json!(program.map(|program| &program.name)))
+                let program =
+                    prism_minecraft::shaderpack::geometry_fallback(hook, &directory_programs);
+                (
+                    (*hook).to_owned(),
+                    json!(program.map(|program| &program.name)),
+                )
             })
             .collect();
         for program in directory_programs {
@@ -145,7 +163,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             "blocked_fragment_stages": blocked_fragments,
         }));
     }
-    let report = json!({"schema":crate::abi::PACK_PLAN,"archive":archive,"profile":profile,"environment":settings.environment,"shader_environment":settings.shader_environment(),"options":settings.options,"stage_local_options":settings.stage_local_options,"properties":properties.values,"custom_uniforms":custom_uniforms,"shadow_properties":{
+    let report = json!({"schema":crate::abi::PACK_PLAN,"archive":archive,"profile":profile,"environment":settings.environment,"shader_environment":settings.shader_environment(),"options":settings.options,"stage_local_options":settings.stage_local_options,"properties":properties.values,"custom_uniforms":custom_uniforms,"block_ids":block_ids,"entity_ids":entity_ids,"item_ids":item_ids,"shadow_properties":{
         "enabled":shadow.enabled,
         "culling":shadow.culling.as_str(),
         "terrain":shadow.terrain,
