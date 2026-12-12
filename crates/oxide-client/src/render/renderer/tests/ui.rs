@@ -82,6 +82,73 @@ fn main_menu_logo_choices() -> Result<()> {
 }
 
 #[test]
+#[ignore = "GPU: captures the title screen's Mods button and the Mods screen"]
+fn mods_screen_renders() -> Result<()> {
+    use crate::{
+        gui::{Gui, Screen},
+        menus::ModRow,
+    };
+    let atlas = Atlas::load(None, false)?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/mods-screen");
+    std::fs::create_dir_all(&dir)?;
+    let mut gui = Gui::new(true);
+    let mut capture = |gui: &Gui, name: &str| -> Result<image::RgbaImage> {
+        renderer.replace_ui(
+            &gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None),
+            true,
+        );
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        Ok(pixels)
+    };
+    let title = capture(&gui, "title")?;
+    gui.screen = Screen::Mods;
+    let empty = capture(&gui, "empty")?;
+    assert_ne!(title, empty);
+    gui.mods = vec![
+        ModRow {
+            id: "toggle-sneak".into(),
+            name: "ToggleSneak".into(),
+            version: "1.1.1".into(),
+            description: "A key that turns sneaking on and off.".into(),
+            detail: "toggle-sneak".into(),
+            on: true,
+            usable: true,
+        },
+        ModRow {
+            id: "compass".into(),
+            name: "Compass Strip".into(),
+            version: "0.3.0".into(),
+            description: "A compass across the top of the screen, with a much longer \
+                          description than the row has room for."
+                .into(),
+            detail: "compass".into(),
+            on: false,
+            usable: true,
+        },
+        ModRow {
+            id: "broken".into(),
+            name: "broken".into(),
+            version: String::new(),
+            description: String::new(),
+            detail: "Not loaded: mod.json is not JSON".into(),
+            on: false,
+            usable: false,
+        },
+    ];
+    gui.selected = Some(0);
+    let listed = capture(&gui, "listed")?;
+    assert_ne!(empty, listed);
+    gui.selected = Some(1);
+    gui.mods_notice = "Compass Strip cannot run: it needs the mod osm.core".into();
+    assert_ne!(listed, capture(&gui, "second-selected")?);
+    Ok(())
+}
+
+#[test]
 #[ignore = "GPU: captures underlined chat links and external website confirmation"]
 fn chat_links_and_warning_render() -> Result<()> {
     let atlas = vanilla_test_atlas()?;

@@ -1716,7 +1716,8 @@ fn death_screen_respawns_once() {
 fn disabled_buttons_and_chat_limit() {
     let mut g = Gui::new(true);
     let bs = buttons(&g, 320., 240.);
-    assert_eq!(bs.iter().filter(|b| b.enabled).count(), 5);
+    // Singleplayer, Multiplayer, Texture Packs, Mods, Options and Quit.
+    assert_eq!(bs.iter().filter(|b| b.enabled).count(), 6);
     assert_eq!(
         g.click([160., 115.], (320, 240)),
         Some(Action::Singleplayer)
@@ -1989,4 +1990,96 @@ fn oxide_settings_says_when_discord_has_nothing_to_show() {
             .len(),
         video
     );
+}
+
+#[test]
+fn mods_button_shares_the_texture_packs_row() {
+    use super::*;
+    let gui = Gui::new(true);
+    let controls = buttons(&gui, 320., 240.);
+    let rect = |action| controls.iter().find(|b| b.action == action).unwrap().rect;
+    // The two halves of the row Texture Packs had to itself, as Options and Quit share theirs.
+    assert_eq!(rect(Action::TexturePacks), [60., 156., 98., 20.]);
+    assert_eq!(rect(Action::Mods), [162., 156., 98., 20.]);
+    assert_eq!(rect(Action::Options), [60., 192., 98., 20.]);
+    assert_eq!(rect(Action::Quit), [162., 192., 98., 20.]);
+    let mut gui = Gui::new(true);
+    assert_eq!(gui.click([170., 160.], (320, 240)), Some(Action::Mods));
+    assert_eq!(
+        gui.click([150., 160.], (320, 240)),
+        Some(Action::TexturePacks)
+    );
+    // The pause menu has no Mods button.
+    gui.screen = Screen::Pause;
+    assert!(
+        buttons(&gui, 320., 240.)
+            .iter()
+            .all(|b| b.action != Action::Mods)
+    );
+}
+
+#[test]
+fn mods_screen_selects_and_switches() {
+    use super::*;
+    let row = |id: &str, on: bool, usable: bool| crate::menus::ModRow {
+        id: id.into(),
+        name: id.to_uppercase(),
+        version: "1.0.0".into(),
+        on,
+        usable,
+        ..Default::default()
+    };
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Mods;
+    assert!(!gui.shows_world());
+    // With no mods there is nothing to switch, but the folder can be opened.
+    let controls = buttons(&gui, 320., 240.);
+    assert_eq!(
+        controls
+            .iter()
+            .map(|b| (b.label.as_str(), b.enabled))
+            .collect::<Vec<_>>(),
+        [
+            ("Enable", false),
+            ("Open mods folder", true),
+            ("Done", true)
+        ]
+    );
+    assert_eq!(controls[0].rect, [6., 188., 150., 20.]);
+    assert_eq!(controls[1].rect, [164., 188., 150., 20.]);
+    assert_eq!(controls[2].rect, [85., 212., 150., 20.]);
+    assert_eq!(
+        gui.click([170., 195.], (320, 240)),
+        Some(Action::OpenModsFolder)
+    );
+    assert_eq!(gui.click([160., 220.], (320, 240)), Some(Action::ModsDone));
+    assert_eq!(gui.click([20., 195.], (320, 240)), None);
+
+    // More rows than the list shows at once, so it starts from its top.
+    gui.mods = vec![
+        row("on", true, true),
+        row("off", false, true),
+        row("broken", false, false),
+    ];
+    gui.mods
+        .extend((0..7).map(|n| row(&format!("more{n}"), true, true)));
+    let toggle = |gui: &Gui| {
+        let button = &buttons(gui, 320., 240.)[0];
+        (button.label.clone(), button.enabled)
+    };
+    // A click selects; the button under the list then names what it would do.
+    assert_eq!(gui.click([100., 40.], (320, 240)), None);
+    assert_eq!(gui.selected, Some(0));
+    assert_eq!(toggle(&gui), ("Disable".into(), true));
+    assert_eq!(gui.click([20., 195.], (320, 240)), Some(Action::ToggleMod));
+    assert_eq!(gui.click([100., 76.], (320, 240)), None);
+    assert_eq!(gui.selected, Some(1));
+    assert_eq!(toggle(&gui), ("Enable".into(), true));
+    // A second click on the same row switches it, as a second click plays a world.
+    assert_eq!(gui.click([100., 76.], (320, 240)), Some(Action::ToggleMod));
+    // A mod whose pack is wrong can be selected and read about, not switched.
+    assert_eq!(gui.click([100., 112.], (320, 240)), None);
+    assert_eq!(gui.selected, Some(2));
+    assert_eq!(toggle(&gui), ("Enable".into(), false));
+    assert_eq!(gui.click([20., 195.], (320, 240)), None);
 }

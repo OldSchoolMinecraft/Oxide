@@ -89,6 +89,7 @@ pub struct Row {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub description: String,
     pub source: Source,
     pub status: Status,
     /// The bytes its VM holds; 0 when it is not running.
@@ -162,19 +163,11 @@ impl ModHost {
                 host.dev_print = mod_pack::fingerprint(&dev);
                 paths.push((dev, Source::Dev));
             }
-            let local = host.root.join("local");
-            if let Ok(listing) = std::fs::read_dir(&local) {
-                let mut found: Vec<PathBuf> = listing
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| {
-                        path.is_dir() && path.join("mod.json").is_file()
-                            || path.extension().is_some_and(|e| e == "oxmod")
-                    })
-                    .collect();
-                found.sort();
-                paths.extend(found.into_iter().map(|path| (path, Source::Local)));
-            }
+            paths.extend(
+                host.local_packs()
+                    .into_iter()
+                    .map(|path| (path, Source::Local)),
+            );
             host.slots = paths
                 .into_iter()
                 .map(|(path, source)| Self::open(&path, source))
@@ -185,6 +178,94 @@ impl ModHost {
             }
         });
         host
+    }
+
+    /// The folder players put their mods in.
+    pub fn folder(&self) -> PathBuf {
+        self.root.join("local")
+    }
+
+    /// Whether this run has mods at all; the benchmark, the previews and `--no-mods` do not.
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    /// The packs in the mods folder: each folder with a `mod.json`, and each `.oxmod` file.
+    fn local_packs(&self) -> Vec<PathBuf> {
+        let Ok(listing) = std::fs::read_dir(self.folder()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = listing
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_dir() && path.join("mod.json").is_file()
+                    || path.extension().is_some_and(|e| e == "oxmod")
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Looks at the mods folder again. Packs added since are loaded, packs taken away are
+    /// stopped and forgotten, and a pack that could not be read is read again; the mods
+    /// already running are left as they are. True if the list changed.
+    pub fn rescan(&mut self) -> bool {
+        self.guard(false, |host| {
+            let found = host.local_packs();
+            let gone: Vec<usize> = (0..host.slots.len())
+                .filter(|&index| {
+                    let slot = &host.slots[index];
+                    slot.source == Source::Local && !found.contains(&slot.path)
+                })
+                .collect();
+            let added: Vec<PathBuf> = found
+                .into_iter()
+                .filter(|path| !host.slots.iter().any(|slot| slot.path == *path))
+                .collect();
+            let mut changed = !gone.is_empty() || !added.is_empty();
+            for index in gone.into_iter().rev() {
+                let status = host.slots[index].status.clone();
+                host.stop(index, Some("disable"), status);
+                host.slots.remove(index);
+            }
+            for slot in &mut host.slots {
+                if slot.pack.is_none() && slot.source == Source::Local {
+                    let again = Self::open(&slot.path, Source::Local);
+                    if again.pack.is_some() || again.status != slot.status {
+                        *slot = again;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return false;
+            }
+            host.slots
+                .extend(added.iter().map(|path| Self::open(path, Source::Local)));
+            // A pack turned away for the company it kept is looked at again.
+            for slot in &mut host.slots {
+                if slot.pack.is_some()
+                    && slot.vm.is_none()
+                    && matches!(slot.status, Status::Rejected(_))
+                {
+                    slot.status = Status::Enabled;
+                }
+            }
+            host.arrange();
+            for index in 0..host.slots.len() {
+                let running = host.slots[index].vm.is_some();
+                match &host.slots[index].status {
+                    Status::Rejected(_) if running => {
+                        let status = host.slots[index].status.clone();
+                        host.stop(index, Some("disable"), status);
+                    }
+                    Status::Enabled if !running => host.start(index),
+                    _ => {}
+                }
+            }
+            true
+        })
     }
 
     /// Whether there is nothing for the game to do for mods: none are installed, or this run
@@ -376,9 +457,10 @@ impl ModHost {
                     self.fault(index, &error, "its init failed");
                     return;
                 }
+                // What the script printed as it loaded comes before the line that says it did.
+                self.settle(index, Vec::new());
                 let line = format!("loaded {} {}", pack.manifest.name, pack.manifest.version);
                 self.console.push(Level::Info, &pack.manifest.id, &line);
-                self.settle(index, Vec::new());
             }
             Err(error) => {
                 self.settle(index, Vec::new());
@@ -798,6 +880,10 @@ impl ModHost {
                 id: slot.id.clone(),
                 name: slot.name.clone(),
                 version: slot.version.clone(),
+                description: slot
+                    .pack
+                    .as_ref()
+                    .map_or_else(String::new, |pack| pack.manifest.description.clone()),
                 source: slot.source,
                 status: slot.status.clone(),
                 memory: slot.vm.as_ref().map_or(0, Vm::memory),

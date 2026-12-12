@@ -195,6 +195,13 @@ impl ApplicationHandler for App {
             self.gui.settings_error = format!("Could not refresh packs: {error:#}");
             self.last_pack_scan = Instant::now();
         }
+        // A mod put in the folder while the Mods screen is open joins its list.
+        if self.gui.screen == gui::Screen::Mods
+            && self.last_pack_scan.elapsed() >= Duration::from_secs(1)
+        {
+            self.refresh_mods_screen();
+            self.last_pack_scan = Instant::now();
+        }
         let imported = self
             .world_import
             .as_ref()
@@ -367,7 +374,10 @@ impl ApplicationHandler for App {
         if self.connecting.is_some() {
             due = due.min(update_started + Duration::from_millis(20));
         }
-        if self.gui.screen == gui::Screen::TexturePacks {
+        if matches!(
+            self.gui.screen,
+            gui::Screen::TexturePacks | gui::Screen::Mods
+        ) {
             due = due.min(self.last_pack_scan + Duration::from_secs(1));
         }
         if let Some(music_due) = self.effects.music_deadline(now, paused) {

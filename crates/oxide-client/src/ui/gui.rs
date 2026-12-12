@@ -55,6 +55,8 @@ pub enum Screen {
     Performance,
     Controls,
     TexturePacks,
+    /// The Lua mods: which are installed, and which are on.
+    Mods,
     /// Release 1.6.4's GuiLanguage.
     Language,
     Singleplayer,
@@ -221,6 +223,12 @@ pub enum Action {
     TexturePacks,
     PackDone,
     OpenPackFolder,
+    /// The Mods screen, and its buttons: the selected mod on or off, the folder mods are put
+    /// in, and back to the title.
+    Mods,
+    ToggleMod,
+    OpenModsFolder,
+    ModsDone,
     /// The missing-textures screen: download the default pack again, then look for added packs.
     RetryTextures,
     /// The missing-textures screen: install the bundled Legacypack and continue with it.
@@ -345,6 +353,9 @@ pub struct Gui {
     /// The world behind the pause menu is this client's own, not a server's.
     pub own_world: bool,
     pub settings_error: String,
+    /// The Mods screen's rows, and the line under them when something needs saying.
+    pub mods: Vec<crate::menus::ModRow>,
+    pub mods_notice: String,
     /// Discord Status is on but this build has no Discord application to show it as
     /// (`discord::Presence::needs_application`): Oxide Settings says so.
     pub discord_unconfigured: bool,
@@ -570,6 +581,8 @@ impl Gui {
             map: crate::menus::Map::new([false; 16]),
             own_world: false,
             settings_error: String::new(),
+            mods: Vec::new(),
+            mods_notice: String::new(),
             discord_unconfigured: false,
             pet_unpermitted: false,
             textures_problem: String::new(),

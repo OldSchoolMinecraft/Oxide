@@ -119,6 +119,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         // GuiSelectWorld.initButtons.
         Screen::Singleplayer => world_list_buttons(gui, &mut add, w, h),
         Screen::TexturePacks => texture_packs_buttons(&mut add, w, h),
+        Screen::Mods => mods_buttons(gui, &mut add, w, h),
         // GuiLanguage: Done under the list.
         Screen::Language => add(
             [(w / 2.).floor() - 75., h - 38., 150., 20.],
@@ -160,12 +161,24 @@ fn main_menu_buttons(add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::Multiplayer,
     );
-    add(
-        [x, y + 48., 200., 20.],
-        "Texture Packs",
-        true,
-        Action::TexturePacks,
-    );
+    // Mods share Texture Packs' row. The browser build has no mods, so there the row is
+    // Texture Packs' alone, as in Beta.
+    if cfg!(target_arch = "wasm32") {
+        add(
+            [x, y + 48., 200., 20.],
+            "Texture Packs",
+            true,
+            Action::TexturePacks,
+        );
+    } else {
+        add(
+            [x, y + 48., 98., 20.],
+            "Texture Packs",
+            true,
+            Action::TexturePacks,
+        );
+        add([x + 102., y + 48., 98., 20.], "Mods", true, Action::Mods);
+    }
     add([x, y + 84., 98., 20.], "Options...", true, Action::Options);
     add(
         [x + 102., y + 84., 98., 20.],
@@ -886,6 +899,34 @@ fn texture_packs_buttons(add: &mut Add<'_>, w: f32, h: f32) {
         "Done",
         true,
         Action::PackDone,
+    );
+}
+
+/// The Mods screen: the selected mod on or off and the mods folder, with Done under them.
+fn mods_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    let middle = (w / 2.).floor();
+    let selected = gui.selected.and_then(|row| gui.mods.get(row));
+    add(
+        [middle - 154., h - 52., 150., 20.],
+        if selected.is_some_and(|row| row.on) {
+            "Disable"
+        } else {
+            "Enable"
+        },
+        selected.is_some_and(|row| row.usable),
+        Action::ToggleMod,
+    );
+    add(
+        [middle + 4., h - 52., 150., 20.],
+        "Open mods folder",
+        true,
+        Action::OpenModsFolder,
+    );
+    add(
+        [middle - 75., h - 28., 150., 20.],
+        "Done",
+        true,
+        Action::ModsDone,
     );
 }
 

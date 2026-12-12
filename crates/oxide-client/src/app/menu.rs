@@ -724,6 +724,10 @@ impl App {
                 std::fs::create_dir_all(&path)?;
                 open_folder(&path)?;
             }
+            Action::Mods => self.open_mods_screen(),
+            Action::ToggleMod => self.toggle_selected_mod(),
+            Action::OpenModsFolder => self.open_mods_folder()?,
+            Action::ModsDone => self.gui.screen = Screen::Main,
             Action::RetryTextures => {
                 if !self.retry_textures(true)? {
                     anyhow::bail!(
@@ -1146,6 +1150,7 @@ impl App {
                     self.menu_action(Action::Main, event_loop)
                 }
                 Screen::TexturePacks => self.gui.close_texture_packs(),
+                Screen::Mods => self.gui.screen = Screen::Main,
                 Screen::Language => self.gui.screen = Screen::Options,
                 Screen::Singleplayer => self.menu_action(Action::Main, event_loop),
                 Screen::Credits => self.menu_action(Action::CreditsDone, event_loop),

@@ -608,3 +608,95 @@ fn the_latest_mod_to_hold_sneak_wins() {
     drop(host);
     cleanup(&root);
 }
+
+#[test]
+fn the_folder_is_read_again_without_disturbing_what_runs() {
+    let root = mods_folder(
+        "host-rescan",
+        &[(
+            "steady",
+            "",
+            r#"local n = 0 oxide.events.on("tick", function() n += 1 print("steady", n) end)"#,
+        )],
+    );
+    let mut host = host(&root);
+    step(&mut host, &in_world(), 0.05);
+    assert!(!host.rescan());
+    // A mod put in the folder joins the list and starts; the one running keeps its state.
+    let added = write_mod(&root.join("local"), "added", "", "print('added up')");
+    let broken = root.join("local/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("mod.json"), "{ not json").unwrap();
+    write_mod(
+        &root.join("local"),
+        "needs.later",
+        r#","depends":{"later":"*"}"#,
+        "print('needs up')",
+    );
+    assert!(host.rescan());
+    assert!(!host.rescan());
+    step(&mut host, &in_world(), 0.05);
+    assert!(logged(&host, "added up") && logged(&host, "steady 2"));
+    assert_eq!(status(&host, "added"), Status::Enabled);
+    assert!(matches!(status(&host, "broken"), Status::Rejected(_)));
+    assert!(matches!(status(&host, "needs.later"), Status::Rejected(_)));
+    // A pack that is mended is read again, and a dependency that arrives lets its
+    // dependant start.
+    std::fs::write(
+        broken.join("mod.json"),
+        crate::modding::mod_pack::tests::manifest("mended", ""),
+    )
+    .unwrap();
+    std::fs::create_dir_all(broken.join("scripts")).unwrap();
+    std::fs::write(broken.join("scripts/main.luau"), "print('mended up')").unwrap();
+    write_mod(&root.join("local"), "later", "", "");
+    assert!(host.rescan());
+    assert_eq!(status(&host, "mended"), Status::Enabled);
+    assert_eq!(status(&host, "needs.later"), Status::Enabled);
+    assert!(logged(&host, "mended up") && logged(&host, "needs up"));
+    // A mod taken out of the folder is stopped and leaves the list.
+    std::fs::remove_dir_all(&added).unwrap();
+    assert!(host.rescan());
+    assert!(host.rows().iter().all(|row| row.id != "added"));
+    step(&mut host, &in_world(), 0.05);
+    assert!(logged(&host, "steady 3"));
+    assert_eq!(host.rows().len(), 4);
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+fn rows_carry_what_the_mods_screen_shows() {
+    let root = mods_folder(
+        "host-rows",
+        &[(
+            "shown",
+            r#","name":"Shown","description":"Does a thing.""#,
+            "",
+        )],
+    );
+    let mut host = host(&root);
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (
+            row.name.as_str(),
+            row.version.as_str(),
+            row.description.as_str()
+        ),
+        ("Shown", "1.0.0", "Does a thing.")
+    );
+    assert_eq!((row.source, row.status), (Source::Local, Status::Enabled));
+    assert_eq!(host.folder(), root.join("local"));
+    assert!(host.active() && !ModHost::inactive().active());
+    // Switched off from the screen, and still off in the next run.
+    assert!(host.set_enabled("shown", false).is_ok());
+    assert_eq!(host.rows()[0].status, Status::Disabled);
+    drop(host);
+    let mut host = self::host(&root);
+    assert_eq!(host.rows()[0].status, Status::Disabled);
+    assert!(host.set_enabled("shown", true).is_ok());
+    assert_eq!(host.rows()[0].status, Status::Enabled);
+    assert!(ModHost::inactive().set_enabled("shown", true).is_err());
+    drop(host);
+    cleanup(&root);
+}

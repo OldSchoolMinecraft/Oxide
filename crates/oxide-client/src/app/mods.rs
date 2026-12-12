@@ -159,6 +159,91 @@ impl App {
         self.mods.sneak_override()
     }
 
+    /// The title screen's Mods button: the folder is read again, so the list is as it is now.
+    pub(super) fn open_mods_screen(&mut self) {
+        self.mods.rescan();
+        self.gui.list = Default::default();
+        self.gui.selected = None;
+        self.gui.mods_notice = if self.mods.active() {
+            String::new()
+        } else {
+            "Mods are off in this run.".into()
+        };
+        self.sync_mods_screen();
+        self.gui.screen = gui::Screen::Mods;
+        self.last_pack_scan = Instant::now();
+    }
+
+    /// While the Mods screen is open: mods added to the folder or taken from it, and what
+    /// has become of the ones running.
+    pub(super) fn refresh_mods_screen(&mut self) {
+        self.mods.rescan();
+        self.sync_mods_screen();
+    }
+
+    /// The Mods screen's rows from the host's, with the same mod still selected.
+    fn sync_mods_screen(&mut self) {
+        let chosen = self
+            .gui
+            .selected
+            .and_then(|row| self.gui.mods.get(row))
+            .map(|row| row.id.clone());
+        self.gui.mods = self
+            .mods
+            .rows()
+            .into_iter()
+            .map(|row| {
+                let from = match row.source {
+                    mod_host::Source::Local => row.id.clone(),
+                    mod_host::Source::Dev => format!("{} (--mod-dev)", row.id),
+                };
+                let (detail, usable) = match &row.status {
+                    mod_host::Status::Enabled | mod_host::Status::Disabled => (from, true),
+                    mod_host::Status::Faulted(reason) => (format!("Stopped: {reason}"), true),
+                    mod_host::Status::Rejected(reason) => (format!("Not loaded: {reason}"), false),
+                };
+                menus::ModRow {
+                    on: row.status == mod_host::Status::Enabled,
+                    usable,
+                    detail,
+                    id: row.id,
+                    name: row.name,
+                    version: row.version,
+                    description: row.description,
+                }
+            })
+            .collect();
+        self.gui.selected = chosen
+            .and_then(|id| self.gui.mods.iter().position(|row| row.id == id))
+            .or((!self.gui.mods.is_empty()).then_some(0));
+    }
+
+    /// The Mods screen's Enable or Disable: the selected mod is switched, and the choice kept.
+    pub(super) fn toggle_selected_mod(&mut self) {
+        let Some(row) = self.gui.selected.and_then(|row| self.gui.mods.get(row)) else {
+            return;
+        };
+        if !row.usable {
+            return;
+        }
+        self.gui.mods_notice = match self.mods.set_enabled(&row.id.clone(), !row.on) {
+            Ok(_) => String::new(),
+            Err(problem) => problem,
+        };
+        self.sync_mods_screen();
+    }
+
+    /// Shows the folder mods are put in, making it first if it is not there.
+    pub(super) fn open_mods_folder(&mut self) -> Result<()> {
+        let path = if self.mods.active() {
+            self.mods.folder()
+        } else {
+            settings::root().join("mods").join("local")
+        };
+        std::fs::create_dir_all(&path)?;
+        super::menu::open_folder(&path)
+    }
+
     /// `/mods ...` typed in chat: answered here, and true so that it is sent nowhere.
     pub(super) fn mods_command(&mut self, line: &str) -> bool {
         let Some(lines) = self.mods.command(line) else {
@@ -218,5 +303,11 @@ impl App {
     }
     pub(super) fn mods_command(&mut self, _line: &str) -> bool {
         false
+    }
+    pub(super) fn open_mods_screen(&mut self) {}
+    pub(super) fn refresh_mods_screen(&mut self) {}
+    pub(super) fn toggle_selected_mod(&mut self) {}
+    pub(super) fn open_mods_folder(&mut self) -> Result<()> {
+        Ok(())
     }
 }

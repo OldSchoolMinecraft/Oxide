@@ -411,9 +411,10 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
 
 A Lua mod is a folder with a `mod.json` and Luau scripts. Put it in `mods/local/` in the data
 folder (`%LOCALAPPDATA%\OxideClient` on Windows, `~/.local/share/oxide-client` on Linux,
-`~/Library/Application Support/OxideClient` on macOS) and start the client. In a world,
-`/mods` in chat lists the mods; `/mods disable <id>` switches one off, and
-`/mods bind <id> <binding> <key>` changes one of its keys.
+`~/Library/Application Support/OxideClient` on macOS). The title screen's **Mods** button
+lists the mods installed, switches each on or off and opens that folder; a mod added while
+the screen is open joins the list. In a world, `/mods` in chat lists them too, and
+`/mods bind <id> <binding> <key>` changes one of a mod's keys.
 
 Each mod runs in its own sandboxed VM with limits on its time and memory. It has no access to
 files, the network or other programs, and a mod that fails is stopped without stopping the

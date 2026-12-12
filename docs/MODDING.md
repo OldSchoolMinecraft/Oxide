@@ -19,7 +19,14 @@ Put the mod's folder, or its `.oxmod` file, in `mods/local/` in Oxide's data fol
 | Linux | `~/.local/share/oxide-client` |
 | macOS | `~/Library/Application Support/OxideClient` |
 
-Start the client. In a world, type `/mods` in chat:
+The title screen's **Mods** button, beside Texture Packs, opens the Mods screen: the mods
+installed, each with its name, version and what it says of itself, and ON or OFF. Select one
+and press **Disable** or **Enable** (or click it twice) to switch it; the choice is kept.
+**Open mods folder** shows the folder above, and a mod put there while the screen is open
+joins the list and starts without a restart. A mod that could not be loaded is listed in red
+with the reason.
+
+In a world, `/mods` in chat does the same and more:
 
 | Command | What it does |
 | --- | --- |
@@ -228,7 +235,7 @@ the client restricts a local mod yet.
 
 The design this follows (DocOps `docs/LUA_MODDING.md`) goes much further. Still to come:
 
-- A Mods screen, and mod keys on the Controls screen. Until then: `/mods`.
+- Mod keys on the Controls screen. Until then: `/mods bind`.
 - The mod 2D pipeline: images, fonts, clipping, widgets and custom screens. Today a HUD
   layer draws text and rectangles only.
 - World, entity and inventory reads; camera, sounds, animations; a movement profile.
