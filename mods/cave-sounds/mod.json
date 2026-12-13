@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "cave-sounds",
+  "name": "Cave Sounds",
+  "version": "1.0.0",
+  "authors": ["MP Cave Ambience + Smooth Weather Fix (a Beta 1.7.3 jar mod)", "Oxide (this port)"],
+  "description": "Beta's cave sounds on servers: the eerie noises of dark places, which a multiplayer client never plays.",
+  "api": "0.3",
+  "entry": "scripts/main.luau",
+  "uses": ["world.read", "audio"]
+}

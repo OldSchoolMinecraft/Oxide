@@ -1,19 +1,64 @@
-//! `oxide.world`: maps of the terrain. A mod asks for a picture of an area from above and
-//! is given a texture the game draws it into, on a worker; it never reads the blocks itself.
+//! `oxide.world`: the blocks, their light and the weather, as the client has them; and maps
+//! of the terrain, where a mod asks for a picture of an area from above and is given a
+//! texture the game draws it into, on a worker.
 //! `oxide.entities`: the other entities the client knows of.
 
 use std::cell::Cell;
 
-use mlua::{Lua, Table};
+use mlua::{IntoLuaMulti, Lua, MultiValue, Table};
 
 use super::{
     Context,
     assets::{Handle, reserve},
 };
-use crate::modding::mod_events::{MAX_MAPS, MapSlot, TextureSlot, TextureUpload, next_texture};
+use crate::modding::mod_events::{
+    MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView, next_texture,
+};
+
+/// A block coordinate from a script's number.
+fn coordinate(value: f64) -> Option<i32> {
+    (value.is_finite() && value.abs() <= 32_000_000.).then(|| value.floor() as i32)
+}
+
+/// What a place holds as a pair of numbers: a block and its metadata, or the two lights.
+type Read = fn(&WorldView, i32, i32, i32) -> Option<(u8, u8)>;
+
+/// A function that reads the blocks at a place: what `read` gives, or nothing outside a
+/// world, where no chunk is loaded, or before the game has filled the blocks in.
+fn block_reader(lua: &Lua, context: &Context, read: Read) -> mlua::Result<mlua::Function> {
+    let context = context.clone();
+    lua.create_function(move |lua, (x, y, z): (f64, f64, f64)| {
+        context.state.borrow_mut().reads_world = true;
+        let view = context.view.borrow();
+        let (Some(world), true) = (&view.blocks, view.in_world) else {
+            return Ok(MultiValue::new());
+        };
+        let (Some(x), Some(y), Some(z)) = (coordinate(x), coordinate(y), coordinate(z)) else {
+            return Ok(MultiValue::new());
+        };
+        match read(world, x, y, z) {
+            Some(pair) => pair.into_lua_multi(lua),
+            None => Ok(MultiValue::new()),
+        }
+    })
+}
 
 pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
     let world = lua.create_table()?;
+    world.raw_set("block", block_reader(lua, context, WorldView::block)?)?;
+    world.raw_set("light", block_reader(lua, context, WorldView::light)?)?;
+    let weather = context.clone();
+    world.raw_set(
+        "weather",
+        lua.create_function(move |lua, ()| {
+            weather.state.borrow_mut().reads_world = true;
+            let view = weather.view.borrow();
+            match (&view.blocks, view.in_world) {
+                (Some(world), true) => (world.rain, world.thunder).into_lua_multi(lua),
+                _ => Ok(MultiValue::new()),
+            }
+        })?,
+    )?;
     let mapping = context.clone();
     world.raw_set(
         "map",

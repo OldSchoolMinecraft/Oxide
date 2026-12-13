@@ -13,8 +13,9 @@ use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods};
 use super::Context;
 use crate::modding::{
     mod_events::{
-        HostView, MAX_COMMANDS, MAX_TEXTURE_BYTES, MAX_TEXTURE_SIDE, MAX_TEXTURES, MapRequest,
-        ModCommand, ModState, TextureSlot, TextureUpload, next_texture,
+        HostView, MAX_COMMANDS, MAX_TEXTURE_BYTES, MAX_TEXTURE_SIDE, MAX_TEXTURES, MAX_TILE_SIDE,
+        MAX_TILES, MapRequest, ModCommand, ModState, PackPicture, TextureSlot, TextureUpload,
+        TileSlot, next_texture,
     },
     mod_ui,
 };
@@ -246,6 +247,106 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             });
             loaded.borrow_mut().insert(name, slot);
             Ok(handle(slot))
+        })?,
+    )?;
+    let tiling = context.clone();
+    // The same part of the same file asked for again is the same tile.
+    let tiled: Rc<RefCell<BTreeMap<String, u8>>> = Rc::default();
+    assets.raw_set(
+        "tile",
+        lua.create_function(move |_, (path, region): (String, Option<Table>)| {
+            let name = path.trim_start_matches("assets/").replace('\\', "/");
+            let Some(bytes) = tiling.images.get(&name) else {
+                return Err(mlua::Error::runtime(format!(
+                    "the pack has no image assets/{name}"
+                )));
+            };
+            let image = decode(bytes)
+                .map_err(|problem| mlua::Error::runtime(format!("assets/{name}: {problem}")))?;
+            let part = |key: &str, default: u32| -> mlua::Result<u32> {
+                let value = match &region {
+                    Some(region) => region.get::<Option<f64>>(key)?,
+                    None => None,
+                };
+                match value {
+                    None => Ok(default),
+                    Some(value) if value.fract() == 0. && (0. ..=1024.).contains(&value) => {
+                        Ok(value as u32)
+                    }
+                    Some(_) => Err(mlua::Error::runtime(format!(
+                        "a tile's {key} is a whole number of pixels"
+                    ))),
+                }
+            };
+            let (x, y) = (part("x", 0)?, part("y", 0)?);
+            let width = part("width", image.width().saturating_sub(x))?;
+            let height = part("height", image.height().saturating_sub(y))?;
+            if width == 0 || height == 0 || x + width > image.width() || y + height > image.height()
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "assets/{name} is {} by {} pixels: the part asked for is not inside it",
+                    image.width(),
+                    image.height()
+                )));
+            }
+            if width > MAX_TILE_SIDE || height > MAX_TILE_SIDE {
+                return Err(mlua::Error::runtime(format!(
+                    "a tile's picture is at most {MAX_TILE_SIDE} pixels a side"
+                )));
+            }
+            // A file of the texture pack in use that takes the picture's place.
+            let pack = match &region {
+                Some(region) => region.get::<Option<String>>("pack")?,
+                None => None,
+            };
+            if let Some(pack) = &pack {
+                let inside = pack.len() <= 128
+                    && pack.ends_with(".png")
+                    && !pack.contains(['\\', ':', '\0'])
+                    && pack
+                        .split('/')
+                        .all(|part| !part.is_empty() && part != "." && part != "..");
+                if !inside {
+                    return Err(mlua::Error::runtime(format!(
+                        "\"{pack}\" is not a PNG's path in a texture pack, such as \"mymod/leaf.png\""
+                    )));
+                }
+            }
+            let key = format!(
+                "{name}:{x}:{y}:{width}:{height}:{}",
+                pack.as_deref().unwrap_or_default()
+            );
+            if let Some(tile) = tiled.borrow().get(&key) {
+                return Ok(*tile);
+            }
+            let mut state = tiling.state.borrow_mut();
+            if state.tiles.len() >= MAX_TILES {
+                return Err(mlua::Error::runtime(format!(
+                    "a mod fills at most {MAX_TILES} tiles"
+                )));
+            }
+            let Some(tile) = state.tile_claims.claim() else {
+                return Err(mlua::Error::runtime(
+                    "the terrain atlas has no free tile left: the mods running hold them all",
+                ));
+            };
+            let rgba = image::imageops::crop_imm(&image, x, y, width, height)
+                .to_image()
+                .into_raw();
+            state.tiles.push(TileSlot {
+                tile,
+                width,
+                height,
+                rgba: std::sync::Arc::new(rgba),
+                pack: pack.map(|path| PackPicture {
+                    path,
+                    part: [x, y, width, height],
+                    of: [image.width(), image.height()],
+                }),
+            });
+            state.tiles_changed = true;
+            tiled.borrow_mut().insert(key, tile);
+            Ok(tile)
         })?,
     )?;
     oxide.raw_set("assets", assets)

@@ -538,3 +538,199 @@ fn enclosed_liquid_is_skipped_without_changing_the_mesh() {
         "{skipped} of {liquid}"
     );
 }
+
+/// Better Leaves, as the Falling Leaves mod asks for it through `oxide.blocks.model`.
+fn bushy(tile: u8) -> BlockModel {
+    BlockModel {
+        tiles: [Some(tile); 16],
+        cube: true,
+        rotate: true,
+        cross: Some(Cross {
+            size: 0.77,
+            jitter: [0.45, 0.3, 0.45],
+            shade: 0.85,
+        }),
+        hide_enclosed: true,
+    }
+}
+
+#[test]
+fn a_modelled_block_is_its_cube_and_its_cross() {
+    let pos = IVec3::new(5, 70, 9);
+    let mut terrain = fixture(&[(pos, block::LEAVES)]);
+    terrain.lighting.fancy = true;
+    let plain = Mesh::build(&terrain);
+    assert_eq!(plain.indices.len(), 6 * 6);
+    let mut mesh = Mesh::default();
+    mesh.modelled_block(
+        &terrain,
+        &mut ColumnClimate::default(),
+        pos,
+        block::LEAVES,
+        0,
+        &bushy(200),
+    );
+    // Six faces and the two planes from both sides, all on the mod's tile.
+    assert_eq!(mesh.vertices.len(), (6 + 4) * 4);
+    assert_eq!(mesh.indices.len(), (6 + 4) * 6);
+    assert!(mesh.vertices.iter().all(|v| v.atlas_tile() == 200));
+    // The faces are where the game's own are, turned or not.
+    for (modelled, own) in mesh.vertices[..24].iter().zip(&plain.vertices) {
+        assert_eq!(modelled.position, own.position);
+        assert_eq!(modelled.tint, own.tint);
+    }
+    let turns = (hash_fraction(position_hash(pos), 4) * 3.5) as u8;
+    for (modelled, own) in mesh.vertices[..24].iter().zip(&plain.vertices) {
+        let mut uv = own.uv;
+        for _ in 0..turns {
+            uv = [uv[1], 1. - uv[0]];
+        }
+        assert_eq!(modelled.uv, uv);
+    }
+    // The cross: 1.54 blocks wide and high about a centre within the jitter of the
+    // block's own, darker than the faces, and each plane drawn from both sides.
+    let cross = &mesh.vertices[24..];
+    // Each vertex is the block's own corner, exact, and how far from it.
+    assert!(cross.iter().all(|v| v.position == pos.as_vec3().to_array()));
+    let place =
+        |v: &Vertex| glam::Vec3::from_array(v.position) + glam::Vec3::from_array(v.position_low);
+    let low = cross.iter().map(place).reduce(glam::Vec3::min).unwrap();
+    let high = cross.iter().map(place).reduce(glam::Vec3::max).unwrap();
+    assert!((high - low - glam::Vec3::splat(1.54)).abs().max_element() < 1e-4);
+    let offset = (low + high) / 2. - (pos.as_vec3() + 0.5);
+    assert!(offset.x.abs() <= 0.226 && offset.y.abs() <= 0.151 && offset.z.abs() <= 0.226);
+    for (v, own) in cross.iter().zip(std::iter::repeat(&plain.vertices[0])) {
+        for channel in 0..3 {
+            assert!((v.tint[channel] - own.tint[channel] * 0.85).abs() < 1e-6);
+        }
+        assert_eq!(v.mode, 0.);
+    }
+    let corners = |quad: usize| -> Vec<[f32; 3]> {
+        let mut corners: Vec<_> = cross[quad * 4..quad * 4 + 4]
+            .iter()
+            .map(|v| place(v).to_array())
+            .collect();
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        corners
+    };
+    assert_eq!(corners(0), corners(2));
+    assert_eq!(corners(1), corners(3));
+    assert_ne!(corners(0), corners(1));
+}
+
+#[test]
+fn a_modelled_block_shut_in_by_its_own_kind_is_not_drawn() {
+    let pos = IVec3::new(5, 70, 9);
+    let mut blocks = vec![(pos, block::LEAVES)];
+    for face in &FACES {
+        blocks.push((
+            pos + face.normal,
+            if face.normal.y == 0 {
+                block::LEAVES
+            } else {
+                block::STONE
+            },
+        ));
+    }
+    let mut terrain = fixture(&blocks);
+    terrain.lighting.fancy = true;
+    let mut mesh = Mesh::default();
+    let mut climate = ColumnClimate::default();
+    mesh.modelled_block(&terrain, &mut climate, pos, block::LEAVES, 0, &bushy(200));
+    assert!(mesh.vertices.is_empty());
+    // Without the rule it is drawn: its cross, and the faces against the leaves beside it.
+    let shown = BlockModel {
+        hide_enclosed: false,
+        ..bushy(200)
+    };
+    mesh.modelled_block(&terrain, &mut climate, pos, block::LEAVES, 0, &shown);
+    assert_eq!(mesh.vertices.len(), (4 + 4) * 4);
+    // A neighbour with an open side is drawn.
+    mesh.vertices.clear();
+    mesh.modelled_block(
+        &terrain,
+        &mut climate,
+        pos + IVec3::X,
+        block::LEAVES,
+        0,
+        &bushy(200),
+    );
+    assert!(!mesh.vertices.is_empty());
+}
+
+#[test]
+fn a_model_keeps_the_blocks_own_tile_where_it_names_none() {
+    let pos = IVec3::new(2, 64, 2);
+    let terrain = fixture(&[(pos, block::GLASS)]);
+    let model = BlockModel {
+        tiles: [None; 16],
+        cube: false,
+        rotate: false,
+        cross: Some(Cross {
+            size: 0.5,
+            jitter: [0.; 3],
+            shade: 1.,
+        }),
+        hide_enclosed: false,
+    };
+    let mut mesh = Mesh::default();
+    mesh.modelled_block(
+        &terrain,
+        &mut ColumnClimate::default(),
+        pos,
+        block::GLASS,
+        0,
+        &model,
+    );
+    // Only the cross, on glass's tile, corner to corner of the block.
+    assert_eq!(mesh.vertices.len(), 16);
+    assert!(mesh.vertices.iter().all(|v| v.atlas_tile() == 49));
+    for v in &mesh.vertices {
+        assert_eq!(v.position, pos.as_vec3().to_array());
+        assert!(v.position_low.iter().all(|c| *c == 0. || *c == 1.));
+    }
+}
+
+#[test]
+fn a_cross_keeps_its_shape_far_from_the_origin() {
+    // Where a float holds a block's place to a 256th: the planes must not be rounded to it.
+    let near = IVec3::new(5, 70, 9);
+    let far = IVec3::new(5 - 54_464, 70, 9 + 6_480);
+    let model = bushy(200);
+    let cross = |pos: IVec3| {
+        let mut terrain = fixture(&[(pos, block::LEAVES)]);
+        terrain.lighting.fancy = true;
+        let mut mesh = Mesh::default();
+        mesh.modelled_block(
+            &terrain,
+            &mut ColumnClimate::default(),
+            pos,
+            block::LEAVES,
+            0,
+            &model,
+        );
+        let offsets: Vec<[f32; 3]> = mesh.vertices[24..]
+            .iter()
+            .map(|v| {
+                assert_eq!(v.position, pos.as_vec3().to_array());
+                v.position_low
+            })
+            .collect();
+        offsets
+    };
+    // The same block of the same hash would give the same offsets; another block's differ
+    // only by its own jitter, never by where in the world it is.
+    for offsets in [cross(near), cross(far)] {
+        let low = offsets
+            .iter()
+            .map(|o| glam::Vec3::from_array(*o))
+            .reduce(glam::Vec3::min)
+            .unwrap();
+        let high = offsets
+            .iter()
+            .map(|o| glam::Vec3::from_array(*o))
+            .reduce(glam::Vec3::max)
+            .unwrap();
+        assert!((high - low - glam::Vec3::splat(1.54)).abs().max_element() < 1e-6);
+    }
+}

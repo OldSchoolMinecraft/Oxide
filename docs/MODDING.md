@@ -4,14 +4,17 @@ Oxide runs mods written in [Luau](https://luau.org), each in its own sandboxed V
 a folder (or a zip of one) with a `mod.json` and scripts; it is not compiled into the
 client, and the client runs the same with or without it.
 
-This is the mod API as it stands: **version 0.2, not frozen**. It covers events, timers, key
+This is the mod API as it stands: **version 0.3, not frozen**. It covers events, timers, key
 bindings, storage, the player and client, chat, the other entities, drawing on the HUD with
-text, shapes and the mod's own images, screens of the mod's own, and maps of the terrain
-drawn by the game. What is still to come is listed at the end. Native builds only: the
-browser build has no mods.
+text, shapes and the mod's own images, screens of the mod's own, maps of the terrain
+drawn by the game, and, since 0.3, the world itself: reading blocks, light and weather,
+playing the game's sounds, particles, and how blocks are drawn. What is still to come is
+listed at the end. Native builds only: the browser build has no mods.
 
-Two mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
-small one, and `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the API.
+Four mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
+small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
+API; `cave-sounds`, which reads blocks and light and plays a sound; and `falling-leaves`,
+which gives leaf blocks a model of its own and drops particles from them.
 
 ## Installing a mod
 
@@ -211,9 +214,61 @@ Escape closes a screen. A screen whose `key_pressed` returns true for `ESCAPE` s
 (a key chooser can take the key), but Escape pressed again within a second always closes
 it, as does a `key_pressed` that fails: a screen cannot hold the player in it.
 
+### The world
+
+A mod reads the blocks near the player, hears of the display ticks Beta gives them, and
+adds to what is drawn there: particles, and blocks drawn its own way.
+
+```lua
+local LEAVES = 18
+-- A picture from the pack goes into one of the terrain atlas's unused tiles.
+local bushy = oxide.assets.tile("bushy.png")
+local leaf = oxide.assets.tile("sheet.png", { x = 0, y = 0, width = 8, height = 8 })
+
+-- Every leaf block: its faces on the mod's tile, turned by where it is, with two crossed
+-- planes through it that reach past its sides.
+oxide.blocks.model(LEAVES, {
+	tile = bushy,
+	rotate = true,
+	cross = { size = 0.77, jitter = { 0.45, 0.3, 0.45 }, shade = 0.85 },
+})
+
+-- Beta's randomDisplayTick, for the blocks listened for.
+oxide.blocks.on_display_tick({ LEAVES }, function(x, y, z, id, metadata)
+	if math.random(1, 128) == 1 and oxide.world.block(x, y - 1, z) == 0 then
+		oxide.particles.spawn({
+			x = x, y = y, z = z, tile = leaf,
+			vy = -0.049, gravity = 0.001, lifetime = 300, fade = 20, color = 0x48B518,
+		})
+	end
+end)
+
+oxide.events.on("tick", function()
+	local x, y, z = oxide.player.position()
+	if not x then return end
+	local block_light, sky_light = oxide.world.light(x, y, z)
+	if sky_light == 0 and block_light == 0 and math.random(1, 2000) == 1 then
+		oxide.audio.play("ambient.cave.cave", { x = x, y = y, z = z, volume = 0.7 })
+	end
+end)
+```
+
+- Blocks are drawn by the game's mesher, on worker threads, where no script runs. A mod
+  says how a block is to be drawn, once, and the mesher does it: there is no callback for
+  each block. Setting or changing a model draws the terrain in view again.
+- The terrain atlas is Beta's `terrain.png`: sixteen tiles by sixteen, of which Beta leaves
+  seventy unused. `oxide.assets.tile` fills one of those and returns its number, which a
+  model and a particle take as they take any of the atlas's own tiles (1 is stone). The
+  tiles are painted again over a texture pack when the player changes it.
+- `world.block`, `world.light` and `world.weather` give nothing the first time they are
+  called: the game shares the chunks near the player with the mods only while one of them
+  reads. Write `if oxide.world.block(x, y, z) == 0` rather than `~= 0`-style tests that take
+  nothing for air.
+- Sounds are the game's own, by Beta's names. A mod's own sound files are still to come.
+
 ## The API
 
-Version 0.2. A function's feature is the name a server will be able to block it by; today
+Version 0.3. A function's feature is the name a server will be able to block it by; today
 nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `version`) and
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
@@ -267,7 +322,15 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.ui.close() -> boolean` | `ui` | Closes the mod's screen and gives the player control again. True if one was open. |
 | `oxide.ui.is_open() -> boolean` | `ui` | Whether the mod has a screen open. |
 | `oxide.assets.image(path: string, options: { filter: string? }?) -> Image` | `ui` | An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side. |
+| `oxide.assets.tile(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number` | `world.draw` | Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops. |
+| `oxide.world.block(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The block at a place and its metadata: 0 for air. Nothing where no chunk is loaded or outside a world. The first call may give nothing: the game fills the blocks in while a mod reads them, as it does for `light` and `weather`. They are a tick old at most, and reach 10 chunks from the player. |
+| `oxide.world.light(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain. |
+| `oxide.world.weather() -> (number?, number?)` | `world.read` | How hard it is raining and thundering, each from 0 to 1. Beta counts it as raining above 0.2 and as thundering above 0.9. A Beta server tells its players of rain and never of thunder. |
 | `oxide.world.map(side: number?) -> Map` | `world.read` | A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4. |
+| `oxide.blocks.model(id: number, model: BlockModel?) -> ()` | `world.draw` | Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below. |
+| `oxide.blocks.on_display_tick(ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> ()` | `world.read` | Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options. |
+| `oxide.particles.spawn(particle: Particle) -> boolean` | `world.draw` | Adds a particle to the world: a tile of the terrain atlas that faces the camera, lit by where it is, and moves as Beta's particles do. False outside a world or when the mod has asked for 256 since the game's last turn; all the mods together have at most 1000 in the air, and none while particles are off in the options. The particle's fields are listed below. |
+| `oxide.audio.play(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean` | `audio` | Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing. |
 | `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
 
@@ -330,6 +393,33 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `options.omit_height` | `boolean?` | Each column is read from its highest block that stops light, not from the top of the world: faster, and blind to glass roofs. On if left out. |
 | `options.hide_snow` | `boolean?` | Snow cover is looked through. Off if left out. |
 | `options.slime` | `boolean?` | Chunks slimes spawn in are tinted red, in the overworld. Off if left out. |
+
+| Block model | Type | What it does |
+| --- | --- | --- |
+| `model.tile` | `number?` | The tile every face is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`. The block's own if left out. |
+| `model.tiles` | `{ [number]: number }?` | Tiles by the block's metadata, from 0 to 15, over `tile`: `{ [1] = spruce }`. |
+| `model.cube` | `boolean?` | The block's six faces are drawn. On if left out; without them only the cross is. An opaque block keeps its faces: only leaves, glass, ice and the spawner can go without. |
+| `model.rotate` | `boolean?` | Each block's faces are turned by a number of quarter turns its position chooses, so that a wall of them does not repeat. Off if left out. |
+| `model.cross` | `{ size: number?, jitter: { number }?, shade: number? }?` | Two upright planes crossing on the block's diagonals, drawn from the same tile and tinted as the block is. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1. |
+| `model.hide_enclosed` | `boolean?` | A block with one of its own kind or an opaque cube on all six sides is not drawn at all. Off if left out. |
+
+| Particle | Type | What it does |
+| --- | --- | --- |
+| `particle.x` | `number` | Where it starts: its centre. |
+| `particle.y` | `number` |  |
+| `particle.z` | `number` |  |
+| `particle.tile` | `number` | The tile it is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`. |
+| `particle.vx` | `number?` | Its speed in blocks a tick, 4 at most; 0 if left out. |
+| `particle.vy` | `number?` |  |
+| `particle.vz` | `number?` |  |
+| `particle.size` | `number?` | 1 is a fifth of a block across, and the default; from 0.05 to 8. |
+| `particle.lifetime` | `number?` | How many ticks it lasts: 20 if left out, 1200 at most. |
+| `particle.gravity` | `number?` | Taken from its upward speed every tick: 0.04 falls as a broken block's bits do. 0 if left out. |
+| `particle.drag` | `number?` | What is left of its speed after each tick, from 0 to 1; 0.98 if left out. On the ground it slows further. |
+| `particle.fade` | `number?` | Over this many of its last ticks it shrinks to nothing. 0 if left out. |
+| `particle.color` | `number?` | A tint in `0xRRGGBB`; white if left out. |
+| `particle.flip` | `boolean?` | Drawn mirrored. Off if left out. |
+| `particle.collide` | `boolean?` | Blocks stop it, as they stop Beta's particles. On if left out. |
 <!-- api:end -->
 
 ## Limits
@@ -344,6 +434,12 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 | Memory | 32 MiB, or the manifest's `memory_mib` up to 128 | The allocation fails as an error |
 | Drawing | 20,000 vertices a frame in the HUD layers, and as many in a screen; 256 changes of image, filter or mask; 256 characters a call | The rest is left out |
 | Images and maps | 64 in all, 16 MiB decoded; an image 1024 pixels a side and 4 MiB as a file; 4 maps | Loading one raises an error |
+| Atlas tiles | 32 a mod, 70 for all the mods together; a picture 256 pixels a side | `assets.tile` raises an error |
+| Block models | 32 blocks a mod; whole cubes only | `blocks.model` raises an error |
+| Particles | 256 asked for between two of the game's turns; 1000 in the air for all the mods together | `particles.spawn` returns false; the rest are left out |
+| Sounds | 20 a second | `audio.play` returns false |
+| Display ticks | 256 a tick, of the blocks listened for | The rest are not told |
+| Block reads | 10 chunks from the player, a tick old at most | Nothing is returned |
 | Transforms | `d:push` 32 deep | `d:push` raises an error |
 | Storage | 1 MiB and 256 keys | `storage.set` raises an error |
 | Handlers, timers | 256 each | Adding one raises an error |
@@ -362,8 +458,12 @@ hears the keys only while it is open, and the player can always close it. The VM
 tables are read-only.
 
 A mod can make the player sneak and can send chat as the player (which the player is shown,
-with the mod's name). It can read where the other entities the client knows of are, and
-have a map drawn of the terrain the client has loaded, caves included. A server that minds
+with the mod's name). It can read where the other entities the client knows of are, read
+the blocks and the light within 10 chunks of the player, and have a map drawn of the
+terrain the client has loaded, caves included. It can change how whole cubes look to the
+player, as a texture pack can (their tiles, and for leaves, glass and ice their shape;
+never what is there, and an opaque block always keeps its faces), add particles, and play
+the game's sounds. None of that is sent to a server or seen by anyone else. A server that minds
 any of these has to check on its own side: nothing in the client restricts a local mod yet.
 The Rei's Minimap mod keeps to the rule its original kept: on a server it shows the cave
 map and each kind of entity only if the server's welcome line allows it. That is the mod's
@@ -377,8 +477,10 @@ The design this follows (DocOps `docs/LUA_MODDING.md`) goes much further. Still 
   with `oxide.input.set_key`.
 - Fonts of a mod's own, scissor clipping, and widgets made by the game (buttons, lists,
   text fields): a mod draws and handles its own for now, as `rei-minimap` does.
-- Block, light and inventory reads; drawing in the world; camera, sounds, animations; a
-  movement profile.
+- Inventory reads; biomes, heights, raycasts and collisions; block changes and chunk loads
+  as events; shapes and models of a mod's own drawn in the world; models for blocks that
+  are not whole cubes; particles from a mod's own sheet rather than the atlas's free tiles.
+- A mod's own sounds; the camera; animations; a movement profile.
 - Mods sent by servers, signed and downloaded over the Hydra channel; feature blocks;
   messages between a mod and a server's plugins.
 - Mods talking to each other. `depends` only orders them for now.

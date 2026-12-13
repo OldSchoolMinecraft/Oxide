@@ -700,7 +700,7 @@ fn rows_carry_what_the_mods_screen_shows() {
 
 /// The port of ToggleSneak in `mods/toggle-sneak`, installed as a player would install it.
 #[test]
-fn the_toggle_sneak_port_behaves_as_the_original() {
+fn the_toggle_sneak_port_makes_the_sneak_key_a_switch() {
     let root = scratch("host-toggle-sneak-port").join("mods");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/toggle-sneak");
     let target = root.join("local/toggle-sneak");
@@ -711,10 +711,51 @@ fn the_toggle_sneak_port_behaves_as_the_original() {
     let mut host = host(&root);
     let row = host.rows().remove(0);
     assert_eq!(
-        (row.name.as_str(), row.version.as_str()),
-        ("ToggleSneak", "1.1.1")
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("ToggleSneak", "1.2.0", &Status::Enabled)
     );
-    check_sneak_toggle(&mut host, "toggle-sneak");
+    // The sneak key is the switch: the mod has no key of its own.
+    assert_eq!(row.bindings, []);
+    let free = in_world();
+    let held = HostView {
+        controls: [false, false, false, false, false, true],
+        ..in_world()
+    };
+    let chat_open = HostView {
+        screen: Some("chat"),
+        ..in_world()
+    };
+    let frame = |host: &mut ModHost, view: &HostView| {
+        host.frame(Some(view.clone()), 0.016, true);
+        host.sneak_override()
+    };
+    // Until the key is pressed, sneaking is the game's.
+    step(&mut host, &free, 0.05);
+    assert_eq!(frame(&mut host, &free), None);
+    // A press switches it on, however long the key is held, and it stays on when the
+    // key comes up.
+    assert_eq!(frame(&mut host, &held), Some(true));
+    assert_eq!(frame(&mut host, &held), Some(true));
+    assert_eq!(frame(&mut host, &free), Some(true));
+    assert_eq!(frame(&mut host, &free), Some(true));
+    // A screen lets go of the sneak key: the player stays sneaking, and closing it is
+    // not a press.
+    assert_eq!(frame(&mut host, &chat_open), Some(true));
+    assert_eq!(frame(&mut host, &free), Some(true));
+    // The next press switches it off at once, and with the key up the control is the
+    // game's again.
+    assert_eq!(frame(&mut host, &held), Some(false));
+    assert_eq!(frame(&mut host, &held), Some(false));
+    assert_eq!(frame(&mut host, &free), None);
+    // A quick tap between two ticks is still a press.
+    assert_eq!(frame(&mut host, &held), Some(true));
+    assert_eq!(frame(&mut host, &free), Some(true));
+    step(&mut host, &free, 0.05);
+    assert_eq!(host.sneak_override(), Some(true));
+    assert_eq!(host.take_chat(), Vec::<String>::new());
+    // Switched off, the mod lets go.
+    assert!(host.set_enabled("toggle-sneak", false).is_ok());
+    assert_eq!(host.sneak_override(), None);
     drop(host);
     cleanup(&root);
 }
@@ -1417,6 +1458,255 @@ fn the_rei_minimap_port_marks_waypoints_in_the_world() {
     let (nether, _) = frame(&mut host, &view);
     assert_eq!(nether - plain, 4 + "Portal (10m)".len() * 2 * 4 + 4);
     healthy(&mut host);
+    drop(host);
+    cleanup(&root);
+}
+
+/// A bundled mod from this repository's `mods/`, installed as a player would install it.
+fn bundled(name: &str, id: &str) -> (PathBuf, ModHost) {
+    let root = scratch(name).join("mods");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../mods")
+        .join(id);
+    copy_pack(&source, &root.join("local").join(id));
+    let host = host(&root);
+    (root, host)
+}
+
+/// A world of dark, open chunks around the origin, with the sky shut out.
+fn dark_world(reach: i32) -> std::sync::Arc<crate::modding::mod_events::WorldView> {
+    let mut chunk = crate::chunk::Chunk::new();
+    std::sync::Arc::make_mut(&mut chunk).sky_light.inner.fill(0);
+    let mut chunks = BTreeMap::new();
+    for x in -reach..=reach {
+        for z in -reach..=reach {
+            chunks.insert((x, z), chunk.clone());
+        }
+    }
+    std::sync::Arc::new(crate::modding::mod_events::WorldView {
+        chunks,
+        rain: 0.,
+        thunder: 0.,
+    })
+}
+
+#[test]
+fn the_falling_leaves_port_draws_bushes_and_drops_leaves() {
+    use crate::modding::mod_events::FREE_TILES;
+    let (root, mut host) = bundled("host-falling-leaves", "falling-leaves");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("Falling Leaves", "1.0.1", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    // Two bushy textures and five leaves, in the atlas's free tiles.
+    let tiles = host.take_tiles().expect("the mod filled tiles");
+    assert_eq!(
+        tiles.iter().map(|slot| slot.tile).collect::<Vec<_>>(),
+        FREE_TILES[..7]
+    );
+    assert_eq!((tiles[0].width, tiles[0].height), (32, 32));
+    assert!(
+        tiles[2..]
+            .iter()
+            .all(|slot| (slot.width, slot.height) == (8, 8))
+    );
+    // Each of the five leaves has something drawn in it.
+    for slot in &tiles[2..] {
+        assert!(slot.rgba.chunks(4).any(|pixel| pixel[3] != 0));
+    }
+    assert!(host.take_tiles().is_none(), "taken once");
+    // Better Leaves' model, with spruce on its own texture.
+    let models = host.take_models().expect("the mod set a model");
+    let model = models[&18];
+    let mut expected = [Some(FREE_TILES[0]); 16];
+    for metadata in [1, 5, 9, 13] {
+        expected[metadata] = Some(FREE_TILES[1]);
+    }
+    assert_eq!(model.tiles, expected);
+    assert!(model.cube && model.rotate && model.hide_enclosed);
+    assert_eq!(
+        model.cross,
+        Some(crate::mesh::Cross {
+            size: 0.77,
+            jitter: [0.45, 0.3, 0.45],
+            shade: 0.85,
+        })
+    );
+    let watched = host.watched_blocks().expect("the mod listens for leaves");
+    assert_eq!(
+        watched.iter().filter(|listened| **listened).count(),
+        1,
+        "leaves alone"
+    );
+    assert!(watched[18]);
+
+    // Leaves over open air, with a display tick each: one in 128 drops a leaf.
+    let view = HostView {
+        blocks: Some(dark_world(0)),
+        ..in_world()
+    };
+    step(&mut host, &view, 0.05);
+    let hits: Vec<_> = (0..256)
+        .map(|index| {
+            (
+                glam::IVec3::new(index % 16, 70, index / 16),
+                18,
+                (index % 4) as u8,
+            )
+        })
+        .collect();
+    let mut leaves = Vec::new();
+    for _ in 0..60 {
+        host.display_ticks(&hits);
+        leaves.extend(host.take_particles());
+    }
+    healthy_mod(&mut host, "falling-leaves");
+    assert!(host.wants_world());
+    // About 120 of 15360; far from none and far from all.
+    assert!(leaves.len() > 40 && leaves.len() < 400, "{}", leaves.len());
+    for leaf in &leaves {
+        assert_eq!((leaf.lifetime, leaf.fade, leaf.collide), (300, 20, true));
+        assert_eq!(
+            (leaf.velocity.y, leaf.gravity, leaf.drag),
+            (-0.049, 0.001, 0.98)
+        );
+        assert!(leaf.velocity.x.abs() <= 0.1 && leaf.velocity.z.abs() <= 0.1);
+        assert!((1. ..=2.).contains(&leaf.size));
+        assert!(FREE_TILES[2..7].contains(&leaf.tile));
+        assert_eq!(leaf.position.y, 70.);
+        // The colour follows the tree: ColorizerFoliage's pine, birch and basic.
+        let kind = (leaf.position.x as i32 + leaf.position.z as i32 * 16) % 4;
+        let color = match kind {
+            1 | 3 => 0x619961,
+            2 => 0x80A755,
+            _ => 0x48B518,
+        };
+        assert_eq!(leaf.tint, crate::biome::rgb(color));
+    }
+    assert!(leaves.iter().any(|leaf| leaf.flip) && leaves.iter().any(|leaf| !leaf.flip));
+    // Leaves with something under them drop nothing.
+    let mut floor = crate::chunk::Chunk::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            std::sync::Arc::make_mut(&mut floor).set_block(glam::IVec3::new(x, 69, z), 18, 0);
+        }
+    }
+    let view = HostView {
+        blocks: Some(std::sync::Arc::new(crate::modding::mod_events::WorldView {
+            chunks: [((0, 0), floor)].into(),
+            rain: 0.,
+            thunder: 0.,
+        })),
+        ..in_world()
+    };
+    step(&mut host, &view, 0.05);
+    for _ in 0..30 {
+        host.display_ticks(&hits);
+    }
+    assert!(host.take_particles().is_empty());
+
+    // Switched off, the game is given the atlas and the leaves back.
+    assert!(host.set_enabled("falling-leaves", false).is_ok());
+    assert_eq!(host.take_tiles(), Some(Vec::new()));
+    assert_eq!(host.take_models(), Some(BTreeMap::new()));
+    assert!(host.watched_blocks().is_none());
+    drop(host);
+    cleanup(&root);
+}
+
+fn healthy_mod(host: &mut ModHost, id: &str) {
+    let chat = host.take_chat();
+    assert!(
+        status(host, id) == Status::Enabled
+            && !chat
+                .iter()
+                .any(|line| line.contains("error") || line.contains("stopped")),
+        "{chat:#?}\n{:#?}",
+        host.log(40)
+    );
+}
+
+#[test]
+fn the_cave_sounds_port_plays_in_the_dark_on_servers() {
+    let (root, mut host) = bundled("host-cave-sounds", "cave-sounds");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("Cave Sounds", "1.0.0", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    let eyes = glam::DVec3::new(8.5, 40. + 1.62, 8.5);
+    let player = crate::modding::mod_events::PlayerView {
+        position: [8.5, 40., 8.5],
+        ..Default::default()
+    };
+    // In singleplayer the game plays them itself: the mod does not so much as look.
+    let alone = HostView {
+        singleplayer: true,
+        blocks: Some(dark_world(1)),
+        player,
+        ..in_world()
+    };
+    for _ in 0..100 {
+        step(&mut host, &alone, 0.05);
+    }
+    assert!(!host.wants_world() && host.take_sounds().is_empty());
+    healthy_mod(&mut host, "cave-sounds");
+
+    // On a server, in the dark: World.soundCounter runs out within ten minutes, and then
+    // a block near enough is soon picked.
+    let view = HostView {
+        blocks: Some(dark_world(1)),
+        player,
+        ..in_world()
+    };
+    let mut sounds = Vec::new();
+    let mut ticks = 0;
+    while sounds.is_empty() && ticks < 40_000 {
+        step(&mut host, &view, 0.05);
+        sounds = host.take_sounds();
+        ticks += 1;
+    }
+    healthy_mod(&mut host, "cave-sounds");
+    assert_eq!(sounds.len(), 1, "after {ticks} ticks");
+    let sound = &sounds[0];
+    assert_eq!(sound.name, "ambient.cave.cave");
+    assert_eq!(sound.volume, 0.7);
+    assert!((0.8..=1.0).contains(&sound.pitch));
+    let at = glam::DVec3::from_array(sound.position.expect("it sounds at a place"));
+    // The middle of a block, within 8 of the player's eyes and more than 2 from them.
+    assert_eq!(at - at.floor(), glam::DVec3::splat(0.5));
+    let distance = at.distance(eyes);
+    assert!(distance > 2. && distance < 8., "{distance}");
+    // And then no other for at least five minutes.
+    for _ in 0..5999 {
+        step(&mut host, &view, 0.05);
+    }
+    assert!(host.take_sounds().is_empty());
+
+    // In daylight nothing plays, however long it is listened for.
+    drop(host);
+    let mut host = self::host(&root);
+    let mut lit = crate::chunk::Chunk::new();
+    std::sync::Arc::make_mut(&mut lit).sky_light.inner.fill(255);
+    let view = HostView {
+        blocks: Some(std::sync::Arc::new(crate::modding::mod_events::WorldView {
+            chunks: [((0, 0), lit)].into(),
+            rain: 0.,
+            thunder: 0.,
+        })),
+        player,
+        ..in_world()
+    };
+    for _ in 0..13_000 {
+        step(&mut host, &view, 0.05);
+    }
+    assert!(host.wants_world() && host.take_sounds().is_empty());
+    healthy_mod(&mut host, "cave-sounds");
     drop(host);
     cleanup(&root);
 }

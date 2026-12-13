@@ -51,6 +51,103 @@ pub(crate) struct Drawing {
     maps: mod_map::Maps,
     /// A mod's screen is the one the game is showing.
     shown: bool,
+    /// The blocks near the player as the mods read them, when it was filled in and about
+    /// which chunk; `None` while no mod reads them.
+    world: Option<(Arc<mod_events::WorldView>, Instant, (i32, i32))>,
+    /// The atlas tiles the mods have filled, and what the atlas held there before.
+    tiles: Vec<mod_events::TileSlot>,
+    saved_tiles: Vec<(u8, image::RgbaImage)>,
+}
+
+/// How far from the player's chunk the mods can read blocks, in chunks, and how old what
+/// they read may be.
+#[cfg(not(target_arch = "wasm32"))]
+const MOD_WORLD_REACH: i32 = 10;
+#[cfg(not(target_arch = "wasm32"))]
+const MOD_WORLD_AGE: Duration = Duration::from_millis(50);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drawing {
+    /// The atlas tiles the mods have filled now. `paint` puts them into an atlas.
+    pub(crate) fn set_tiles(&mut self, tiles: Vec<mod_events::TileSlot>) {
+        self.tiles = tiles;
+    }
+
+    /// Paints the mods' tiles into a terrain atlas that has none of them: a texture pack
+    /// just loaded, or the game's own after `unpaint`. `pack` is the texture pack in use,
+    /// whose own pictures take the place of the mods' where a tile names one and the pack
+    /// has it.
+    pub(crate) fn paint(&mut self, atlas: &mut assets::Atlas, pack: Option<&std::path::Path>) {
+        self.saved_tiles.clear();
+        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let wanted: Vec<&str> = self
+            .tiles
+            .iter()
+            .filter_map(|slot| slot.pack.as_ref().map(|pack| pack.path.as_str()))
+            .collect();
+        let from_pack = match pack {
+            Some(pack) if !wanted.is_empty() => assets::pack_images(pack, &wanted),
+            _ => vec![None; wanted.len()],
+        };
+        let mut from_pack = wanted.iter().zip(from_pack);
+        for slot in &self.tiles {
+            // The same part of the pack's file as of the mod's own, whatever its size.
+            let replaced = slot.pack.as_ref().and_then(|pack| {
+                let (_, image) = from_pack.next()?;
+                let image = image?;
+                let scale = |value: u32, side: u32, of: u32| {
+                    (u64::from(value) * u64::from(side) / u64::from(of.max(1))) as u32
+                };
+                let [x, y, part_width, part_height] = pack.part;
+                let (left, top) = (
+                    scale(x, image.width(), pack.of[0]),
+                    scale(y, image.height(), pack.of[1]),
+                );
+                let (wide, high) = (
+                    scale(part_width, image.width(), pack.of[0]).max(1),
+                    scale(part_height, image.height(), pack.of[1]).max(1),
+                );
+                (left + wide <= image.width() && top + high <= image.height())
+                    .then(|| image::imageops::crop_imm(&image, left, top, wide, high).to_image())
+            });
+            let Some(picture) = replaced.or_else(|| {
+                image::RgbaImage::from_raw(slot.width, slot.height, slot.rgba.to_vec())
+            }) else {
+                continue;
+            };
+            let (x, y) = (
+                u32::from(slot.tile % 16) * width,
+                u32::from(slot.tile / 16) * height,
+            );
+            if !self.saved_tiles.iter().any(|(tile, _)| *tile == slot.tile) {
+                let under = image::imageops::crop_imm(&atlas.pixels, x, y, width, height);
+                self.saved_tiles.push((slot.tile, under.to_image()));
+            }
+            let fitted = image::imageops::resize(
+                &picture,
+                width,
+                height,
+                image::imageops::FilterType::Nearest,
+            );
+            image::imageops::replace(&mut atlas.pixels, &fitted, i64::from(x), i64::from(y));
+        }
+    }
+
+    /// Puts back what the atlas held under the mods' tiles.
+    fn unpaint(&mut self, atlas: &mut assets::Atlas) {
+        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
+        for (tile, under) in self.saved_tiles.drain(..) {
+            image::imageops::replace(
+                &mut atlas.pixels,
+                &under,
+                i64::from(u32::from(tile % 16) * width),
+                i64::from(u32::from(tile / 16) * height),
+            );
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -118,6 +215,11 @@ impl App {
             } else {
                 Vec::new()
             },
+            blocks: self
+                .mod_draw
+                .world
+                .as_ref()
+                .map(|(world, ..)| world.clone()),
             taken: Vec::new(),
             mod_keys: Vec::new(),
             player: mod_events::PlayerView {
@@ -188,6 +290,89 @@ impl App {
             .collect()
     }
 
+    /// Keeps the blocks the mods read near the player and no older than a tick, while a
+    /// mod reads them. The chunks are shared with the world, not copied.
+    fn refresh_mod_world(&mut self) {
+        let Some(session) = self.remote.as_ref().filter(|_| self.mods.wants_world()) else {
+            self.mod_draw.world = None;
+            return;
+        };
+        let center = (
+            (self.player.feet.x.floor() as i32) >> 4,
+            (self.player.feet.z.floor() as i32) >> 4,
+        );
+        if self
+            .mod_draw
+            .world
+            .as_ref()
+            .is_some_and(|(_, filled, about)| *about == center && filled.elapsed() < MOD_WORLD_AGE)
+        {
+            return;
+        }
+        let mut chunks = std::collections::BTreeMap::new();
+        for x in center.0 - MOD_WORLD_REACH..=center.0 + MOD_WORLD_REACH {
+            for z in center.1 - MOD_WORLD_REACH..=center.1 + MOD_WORLD_REACH {
+                if let Some(chunk) = session.terrain.chunks.get(&(x, z)) {
+                    chunks.insert((x, z), Arc::clone(chunk));
+                }
+            }
+        }
+        let world = mod_events::WorldView {
+            chunks,
+            rain: session.visual_rain_strength(),
+            thunder: session.visual_thunder_strength(),
+        };
+        self.mod_draw.world = Some((Arc::new(world), Instant::now(), center));
+    }
+
+    /// The mods' atlas tiles and block models, when they have changed: the atlas is
+    /// painted again, the mesher told, and the terrain drawn again.
+    fn sync_mod_terrain(&mut self) {
+        let tiles = self.mods.take_tiles();
+        let models = self.mods.take_models();
+        if tiles.is_none() && models.is_none() {
+            return;
+        }
+        if let Some(models) = models {
+            mesh::set_block_models((!models.is_empty()).then(|| mesh::BlockModels::new(models)));
+        }
+        if let Some(tiles) = tiles {
+            self.mod_draw.unpaint(&mut self.atlas);
+            self.mod_draw.set_tiles(tiles);
+            let pack = PathBuf::from(&self.gui.options.texture_pack);
+            let pack = (!self.gui.options.texture_pack.is_empty()).then_some(pack.as_path());
+            self.mod_draw.paint(&mut self.atlas, pack);
+            if let Some(renderer) = &mut self.renderer {
+                renderer.reload_assets(&self.atlas);
+            }
+            // Set before the remesh below, which sorts faces by these tiles.
+            mesh::set_opaque_tiles(self.atlas.opaque_tiles());
+        }
+        if let Some(session) = &mut self.remote {
+            for key in session.terrain.chunks.keys().copied() {
+                if let Some(stream) = &mut self.chunk_stream {
+                    stream.invalidate(&session.terrain, key);
+                } else {
+                    session.dirty.insert(key);
+                }
+            }
+        }
+        if let (Some(terrain), Some(renderer)) = (&self.offline, &mut self.renderer) {
+            for key in terrain.chunks.keys().copied() {
+                renderer.rebuild_column(terrain, key);
+            }
+        }
+    }
+
+    /// The mods' tiles painted into a texture pack's atlas as it is loaded.
+    pub(super) fn paint_mod_tiles(
+        &mut self,
+        atlas: &mut assets::Atlas,
+        pack: Option<&std::path::Path>,
+    ) {
+        self.mod_draw.paint(atlas, pack);
+    }
+
     /// Whether the game's own minimap is the one in use: not while a mod stands in for it.
     pub(super) fn native_minimap(&self) -> bool {
         !self.mods.replaces("minimap")
@@ -202,6 +387,8 @@ impl App {
             .unwrap_or_default();
         // With no mods installed the game does nothing more for them.
         if self.mods.idle() {
+            self.ambient.watch_blocks(None);
+            self.mod_draw.world = None;
             return;
         }
         if self.remote.is_none() {
@@ -211,10 +398,17 @@ impl App {
             }
         }
         self.sync_mod_screen();
+        self.refresh_mod_world();
         let view = self.mod_view(None);
         let taken = taken_keys(&self.gui.options);
         self.mods.set_freed_keys(freed_keys(&self.gui.options));
         self.mods.update(view, paused, chat, &taken);
+        // The display ticks Beta gave the blocks the mods listen for since the last turn.
+        let hits = self.ambient.take_display_hits();
+        if self.remote.is_some() && !paused {
+            self.mods.display_ticks(&hits);
+        }
+        self.ambient.watch_blocks(self.mods.watched_blocks());
         self.apply_mods();
         self.sync_mod_screen();
     }
@@ -234,8 +428,10 @@ impl App {
             self.apply_mods();
             self.sync_mod_screen();
         }
-        // A mod that stopped leaves textures to forget, even if it was the last one. New
-        // textures come before the maps' pictures: a map starts out clear.
+        // A mod that stopped leaves tiles and models to take back and textures to forget,
+        // even if it was the last one.
+        self.sync_mod_terrain();
+        // New textures come before the maps' pictures: a map starts out clear.
         let (uploads, dropped) = self.mods.take_textures();
         if let Some(renderer) = &mut self.renderer {
             for upload in uploads {
@@ -486,10 +682,24 @@ impl App {
                 }
             }
         }
-        // Outside a world there is no chat to show them in: they wait for one.
-        if self.remote.is_none() {
-            return;
+        // Particles and sounds are for the world the player is in, and are not kept for
+        // the next one.
+        let particles = self.mods.take_particles();
+        let sounds = self.mods.take_sounds();
+        if self.remote.is_some() {
+            if self.gui.options.particles != 2 {
+                for particle in particles {
+                    self.ambient.spawn_mod(particle);
+                }
+            }
+            let listener = self.camera.precise_position();
+            for sound in sounds {
+                let position = sound.position.map_or(listener, glam::DVec3::from_array);
+                self.effects
+                    .sound(&sound.name, sound.volume, sound.pitch, position, listener);
+            }
         }
+        // Outside a world there is no chat to show them in: they wait for one.
         let lines = self.mods.take_chat();
         if !lines.is_empty() {
             self.show_mod_lines(lines);
@@ -514,6 +724,12 @@ impl App {
     pub(super) fn draw_mods(&mut self, _split: u32) {}
     pub(super) fn native_minimap(&self) -> bool {
         true
+    }
+    pub(super) fn paint_mod_tiles(
+        &mut self,
+        _atlas: &mut assets::Atlas,
+        _pack: Option<&std::path::Path>,
+    ) {
     }
     pub(super) fn mod_screen_button(&mut self, _button: u8, _pressed: bool) {}
     pub(super) fn mod_screen_wheel(&mut self, _notches: f32) {}

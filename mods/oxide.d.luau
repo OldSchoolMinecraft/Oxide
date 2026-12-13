@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.2. Written by the client from its API list
+-- The Oxide mod API, version 0.3. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type MapOptions = {
@@ -29,6 +29,50 @@ export type MapOptions = {
 	hide_snow: boolean?,
 	-- Chunks slimes spawn in are tinted red, in the overworld. Off if left out.
 	slime: boolean?,
+}
+
+export type BlockModel = {
+	-- The tile every face is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`. The block's own if left out.
+	tile: number?,
+	-- Tiles by the block's metadata, from 0 to 15, over `tile`: `{ [1] = spruce }`.
+	tiles: { [number]: number }?,
+	-- The block's six faces are drawn. On if left out; without them only the cross is. An opaque block keeps its faces: only leaves, glass, ice and the spawner can go without.
+	cube: boolean?,
+	-- Each block's faces are turned by a number of quarter turns its position chooses, so that a wall of them does not repeat. Off if left out.
+	rotate: boolean?,
+	-- Two upright planes crossing on the block's diagonals, drawn from the same tile and tinted as the block is. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1.
+	cross: { size: number?, jitter: { number }?, shade: number? }?,
+	-- A block with one of its own kind or an opaque cube on all six sides is not drawn at all. Off if left out.
+	hide_enclosed: boolean?,
+}
+
+export type Particle = {
+	-- Where it starts: its centre.
+	x: number,
+	y: number,
+	z: number,
+	-- The tile it is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`.
+	tile: number,
+	-- Its speed in blocks a tick, 4 at most; 0 if left out.
+	vx: number?,
+	vy: number?,
+	vz: number?,
+	-- 1 is a fifth of a block across, and the default; from 0.05 to 8.
+	size: number?,
+	-- How many ticks it lasts: 20 if left out, 1200 at most.
+	lifetime: number?,
+	-- Taken from its upward speed every tick: 0.04 falls as a broken block's bits do. 0 if left out.
+	gravity: number?,
+	-- What is left of its speed after each tick, from 0 to 1; 0.98 if left out. On the ground it slows further.
+	drag: number?,
+	-- Over this many of its last ticks it shrinks to nothing. 0 if left out.
+	fade: number?,
+	-- A tint in `0xRRGGBB`; white if left out.
+	color: number?,
+	-- Drawn mirrored. Off if left out.
+	flip: boolean?,
+	-- Blocks stop it, as they stop Beta's particles. On if left out.
+	collide: boolean?,
 }
 
 export type Image = {
@@ -219,10 +263,32 @@ declare oxide: {
 	assets: {
 		-- An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side.
 		image: (path: string, options: { filter: string? }?) -> Image,
+		-- Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops.
+		tile: (path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number,
 	},
 	world: {
+		-- The block at a place and its metadata: 0 for air. Nothing where no chunk is loaded or outside a world. The first call may give nothing: the game fills the blocks in while a mod reads them, as it does for `light` and `weather`. They are a tick old at most, and reach 10 chunks from the player.
+		block: (x: number, y: number, z: number) -> (number?, number?),
+		-- The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain.
+		light: (x: number, y: number, z: number) -> (number?, number?),
+		-- How hard it is raining and thundering, each from 0 to 1. Beta counts it as raining above 0.2 and as thundering above 0.9. A Beta server tells its players of rain and never of thunder.
+		weather: () -> (number?, number?),
 		-- A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4.
 		map: (side: number?) -> Map,
+	},
+	blocks: {
+		-- Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below.
+		model: (id: number, model: BlockModel?) -> (),
+		-- Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options.
+		on_display_tick: (ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> (),
+	},
+	particles: {
+		-- Adds a particle to the world: a tile of the terrain atlas that faces the camera, lit by where it is, and moves as Beta's particles do. False outside a world or when the mod has asked for 256 since the game's last turn; all the mods together have at most 1000 in the air, and none while particles are off in the options. The particle's fields are listed below.
+		spawn: (particle: Particle) -> boolean,
+	},
+	audio: {
+		-- Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing.
+		play: (sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean,
 	},
 	camera: {
 		-- Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world.

@@ -1,12 +1,14 @@
 # ToggleSneak
 
-A key that turns sneaking on and off. While it is on, the sneak key works the other way
-round: holding it stands you up. Opening chat or the inventory leaves you sneaking.
+Makes the sneak key a switch: press it and you sneak until you press it again. Opening
+chat or the inventory leaves you sneaking.
+
+It follows the key you have given Sneak under **Options > Controls**, whatever that is.
+There is no key of its own to bind.
 
 This is a port to Oxide's Lua mod API of **ToggleSneak 1.1.1 for Minecraft Beta 1.7.3 by
-Melanchrom**, a ModLoader mod. The behaviour is the original's. None of its code or files is
-here: the original was Java against Minecraft's classes, and this is 20 lines of Luau
-against `oxide`.
+Melanchrom**, a ModLoader mod. None of its code or files is here: the original was Java
+against Minecraft's classes, and this is 30 lines of Luau against `oxide`.
 
 ## Install
 
@@ -15,23 +17,16 @@ Windows, `~/.local/share/oxide-client` on Linux, `~/Library/Application Support/
 on macOS), so that `mods/local/toggle-sneak/mod.json` exists, and start the client.
 `/mods` in chat lists what is loaded.
 
-## Key
-
-The toggle starts on **G**. The original used Left Control, which is Oxide's Zoom key.
-Change it in chat:
-
-```
-/mods bind toggle-sneak toggle LCONTROL
-```
-
-Keys go by Beta's names (`R`, `LCONTROL`, `CAPITAL`, `F6`); `none` leaves it without a key.
-A key the game or another mod already uses is refused, so free it first.
+To hold the key to sneak again, switch the mod off: `/mods disable toggle-sneak`, or the
+Mods screen.
 
 ## Differences from the original
 
-- The default key, as above.
-- When the toggle is off the mod leaves the sneak control to the game, rather than setting
-  it from the key each tick. What the player gets is the same.
+- The original had a separate Toggle Sneak key (Left Control by default) beside the sneak
+  key, and while the toggle was on the sneak key worked the other way round: holding it
+  stood you up. Since 1.2.0 of this port the sneak key itself is the switch and there is no
+  second key. Versions before that kept the separate key, on G.
+- Sneaking is switched off when you join a world, as well as when the client starts.
 
 ## Credit and licence
 

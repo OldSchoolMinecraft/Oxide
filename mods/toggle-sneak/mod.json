@@ -2,9 +2,9 @@
   "format": 1,
   "id": "toggle-sneak",
   "name": "ToggleSneak",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "authors": ["Melanchrom (the Beta 1.7.3 ModLoader mod)", "Oxide (this port)"],
-  "description": "A key that turns sneaking on and off. While it is on, the sneak key works the other way round.",
+  "description": "Makes the sneak key a switch: press it and you sneak until you press it again.",
   "api": "0.1",
   "entry": "scripts/main.luau",
   "uses": ["input", "player.move"]

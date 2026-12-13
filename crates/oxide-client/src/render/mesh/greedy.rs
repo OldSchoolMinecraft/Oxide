@@ -143,6 +143,7 @@ pub(super) fn append_section(
     (cx, cz): crate::terrain::ChunkPos,
     section: usize,
     climate: &mut ColumnClimate,
+    models: Option<&super::BlockModels>,
 ) -> GreedyStats {
     let mut stats = GreedyStats::default();
     let Some(chunk) = terrain.chunks.get(&(cx, cz)) else {
@@ -161,7 +162,8 @@ pub(super) fn append_section(
             for (y, &id) in ids.iter().enumerate() {
                 if opaque_table[usize::from(id)] {
                     opaque.set(x + 1, y + 1, z + 1);
-                    if mergeable(id) {
+                    // A cube a mod draws its own way keeps to the block-by-block path.
+                    if mergeable(id) && models.is_none_or(|models| models.get(id).is_none()) {
                         cubes.set(x + 1, y + 1, z + 1);
                         any = true;
                     }

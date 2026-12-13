@@ -972,6 +972,23 @@ fn read_archive_image<R: Read + Seek>(
     decode_image(&bytes).map(Some)
 }
 
+/// The images a texture pack holds under these paths; `None` for each it lacks or that
+/// cannot be read. Mods' pictures that a pack replaces are read with it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pack_images(pack: &Path, names: &[&str]) -> Vec<Option<RgbaImage>> {
+    let mut archive = File::open(pack)
+        .ok()
+        .and_then(|file| zip::ZipArchive::new(file).ok());
+    names
+        .iter()
+        .map(|name| {
+            let image = read_archive_image(archive.as_mut()?, name).ok()??;
+            (image.width() > 0 && image.height() > 0 && image.width().max(image.height()) <= 4096)
+                .then_some(image)
+        })
+        .collect()
+}
+
 fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
     Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8())
 }

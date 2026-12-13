@@ -690,7 +690,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true false false", "nil 0 2 0.2"]);
+    assert_eq!(log_of(&state), ["true true false false", "nil 0 3 0.3"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -1415,4 +1415,311 @@ fn a_script_kept_waiting_is_not_blamed_for_the_wait() {
     errors.clear();
     let again = vm.call_for::<i32>(&function("wait"), (stall, 0), &mut budget, &mut errors);
     assert_eq!((again, errors.len()), (Some(1), 0));
+}
+
+/// The blocks a mod reads: one chunk at the origin, with what `fill` puts in it.
+fn one_chunk(
+    fill: impl FnOnce(&mut crate::chunk::Chunk),
+) -> std::sync::Arc<crate::modding::mod_events::WorldView> {
+    let mut chunk = crate::chunk::Chunk::new();
+    fill(std::sync::Arc::make_mut(&mut chunk));
+    std::sync::Arc::new(crate::modding::mod_events::WorldView {
+        chunks: [((0, 0), chunk)].into(),
+        rain: 0.5,
+        thunder: 0.,
+    })
+}
+
+#[test]
+fn blocks_light_and_weather_are_read_once_the_game_fills_them_in() {
+    let (vm, state, view) = running(
+        r#"
+        oxide.events.on("tick", function()
+            local id, metadata = oxide.world.block(1.9, 2, 3)
+            local block, sky = oxide.world.light(1, 2, 3)
+            local rain, thunder = oxide.world.weather()
+            oxide.log.info(id, metadata, block, sky, rain, thunder)
+            oxide.log.info(oxide.world.block(100, 2, 3), oxide.world.block(1, 200, 3), oxide.world.light(1, 200, 3))
+        end)
+        "#,
+    );
+    let mut errors = Vec::new();
+    view.borrow_mut().in_world = true;
+    // Nothing until the game has filled the blocks in; the mod's asking is noted.
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(state.borrow().reads_world);
+    view.borrow_mut().blocks = Some(one_chunk(|chunk| {
+        let at = glam::IVec3::new(1, 2, 3);
+        chunk.set_block(at, 18, 1);
+        chunk.set_block_light(at, 7);
+        chunk.set_sky_light(at, 0);
+    }));
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    // Outside a world nothing is read, whatever the view holds.
+    view.borrow_mut().in_world = false;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        log_of(&state),
+        [
+            "nil nil nil nil nil nil",
+            "nil nil",
+            "18 1 7 0 0.5 0",
+            // No chunk there; air above the world, and the sky's full light.
+            "nil 0 0 15",
+            "nil nil nil nil nil nil",
+            "nil nil",
+        ]
+    );
+}
+
+#[test]
+fn particles_and_sounds_wait_for_the_game() {
+    let (vm, state, view) = running(
+        r#"
+        oxide.events.on("tick", function()
+            oxide.log.info(
+                oxide.particles.spawn({
+                    x = 1, y = 2, z = 3, tile = 5, vy = -0.05, gravity = 0.001,
+                    lifetime = 300, fade = 20, size = 1.5, color = 0xFF0000, flip = true,
+                }),
+                oxide.audio.play("ambient.cave.cave", { x = 1, y = 2, z = 3, volume = 0.7, pitch = 0.9 }),
+                oxide.audio.play("random.click")
+            )
+        end)
+        "#,
+    );
+    let mut errors = Vec::new();
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    view.borrow_mut().in_world = true;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log_of(&state), ["false false false", "true true true"]);
+    let state = state.borrow();
+    assert_eq!(
+        state.particles,
+        [crate::ambient_particles::ModParticle {
+            position: glam::DVec3::new(1., 2., 3.),
+            velocity: glam::DVec3::new(0., -0.05, 0.),
+            tile: 5,
+            size: 1.5,
+            lifetime: 300,
+            gravity: 0.001,
+            drag: 0.98,
+            fade: 20,
+            tint: [1., 0., 0.],
+            flip: true,
+            collide: true,
+        }]
+    );
+    assert_eq!(state.sounds.len(), 2);
+    assert_eq!(state.sounds[0].name, "ambient.cave.cave");
+    assert_eq!(state.sounds[0].position, Some([1., 2., 3.]));
+    assert_eq!((state.sounds[0].volume, state.sounds[0].pitch), (0.7, 0.9));
+    assert_eq!(state.sounds[1].position, None);
+    assert_eq!((state.sounds[1].volume, state.sounds[1].pitch), (1., 1.));
+}
+
+#[test]
+fn bad_particles_sounds_and_models_are_refused() {
+    for (script, problem) in [
+        (r#"oxide.audio.play("../secret")"#, "not a sound's name"),
+        (
+            r#"oxide.audio.play("random.click", { x = 1 })"#,
+            "all of x, y and z",
+        ),
+        (
+            r#"oxide.particles.spawn({ x = 1, y = 2, z = 3 })"#,
+            "needs its tile",
+        ),
+        (
+            r#"oxide.particles.spawn({ y = 2, z = 3, tile = 1 })"#,
+            "needs its x",
+        ),
+        (
+            r#"oxide.particles.spawn({ x = 1, y = 2, z = 3, tile = 256 })"#,
+            "from 0 to 255",
+        ),
+        // A torch is not a whole cube; there is no block 200; air has no model.
+        (
+            r#"oxide.blocks.model(50, { tile = 1 })"#,
+            "not a whole cube",
+        ),
+        (r#"oxide.blocks.model(200, { tile = 1 })"#, "no block 200"),
+        (r#"oxide.blocks.model(0, { tile = 1 })"#, "from 1 to 255"),
+        (
+            r#"oxide.blocks.model(18, { cube = false })"#,
+            "needs a cross",
+        ),
+        // Stone without its faces would be a view through the ground.
+        (
+            r#"oxide.blocks.model(1, { cube = false, cross = {} })"#,
+            "keeps its cube",
+        ),
+        (
+            r#"oxide.blocks.model(18, { tiles = { [16] = 1 } })"#,
+            "from 0 to 15",
+        ),
+        (r#"oxide.blocks.model(18, 5)"#, "is a table"),
+        (
+            r#"oxide.blocks.on_display_tick({}, function() end)"#,
+            "needs the ids",
+        ),
+        (
+            r#"oxide.assets.tile("missing.png")"#,
+            "no image assets/missing.png",
+        ),
+    ] {
+        match load_scripts(&[("main", script)], Duration::from_millis(250)).vm {
+            Ok(_) => panic!("{script} was not refused"),
+            Err(error) => assert!(
+                error.message.contains(problem),
+                "{script}: {}",
+                error.message
+            ),
+        }
+    }
+}
+
+#[test]
+fn tiles_and_models_are_held_for_the_host() {
+    use crate::modding::mod_events::{FREE_TILES, TileClaims};
+    let (vm, state, _) = running_with(
+        r#"
+        local leaf = oxide.assets.tile("leaf.png")
+        local part = oxide.assets.tile("sheet.png", {
+            x = 8, y = 0, width = 8, height = 8, pack = "leafmod/sheet.png",
+        })
+        local again = oxide.assets.tile("assets/leaf.png")
+        -- A path that leaves the pack is refused.
+        local escaped, why = pcall(oxide.assets.tile, "leaf.png", { pack = "../terrain.png" })
+        oxide.log.info(leaf, part, again, escaped, string.find(tostring(why), "not a PNG's path", 1, true) ~= nil)
+        oxide.blocks.model(18, {
+            tile = leaf,
+            tiles = { [1] = part },
+            rotate = true,
+            cross = { size = 0.77, jitter = { 0.45, 0.3, 0.45 }, shade = 0.85 },
+            hide_enclosed = true,
+        })
+        oxide.blocks.model(20, { tile = 1 })
+        oxide.blocks.model(20, nil)
+        "#,
+        &[
+            ("leaf.png", png(32, 32, [0, 255, 0, 255])),
+            ("sheet.png", png(16, 8, [255, 0, 0, 255])),
+        ],
+    );
+    let (first, second) = (FREE_TILES[0], FREE_TILES[1]);
+    assert_eq!(
+        log_of(&state),
+        [format!("{first} {second} {first} false true")],
+        "the same picture is the same tile"
+    );
+    {
+        let state = state.borrow();
+        assert!(state.tiles_changed && state.models_changed);
+        assert_eq!(state.tiles.len(), 2);
+        assert_eq!(
+            (
+                state.tiles[0].tile,
+                state.tiles[0].width,
+                state.tiles[0].height
+            ),
+            (first, 32, 32)
+        );
+        assert_eq!(*state.tiles[0].rgba, [0, 255, 0, 255].repeat(32 * 32));
+        assert_eq!(
+            (
+                state.tiles[1].tile,
+                state.tiles[1].width,
+                state.tiles[1].height
+            ),
+            (second, 8, 8)
+        );
+        assert_eq!(*state.tiles[1].rgba, [255, 0, 0, 255].repeat(8 * 8));
+        // The pack's file that may stand in for it, and which part of it.
+        assert_eq!(state.tiles[0].pack, None);
+        assert_eq!(
+            state.tiles[1].pack,
+            Some(crate::modding::mod_events::PackPicture {
+                path: "leafmod/sheet.png".into(),
+                part: [8, 0, 8, 8],
+                of: [16, 8],
+            })
+        );
+        let mut tiles = [Some(first); 16];
+        tiles[1] = Some(second);
+        assert_eq!(
+            state.models,
+            [(
+                18,
+                crate::mesh::BlockModel {
+                    tiles,
+                    cube: true,
+                    rotate: true,
+                    cross: Some(crate::mesh::Cross {
+                        size: 0.77,
+                        jitter: [0.45, 0.3, 0.45],
+                        shade: 0.85,
+                    }),
+                    hide_enclosed: true,
+                }
+            )]
+            .into()
+        );
+    }
+    // While the mod holds them the tiles are taken; they are free again when it is gone.
+    let mut other = TileClaims::default();
+    assert_eq!(other.claim(), Some(FREE_TILES[2]));
+    drop(other);
+    drop(vm);
+    drop(state);
+    assert_eq!(TileClaims::default().claim(), Some(first));
+}
+
+#[test]
+fn the_atlas_runs_out_of_free_tiles_cleanly() {
+    use crate::modding::mod_events::{FREE_TILES, TileClaims};
+    let mut claims = TileClaims::default();
+    for tile in FREE_TILES {
+        assert_eq!(claims.claim(), Some(tile));
+    }
+    assert_eq!(claims.claim(), None);
+    let (_vm, state, _) = running_with(
+        r#"print(pcall(oxide.assets.tile, "leaf.png"))"#,
+        &[("leaf.png", png(16, 16, [0, 255, 0, 255]))],
+    );
+    let log = log_of(&state);
+    assert!(log[0].contains("no free tile left"), "{log:?}");
+    assert!(state.borrow().tiles.is_empty());
+}
+
+#[test]
+fn display_ticks_reach_the_blocks_listened_for() {
+    let (vm, state, _) = running(
+        r#"
+        oxide.blocks.on_display_tick({ 18, 50 }, function(x, y, z, id, metadata)
+            oxide.log.info("tick", x, y, z, id, metadata)
+        end)
+        oxide.blocks.on_display_tick({ 50 }, function(x, y, z)
+            oxide.log.info("torch", x, y, z)
+        end)
+        "#,
+    );
+    assert_eq!(state.borrow().display_blocks, [18, 50]);
+    let mut errors = Vec::new();
+    vm.display_ticks(
+        &[
+            (glam::IVec3::new(1, 2, 3), 18, 1),
+            (glam::IVec3::new(4, 5, 6), 17, 0),
+            (glam::IVec3::new(-7, 8, 9), 50, 5),
+        ],
+        &mut budget(),
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        log_of(&state),
+        ["tick 1 2 3 18 1", "tick -7 8 9 50 5", "torch -7 8 9"]
+    );
 }

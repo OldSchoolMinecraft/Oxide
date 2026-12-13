@@ -398,3 +398,90 @@ fn pack_text_reads_windows_section_signs() {
     assert_eq!(pack_text(b"\xa73Blue \xa7rplain"), "§3Blue §rplain");
     assert_eq!(pack_text("§eUTF-8 é".as_bytes()), "§eUTF-8 é");
 }
+
+/// A mod's atlas tiles take the texture pack's own pictures where the tile names a file of
+/// the pack and the pack has it, as ModLoader read a mod's textures through the pack.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mods_tiles_are_painted_from_the_pack_where_it_has_them() -> Result<()> {
+    use crate::modding::mod_events::{PackPicture, TileSlot};
+    let root = test_root("mod-tiles")?;
+    let pack = root.join("pack.zip");
+    let blue = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 255, 255]));
+    // A sheet twice the size of the mod's own: its right half is green.
+    let sheet = RgbaImage::from_fn(32, 16, |x, _| {
+        if x < 16 {
+            Rgba([255, 255, 255, 255])
+        } else {
+            Rgba([0, 255, 0, 255])
+        }
+    });
+    synthetic_zip(
+        &pack,
+        &[
+            ("leafmod/blocks/oak.png", png(&blue)?),
+            ("leafmod/sheet.png", png(&sheet)?),
+        ],
+    )?;
+    let red = std::sync::Arc::new([255, 0, 0, 255].repeat(8 * 8));
+    let slot = |tile: u8, path: &str, part: [u32; 4], of: [u32; 2]| TileSlot {
+        tile,
+        width: 8,
+        height: 8,
+        rgba: red.clone(),
+        pack: (!path.is_empty()).then(|| PackPicture {
+            path: path.into(),
+            part,
+            of,
+        }),
+    };
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(vec![
+        slot(136, "leafmod/blocks/oak.png", [0, 0, 8, 8], [8, 8]),
+        slot(137, "leafmod/blocks/missing.png", [0, 0, 8, 8], [8, 8]),
+        slot(138, "leafmod/sheet.png", [8, 0, 8, 8], [16, 8]),
+        slot(139, "", [0, 0, 8, 8], [8, 8]),
+    ]);
+    let tile = |atlas: &Atlas, tile: u32| -> Vec<[u8; 4]> {
+        let side = atlas.pixels.width() / 16;
+        let mut colours: Vec<_> = image::imageops::crop_imm(
+            &atlas.pixels,
+            tile % 16 * side,
+            tile / 16 * side,
+            side,
+            side,
+        )
+        .to_image()
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect();
+        colours.dedup();
+        colours
+    };
+    let mut atlas = Atlas::preview();
+    let untouched = tile(&atlas, 140);
+    drawing.paint(&mut atlas, Some(&pack));
+    assert_eq!(tile(&atlas, 136), [[0, 0, 255, 255]], "the pack's picture");
+    assert_eq!(tile(&atlas, 137), [[255, 0, 0, 255]], "the pack lacks it");
+    assert_eq!(
+        tile(&atlas, 138),
+        [[0, 255, 0, 255]],
+        "the same part of a larger sheet"
+    );
+    assert_eq!(
+        tile(&atlas, 139),
+        [[255, 0, 0, 255]],
+        "no file of the pack named"
+    );
+    assert_eq!(tile(&atlas, 140), untouched);
+    // Without a pack, or with one that is not there, every tile is the mod's own.
+    for pack in [None, Some(root.join("gone.zip"))] {
+        let mut atlas = Atlas::preview();
+        drawing.paint(&mut atlas, pack.as_deref());
+        for index in 136..140 {
+            assert_eq!(tile(&atlas, index), [[255, 0, 0, 255]]);
+        }
+    }
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}

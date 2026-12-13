@@ -7,6 +7,8 @@
 //! API holds no file, network or process access at all, so there is nothing to reach.
 
 mod assets;
+mod audio;
+mod blocks;
 mod camera;
 mod chat;
 mod client;
@@ -103,6 +105,8 @@ struct Callbacks {
     bindings: Vec<(String, Function)>,
     hud: Vec<(String, Function)>,
     screen: Option<Screen>,
+    /// The blocks whose display ticks the mod listens for, and what hears of them.
+    display: Vec<(Vec<u8>, Function)>,
 }
 
 /// The functions of the screen a mod has open. Each is optional.
@@ -284,6 +288,8 @@ impl Vm {
         ui::install(&lua, &oxide, &context)?;
         assets::install(&lua, &oxide, &context)?;
         world::install(&lua, &oxide, &context)?;
+        blocks::install(&lua, &oxide, &context)?;
+        audio::install(&lua, &oxide, &context)?;
         camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {
@@ -474,6 +480,28 @@ impl Vm {
         };
         for function in due {
             self.call(&function, (), budget, errors);
+        }
+    }
+
+    /// Tells the mod of the display ticks Beta gave the blocks it listens for: each is a
+    /// place, the block there and its metadata.
+    pub fn display_ticks(
+        &self,
+        hits: &[(glam::IVec3, u8, u8)],
+        budget: &mut Budget,
+        errors: &mut Vec<CallError>,
+    ) {
+        // Copied out first: a handler may add handlers.
+        let listeners: Vec<(Vec<u8>, Function)> = self.context.callbacks.borrow().display.clone();
+        if listeners.is_empty() {
+            return;
+        }
+        for (at, id, metadata) in hits {
+            for (ids, handler) in &listeners {
+                if ids.contains(id) {
+                    self.call(handler, (at.x, at.y, at.z, *id, *metadata), budget, errors);
+                }
+            }
         }
     }
 

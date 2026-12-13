@@ -1008,3 +1008,155 @@ fn dropped_items_render_flat_and_3d() -> Result<()> {
     assert!(frames[0] != frames[1] && frames[1] != frames[2]);
     Ok(())
 }
+
+/// The Falling Leaves mod from `mods/`, run by the real mod host: a tree as the game draws
+/// it and as the mod does, with the leaves it drops, for looking at. The pictures go to
+/// `.local/screenshots/falling-leaves/`. It sets the mesher's block models, which every
+/// mesh in the process reads: run it by itself.
+#[test]
+#[ignore = "GPU: captures the Falling Leaves mod's bushes and leaves; run it by itself"]
+fn falling_leaves_mod_renders() -> Result<()> {
+    use crate::modding::{mod_events::HostView, mod_host::ModHost};
+    use glam::{DVec3, IVec3, Vec3};
+    // With OXIDE_TEST_PACK naming a texture pack, as that pack draws it.
+    let pack = std::env::var_os("OXIDE_TEST_PACK").map(std::path::PathBuf::from);
+    let mut atlas = match &pack {
+        Some(pack) => vanilla_test_atlas()?.with_pack(pack)?,
+        None => vanilla_test_atlas()?,
+    };
+    let root =
+        std::env::temp_dir().join(format!("oxide-gpu-falling-leaves-{}", std::process::id()));
+    let installed = root.join("mods/local/falling-leaves");
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/falling-leaves"),
+        &installed,
+    )?;
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+
+    // A lawn, an oak and a spruce.
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    terrain.lighting.fancy = true;
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    let mut leaf_blocks = Vec::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 63, z), crate::block::GRASS, 0);
+        }
+    }
+    for (trunk, kind) in [(IVec3::new(5, 64, 8), 0), (IVec3::new(11, 64, 8), 1)] {
+        for y in 0..5 {
+            terrain.set_remote_block(trunk + IVec3::Y * y, crate::block::LOG, kind);
+        }
+        for y in 3..7 {
+            let reach: i32 = if y < 5 { 2 } else { 1 };
+            for x in -reach..=reach {
+                for z in -reach..=reach {
+                    let at = trunk + IVec3::new(x, y, z);
+                    if terrain.block(at) == 0 && (x.abs() + z.abs() < reach * 2 || y == 3) {
+                        terrain.set_remote_block(at, crate::block::LEAVES, kind);
+                        leaf_blocks.push((at, crate::block::LEAVES, kind));
+                    }
+                }
+            }
+        }
+    }
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 67.5, 17.5), Vec3::new(8., 67., 8.));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/screenshots")
+        .join(if pack.is_some() {
+            "falling-leaves-pack"
+        } else {
+            "falling-leaves"
+        });
+    std::fs::create_dir_all(&dir)?;
+
+    // As the game draws it.
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (854, 480),
+    ))?;
+    renderer.update_camera(&camera);
+    let plain = renderer.capture_image()?;
+    plain.save(dir.join("plain.png"))?;
+
+    // As the mod does: its tiles in the atlas, its model in the mesher.
+    let tiles = host.take_tiles().context("the mod filled no tiles")?;
+    let models = host.take_models().context("the mod set no model")?;
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(tiles);
+    drawing.paint(&mut atlas, pack.as_deref());
+    crate::mesh::set_opaque_tiles(atlas.opaque_tiles());
+    crate::mesh::set_block_models(Some(crate::mesh::BlockModels::new(models)));
+    let bushy = Mesh::build(&terrain);
+    crate::mesh::set_block_models(None);
+    let mut renderer = pollster::block_on(Renderer::new(None, &bushy, &atlas, (854, 480)))?;
+    renderer.update_camera(&camera);
+    let modded = renderer.capture_image()?;
+    modded.save(dir.join("bushy.png"))?;
+    let changed = plain
+        .pixels()
+        .zip(modded.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    anyhow::ensure!(changed > 5_000, "the mod changed {changed} pixels");
+
+    // The leaves it drops: the display ticks of every leaf block, until some have fallen.
+    let mut chunks = std::collections::BTreeMap::new();
+    chunks.insert((0, 0), terrain.chunks[&(0, 0)].clone());
+    let view = HostView {
+        in_world: true,
+        blocks: Some(Arc::new(crate::modding::mod_events::WorldView {
+            chunks,
+            rain: 0.,
+            thunder: 0.,
+        })),
+        ..HostView::default()
+    };
+    let origin = camera.precise_position();
+    let mut ambient = crate::ambient_particles::Ambient::default();
+    ambient.advance(0., &terrain, origin);
+    host.advance(view, false, Vec::new(), &[], 0.05);
+    let mut dropped = 0;
+    for _ in 0..400 {
+        host.display_ticks(&leaf_blocks);
+        for particle in host.take_particles() {
+            dropped += usize::from(ambient.spawn_mod(particle));
+        }
+        ambient.advance(0.05, &terrain, DVec3::new(8., 66., 8.));
+    }
+    anyhow::ensure!(
+        dropped > 20,
+        "only {dropped} leaves fell: {:#?}",
+        host.log(20)
+    );
+    renderer.replace_relative_particles(&ambient.build(&terrain, origin, camera.forward()), origin);
+    renderer.update_camera(&camera);
+    let falling = renderer.capture_image()?;
+    falling.save(dir.join("falling.png"))?;
+    let leaves = modded
+        .pixels()
+        .zip(falling.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    println!("{dropped} leaves fell; they cover {leaves} pixels; the bushes changed {changed}");
+    anyhow::ensure!(leaves > 50, "the fallen leaves cover {leaves} pixels");
+    drop(host);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

@@ -7,7 +7,7 @@
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -18,11 +18,15 @@ use winit::keyboard::KeyCode;
 use super::{
     mod_api::{Budget, CallError, Failure, Pointer, Vm},
     mod_console::Console,
-    mod_events::{Event, HostView, Level, MapRequest, ModCommand, ModState, TextureUpload},
+    mod_events::{
+        Event, HostView, Level, MAX_DISPLAY_TICKS, MapRequest, ModCommand, ModState, SoundRequest,
+        TextureUpload, TileSlot,
+    },
     mod_pack::{self, Pack},
     mod_store::{Choices, Storage},
     mod_ui::Composite,
 };
+use crate::{ambient_particles::ModParticle, mesh::BlockModel};
 
 /// The game's tick, which the `tick` event follows.
 const TICK: f64 = 0.05;
@@ -41,6 +45,11 @@ const STRIKE_WINDOW: Duration = Duration::from_secs(10);
 const CHAT_LINES: usize = 50;
 /// The game goes on filling in the entities this long after a mod last read them.
 const ENTITIES_KEPT: f64 = 2.;
+/// And the blocks near the player this long after one last read a block or the weather.
+const WORLD_KEPT: f64 = 2.;
+/// Particles and sounds waiting for the game; more than this and the rest are left out.
+const PARTICLES_WAITING: usize = 1024;
+const SOUNDS_WAITING: usize = 64;
 /// Escape pressed again within this long closes a screen whatever the screen says.
 const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 const NOTICE: &str = "§e[Mods]§f ";
@@ -138,6 +147,13 @@ pub struct ModHost {
     map_requests: Vec<MapRequest>,
     /// The mods' clock when the entities need no longer be filled in.
     entities_until: f64,
+    /// And when the blocks near the player need not be.
+    world_until: f64,
+    /// The mods' atlas tiles or block models changed since the game last took them.
+    tiles_dirty: bool,
+    models_dirty: bool,
+    particles: Vec<ModParticle>,
+    sounds: Vec<SoundRequest>,
 }
 
 fn first_line(text: &str) -> &str {
@@ -172,6 +188,11 @@ impl ModHost {
             dropped: Vec::new(),
             map_requests: Vec::new(),
             entities_until: 0.,
+            world_until: 0.,
+            tiles_dirty: false,
+            models_dirty: false,
+            particles: Vec::new(),
+            sounds: Vec::new(),
         }
     }
 
@@ -323,6 +344,9 @@ impl ModHost {
             Err(_) => {
                 eprintln!("The mod host failed; mods are off until the client restarts.");
                 self.active = false;
+                // The game takes back the atlas tiles and the block models.
+                self.tiles_dirty = true;
+                self.models_dirty = true;
                 // What the VMs hold may be half changed: they are left as they are, not
                 // dropped.
                 std::mem::forget(std::mem::take(&mut self.slots));
@@ -533,6 +557,9 @@ impl ModHost {
             self.screen = None;
         }
         let mut state = state.borrow_mut();
+        // Its atlas tiles and its block models go with it.
+        self.tiles_dirty |= !state.tiles.is_empty();
+        self.models_dirty |= !state.models.is_empty();
         // Its textures go with it; pixels it had still to hand over are not needed.
         self.dropped
             .extend(state.textures.iter().map(|texture| texture.id));
@@ -573,6 +600,17 @@ impl ModHost {
             if std::mem::take(&mut state.reads_entities) {
                 self.entities_until = self.clock + ENTITIES_KEPT;
             }
+            if std::mem::take(&mut state.reads_world) {
+                self.world_until = self.clock + WORLD_KEPT;
+            }
+            self.tiles_dirty |= std::mem::take(&mut state.tiles_changed);
+            self.models_dirty |= std::mem::take(&mut state.models_changed);
+            let room = PARTICLES_WAITING.saturating_sub(self.particles.len());
+            self.particles.extend(state.particles.drain(..).take(room));
+            state.particles.clear();
+            let room = SOUNDS_WAITING.saturating_sub(self.sounds.len());
+            self.sounds.extend(state.sounds.drain(..).take(room));
+            state.sounds.clear();
             (
                 std::mem::take(&mut state.log),
                 std::mem::take(&mut state.commands),
@@ -794,6 +832,72 @@ impl ModHost {
     /// Whether a mod read the entities lately: the game's view should hold them.
     pub fn wants_entities(&self) -> bool {
         self.clock < self.entities_until
+    }
+
+    /// Whether a mod read the blocks or the weather lately: the game's view should hold
+    /// them.
+    pub fn wants_world(&self) -> bool {
+        self.clock < self.world_until
+    }
+
+    /// Every atlas tile the running mods have filled, if they changed since this was last
+    /// asked: the game paints the atlas again from them.
+    pub fn take_tiles(&mut self) -> Option<Vec<TileSlot>> {
+        std::mem::take(&mut self.tiles_dirty).then(|| {
+            self.slots
+                .iter()
+                .filter(|slot| slot.vm.is_some())
+                .flat_map(|slot| slot.state.borrow().tiles.clone())
+                .collect()
+        })
+    }
+
+    /// The blocks the running mods draw their own way, if they changed since this was last
+    /// asked. Where two mods give a block a model, the one loaded later wins.
+    pub fn take_models(&mut self) -> Option<BTreeMap<u8, BlockModel>> {
+        std::mem::take(&mut self.models_dirty).then(|| {
+            self.slots
+                .iter()
+                .filter(|slot| slot.vm.is_some())
+                .flat_map(|slot| slot.state.borrow().models.clone())
+                .collect()
+        })
+    }
+
+    /// The particles and the sounds the mods asked for.
+    pub fn take_particles(&mut self) -> Vec<ModParticle> {
+        std::mem::take(&mut self.particles)
+    }
+
+    pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// The blocks whose display ticks a running mod listens for, by id; `None` if none does.
+    pub fn watched_blocks(&self) -> Option<Box<[bool; 256]>> {
+        let mut watched = Box::new([false; 256]);
+        let mut any = false;
+        for slot in self.slots.iter().filter(|slot| slot.vm.is_some()) {
+            for id in &slot.state.borrow().display_blocks {
+                watched[usize::from(*id)] = true;
+                any = true;
+            }
+        }
+        any.then_some(watched)
+    }
+
+    /// Beta's display ticks came to these watched blocks: the mods listening are told.
+    pub fn display_ticks(&mut self, hits: &[(glam::IVec3, u8, u8)]) {
+        if hits.is_empty() {
+            return;
+        }
+        self.guard((), |host| {
+            let hits = &hits[..hits.len().min(MAX_DISPLAY_TICKS)];
+            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            host.each(&mut budget, |vm, budget, errors| {
+                vm.display_ticks(hits, budget, errors);
+            });
+        });
     }
 
     /// The pixels the renderer has still to be given, and the textures it can forget.

@@ -2,9 +2,12 @@
 //! read, the events it is told of, and the changes it asks for. Nothing here holds a
 //! reference into the game, so a script can keep none.
 
+use std::{collections::BTreeMap, sync::Arc};
+
 use winit::keyboard::KeyCode;
 
 use super::{mod_store::Storage, mod_ui::DrawList};
+use crate::{chunk::Chunk, mesh::BlockModel};
 
 /// The game's own controls a mod may ask about, by the names `oxide.input.is_down` takes.
 pub const CONTROLS: [&str; 6] = ["forward", "back", "left", "right", "jump", "sneak"];
@@ -49,8 +52,55 @@ pub struct CameraView {
     pub eye: glam::DVec3,
 }
 
+/// The blocks near the player, as a mod may read them, and the weather. The chunks are the
+/// world's own, shared and not copied: a mod reads them as they were when the game last
+/// filled this in, a tick ago at most.
+#[derive(Clone, Default)]
+pub struct WorldView {
+    pub chunks: BTreeMap<(i32, i32), Arc<Chunk>>,
+    /// How hard it rains and thunders, from 0 to 1, as the sky is drawn.
+    pub rain: f32,
+    pub thunder: f32,
+}
+
+impl WorldView {
+    /// The block at a place and its metadata; `None` where no chunk is loaded.
+    pub fn block(&self, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+        let chunk = self.chunks.get(&(x >> 4, z >> 4))?;
+        if !(0..crate::chunk::CHUNK_HEIGHT as i32).contains(&y) {
+            return Some((0, 0));
+        }
+        Some(chunk.get_block(glam::IVec3::new(x & 15, y, z & 15)))
+    }
+
+    /// The light the blocks give a place and the light the sky gives it, each 0 to 15, as
+    /// the chunk holds them; `None` where no chunk is loaded.
+    pub fn light(&self, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+        let chunk = self.chunks.get(&(x >> 4, z >> 4))?;
+        if y < 0 {
+            return Some((0, 0));
+        }
+        if y >= crate::chunk::CHUNK_HEIGHT as i32 {
+            return Some((0, 15));
+        }
+        let at = glam::IVec3::new(x & 15, y, z & 15);
+        Some((chunk.get_block_light(at), chunk.get_sky_light(at)))
+    }
+}
+
+impl std::fmt::Debug for WorldView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorldView")
+            .field("chunks", &self.chunks.len())
+            .field("rain", &self.rain)
+            .field("thunder", &self.thunder)
+            .finish()
+    }
+}
+
 /// What a mod may read of the game. The game fills it in before each batch of callbacks.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct HostView {
     /// Seconds since the host started.
     pub now: f64,
@@ -78,6 +128,9 @@ pub struct HostView {
     pub camera: Option<CameraView>,
     /// The other entities the client knows of. Filled only while a mod reads them.
     pub entities: Vec<EntityView>,
+    /// The blocks near the player. Filled only while a mod reads them; a view without
+    /// them keeps the last one's.
+    pub blocks: Option<Arc<WorldView>>,
     /// `CONTROLS`, as the game reads them before any mod's override: a screen lets them go.
     pub controls: [bool; CONTROLS.len()],
     /// The keys held while the player has control.
@@ -108,6 +161,7 @@ impl Default for HostView {
             player: PlayerView::default(),
             camera: None,
             entities: Vec::new(),
+            blocks: None,
             controls: [false; CONTROLS.len()],
             keys: Vec::new(),
             taken: Vec::new(),
@@ -160,6 +214,88 @@ pub enum ModCommand {
     /// A map of the terrain is to be drawn into one of the mod's textures.
     RenderMap(MapRequest),
 }
+
+/// One of the game's sounds a mod asked to be played (`oxide.audio.play`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundRequest {
+    /// Beta's name for it, such as `ambient.cave.cave` or `random.click`.
+    pub name: String,
+    pub volume: f32,
+    pub pitch: f32,
+    /// Where in the world it sounds; at the player's ears if nowhere.
+    pub position: Option<[f64; 3]>,
+}
+
+/// A tile of the terrain atlas a mod filled with a picture of its own
+/// (`oxide.assets.tile`). The host gives it one of the atlas's unused tiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileSlot {
+    /// The number the mod knows it by: the atlas tile, once the host has chosen one.
+    pub tile: u8,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+    /// The picture the texture pack in use may give in its place.
+    pub pack: Option<PackPicture>,
+}
+
+/// A picture in a texture pack that stands in for one of a mod's own, as ModLoader read a
+/// mod's textures through the pack: a pack made for the mod brings its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackPicture {
+    /// The file's path in the pack, such as `betterleaves/blocks/better_leaves_oak.png`.
+    pub path: String,
+    /// The part of the mod's own image the tile shows (x, y, width, height) and that
+    /// image's size: the same part of the pack's file is shown, whatever its size.
+    pub part: [u32; 4],
+    pub of: [u32; 2],
+}
+
+thread_local! {
+    /// Which of `FREE_TILES` are taken. The mods run on the game's thread alone.
+    static TILES_TAKEN: std::cell::RefCell<[bool; FREE_TILES.len()]> =
+        const { std::cell::RefCell::new([false; FREE_TILES.len()]) };
+}
+
+/// The atlas tiles a mod holds. They are free again when this is dropped, with the mod.
+#[derive(Debug, Default)]
+pub struct TileClaims(Vec<u8>);
+
+impl TileClaims {
+    /// One more tile, or `None` when every free tile of the atlas is taken.
+    pub fn claim(&mut self) -> Option<u8> {
+        let tile = TILES_TAKEN.with_borrow_mut(|taken| {
+            let index = taken.iter().position(|taken| !taken)?;
+            taken[index] = true;
+            Some(FREE_TILES[index])
+        })?;
+        self.0.push(tile);
+        Some(tile)
+    }
+}
+
+impl Drop for TileClaims {
+    fn drop(&mut self) {
+        // The thread's own store may already be gone when the game is closing.
+        let _ = TILES_TAKEN.try_with(|taken| {
+            let mut taken = taken.borrow_mut();
+            for tile in &self.0 {
+                if let Some(index) = FREE_TILES.iter().position(|free| free == tile) {
+                    taken[index] = false;
+                }
+            }
+        });
+    }
+}
+
+/// The atlas tiles nothing of Beta's is drawn from, in the order mods are given them. The
+/// rows of the first half of the atlas are left alone: texture packs paint there.
+pub const FREE_TILES: [u8; 70] = [
+    136, 137, 138, 139, 141, 142, 143, 148, 153, 154, 155, 156, 157, 158, 159, 166, 167, 168, 169,
+    170, 171, 172, 173, 174, 175, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 196, 197, 198,
+    199, 200, 201, 202, 203, 204, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 226, 227,
+    228, 229, 230, 231, 232, 233, 234, 235, 236, 250, 251, 252, 253,
+];
 
 /// A picture of the terrain from above, one texel a block, as Rei's Minimap draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,6 +388,16 @@ pub const MAX_TEXTURES: usize = 64;
 pub const MAX_TEXTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TEXTURE_SIDE: u32 = 1024;
 pub const MAX_MAPS: usize = 4;
+/// Atlas tiles a mod may fill, the side of the picture it fills one with, and the blocks
+/// it may draw its own way.
+pub const MAX_TILES: usize = 32;
+pub const MAX_TILE_SIDE: u32 = 256;
+pub const MAX_BLOCK_MODELS: usize = 32;
+/// Particles a mod may ask for between two of the game's turns, sounds a second, and the
+/// blocks' display ticks it is told of in one tick.
+pub const MAX_PARTICLE_SPAWNS: usize = 256;
+pub const SOUND_RATE: u32 = 20;
+pub const MAX_DISPLAY_TICKS: usize = 256;
 /// Log lines a second, and chat lines sent in ten.
 pub const LOG_RATE: u32 = 20;
 pub const CHAT_SEND_RATE: u32 = 5;
@@ -311,6 +457,21 @@ pub struct ModState {
     pub maps: Vec<MapSlot>,
     /// The mod read the entities lately: the game goes on filling them in.
     pub reads_entities: bool,
+    /// The mod read the blocks or the weather lately: the game goes on filling them in.
+    pub reads_world: bool,
+    /// The atlas tiles the mod filled, and whether the host has still to take them up.
+    pub tiles: Vec<TileSlot>,
+    pub tile_claims: TileClaims,
+    pub tiles_changed: bool,
+    /// The blocks the mod draws its own way, by id.
+    pub models: BTreeMap<u8, BlockModel>,
+    pub models_changed: bool,
+    /// The blocks whose display ticks the mod listens for, by id.
+    pub display_blocks: Vec<u8>,
+    /// Particles and sounds asked for and not yet handed to the game.
+    pub particles: Vec<crate::ambient_particles::ModParticle>,
+    pub sounds: Vec<SoundRequest>,
+    pub sound_rate: Rate,
     /// Lines for the log: level and text.
     pub log: Vec<(Level, String)>,
     pub log_rate: Rate,

@@ -3,6 +3,79 @@ use crate::{biome::JavaRandom, geometry::BoundingBox, mesh::Mesh, terrain::Terra
 use glam::{DVec3, IVec3, Vec3};
 
 const MAX_PARTICLES: usize = 4000;
+/// Particles the mods may have in the air at once, all of them together.
+const MAX_MOD_PARTICLES: usize = 1000;
+/// Blocks the mods are told of in one frame's display ticks.
+const MAX_DISPLAY_HITS: usize = 512;
+
+/// A particle a mod asked for (`oxide.particles.spawn`): a tile of the terrain atlas that
+/// moves as Beta's EntityFX does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ModParticle {
+    pub position: DVec3,
+    /// Blocks a tick.
+    pub velocity: DVec3,
+    pub tile: u8,
+    /// EntityFX.particleScale: 1 is a fifth of a block across.
+    pub size: f32,
+    /// Ticks.
+    pub lifetime: u32,
+    /// Taken from the upward speed every tick.
+    pub gravity: f64,
+    /// What is left of the speed after a tick.
+    pub drag: f64,
+    /// The last ticks of its life, over which it shrinks to nothing.
+    pub fade: u32,
+    pub tint: [f32; 3],
+    /// Drawn mirrored.
+    pub flip: bool,
+    /// Blocks stop it.
+    pub collide: bool,
+}
+
+struct LiveModParticle {
+    spec: ModParticle,
+    previous: DVec3,
+    age: u32,
+}
+
+impl LiveModParticle {
+    /// EntityFX.onUpdate.
+    fn tick(&mut self, terrain: &Terrain) {
+        let spec = &mut self.spec;
+        self.previous = spec.position;
+        self.age += 1;
+        spec.velocity.y -= spec.gravity;
+        let mut moved = spec.velocity;
+        if spec.collide {
+            // EntityFX is 0.2 across and as high.
+            let min = spec.position - DVec3::splat(0.1);
+            let bounds = BoundingBox {
+                min,
+                max: min + DVec3::splat(0.2),
+            };
+            let boxes: Vec<_> = crate::movement_environment::blocks(bounds.expand(moved))
+                .flat_map(|p| {
+                    let (id, meta) = terrain.block_state(p);
+                    crate::shapes::collision(p, id, meta)
+                })
+                .collect();
+            moved = crate::player::clip(bounds, moved, &boxes).1;
+        }
+        spec.position += moved;
+        let grounded = spec.velocity.y < 0. && moved.y != spec.velocity.y;
+        for axis in 0..3 {
+            if moved[axis] != spec.velocity[axis] {
+                spec.velocity[axis] = 0.;
+            }
+        }
+        spec.velocity *= spec.drag;
+        if grounded {
+            spec.velocity.x *= f64::from(0.7_f32);
+            spec.velocity.z *= f64::from(0.7_f32);
+        }
+    }
+}
 /// A particle the world spawned (World.spawnParticle, by RenderGlobal's name).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spawned {
@@ -176,6 +249,12 @@ pub struct Ambient {
     /// Particles: Reduced. Drops about half of all spawns.
     pub reduced: bool,
     thinning: u32,
+    mod_particles: Vec<LiveModParticle>,
+    /// The blocks whose display ticks the mods asked to be told of, by id.
+    watched: Option<Box<[bool; 256]>>,
+    /// The watched blocks the display ticks came to since they were last taken: where,
+    /// the block and its metadata.
+    display_hits: Vec<(IVec3, u8, u8)>,
 }
 impl Default for Ambient {
     fn default() -> Self {
@@ -190,6 +269,9 @@ impl Default for Ambient {
             rain_accumulator: 0.,
             rain_tick: 0,
             tnt_accumulator: 0.,
+            mod_particles: Vec::new(),
+            watched: None,
+            display_hits: Vec::new(),
         }
     }
 }
@@ -690,8 +772,33 @@ impl Ambient {
             });
         }
     }
+    /// A mod's particle. False if the mods already have as many as they may.
+    pub fn spawn_mod(&mut self, spec: ModParticle) -> bool {
+        if self.mod_particles.len() >= MAX_MOD_PARTICLES {
+            return false;
+        }
+        self.mod_particles.push(LiveModParticle {
+            previous: spec.position,
+            spec,
+            age: 0,
+        });
+        true
+    }
+    /// The blocks whose display ticks are kept for the mods; `None` when no mod asks.
+    pub fn watch_blocks(&mut self, ids: Option<Box<[bool; 256]>>) {
+        if ids.is_none() {
+            self.display_hits.clear();
+        }
+        self.watched = ids;
+    }
+    /// The watched blocks Beta's randomDisplayTick came to since this was last asked.
+    pub fn take_display_hits(&mut self) -> Vec<(IVec3, u8, u8)> {
+        std::mem::take(&mut self.display_hits)
+    }
     pub fn clear(&mut self) {
         self.particles.clear();
+        self.mod_particles.clear();
+        self.display_hits.clear();
         self.accumulator = 0.;
         self.rain_accumulator = 0.;
         self.rain_tick = 0;
@@ -815,6 +922,14 @@ impl Ambient {
     }
     fn display_tick(&mut self, terrain: &Terrain, pos: IVec3) {
         let (id, meta) = terrain.block_state(pos);
+        if self
+            .watched
+            .as_ref()
+            .is_some_and(|watched| watched[usize::from(id)])
+            && self.display_hits.len() < MAX_DISPLAY_HITS
+        {
+            self.display_hits.push((pos, id, meta));
+        }
         match id {
             50 | 76 => {
                 let mut tip = pos.as_dvec3() + DVec3::new(0.5, 0.7, 0.5);
@@ -1109,6 +1224,16 @@ impl Ambient {
                         (p.position.z.floor() as i32).div_euclid(16),
                     ))
             });
+            for particle in &mut self.mod_particles {
+                particle.tick(terrain);
+            }
+            self.mod_particles.retain(|p| {
+                p.age < p.spec.lifetime
+                    && terrain.chunks.contains_key(&(
+                        (p.spec.position.x.floor() as i32).div_euclid(16),
+                        (p.spec.position.z.floor() as i32).div_euclid(16),
+                    ))
+            });
             let center = viewer.floor().as_ivec3();
             // TileEntityMobSpawner ticks once per simulation tick, not randomly
             // through Block.randomDisplayTick. The multiplayer default is Pig.
@@ -1137,6 +1262,40 @@ impl Ambient {
     pub fn build(&self, terrain: &Terrain, origin: DVec3, forward: Vec3) -> Mesh {
         let partial = (self.accumulator / 0.05) as f32;
         let mut mesh = Mesh::default();
+        for p in &self.mod_particles {
+            let spec = &p.spec;
+            let age = p.age as f32 + partial;
+            let fading = spec.lifetime.saturating_sub(spec.fade) as f32;
+            let scale = if spec.fade > 0 && age > fading {
+                (1. - (age - fading) / spec.fade as f32).max(0.)
+            } else {
+                1.
+            };
+            let position = p.previous.lerp(spec.position, f64::from(partial));
+            let light = terrain.brightness(spec.position.floor().as_ivec3(), 0);
+            let start = mesh.vertices.len();
+            let (u, v) = (
+                f32::from(spec.tile % 16) / 16.,
+                f32::from(spec.tile / 16) / 16.,
+            );
+            crate::object_mesh::sprite(
+                &mut mesh,
+                (position - origin).as_vec3(),
+                forward,
+                0.2 * spec.size * scale,
+                -0.5,
+                [u, v, 0.999 / 16., 0.999 / 16.],
+                19.,
+                0,
+                light,
+            );
+            for vertex in &mut mesh.vertices[start..] {
+                vertex.tint = std::array::from_fn(|i| vertex.tint[i] * spec.tint[i]);
+                if spec.flip {
+                    vertex.uv[0] = 2. * u + 0.999 / 16. - vertex.uv[0];
+                }
+            }
+        }
         let mut particles: Vec<_> = self.particles.iter().collect();
         particles.sort_unstable_by(|a, b| {
             b.position

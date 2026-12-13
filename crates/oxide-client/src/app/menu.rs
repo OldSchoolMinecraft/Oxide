@@ -282,11 +282,12 @@ impl App {
         if let Some(bundled) = path.as_deref().and_then(assets::bundled_packs::find) {
             bundled.install()?;
         }
-        let atlas = if let Some(path) = &path {
+        let mut atlas = if let Some(path) = &path {
             self.base_atlas.clone().with_pack(path)?
         } else {
             self.base_atlas.clone()
         };
+        self.paint_mod_tiles(&mut atlas, path.as_deref());
         let mut appearances =
             player_appearance::Appearances::new(&atlas.skins[assets::Skin::Player as usize])?;
         appearances.set_osm_disabled(self.gui.options.disable_osm_cosmetics);

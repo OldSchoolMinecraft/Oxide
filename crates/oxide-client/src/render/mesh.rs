@@ -2,8 +2,8 @@ use crate::geometry::BoundingBox;
 use crate::{block, chunk::CHUNK_HEIGHT};
 use bytemuck::{Pod, Zeroable};
 use glam::IVec3;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::terrain::{ChunkPos, Terrain};
 
@@ -138,6 +138,81 @@ pub fn set_opaque_tiles(tiles: [u64; 4]) {
     for (slot, bits) in OPAQUE_TILES.iter().zip(tiles) {
         slot.store(bits, Ordering::Relaxed);
     }
+}
+
+/// A cube a mod asked to be drawn its own way (`oxide.blocks.model`): its faces on other
+/// tiles, turned by a quarter turn chosen by where the block is, and with two crossed
+/// planes through it that reach past its sides, as Better Leaves draws a bush.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockModel {
+    /// The tile of every face by the block's metadata; `None` keeps the block's own.
+    pub tiles: [Option<u8>; 16],
+    /// The six faces are drawn. Without them only the cross is.
+    pub cube: bool,
+    /// Each block's faces are turned by a number of quarter turns its position chooses.
+    pub rotate: bool,
+    pub cross: Option<Cross>,
+    /// A block shut in on all six sides by its own kind or by opaque cubes is not drawn.
+    pub hide_enclosed: bool,
+}
+
+/// Two upright planes crossing on a block's diagonals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cross {
+    /// How far the planes reach from their centre along each axis; 0.5 is the block's side.
+    pub size: f32,
+    /// How far the centre may be moved from the block's, in all, along each axis: the
+    /// position chooses where.
+    pub jitter: [f32; 3],
+    /// The planes' brightness beside the block's own light.
+    pub shade: f32,
+}
+
+/// The mods' block models by block id.
+pub struct BlockModels(Box<[Option<BlockModel>; 256]>);
+impl BlockModels {
+    pub fn new(models: impl IntoIterator<Item = (u8, BlockModel)>) -> Self {
+        let mut table = Box::new([None; 256]);
+        for (id, model) in models {
+            table[usize::from(id)] = Some(model);
+        }
+        Self(table)
+    }
+    pub(crate) fn get(&self, id: u8) -> Option<&BlockModel> {
+        self.0[usize::from(id)].as_ref()
+    }
+}
+
+static BLOCK_MODELS: RwLock<Option<Arc<BlockModels>>> = RwLock::new(None);
+
+/// Sets the blocks mods draw their own way; `None` when there are none. Callers remesh
+/// afterwards.
+pub fn set_block_models(models: Option<BlockModels>) {
+    *BLOCK_MODELS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = models.map(Arc::new);
+}
+
+fn block_models() -> Option<Arc<BlockModels>> {
+    BLOCK_MODELS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// RenderBlocks' position hash, as Better Leaves and tall grass take their variety from it.
+fn position_hash(pos: IVec3) -> i64 {
+    let hash = i64::from(pos.x.wrapping_mul(3129871))
+        ^ i64::from(pos.z).wrapping_mul(116129781)
+        ^ i64::from(pos.y);
+    hash.wrapping_mul(hash)
+        .wrapping_mul(42317861)
+        .wrapping_add(hash.wrapping_mul(11))
+}
+
+/// Four bits of the hash as a fraction from 0 to 1.
+fn hash_fraction(hash: i64, shift: u32) -> f32 {
+    (hash >> shift & 15) as f32 / 15.
 }
 
 /// The grass block's item tint as 0xRRGGBB. Defaults to Beta's grasscolor.png
@@ -699,6 +774,8 @@ impl Mesh {
             return stats;
         };
         let greedy = terrain.lighting.greedy;
+        let models = block_models();
+        let modelled = |id: u8| models.as_deref().and_then(|models| models.get(id));
         let mut rects = Vec::new();
         if greedy {
             assert!(
@@ -709,7 +786,14 @@ impl Mesh {
                 if cancelled() {
                     return stats;
                 }
-                stats += greedy::append_section(&mut rects, terrain, (cx, cz), section, climate);
+                stats += greedy::append_section(
+                    &mut rects,
+                    terrain,
+                    (cx, cz),
+                    section,
+                    climate,
+                    models.as_deref(),
+                );
             }
         }
         static OPAQUE: OnceLock<[bool; 256]> = OnceLock::new();
@@ -731,7 +815,7 @@ impl Mesh {
                 {
                     if id == block::AIR
                         || id == block::PISTON_MOVING
-                        || greedy && greedy::mergeable(id)
+                        || greedy && greedy::mergeable(id) && modelled(id).is_none()
                     {
                         continue;
                     }
@@ -741,6 +825,7 @@ impl Mesh {
                     if interior
                         && (1..CHUNK_HEIGHT - 1).contains(&y)
                         && is_common_terrain_cube(id)
+                        && modelled(id).is_none()
                         && [1, CHUNK_HEIGHT, X_STRIDE].into_iter().all(|stride| {
                             opaque[usize::from(chunk.block[index - stride])]
                                 && opaque[usize::from(chunk.block[index + stride])]
@@ -778,7 +863,9 @@ impl Mesh {
                     let state = chunk.metadata.get(index);
                     #[cfg(debug_assertions)]
                     let start = (mesh.vertices.len(), mesh.indices.len());
-                    if !crate::special_blocks::append(mesh, terrain, pos, id, state) {
+                    if let Some(model) = modelled(id) {
+                        mesh.modelled_block(terrain, climate, pos, id, state, model);
+                    } else if !crate::special_blocks::append(mesh, terrain, pos, id, state) {
                         if matches!(id, 63 | 68) {
                             crate::object_mesh::sign(mesh, terrain, pos, id, state);
                         } else if let Some((tile, mut tint)) = plant(id, state) {
@@ -1069,6 +1156,23 @@ impl Mesh {
         state: u8,
         bb: BoundingBox,
     ) {
+        self.styled_box(terrain, climate, pos, id, state, bb, None, 0);
+    }
+
+    /// `block_box` with every face on `tile`, if one is given, and its texture turned by
+    /// `turns` quarter turns.
+    #[allow(clippy::too_many_arguments)]
+    fn styled_box(
+        &mut self,
+        terrain: &Terrain,
+        climate: &mut ColumnClimate,
+        pos: IVec3,
+        id: u8,
+        state: u8,
+        bb: BoundingBox,
+        tile_override: Option<u8>,
+        turns: u8,
+    ) {
         for face in &FACES {
             let axis = if face.normal.x != 0 {
                 0
@@ -1090,6 +1194,7 @@ impl Mesh {
             else {
                 continue;
             };
+            let tile = tile_override.unwrap_or(tile);
             let base = self.vertices.len() as u32;
             let light = terrain.face_light_corners(pos, id, face.normal, &face.corners, !boundary);
             let flip = flipped_u(id, state, face.normal);
@@ -1098,6 +1203,9 @@ impl Mesh {
                 let mut uv = face_uv(face.normal, p);
                 if flip {
                     uv[0] = 1. - uv[0];
+                }
+                for _ in 0..turns & 3 {
+                    uv = [uv[1], 1. - uv[0]];
                 }
                 let (shade, tile) = Vertex::gpu_lit(face.shade, samples, u32::from(tile));
                 self.vertices.push(Vertex {
@@ -1109,6 +1217,115 @@ impl Mesh {
                     tint,
                     shade,
                     mode,
+                    tile,
+                });
+            }
+            self.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    /// A cube drawn as a mod's model has it (`BlockModel`).
+    fn modelled_block(
+        &mut self,
+        terrain: &Terrain,
+        climate: &mut ColumnClimate,
+        pos: IVec3,
+        id: u8,
+        state: u8,
+        model: &BlockModel,
+    ) {
+        // RenderUtils.blockHasVisibleSide: a side shows unless an opaque cube or the same
+        // block is against it.
+        if model.hide_enclosed
+            && FACES.iter().all(|face| {
+                let neighbor = terrain.block(pos + face.normal);
+                neighbor == id || block::material::is_opaque_cube(neighbor)
+            })
+        {
+            return;
+        }
+        let hash = position_hash(pos);
+        let tile_override = model.tiles[usize::from(state & 15)];
+        if model.cube {
+            // uvRotate: MathHelper.floor_float of 0 to 3.5.
+            let turns = if model.rotate {
+                (hash_fraction(hash, 4) * 3.5) as u8
+            } else {
+                0
+            };
+            self.styled_box(
+                terrain,
+                climate,
+                pos,
+                id,
+                state,
+                BoundingBox {
+                    min: glam::DVec3::ZERO,
+                    max: glam::DVec3::ONE,
+                },
+                tile_override,
+                turns,
+            );
+        }
+        let Some(cross) = model.cross else {
+            return;
+        };
+        let (own_tile, mut tint, _) = material(id, state, &FACES[2]);
+        if id == block::LEAVES {
+            tint = terrain.vegetation_in(|| climate.at(terrain, pos), true, state);
+        } else if id == block::GRASS {
+            tint = terrain.vegetation_in(|| climate.at(terrain, pos), false, 0);
+        }
+        let tint = tint.map(|channel| channel * cross.shade.clamp(0., 1.));
+        let (shade, tile) = Vertex::gpu_lit(
+            1.,
+            [terrain.brightness_sample(pos, id); 4],
+            u32::from(tile_override.unwrap_or(own_tile)),
+        );
+        // From the block's own corner.
+        let center = glam::Vec3::splat(0.5)
+            + glam::Vec3::new(
+                (hash_fraction(hash, 16) - 0.5) * cross.jitter[0],
+                (hash_fraction(hash, 20) - 0.5) * cross.jitter[1],
+                (hash_fraction(hash, 24) - 0.5) * cross.jitter[2],
+            );
+        let (u0, u1) = if hash_fraction(hash, 8) < 0.5 {
+            (1., 0.)
+        } else {
+            (0., 1.)
+        };
+        let (v0, v1) = if hash_fraction(hash, 4) < 0.5 {
+            (1., 0.)
+        } else {
+            (0., 1.)
+        };
+        let (low, high) = (center - cross.size, center + cross.size);
+        // RenderUtils.renderCrossedQuads: each diagonal from both sides.
+        for [(ax, az), (bx, bz)] in [
+            [(high.x, high.z), (low.x, low.z)],
+            [(low.x, high.z), (high.x, low.z)],
+            [(low.x, low.z), (high.x, high.z)],
+            [(high.x, low.z), (low.x, high.z)],
+        ] {
+            let base = self.vertices.len() as u32;
+            for (position, uv) in [
+                ([ax, high.y, az], [u0, v0]),
+                ([ax, low.y, az], [u0, v1]),
+                ([bx, low.y, bz], [u1, v1]),
+                ([bx, high.y, bz], [u1, v0]),
+            ] {
+                // The block's own corner is exact however far from the origin it is; the
+                // rest, which is not a whole number, is kept apart from it.
+                self.vertices.push(Vertex {
+                    #[cfg(debug_assertions)]
+                    prism: Default::default(),
+                    position_low: position,
+                    position: pos.as_vec3().to_array(),
+                    uv,
+                    tint,
+                    shade,
+                    mode: 0.,
                     tile,
                 });
             }

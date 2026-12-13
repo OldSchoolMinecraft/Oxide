@@ -385,3 +385,120 @@ fn portal_particles_curve_back() {
     fx.clear();
     assert!(fx.particles.is_empty());
 }
+
+fn leaf(position: DVec3) -> ModParticle {
+    ModParticle {
+        position,
+        velocity: DVec3::new(0.05, -0.049, 0.),
+        tile: 200,
+        size: 2.,
+        lifetime: 300,
+        gravity: 0.001,
+        drag: 0.98,
+        fade: 20,
+        tint: [0.5, 1., 0.25],
+        flip: true,
+        collide: true,
+    }
+}
+
+#[test]
+fn a_mods_particle_sinks_lands_and_fades() {
+    let mut t = world();
+    // A floor to land on.
+    for x in 0..16 {
+        for z in 0..16 {
+            t.set_remote_block(IVec3::new(x, 60, z), 1, 0);
+        }
+    }
+    let mut fx = Ambient::default();
+    let viewer = DVec3::new(4., 66., 8.);
+    // The first turn in a dimension starts it with no particles.
+    fx.advance(0., &t, viewer);
+    assert!(fx.spawn_mod(leaf(DVec3::new(4., 70., 8.))));
+    // LeafParticle: with this gravity and drag the fall stays at a twentieth of a block.
+    for tick in 1..=20 {
+        fx.advance(0.05, &t, viewer);
+        let p = &fx.mod_particles[0];
+        assert_eq!(p.age, tick);
+        assert!((p.spec.position.y - (70. - 0.05 * f64::from(tick))).abs() < 1e-9);
+    }
+    // It drifts less and less, and comes to rest on the floor: 0.1 is half its height.
+    for _ in 0..200 {
+        fx.advance(0.05, &t, viewer);
+    }
+    let p = &fx.mod_particles[0];
+    assert!(
+        (p.spec.position.y - 61.1).abs() < 1e-9,
+        "{}",
+        p.spec.position.y
+    );
+    assert!(p.spec.position.x > 4.5 && p.spec.position.x < 7.);
+    assert!(p.spec.velocity.x.abs() < 1e-6);
+    // One quad from the terrain atlas, tinted and mirrored. The mods' particles come
+    // first in the mesh; the torches' own follow.
+    let quad = |fx: &Ambient| {
+        let mut mesh = fx.build(&t, viewer, Vec3::NEG_Z);
+        mesh.vertices.truncate(4);
+        mesh
+    };
+    let mesh = quad(&fx);
+    assert_eq!(mesh.vertices.len(), 4);
+    assert!(mesh.vertices.iter().all(|v| v.mode == 19.));
+    let (u, v) = (200 % 16, 200 / 16);
+    for vertex in &mesh.vertices {
+        assert!(vertex.uv[0] >= u as f32 / 16. && vertex.uv[0] <= (u + 1) as f32 / 16.);
+        assert!(vertex.uv[1] >= v as f32 / 16. && vertex.uv[1] <= (v + 1) as f32 / 16.);
+        assert!((vertex.tint[2] / vertex.tint[1] - 0.25).abs() < 1e-6);
+    }
+    let width = |mesh: &Mesh| {
+        (glam::Vec3::from_array(mesh.vertices[0].position)
+            - glam::Vec3::from_array(mesh.vertices[1].position))
+        .length()
+    };
+    assert!((width(&mesh) - 0.4).abs() < 1e-5);
+    // Over its last second it shrinks away, and then it is gone.
+    for _ in 0..70 {
+        fx.advance(0.05, &t, viewer);
+    }
+    assert_eq!(fx.mod_particles[0].age, 290);
+    assert!((width(&quad(&fx)) - 0.2).abs() < 1e-5);
+    for _ in 0..10 {
+        fx.advance(0.05, &t, viewer);
+    }
+    assert!(fx.mod_particles.is_empty());
+}
+
+#[test]
+fn the_mods_share_a_thousand_particles() {
+    let mut fx = Ambient::default();
+    for _ in 0..MAX_MOD_PARTICLES {
+        assert!(fx.spawn_mod(leaf(DVec3::new(4., 70., 8.))));
+    }
+    assert!(!fx.spawn_mod(leaf(DVec3::new(4., 70., 8.))));
+    fx.clear();
+    assert!(fx.spawn_mod(leaf(DVec3::new(4., 70., 8.))));
+}
+
+#[test]
+fn display_ticks_of_watched_blocks_are_kept_for_the_mods() {
+    let t = world();
+    let mut fx = Ambient::default();
+    let torch = IVec3::new(8, 64, 8);
+    fx.display_tick(&t, torch);
+    assert!(fx.take_display_hits().is_empty());
+    let mut watched = Box::new([false; 256]);
+    watched[50] = true;
+    fx.watch_blocks(Some(watched));
+    fx.display_tick(&t, torch);
+    fx.display_tick(&t, IVec3::new(9, 64, 8));
+    fx.display_tick(&t, IVec3::new(0, 0, 0));
+    assert_eq!(fx.take_display_hits(), [(torch, 50, 1)]);
+    assert!(fx.take_display_hits().is_empty());
+    for _ in 0..MAX_DISPLAY_HITS + 10 {
+        fx.display_tick(&t, torch);
+    }
+    assert_eq!(fx.display_hits.len(), MAX_DISPLAY_HITS);
+    fx.watch_blocks(None);
+    assert!(fx.take_display_hits().is_empty());
+}

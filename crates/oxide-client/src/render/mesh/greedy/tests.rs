@@ -660,7 +660,7 @@ fn far_lands_meshing_benchmark() {
                     for section in 0..crate::terrain::SECTIONS {
                         let t = std::time::Instant::now();
                         let mut rects = Vec::new();
-                        append_section(&mut rects, snapshot, *key, section, &mut climate);
+                        append_section(&mut rects, snapshot, *key, section, &mut climate, None);
                         phases[0][run] += ms(t);
                         std::hint::black_box(rects);
                         let t = std::time::Instant::now();

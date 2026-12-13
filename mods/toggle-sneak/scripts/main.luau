@@ -1,38 +1,46 @@
 --!strict
--- ToggleSneak for Oxide: a port of Melanchrom's ToggleSneak 1.1.1 for Beta 1.7.3
--- (mod_ToggleSneak, a ModLoader mod). It does what that mod did, through Oxide's mod API:
+-- ToggleSneak for Oxide, after Melanchrom's ToggleSneak 1.1.1 for Beta 1.7.3
+-- (mod_ToggleSneak, a ModLoader mod).
 --
---   ModLoader.RegisterKey(this, ToggleSneak, false)  ->  oxide.input.bind
---   KeyboardEvent                                    ->  the binding's callback
---   ModLoader.SetInGameHook / OnTickInGame           ->  the "tick" event
---   Keyboard.isKeyDown(keyBindSneak.keyCode)         ->  oxide.input.is_down("sneak")
---   movementInput.checkKeyForMovementInput(sneak, f) ->  oxide.player.set_sneaking
+-- The original had a key of its own that switched sneaking on and off. Here the sneak key
+-- itself is the switch, whatever key the player has given it: press it and you sneak until
+-- you press it again. There is nothing to bind.
 
 -- SneakToggled. It starts off each time the client starts, as it did.
 local toggled = false
+-- The sneak key as it was a frame ago: a press is the frame it goes down.
+local was_down = false
 
 local mod = {}
 
 function mod.init()
-	-- The original's key was LCONTROL, which is Oxide's Zoom, so this one starts on G.
-	-- The player can give it any key: /mods bind toggle-sneak toggle <key>
-	oxide.input.bind({ id = "toggle", name = "Toggle Sneak", default = "G" }, function()
-		-- KeyboardEvent only acted with no screen open (the fix of 1.1.1). The game calls
-		-- a binding only while the player has control of it, which is the same rule.
-		toggled = not toggled
-	end)
+	-- A key already held when the mod starts is not a press.
+	was_down = oxide.input.is_down("sneak")
 
-	oxide.events.on("tick", function()
-		-- The sneak key, which the game lets go of while a screen is open.
-		local key = oxide.input.is_down("sneak")
+	-- Every frame, not every tick: a quick tap can be over within a twentieth of a second.
+	oxide.events.on("frame", function()
+		-- The sneak key, by the player's own binding. The game lets go of it while a screen
+		-- is open, so typing in chat neither toggles nor stands the player up: as in the
+		-- original, an open screen leaves the player sneaking.
+		local down = oxide.input.is_down("sneak")
+		if down and not was_down then
+			toggled = not toggled
+		end
+		was_down = down
 		if toggled then
-			-- SneakKey ^ SneakToggled: toggled on, the key works the other way round, and
-			-- an open screen leaves the player sneaking.
-			oxide.player.set_sneaking(not key)
+			oxide.player.set_sneaking(true)
+		elseif down then
+			-- The press that switched it off: stand up now, not when the key comes up.
+			oxide.player.set_sneaking(false)
 		else
-			-- Toggled off, sneaking is the key's alone: the control goes back to the game.
+			-- Off and the key up: the control is the game's again.
 			oxide.player.set_sneaking(nil)
 		end
+	end)
+
+	-- A new world starts standing.
+	oxide.events.on("join", function()
+		toggled = false
 	end)
 end
 
