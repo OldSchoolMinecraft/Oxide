@@ -982,6 +982,10 @@ impl App {
             self.emote_editor_key(key, text);
             return;
         }
+        if self.gui.screen == Screen::Mod {
+            self.mod_screen_key(key, text);
+            return;
+        }
         if self.gui.screen == Screen::ItemsControls && self.item_bind_key(key) {
             return;
         }

@@ -16,18 +16,22 @@ use std::{
 use winit::keyboard::KeyCode;
 
 use super::{
-    mod_api::{Budget, CallError, Failure, Vm},
+    mod_api::{Budget, CallError, Failure, Pointer, Vm},
     mod_console::Console,
-    mod_events::{Event, HostView, Level, ModCommand, ModState},
+    mod_events::{Event, HostView, Level, MapRequest, ModCommand, ModState, TextureUpload},
     mod_pack::{self, Pack},
     mod_store::{Choices, Storage},
+    mod_ui::Composite,
 };
 
 /// The game's tick, which the `tick` event follows.
 const TICK: f64 = 0.05;
 /// A callback's own time, and the time all the mods' callbacks share in one update or frame.
-const CALL_LIMIT: Duration = Duration::from_millis(2);
-const BATCH_LIMIT: Duration = Duration::from_millis(4);
+/// The tests run many at once on every core, and a test's thread can be kept waiting longer
+/// than a mod may run: there the limits are wide, so that only a runaway script meets them.
+/// What the limits do is tested with limits of the tests' own (`mod_api/tests.rs`).
+const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2 });
+const BATCH_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 4 });
 const LOAD_LIMIT: Duration = Duration::from_millis(250);
 const SHUTDOWN_LIMIT: Duration = Duration::from_millis(50);
 /// This many failed callbacks in this long stop a mod.
@@ -35,6 +39,10 @@ const STRIKES: usize = 5;
 const STRIKE_WINDOW: Duration = Duration::from_secs(10);
 /// Lines waiting for the player's chat; older ones give way.
 const CHAT_LINES: usize = 50;
+/// The game goes on filling in the entities this long after a mod last read them.
+const ENTITIES_KEPT: f64 = 2.;
+/// Escape pressed again within this long closes a screen whatever the screen says.
+const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 const NOTICE: &str = "§e[Mods]§f ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,8 +125,19 @@ pub struct ModHost {
     rotation: usize,
     /// Keys the game's own controls have, which a mod's default may not take.
     taken: Vec<KeyCode>,
+    /// The keys of each part of the game a mod may stand in for: free while one does.
+    freed: Vec<(&'static str, Vec<KeyCode>)>,
     chat: VecDeque<String>,
     sends: Vec<String>,
+    /// The mod whose screen is open, by its id.
+    screen: Option<String>,
+    last_escape: Option<Instant>,
+    /// Pixels on their way to the renderer, and textures it can forget.
+    uploads: Vec<TextureUpload>,
+    dropped: Vec<u32>,
+    map_requests: Vec<MapRequest>,
+    /// The mods' clock when the entities need no longer be filled in.
+    entities_until: f64,
 }
 
 fn first_line(text: &str) -> &str {
@@ -144,15 +163,35 @@ impl ModHost {
             last_flush: 0.,
             rotation: 0,
             taken: Vec::new(),
+            freed: Vec::new(),
             chat: VecDeque::new(),
             sends: Vec::new(),
+            screen: None,
+            last_escape: None,
+            uploads: Vec::new(),
+            dropped: Vec::new(),
+            map_requests: Vec::new(),
+            entities_until: 0.,
         }
     }
 
     /// Finds the mods under `root` and the one being developed, and starts them. `taken`
     /// are the keys the game's controls already have.
+    #[cfg(test)]
     pub fn new(root: PathBuf, dev: Option<PathBuf>, taken: Vec<KeyCode>) -> Self {
+        Self::with_keys(root, dev, taken, Vec::new())
+    }
+
+    /// `new`, with the keys of the parts of the game a mod may stand in for (`replaces`):
+    /// they are among `taken`, and free while a mod replaces their part.
+    pub fn with_keys(
+        root: PathBuf,
+        dev: Option<PathBuf>,
+        taken: Vec<KeyCode>,
+        freed: Vec<(&'static str, Vec<KeyCode>)>,
+    ) -> Self {
         let mut host = Self::inactive();
+        host.freed = freed;
         host.choices = Choices::load(root.join("state.json"));
         host.root = root;
         host.active = true;
@@ -490,7 +529,17 @@ impl ModHost {
         let state = std::mem::take(&mut slot.state);
         slot.status = status;
         let id = slot.id.clone();
+        if self.screen.as_deref() == Some(id.as_str()) {
+            self.screen = None;
+        }
         let mut state = state.borrow_mut();
+        // Its textures go with it; pixels it had still to hand over are not needed.
+        self.dropped
+            .extend(state.textures.iter().map(|texture| texture.id));
+        let gone: Vec<u32> = state.textures.iter().map(|texture| texture.id).collect();
+        self.uploads.retain(|upload| !gone.contains(&upload.id));
+        self.map_requests
+            .retain(|request| !gone.contains(&request.texture));
         for (level, line) in state.log.drain(..) {
             self.console.push(level, &id, &line);
         }
@@ -518,14 +567,22 @@ impl ModHost {
         let id = self.slots[index].id.clone();
         let name = self.slots[index].name.clone();
         let state = self.slots[index].state.clone();
-        let (log, commands, overflowed) = {
+        let (log, commands, overflowed, rebinds) = {
             let mut state = state.borrow_mut();
+            self.uploads.append(&mut state.uploads);
+            if std::mem::take(&mut state.reads_entities) {
+                self.entities_until = self.clock + ENTITIES_KEPT;
+            }
             (
                 std::mem::take(&mut state.log),
                 std::mem::take(&mut state.commands),
-                state.draw.overflowed,
+                state.draw.overflowed || state.screen_draw.overflowed,
+                std::mem::take(&mut state.rebinds),
             )
         };
+        for (binding, key) in rebinds {
+            self.choices.set_key(&id, &binding, key);
+        }
         for (level, line) in log {
             self.console.push(level, &id, &line);
         }
@@ -542,6 +599,13 @@ impl ModHost {
                     self.say(&format!("§7{name} sent: {line}"));
                     self.sends.push(line);
                 }
+                ModCommand::OpenScreen => self.open_screen(index),
+                ModCommand::CloseScreen => {
+                    if self.screen.as_deref() == Some(id.as_str()) {
+                        self.screen = None;
+                    }
+                }
+                ModCommand::RenderMap(request) => self.map_requests.push(request),
             }
         }
         if overflowed && !self.slots[index].warned_draw {
@@ -581,6 +645,188 @@ impl ModHost {
         }
     }
 
+    /// The mod at `index` opened a screen: it takes the place of another mod's.
+    fn open_screen(&mut self, index: usize) {
+        let id = self.slots[index].id.clone();
+        if let Some(other) = self.screen.clone().filter(|other| *other != id)
+            && let Some(other) = self.slots.iter().position(|slot| slot.id == other)
+        {
+            self.tell_closed(other, "replaced");
+        }
+        self.screen = Some(id);
+        self.last_escape = None;
+    }
+
+    /// Tells the mod at `index` that its screen was closed, and settles what it did about it.
+    fn tell_closed(&mut self, index: usize, reason: &str) {
+        let mut errors = Vec::new();
+        if let Some(vm) = &self.slots[index].vm {
+            vm.screen_closed(
+                reason,
+                &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                &mut errors,
+            );
+        }
+        self.settle(index, errors);
+    }
+
+    /// The slot of the mod whose screen is open, if it is running.
+    fn screen_slot(&self) -> Option<usize> {
+        let id = self.screen.as_deref()?;
+        self.slots
+            .iter()
+            .position(|slot| slot.id == id && slot.vm.is_some())
+    }
+
+    /// Whether a mod has a screen open.
+    pub fn screen_open(&self) -> bool {
+        self.screen_slot().is_some()
+    }
+
+    /// The game closed the mod's screen: `reason` is `escape` or `game`. The mod is told, and
+    /// may open another.
+    pub fn close_screen(&mut self, reason: &str) {
+        self.guard((), |host| {
+            let Some(index) = host.screen_slot() else {
+                host.screen = None;
+                return;
+            };
+            host.screen = None;
+            host.tell_closed(index, reason);
+        });
+    }
+
+    /// The pointer did something over the open screen, at `at` in GUI units.
+    pub fn screen_pointer(&mut self, pointer: Pointer, at: (f32, f32)) {
+        self.guard((), |host| {
+            let Some(index) = host.screen_slot() else {
+                return;
+            };
+            host.view.borrow_mut().cursor = at;
+            let mut errors = Vec::new();
+            if let Some(vm) = &host.slots[index].vm {
+                vm.screen_pointer(
+                    pointer,
+                    at,
+                    &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                    &mut errors,
+                );
+            }
+            host.settle(index, errors);
+        });
+    }
+
+    /// A key went down while a mod's screen was open. The screen hears of it first; Escape
+    /// closes the screen unless the screen says it took the key, and always when it is
+    /// pressed twice in a row.
+    pub fn screen_key(&mut self, key: KeyCode, text: Option<&str>, shift: bool) {
+        self.guard((), |host| {
+            let Some(index) = host.screen_slot() else {
+                return;
+            };
+            let escape = key == KeyCode::Escape;
+            let again = escape
+                && host
+                    .last_escape
+                    .is_some_and(|last| last.elapsed() <= ESCAPE_AGAIN);
+            host.last_escape = escape.then(Instant::now);
+            if again {
+                host.screen = None;
+                host.tell_closed(index, "escape");
+                return;
+            }
+            let text: Option<String> = text.map(|text| {
+                text.chars()
+                    .filter(|letter| !letter.is_control())
+                    .take(16)
+                    .collect()
+            });
+            let mut errors = Vec::new();
+            let taken = host.slots[index].vm.as_ref().is_some_and(|vm| {
+                vm.screen_key(
+                    crate::key_names::name(Some(key)),
+                    text.as_deref().filter(|text| !text.is_empty()),
+                    shift,
+                    &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                    &mut errors,
+                )
+            });
+            let failed = !errors.is_empty();
+            host.settle(index, errors);
+            // A screen that fails at its keys cannot keep the player in it.
+            if escape && (!taken || failed) && host.screen_slot() == Some(index) {
+                host.screen = None;
+                host.tell_closed(index, "escape");
+            }
+        });
+    }
+
+    /// Whether a mod that is switched on stands in for this part of the game (`replaces` in
+    /// its manifest).
+    pub fn replaces(&self, part: &str) -> bool {
+        self.active
+            && self.slots.iter().any(|slot| {
+                slot.status == Status::Enabled
+                    && slot
+                        .pack
+                        .as_ref()
+                        .is_some_and(|pack| pack.manifest.replaces.iter().any(|p| p == part))
+            })
+    }
+
+    /// The keys of the game's parts a mod may stand in for, as the player has them now.
+    pub fn set_freed_keys(&mut self, freed: Vec<(&'static str, Vec<KeyCode>)>) {
+        self.freed = freed;
+    }
+
+    /// The keys the game's own controls have now: all of them, less those of the parts a
+    /// mod stands in for.
+    fn game_keys(&self) -> Vec<KeyCode> {
+        let mut keys = self.taken.clone();
+        for (part, freed) in &self.freed {
+            if self.replaces(part) {
+                keys.retain(|key| !freed.contains(key));
+            }
+        }
+        keys
+    }
+
+    /// Whether a mod read the entities lately: the game's view should hold them.
+    pub fn wants_entities(&self) -> bool {
+        self.clock < self.entities_until
+    }
+
+    /// The pixels the renderer has still to be given, and the textures it can forget.
+    pub fn take_textures(&mut self) -> (Vec<TextureUpload>, Vec<u32>) {
+        (
+            std::mem::take(&mut self.uploads),
+            std::mem::take(&mut self.dropped),
+        )
+    }
+
+    /// The maps the mods asked to have drawn.
+    pub fn take_map_requests(&mut self) -> Vec<MapRequest> {
+        std::mem::take(&mut self.map_requests)
+    }
+
+    /// A map was drawn into `texture`, its centre at `center`; or, with `None`, it could not
+    /// be. Either way the mod may ask again.
+    /// False if no running mod holds the texture any more.
+    pub fn map_drawn(&mut self, texture: u32, center: Option<[i32; 2]>) -> bool {
+        for slot in &self.slots {
+            let mut state = slot.state.borrow_mut();
+            if let Some(map) = state.maps.iter_mut().find(|map| map.texture == texture) {
+                map.busy = false;
+                if let Some(center) = center {
+                    let count = map.drawn.map_or(0, |(_, count)| count);
+                    map.drawn = Some((center, count.wrapping_add(1)));
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     /// Gives each binding the mod just made its key: the player's choice if they made one,
     /// else its default, unless the game or another mod already has that key.
     fn resolve_bindings(&mut self, index: usize) {
@@ -594,7 +840,7 @@ impl ModHost {
             return;
         }
         let id = self.slots[index].id.clone();
-        let mut used: Vec<KeyCode> = self.taken.clone();
+        let mut used: Vec<KeyCode> = self.game_keys();
         for (other, slot) in self.slots.iter().enumerate() {
             if other != index {
                 used.extend(slot.state.borrow().bindings.iter().filter_map(|b| b.key));
@@ -683,10 +929,15 @@ impl ModHost {
             view.now = host.clock;
             let (in_world, singleplayer, server) =
                 (view.in_world, view.singleplayer, view.server.clone());
-            *host.view.borrow_mut() = view;
             if host.taken != taken {
                 host.taken = taken.to_vec();
             }
+            host.fill_keys(&mut view);
+            // Between frames the camera is the last frame's.
+            if view.camera.is_none() {
+                view.camera = host.view.borrow().camera;
+            }
+            *host.view.borrow_mut() = view;
             host.rotation = host.rotation.wrapping_add(1);
             host.reload_changed();
             if in_world != host.in_world {
@@ -739,6 +990,24 @@ impl ModHost {
         });
     }
 
+    /// The keys that are spoken for, as a mod choosing one for a binding may read them.
+    fn fill_keys(&self, view: &mut HostView) {
+        view.taken = self.game_keys();
+        view.mod_keys = self
+            .slots
+            .iter()
+            .flat_map(|slot| {
+                let state = slot.state.borrow();
+                state
+                    .bindings
+                    .iter()
+                    .filter_map(|binding| binding.key)
+                    .map(|key| (slot.id.clone(), key))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+
     fn flush(&mut self) {
         for slot in &self.slots {
             if let Err(error) = slot.state.borrow_mut().storage.flush() {
@@ -787,11 +1056,19 @@ impl ModHost {
         self.start(index);
     }
 
-    /// A frame: the `frame` event, then the HUD layers if the HUD is shown.
-    pub fn frame(&mut self, seconds: f64, hud: bool) {
+    /// A frame: the `frame` event, the HUD layers if the HUD is shown, then the open screen.
+    /// `view` is the game as it is drawn, which may be later than the last update's.
+    pub fn frame(&mut self, view: Option<HostView>, seconds: f64, hud: bool) {
         self.guard((), |host| {
+            if let Some(mut view) = view {
+                view.now = host.clock;
+                host.fill_keys(&mut view);
+                *host.view.borrow_mut() = view;
+            }
             for slot in &host.slots {
-                slot.state.borrow_mut().draw.clear();
+                let mut state = slot.state.borrow_mut();
+                state.draw.clear();
+                state.screen_draw.clear();
             }
             let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
             let event = Event::Frame(seconds);
@@ -803,23 +1080,40 @@ impl ModHost {
                     vm.draw_hud(budget, errors);
                 }
             });
+            if let Some(index) = host.screen_slot() {
+                let mut errors = Vec::new();
+                if let Some(vm) = &host.slots[index].vm {
+                    vm.draw_screen(&mut budget, &mut errors);
+                }
+                host.settle(index, errors);
+            }
         });
     }
 
-    /// Adds what the mods drew this frame to the HUD's mesh.
-    pub fn append_hud(&self, builder: &mut crate::hud::Builder<'_>) {
+    /// What the mods drew this frame: their HUD layers into `hud`, and the open screen into
+    /// `screen`.
+    pub fn compose(&self, hud: &mut Composite, screen: &mut Composite) {
+        hud.clear();
+        screen.clear();
         for slot in &self.slots {
             if slot.vm.is_some() {
-                slot.state.borrow().draw.append_to(builder);
+                hud.append(&slot.state.borrow().draw);
             }
+        }
+        if let Some(index) = self.screen_slot() {
+            screen.append(&self.slots[index].state.borrow().screen_draw);
         }
     }
 
     /// Whether any mod drew anything this frame.
+    #[cfg(test)]
     pub fn drew(&self) -> bool {
-        self.slots
-            .iter()
-            .any(|slot| slot.vm.is_some() && !slot.state.borrow().draw.is_empty())
+        self.slots.iter().any(|slot| {
+            slot.vm.is_some() && {
+                let state = slot.state.borrow();
+                !state.draw.is_empty() || !state.screen_draw.is_empty()
+            }
+        })
     }
 
     /// A key went down while the player had control: the mods bound to it are told. True if
@@ -953,7 +1247,7 @@ impl ModHost {
         };
         if let Some(key) = key {
             let key_name = crate::key_names::name(Some(key));
-            if self.taken.contains(&key) {
+            if self.game_keys().contains(&key) {
                 return Err(format!("{key_name} is one of the game's own keys."));
             }
             for slot in &self.slots {

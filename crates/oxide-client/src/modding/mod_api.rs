@@ -6,6 +6,8 @@
 //! source text is ever compiled; and Luau's sandbox mode makes every library read-only. The
 //! API holds no file, network or process access at all, so there is nothing to reach.
 
+mod assets;
+mod camera;
 mod chat;
 mod client;
 mod convert;
@@ -15,16 +17,19 @@ mod player;
 pub mod registry;
 mod storage;
 mod ui;
+mod world;
 
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use mlua::{
-    Function, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, Value, VmState, chunk::ChunkMode,
+    FromLuaMulti, Function, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, Value, VmState,
+    chunk::ChunkMode,
 };
 
 use super::{
@@ -74,6 +79,14 @@ impl Budget {
     }
 }
 
+/// A script that is past its time and has gone round its loops and calls this many times
+/// has been running all the while, and is stopped at once. One that has not was kept
+/// waiting, by the system giving its thread's turn to another or by a slow call into the
+/// game, and is given `STALL_ALLOWANCE` longer: the limit is on what a mod does, not on
+/// what the machine was doing meanwhile.
+const BUSY_TURNS: u32 = 20_000;
+const STALL_ALLOWANCE: Duration = Duration::from_millis(100);
+
 struct Timer {
     handle: u32,
     due: f64,
@@ -89,6 +102,34 @@ struct Callbacks {
     timers: Vec<Timer>,
     bindings: Vec<(String, Function)>,
     hud: Vec<(String, Function)>,
+    screen: Option<Screen>,
+}
+
+/// The functions of the screen a mod has open. Each is optional.
+struct Screen {
+    draw: Option<Function>,
+    mouse_pressed: Option<Function>,
+    mouse_released: Option<Function>,
+    mouse_scrolled: Option<Function>,
+    key_pressed: Option<Function>,
+    closed: Option<Function>,
+}
+
+/// Which of the mod's lists a draw call fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Hud,
+    Screen,
+}
+
+/// What a screen is told of the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    /// A button went down: 0 the left, 1 the right, 2 the middle.
+    Pressed(u8),
+    Released(u8),
+    /// The wheel turned by this many notches, away from the player being positive.
+    Scrolled(f32),
 }
 
 impl Callbacks {
@@ -105,6 +146,9 @@ struct Context {
     state: Rc<RefCell<ModState>>,
     view: Rc<RefCell<HostView>>,
     callbacks: Rc<RefCell<Callbacks>>,
+    /// The pack's images, still encoded.
+    images: Rc<BTreeMap<String, Arc<Vec<u8>>>>,
+    target: Rc<Cell<Target>>,
 }
 
 pub struct Vm {
@@ -115,6 +159,8 @@ pub struct Vm {
     canvas: Table,
     deadline: Rc<Cell<Option<Instant>>>,
     late: Rc<Cell<bool>>,
+    /// The turns of loops and calls the script has made in the call it is in.
+    turns: Rc<Cell<u32>>,
     // Last: the handles above are dropped while the VM still stands.
     lua: Lua,
 }
@@ -169,19 +215,24 @@ impl Vm {
         lua.set_memory_limit(pack.manifest.memory_mib as usize * 1024 * 1024)?;
         let deadline = Rc::new(Cell::new(None::<Instant>));
         let late = Rc::new(Cell::new(false));
+        let turns = Rc::new(Cell::new(0_u32));
         {
-            let (deadline, late) = (deadline.clone(), late.clone());
-            let calls = Cell::new(0_u32);
+            let (deadline, late, turns) = (deadline.clone(), late.clone(), turns.clone());
             lua.set_interrupt(move |_| {
                 // The clock is read on one interrupt in sixteen: they come at every call and
                 // every turn of a loop. Once late, every one of them raises again, so a
                 // script that catches the error cannot go on.
-                calls.set(calls.get().wrapping_add(1));
+                let turn = turns.get().saturating_add(1);
+                turns.set(turn);
                 if !late.get()
-                    && calls.get().is_multiple_of(16)
-                    && deadline.get().is_some_and(|d| Instant::now() >= d)
+                    && turn.is_multiple_of(16)
+                    && let Some(deadline) = deadline.get()
                 {
-                    late.set(true);
+                    let now = Instant::now();
+                    if now >= deadline && (turn >= BUSY_TURNS || now >= deadline + STALL_ALLOWANCE)
+                    {
+                        late.set(true);
+                    }
                 }
                 if late.get() {
                     return Err(mlua::Error::runtime("the mod ran past its time limit"));
@@ -193,6 +244,8 @@ impl Vm {
             state,
             view,
             callbacks: Rc::default(),
+            images: Rc::new(pack.images.clone()),
+            target: Rc::new(Cell::new(Target::Hud)),
         };
         let globals = lua.globals();
         for name in ["loadstring", "getfenv", "setfenv", "newproxy", "gcinfo"] {
@@ -229,6 +282,9 @@ impl Vm {
         player::install(&lua, &oxide, &context)?;
         chat::install(&lua, &oxide, &context)?;
         ui::install(&lua, &oxide, &context)?;
+        assets::install(&lua, &oxide, &context)?;
+        world::install(&lua, &oxide, &context)?;
+        camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {
             if let Value::Table(namespace) = value {
@@ -246,11 +302,13 @@ impl Vm {
             canvas,
             deadline,
             late,
+            turns,
             lua,
         };
         let entry: Function = vm.lua.globals().get("require")?;
         vm.deadline.set(Some(Instant::now() + limit));
         vm.late.set(false);
+        vm.turns.set(0);
         let loaded = entry.call::<Value>(pack.manifest.entry.as_str());
         vm.deadline.set(None);
         Ok(match loaded {
@@ -291,20 +349,41 @@ impl Vm {
         budget: &mut Budget,
         errors: &mut Vec<CallError>,
     ) {
+        self.call_for::<()>(function, arguments, budget, errors);
+    }
+
+    /// `call`, for what the function returns: `None` if it failed or was skipped.
+    fn call_for<R: FromLuaMulti>(
+        &self,
+        function: &Function,
+        arguments: impl IntoLuaMulti,
+        budget: &mut Budget,
+        errors: &mut Vec<CallError>,
+    ) -> Option<R> {
         if budget.left.is_zero() {
             budget.skipped += 1;
-            return;
+            return None;
         }
         let started = Instant::now();
         self.late.set(false);
+        self.turns.set(0);
         self.deadline.set(Some(started + budget.per_call));
-        let result = function.call::<()>(arguments);
+        let result = function.call::<R>(arguments);
         self.deadline.set(None);
-        budget.left = budget.left.saturating_sub(started.elapsed());
-        if let Err(error) = result {
-            errors.push(self.describe(&error));
-        }
+        // A call that was kept waiting past its own limit is charged its limit, no more:
+        // the wait was not the mods' doing, and the others' turns are not taken for it.
+        budget.left = budget
+            .left
+            .saturating_sub(started.elapsed().min(budget.per_call));
+        let value = match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                errors.push(self.describe(&error));
+                None
+            }
+        };
         self.late.set(false);
+        value
     }
 
     fn module_function(&self, name: &str) -> Option<Function> {
@@ -434,11 +513,101 @@ impl Vm {
         if layers.is_empty() {
             return;
         }
+        self.size_canvas();
+        self.context.target.set(Target::Hud);
+        for layer in layers {
+            self.call(&layer, &self.canvas, budget, errors);
+        }
+    }
+
+    fn size_canvas(&self) {
         let (width, height) = self.context.view.borrow().gui;
         let _ = self.canvas.raw_set("width", width);
         let _ = self.canvas.raw_set("height", height);
-        for layer in layers {
-            self.call(&layer, &self.canvas, budget, errors);
+    }
+
+    /// One of the open screen's functions.
+    fn screen_function(&self, pick: impl Fn(&Screen) -> &Option<Function>) -> Option<Function> {
+        self.context
+            .callbacks
+            .borrow()
+            .screen
+            .as_ref()
+            .and_then(|screen| pick(screen).clone())
+    }
+
+    /// Runs the open screen's `draw`, which fills the mod's screen list. It is given the
+    /// canvas and the pointer.
+    pub fn draw_screen(&self, budget: &mut Budget, errors: &mut Vec<CallError>) {
+        let Some(draw) = self.screen_function(|screen| &screen.draw) else {
+            return;
+        };
+        self.size_canvas();
+        let (x, y) = self.context.view.borrow().cursor;
+        self.context.target.set(Target::Screen);
+        self.call(&draw, (&self.canvas, x, y), budget, errors);
+        self.context.target.set(Target::Hud);
+    }
+
+    /// Tells the open screen of the pointer, at `x`, `y` in GUI units.
+    pub fn screen_pointer(
+        &self,
+        pointer: Pointer,
+        (x, y): (f32, f32),
+        budget: &mut Budget,
+        errors: &mut Vec<CallError>,
+    ) {
+        match pointer {
+            Pointer::Pressed(button) => {
+                if let Some(function) = self.screen_function(|screen| &screen.mouse_pressed) {
+                    self.call(&function, (x, y, button), budget, errors);
+                }
+            }
+            Pointer::Released(button) => {
+                if let Some(function) = self.screen_function(|screen| &screen.mouse_released) {
+                    self.call(&function, (x, y, button), budget, errors);
+                }
+            }
+            Pointer::Scrolled(notches) => {
+                if let Some(function) = self.screen_function(|screen| &screen.mouse_scrolled) {
+                    self.call(&function, (x, y, notches), budget, errors);
+                }
+            }
+        }
+    }
+
+    /// Tells the open screen of a key, by Beta's name, the text it typed and whether Shift
+    /// is held. True if the screen says it took the key.
+    pub fn screen_key(
+        &self,
+        key: &str,
+        text: Option<&str>,
+        shift: bool,
+        budget: &mut Budget,
+        errors: &mut Vec<CallError>,
+    ) -> bool {
+        let Some(function) = self.screen_function(|screen| &screen.key_pressed) else {
+            return false;
+        };
+        matches!(
+            self.call_for::<Value>(&function, (key, text, shift), budget, errors),
+            Some(Value::Boolean(true))
+        )
+    }
+
+    /// The host closed the mod's screen, and why: `escape`, `game` or `replaced`. The
+    /// screen's `closed` may open another.
+    pub fn screen_closed(&self, reason: &str, budget: &mut Budget, errors: &mut Vec<CallError>) {
+        let closed = self
+            .context
+            .callbacks
+            .borrow_mut()
+            .screen
+            .take()
+            .and_then(|screen| screen.closed);
+        self.context.state.borrow_mut().screen = false;
+        if let Some(closed) = closed {
+            self.call(&closed, reason, budget, errors);
         }
     }
 

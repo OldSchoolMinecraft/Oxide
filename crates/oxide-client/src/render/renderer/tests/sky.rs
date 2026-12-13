@@ -226,6 +226,38 @@ fn rain_and_splashes_render() -> Result<()> {
         "Rain must change visible pixels"
     );
     renderer.rain_mesh.count = count;
+    // Looking up: the rain sheets end ten blocks above the eye, far below the clouds, so
+    // the clouds must not be painted over them.
+    camera.look_at(Vec3::new(8., 67., 13.), Vec3::new(8., 80., 9.));
+    renderer.update_camera(&camera);
+    renderer.snapshot(&camera, &dir.join("rain-under-clouds.png"))?;
+    let over = renderer.capture_image()?;
+    renderer.rain_mesh.count = 0;
+    let clouds = renderer.capture_image()?;
+    renderer.atmosphere.show_clouds = false;
+    let sky = renderer.capture_image()?;
+    renderer.rain_mesh.count = count;
+    let open = renderer.capture_image()?;
+    renderer.atmosphere.show_clouds = true;
+    let change = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| {
+        (0..3).map(|i| u32::from(a[i].abs_diff(b[i]))).sum::<u32>()
+    };
+    let (mut covered, mut under_clouds, mut under_sky) = (0, 0, 0);
+    for (x, y, pixel) in clouds.enumerate_pixels() {
+        if pixel != sky.get_pixel(x, y) {
+            covered += 1;
+            under_clouds += change(over.get_pixel(x, y), pixel);
+            under_sky += change(open.get_pixel(x, y), sky.get_pixel(x, y));
+        }
+    }
+    assert!(covered > 10_000, "the view must hold clouds");
+    // Painted over by clouds of alpha 0.8, the rain changed them a fifth as much as the sky.
+    assert!(
+        under_clouds * 2 > under_sky,
+        "Rain below the clouds must be drawn over them: {under_clouds} against {under_sky}"
+    );
+    camera.look_at(Vec3::new(8., 67., 13.), Vec3::new(8., 65.8, 4.));
+    renderer.update_camera(&camera);
     let mut ambient = crate::ambient_particles::Ambient::default();
     for _ in 0..4 {
         ambient.advance(0.05, &terrain, camera.precise_position());

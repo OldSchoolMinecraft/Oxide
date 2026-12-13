@@ -1,0 +1,423 @@
+//! What mods draw: their HUD layers and screens, as batches of flat shapes with a pipeline
+//! of their own. The batches are drawn inside the HUD pass, the HUD layers between the
+//! game's HUD and its menus and a screen over everything, so screenshots hold them too.
+//!
+//! A mod's images and maps are textures held here by the id the mod host gave them.
+
+use std::{collections::HashMap, ops::Range};
+
+use super::*;
+use crate::modding::mod_ui::{Composite, Material, Source, Vertex};
+
+struct Texture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+#[derive(Default)]
+struct Layer {
+    vertices: Option<wgpu::Buffer>,
+    indices: Option<wgpu::Buffer>,
+    batches: Vec<(wgpu::BindGroup, Range<u32>)>,
+}
+
+pub(super) struct ModDraw {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    screen: wgpu::Buffer,
+    screen_bindings: wgpu::BindGroup,
+    nearest: wgpu::Sampler,
+    linear: wgpu::Sampler,
+    /// One white texel, for plain colours; one clear texel, for no mask.
+    white: wgpu::TextureView,
+    clear: wgpu::TextureView,
+    textures: HashMap<u32, Texture>,
+    /// Layers of the game's GUI sheets, as textures of their own: the font's pages.
+    fonts: HashMap<u32, wgpu::TextureView>,
+    groups: HashMap<Material, wgpu::BindGroup>,
+    /// The HUD layers, then the open screen.
+    layers: [Layer; 2],
+}
+
+fn texel(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) -> wgpu::TextureView {
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("Mod draw texel"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &rgba,
+        )
+        .create_view(&Default::default())
+}
+
+impl ModDraw {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Mod draw"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("mod_draw.wgsl").into()),
+        });
+        let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Mod draw screen"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let picture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Mod draw batch"),
+            entries: &[picture(0), sampler(1), picture(2), sampler(3)],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Mod draw"),
+            bind_group_layouts: &[Some(&screen_layout), Some(&layout)],
+            ..Default::default()
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mod draw"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_mod"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2,
+                        1 => Float32x2,
+                        2 => Float32x2,
+                        3 => Unorm8x4,
+                        4 => Uint32
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_mod"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let screen = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Mod draw screen"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let screen_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mod draw screen"),
+            layout: &screen_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: screen.as_entire_binding(),
+            }],
+        });
+        let make_sampler = |filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Mod draw"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
+        Self {
+            pipeline,
+            layout,
+            screen,
+            screen_bindings,
+            nearest: make_sampler(wgpu::FilterMode::Nearest),
+            linear: make_sampler(wgpu::FilterMode::Linear),
+            white: texel(device, queue, [255; 4]),
+            clear: texel(device, queue, [0; 4]),
+            textures: HashMap::new(),
+            fonts: HashMap::new(),
+            groups: HashMap::new(),
+            layers: Default::default(),
+        }
+    }
+
+    fn has_batches(&self) -> bool {
+        self.layers.iter().any(|layer| !layer.batches.is_empty())
+    }
+
+    /// Draws one of the two layers' batches.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: usize) {
+        let layer = &self.layers[layer];
+        let (Some(vertices), Some(indices)) = (&layer.vertices, &layer.indices) else {
+            return;
+        };
+        if layer.batches.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.screen_bindings, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (group, range) in &layer.batches {
+            pass.set_bind_group(1, group, &[]);
+            pass.draw_indexed(range.clone(), 0, 0..1);
+        }
+    }
+}
+
+impl Renderer {
+    /// Gives a mod's texture its pixels: a new texture, or new pixels for one the same size.
+    pub fn upload_mod_texture(&mut self, id: u32, width: u32, height: u32, rgba: &[u8]) {
+        if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
+            return;
+        }
+        let draw = &mut self.mod_draw;
+        if draw
+            .textures
+            .get(&id)
+            .is_none_or(|held| held.size != (width, height))
+        {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Mod image"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            draw.textures.insert(
+                id,
+                Texture {
+                    texture,
+                    view,
+                    size: (width, height),
+                },
+            );
+            // Groups made for the texture this one replaces show the old one.
+            draw.groups.retain(|material, _| {
+                material.source != Source::Texture(id) && material.mask != Some(id)
+            });
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &draw.textures[&id].texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Forgets a mod's texture: the mod that held it stopped.
+    pub fn drop_mod_texture(&mut self, id: u32) {
+        let draw = &mut self.mod_draw;
+        if draw.textures.remove(&id).is_some() {
+            draw.groups.retain(|material, _| {
+                material.source != Source::Texture(id) && material.mask != Some(id)
+            });
+        }
+    }
+
+    /// The game's GUI sheets were loaded again: the font's pages are new textures.
+    pub(super) fn reset_mod_fonts(&mut self) {
+        let draw = &mut self.mod_draw;
+        draw.fonts.clear();
+        draw.groups
+            .retain(|material, _| !matches!(material.source, Source::Font(_)));
+    }
+
+    fn mod_group(&mut self, material: Material) -> Option<wgpu::BindGroup> {
+        let draw = &mut self.mod_draw;
+        if let Some(group) = draw.groups.get(&material) {
+            return Some(group.clone());
+        }
+        if let Source::Font(layer) = material.source
+            && !draw.fonts.contains_key(&layer)
+        {
+            if layer >= self.ui_texture.depth_or_array_layers() {
+                return None;
+            }
+            let view = self.ui_texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("Mod draw font page"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+            draw.fonts.insert(layer, view);
+        }
+        let picture = match material.source {
+            Source::White => &draw.white,
+            Source::Font(layer) => draw.fonts.get(&layer)?,
+            Source::Texture(id) => &draw.textures.get(&id)?.view,
+        };
+        let mask = match material.mask {
+            Some(id) => &draw.textures.get(&id)?.view,
+            None => &draw.clear,
+        };
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mod draw batch"),
+            layout: &draw.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(picture),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(if material.linear {
+                        &draw.linear
+                    } else {
+                        &draw.nearest
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(mask),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&draw.nearest),
+                },
+            ],
+        });
+        draw.groups.insert(material, group.clone());
+        Some(group)
+    }
+
+    /// This frame's drawing by the mods: their HUD layers, and the open screen. `split` is
+    /// how many of the UI mesh's indices come before the HUD layers: the game's own HUD and
+    /// chat. The rest of the mesh, its menus, is drawn over them.
+    pub fn replace_mod_draw(&mut self, hud: &Composite, screen: &Composite, split: u32) {
+        self.ui_split = split;
+        let (scale, _) = crate::hud::gui_size(self.size);
+        self.queue.write_buffer(
+            &self.mod_draw.screen,
+            0,
+            bytemuck::cast_slice(&[self.size.0 as f32, self.size.1 as f32, scale, 0.]),
+        );
+        for (layer, composite) in [hud, screen].into_iter().enumerate() {
+            let mut batches = Vec::with_capacity(composite.batches.len());
+            for batch in &composite.batches {
+                // A batch whose image is gone is left out.
+                if let Some(group) = self.mod_group(batch.material) {
+                    batches.push((group, batch.indices.clone()));
+                }
+            }
+            let target = &mut self.mod_draw.layers[layer];
+            target.batches = batches;
+            if composite.is_empty() {
+                continue;
+            }
+            upload_dynamic(
+                &self.device,
+                &self.queue,
+                &mut target.vertices,
+                bytemuck::cast_slice(&composite.vertices),
+                wgpu::BufferUsages::VERTEX,
+            );
+            upload_dynamic(
+                &self.device,
+                &self.queue,
+                &mut target.indices,
+                bytemuck::cast_slice(&composite.indices),
+                wgpu::BufferUsages::INDEX,
+            );
+        }
+    }
+
+    pub(super) fn mods_drawn(&self) -> bool {
+        self.mod_draw.has_batches()
+    }
+
+    /// The HUD pass with the mods in it: the game's HUD and its crosshair, the mods' HUD
+    /// layers, the game's menus, then the mods' screen. With nothing of the mods' to draw it
+    /// is the pass as it always was, the crosshair last.
+    pub(super) fn draw_ui_with_mods(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let split = if self.mod_draw.has_batches() {
+            self.ui_split.min(self.hud.count)
+        } else {
+            self.hud.count
+        };
+        pass.set_bind_group(0, &self.bindings, &[]);
+        pass.set_pipeline(&self.hud_pipeline);
+        draw_dynamic_range(pass, &self.hud, 0..split);
+        // The crosshair belongs to the game's HUD: a mod's map covers it, as a menu would.
+        pass.set_pipeline(&self.crosshair_pipeline);
+        draw_dynamic(pass, &self.crosshair);
+        self.mod_draw.draw(pass, 0);
+        if split < self.hud.count {
+            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.set_pipeline(&self.hud_pipeline);
+            draw_dynamic_range(pass, &self.hud, split..self.hud.count);
+        }
+        self.mod_draw.draw(pass, 1);
+    }
+}

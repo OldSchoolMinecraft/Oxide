@@ -82,6 +82,9 @@ pub enum Screen {
     /// Oxide's emote editor, over the world: it draws and takes input itself
     /// (`emote_editor`), so this screen has no buttons of its own.
     EmoteEditor,
+    /// A Lua mod's screen, over the world: the mod draws it and is given its input
+    /// (`app::mods`), so this screen has no buttons of its own.
+    Mod,
 }
 impl Screen {
     fn is_shaders(self) -> bool {
@@ -409,7 +412,8 @@ impl Gui {
             | Screen::Achievements
             | Screen::Death
             | Screen::Respawning
-            | Screen::EmoteEditor => true,
+            | Screen::EmoteEditor
+            | Screen::Mod => true,
             screen if screen.minimap_settings().is_some() => {
                 self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
             }

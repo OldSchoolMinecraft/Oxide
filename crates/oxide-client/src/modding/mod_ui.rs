@@ -1,42 +1,197 @@
-//! What a mod draws on the HUD. A draw callback fills a list of plain shapes; the game turns
-//! the lists into its own UI mesh, so nothing a mod draws reaches the renderer directly.
+//! What a mod draws. A draw callback fills a list of plain vertices, grouped into batches by
+//! what they are drawn with; the renderer draws the batches with a pipeline of its own, so
+//! nothing a mod draws reaches the game's meshes or changes state for anything else.
 //!
-//! This is the stopgap of the design's first phase: text and rectangles through the HUD's
-//! own builder. The mod 2D pipeline (clipping, textures, fonts) replaces it.
+//! A list keeps a transform (as OpenGL's matrix stack: translate, rotate, scale, push and
+//! pop) and at most one mask, an image whose solid or clear parts hide what is drawn. Both
+//! are applied here, on the CPU: a vertex carries its final place and its place in the mask.
+
+use std::ops::Range;
+
+use bytemuck::{Pod, Zeroable};
 
 use crate::{hud::Builder, mesh::Mesh};
 
-/// The vertices one mod may draw in a frame; more is left out.
+/// The vertices one mod may draw in a frame, in each of its lists; more is left out.
 pub const MAX_VERTICES: usize = 20_000;
 /// One call draws at most this many characters.
 pub const MAX_TEXT: usize = 256;
+/// The batches (changes of image, filter or mask) one mod may draw in a frame.
+pub const MAX_BATCHES: usize = 256;
+/// How deep `push` may go.
+pub const MAX_TRANSFORMS: usize = 32;
+/// The game's font is this layer of its GUI sheets.
+const FONT_LAYER: u32 = 3;
+/// Far enough off any screen is the same as off it.
+const FAR: f32 = 65536.;
 
-#[derive(Clone, Debug, PartialEq)]
-enum Shape {
-    Rect {
-        rect: [f32; 4],
-        color: [f32; 3],
-        alpha: f32,
-    },
-    Text {
-        text: String,
-        at: [f32; 2],
-        color: [f32; 3],
-        shadow: bool,
-    },
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Vertex {
+    /// GUI units from the window's top left.
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    /// Where the vertex is in the mask's image, 0 to 1 across it.
+    pub mask: [f32; 2],
+    /// Red, green, blue and alpha.
+    pub color: [u8; 4],
+    /// `MASK_CLEAR` or `MASK_SOLID` when the batch has a mask.
+    pub flags: u32,
 }
 
-#[derive(Debug, Default)]
+/// Drawn only where the mask's image is clear.
+pub const MASK_CLEAR: u32 = 1;
+/// Drawn only where the mask's image is solid.
+pub const MASK_SOLID: u32 = 2;
+
+/// What a batch's colour is multiplied with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// Nothing: a plain colour.
+    White,
+    /// A layer of the game's GUI sheets: its font, or a page of the Unicode glyphs.
+    Font(u32),
+    /// One of the host's textures, by its id: a mod's image or map.
+    Texture(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Material {
+    pub source: Source,
+    /// Smoothed between texels, rather than the nearest one.
+    pub linear: bool,
+    /// The host texture whose alpha masks the batch.
+    pub mask: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub material: Material,
+    pub indices: Range<u32>,
+}
+
+/// `x' = a x + c y + tx`, `y' = b x + d y + ty`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Affine {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
+}
+
+impl Affine {
+    const IDENTITY: Self = Self {
+        a: 1.,
+        b: 0.,
+        c: 0.,
+        d: 1.,
+        tx: 0.,
+        ty: 0.,
+    };
+
+    fn apply(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        [
+            self.a * x + self.c * y + self.tx,
+            self.b * x + self.d * y + self.ty,
+        ]
+    }
+
+    /// `self` after `first`: what OpenGL does to its matrix when one more is applied.
+    fn after(self, first: Self) -> Self {
+        Self {
+            a: self.a * first.a + self.c * first.b,
+            b: self.b * first.a + self.d * first.b,
+            c: self.a * first.c + self.c * first.d,
+            d: self.b * first.c + self.d * first.d,
+            tx: self.a * first.tx + self.c * first.ty + self.tx,
+            ty: self.b * first.tx + self.d * first.ty + self.ty,
+        }
+    }
+
+    fn inverse(self) -> Option<Self> {
+        let determinant = self.a * self.d - self.b * self.c;
+        if !determinant.is_finite() || determinant.abs() < 1e-12 {
+            return None;
+        }
+        let (a, b, c, d) = (
+            self.d / determinant,
+            -self.b / determinant,
+            -self.c / determinant,
+            self.a / determinant,
+        );
+        Some(Self {
+            a,
+            b,
+            c,
+            d,
+            tx: -(a * self.tx + c * self.ty),
+            ty: -(b * self.tx + d * self.ty),
+        })
+    }
+
+    fn finite(self) -> bool {
+        [self.a, self.b, self.c, self.d, self.tx, self.ty]
+            .iter()
+            .all(|v| v.is_finite())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Mask {
+    texture: u32,
+    /// From GUI units to the mask image's 0 to 1.
+    place: Affine,
+    flag: u32,
+}
+
+/// A texture a mod draws with: one of the host's, and how it is sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub texture: u32,
+    pub linear: bool,
+}
+
+#[derive(Debug)]
 pub struct DrawList {
-    shapes: Vec<Shape>,
-    vertices: usize,
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub batches: Vec<Batch>,
+    transform: Affine,
+    stack: Vec<Affine>,
+    mask: Option<Mask>,
     /// A call was left out this frame because the list was full.
     pub overflowed: bool,
 }
 
-/// `0xRRGGBB` as the builder's colour.
-pub fn color(rgb: u32) -> [f32; 3] {
-    [16, 8, 0].map(|shift| f32::from((rgb >> shift) as u8) / 255.)
+impl Default for DrawList {
+    fn default() -> Self {
+        Self {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            batches: Vec::new(),
+            transform: Affine::IDENTITY,
+            stack: Vec::new(),
+            mask: None,
+            overflowed: false,
+        }
+    }
+}
+
+/// `0xRRGGBB` and an alpha from 0 to 1 as a vertex's bytes.
+pub fn color(rgb: u32, alpha: f32) -> [u8; 4] {
+    let alpha = if alpha.is_finite() {
+        alpha.clamp(0., 1.)
+    } else {
+        1.
+    };
+    [
+        (rgb >> 16) as u8,
+        (rgb >> 8) as u8,
+        rgb as u8,
+        (alpha * 255.).round() as u8,
+    ]
 }
 
 /// The width of `text` in GUI units, as the HUD draws it.
@@ -50,42 +205,236 @@ pub fn measure(text: &str, glyph_widths: &[u8; 256]) -> f32 {
 }
 
 impl DrawList {
+    /// Empties the list for a new frame: no drawing, no transform, no mask.
     pub fn clear(&mut self) {
-        self.shapes.clear();
-        self.vertices = 0;
+        self.vertices.clear();
+        self.indices.clear();
+        self.batches.clear();
+        self.transform = Affine::IDENTITY;
+        self.stack.clear();
+        self.mask = None;
         self.overflowed = false;
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.shapes.is_empty()
+        self.indices.is_empty()
     }
 
-    fn room(&mut self, vertices: usize) -> bool {
-        if self.vertices + vertices > MAX_VERTICES {
+    /// Remembers the transform, for `pop` to bring back. False if it is nested too deeply.
+    pub fn push(&mut self) -> bool {
+        if self.stack.len() >= MAX_TRANSFORMS {
+            return false;
+        }
+        self.stack.push(self.transform);
+        true
+    }
+
+    /// Brings back the transform the matching `push` remembered. False if there was none.
+    pub fn pop(&mut self) -> bool {
+        match self.stack.pop() {
+            Some(transform) => {
+                self.transform = transform;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn apply(&mut self, next: Affine) {
+        let combined = self.transform.after(next);
+        if combined.finite() {
+            self.transform = combined;
+        }
+    }
+
+    /// The transform as a new list has it, the mask left as it is.
+    #[cfg(test)]
+    fn clear_transform_for_test(&mut self) {
+        self.transform = Affine::IDENTITY;
+    }
+
+    pub fn translate(&mut self, x: f32, y: f32) {
+        self.apply(Affine {
+            tx: x,
+            ty: y,
+            ..Affine::IDENTITY
+        });
+    }
+
+    /// Turns what is drawn next about the origin, as `glRotatef(degrees, 0, 0, 1)` does:
+    /// clockwise on the screen for a positive angle.
+    pub fn rotate(&mut self, degrees: f32) {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        self.apply(Affine {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            tx: 0.,
+            ty: 0.,
+        });
+    }
+
+    pub fn scale(&mut self, x: f32, y: f32) {
+        self.apply(Affine {
+            a: x,
+            d: y,
+            ..Affine::IDENTITY
+        });
+    }
+
+    /// Hides what is drawn next by `texture`'s alpha over `rect` (as the transform places
+    /// it now): shown only where the image is solid, or only where it is clear. Outside the
+    /// rectangle counts as clear.
+    pub fn set_mask(&mut self, texture: u32, rect: [f32; 4], solid: bool) {
+        let [x, y, width, height] = rect;
+        let to_gui = self.transform.after(Affine {
+            a: width,
+            b: 0.,
+            c: 0.,
+            d: height,
+            tx: x,
+            ty: y,
+        });
+        self.mask = to_gui
+            .inverse()
+            .filter(|place| place.finite())
+            .map(|place| Mask {
+                texture,
+                place,
+                flag: if solid { MASK_SOLID } else { MASK_CLEAR },
+            });
+    }
+
+    pub fn clear_mask(&mut self) {
+        self.mask = None;
+    }
+
+    /// Makes room for `quads` quads drawn with `source`, and returns the material's batch
+    /// ready to take them. False if the list is full.
+    fn room(&mut self, quads: usize, source: Source, linear: bool) -> bool {
+        if self.vertices.len() + quads * 4 > MAX_VERTICES {
             self.overflowed = true;
             return false;
         }
-        self.vertices += vertices;
+        let material = Material {
+            source,
+            linear,
+            mask: self.mask.map(|mask| mask.texture),
+        };
+        if self
+            .batches
+            .last()
+            .is_none_or(|batch| batch.material != material)
+        {
+            if self.batches.len() >= MAX_BATCHES {
+                self.overflowed = true;
+                return false;
+            }
+            let start = self.indices.len() as u32;
+            self.batches.push(Batch {
+                material,
+                indices: start..start,
+            });
+        }
         true
+    }
+
+    /// Adds a quad to the last batch. The corners go round the shape: place, then uv.
+    fn emit(&mut self, corners: [([f32; 2], [f32; 2]); 4], color: [u8; 4]) {
+        let base = self.vertices.len() as u32;
+        let (place, flags) = self
+            .mask
+            .map_or((Affine::IDENTITY, 0), |mask| (mask.place, mask.flag));
+        for (position, uv) in corners {
+            let position = self.transform.apply(position).map(|v| v.clamp(-FAR, FAR));
+            self.vertices.push(Vertex {
+                position,
+                uv,
+                mask: if flags == 0 {
+                    [0.; 2]
+                } else {
+                    place.apply(position)
+                },
+                color,
+                flags,
+            });
+        }
+        self.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        if let Some(batch) = self.batches.last_mut() {
+            batch.indices.end = self.indices.len() as u32;
+        }
     }
 
     /// A filled rectangle in GUI units. Numbers that are not finite draw nothing.
     pub fn rect(&mut self, rect: [f32; 4], rgb: u32, alpha: f32) {
-        if rect.iter().any(|v| !v.is_finite()) || !alpha.is_finite() || !self.room(4) {
+        if rect.iter().any(|v| !v.is_finite()) || !alpha.is_finite() {
             return;
         }
-        // Far enough off any screen is the same as off it.
-        let rect = rect.map(|v| v.clamp(-65536., 65536.));
-        self.shapes.push(Shape::Rect {
-            rect,
-            color: color(rgb),
-            alpha: alpha.clamp(0., 1.),
-        });
+        let [x, y, w, h] = rect.map(|v| v.clamp(-FAR, FAR));
+        if !self.room(1, Source::White, false) {
+            return;
+        }
+        self.emit(
+            [
+                ([x, y + h], [0.; 2]),
+                ([x + w, y + h], [0.; 2]),
+                ([x + w, y], [0.; 2]),
+                ([x, y], [0.; 2]),
+            ],
+            color(rgb, alpha),
+        );
+    }
+
+    /// An image over a rectangle. `uv` is the part of it shown: left, top, right, bottom.
+    pub fn image(&mut self, image: Image, rect: [f32; 4], uv: [f32; 4], rgb: u32, alpha: f32) {
+        let [x, y, w, h] = rect;
+        let [u0, v0, u1, v1] = uv;
+        self.quad(
+            Some(image),
+            [
+                [x, y + h, u0, v1],
+                [x + w, y + h, u1, v1],
+                [x + w, y, u1, v0],
+                [x, y, u0, v0],
+            ],
+            rgb,
+            alpha,
+        );
+    }
+
+    /// Four corners, each a place and a place in the image, in order round the shape. With
+    /// no image the shape is filled with the colour.
+    pub fn quad(&mut self, image: Option<Image>, corners: [[f32; 4]; 4], rgb: u32, alpha: f32) {
+        if corners.iter().flatten().any(|v| !v.is_finite()) || !alpha.is_finite() {
+            return;
+        }
+        let (source, linear) = match image {
+            Some(image) => (Source::Texture(image.texture), image.linear),
+            None => (Source::White, false),
+        };
+        if !self.room(1, source, linear) {
+            return;
+        }
+        self.emit(
+            corners.map(|[x, y, u, v]| ([x.clamp(-FAR, FAR), y.clamp(-FAR, FAR)], [u, v])),
+            color(rgb, alpha),
+        );
     }
 
     /// A line of text in the game's font, `§` colour codes included.
-    pub fn text(&mut self, text: &str, at: [f32; 2], rgb: u32, shadow: bool) {
-        if at.iter().any(|v| !v.is_finite()) {
+    pub fn text(
+        &mut self,
+        text: &str,
+        at: [f32; 2],
+        rgb: u32,
+        alpha: f32,
+        shadow: bool,
+        glyph_widths: &[u8; 256],
+    ) {
+        if at.iter().any(|v| !v.is_finite()) || !alpha.is_finite() {
             return;
         }
         let text: String = text
@@ -93,37 +442,85 @@ impl DrawList {
             .filter(|c| !c.is_control())
             .take(MAX_TEXT)
             .collect();
-        let quads = text.chars().count() * if shadow { 2 } else { 1 };
-        if text.is_empty() || !self.room(quads * 4) {
+        if text.is_empty() {
             return;
         }
-        self.shapes.push(Shape::Text {
-            text,
-            at: at.map(|v| v.clamp(-65536., 65536.)),
-            color: color(rgb),
-            shadow,
-        });
+        let [x, y] = at.map(|v| v.clamp(-FAR, FAR));
+        // The game's own text builder lays the glyphs out, so a mod's text is the HUD's.
+        let mut builder = Builder {
+            mesh: Mesh::default(),
+            scale: 1.,
+            glyph_widths,
+        };
+        let tint = [16, 8, 0].map(|shift| f32::from((rgb >> shift) as u8) / 255.);
+        if shadow {
+            builder.text(&text, x, y, tint);
+        } else {
+            builder.text_plain(&text, x, y, tint);
+        }
+        let alpha = (alpha.clamp(0., 1.) * 255.).round() as u8;
+        for glyph in builder.mesh.vertices.chunks_exact(4) {
+            let layer = if glyph[0].mode == 55. {
+                glyph[0].tile
+            } else {
+                FONT_LAYER
+            };
+            if !self.room(1, Source::Font(layer), false) {
+                return;
+            }
+            let [r, g, b] = glyph[0]
+                .tint
+                .map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+            let corner = |i: usize| ([glyph[i].position[0], glyph[i].position[1]], glyph[i].uv);
+            self.emit(
+                [corner(0), corner(1), corner(2), corner(3)],
+                [r, g, b, alpha],
+            );
+        }
+    }
+}
+
+/// Several lists as one, in the order they were added: what the renderer is given.
+#[derive(Debug, Default)]
+pub struct Composite {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub batches: Vec<Batch>,
+}
+
+impl Composite {
+    pub fn clear(&mut self) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.batches.clear();
     }
 
-    /// Adds the list to the HUD's mesh.
-    pub fn append_to(&self, builder: &mut Builder<'_>) {
-        for shape in &self.shapes {
-            match shape {
-                &Shape::Rect { rect, color, alpha } if alpha >= 1. => builder.solid(rect, color),
-                &Shape::Rect { rect, color, alpha } => builder.alpha(rect, color, alpha),
-                Shape::Text {
-                    text,
-                    at,
-                    color,
-                    shadow,
-                } => {
-                    if *shadow {
-                        builder.text(text, at[0], at[1], *color);
-                    } else {
-                        builder.text_plain(text, at[0], at[1], *color);
-                    }
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    pub fn append(&mut self, list: &DrawList) {
+        let vertex_base = self.vertices.len() as u32;
+        let index_base = self.indices.len() as u32;
+        self.vertices.extend_from_slice(&list.vertices);
+        self.indices
+            .extend(list.indices.iter().map(|index| index + vertex_base));
+        for batch in &list.batches {
+            let indices = batch.indices.start + index_base..batch.indices.end + index_base;
+            match self.batches.last_mut() {
+                Some(last)
+                    if last.material == batch.material && last.indices.end == indices.start =>
+                {
+                    last.indices.end = indices.end;
                 }
+                _ => self.batches.push(Batch {
+                    material: batch.material,
+                    indices,
+                }),
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

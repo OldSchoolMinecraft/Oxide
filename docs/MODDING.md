@@ -4,10 +4,14 @@ Oxide runs mods written in [Luau](https://luau.org), each in its own sandboxed V
 a folder (or a zip of one) with a `mod.json` and scripts; it is not compiled into the
 client, and the client runs the same with or without it.
 
-This is the first part of the mod API: **version 0.1, not frozen**. It covers what a small
-mod needs: events, timers, key bindings, storage, the player and client, chat, and text and
-rectangles on the HUD. What is still to come is listed at the end. Native builds only: the
+This is the mod API as it stands: **version 0.2, not frozen**. It covers events, timers, key
+bindings, storage, the player and client, chat, the other entities, drawing on the HUD with
+text, shapes and the mod's own images, screens of the mod's own, and maps of the terrain
+drawn by the game. What is still to come is listed at the end. Native builds only: the
 browser build has no mods.
+
+Two mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
+small one, and `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the API.
 
 ## Installing a mod
 
@@ -49,6 +53,8 @@ sneak-toggle/
   scripts/
     main.luau          the entry script
     lib/helper.luau    require("lib/helper")
+  assets/
+    icon.png           oxide.assets.image("icon.png")
   README.md
 ```
 
@@ -81,6 +87,7 @@ An `.oxmod` is a zip of the same, with `mod.json` at its top.
 | `uses` | Optional. The features the mod cannot work without. It grants nothing: every mod has the whole API |
 | `depends` | Optional. Other mods this one needs, by id, each with a version range: `{ "some.lib": ">=1.2 <2.0" }`. They start first |
 | `conflicts` | Optional. Ids this mod cannot run beside |
+| `replaces` | Optional. Parts of the game the mod stands in for while it is switched on. Only `"minimap"` so far: the game's own minimap is not drawn, and its keys (menu, zoom, large map, waypoint) are free for mods |
 | `memory_mib` | Optional. The VM's memory limit, 1 to 128; 32 if left out |
 | `authors`, `description`, `scope` | Optional |
 
@@ -118,8 +125,9 @@ return mod
 - Everything goes through one global, `oxide`. `print` writes to the mod's log.
 - `require("lib/helper")` loads `scripts/lib/helper.luau` from the same pack, once. A mod
   cannot require anything outside its own `scripts/` folder.
-- Whatever a mod registers (handlers, timers, bindings, HUD layers, a held sneak control)
-  belongs to it and is taken back when it stops. There is nothing to clean up by hand.
+- Whatever a mod registers (handlers, timers, bindings, HUD layers, an open screen, images,
+  maps, a held sneak control) belongs to it and is taken back when it stops. There is
+  nothing to clean up by hand.
 - Only `oxide.storage` survives a reload or a restart.
 
 ### Working on a mod
@@ -136,9 +144,76 @@ line, under `/mods log`.
 [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp): completion and type checking in an
 editor.
 
+### Drawing
+
+A HUD layer and a screen draw with the same canvas `d`, in GUI units from the window's top
+left: the units the game's own HUD is laid out in, `oxide.client.gui_scale()` pixels each.
+What a mod draws is drawn in the order it asked, HUD layers over the game's HUD and chat and
+under its menus, a screen over everything.
+
+```lua
+local frame = oxide.assets.image("frame.png", { filter = "linear" })
+local hole = oxide.assets.image("hole.png")
+local map = oxide.world.map(256)
+
+oxide.ui.hud("map", function(d)
+	local x, _, z = oxide.player.position()
+	if not x then return end
+	if not map:busy() then
+		map:render({ x = x, y = 64, z = z, radius = 4 })
+	end
+	if map:drawn() then
+		d:mask(hole, 8, 8, 64, 64)        -- the map shows where hole.png is clear
+		d:image(map, 8, 8, 64, 64, { u0 = 0.25, v0 = 0.25, u1 = 0.75, v1 = 0.75 })
+		d:unmask()
+	end
+	d:image(frame, 8, 8, 64, 64)
+	d:push()
+	d:translate(40, 40)
+	d:rotate(45)                              -- about (40, 40), clockwise
+	d:rect(-1, -6, 2, 12, 0xFF0000)
+	d:pop()
+end)
+```
+
+A map is a texture the game draws for the mod, one texel a block, on a worker thread: the
+mod says where and how (`map:render`) and never reads the blocks itself. The picture is
+Rei's Minimap's, block for block: its colours, its shading and its cave view.
+
+### Screens
+
+`oxide.ui.open` shows a screen: a table of functions the game calls while it is open. The
+mod draws it and is told of the pointer and the keys; the game frees the pointer, stops
+the player's controls, and pauses a singleplayer world as its own menus do.
+
+```lua
+local function button(d, x, y, text, mx, my)
+	local over = mx >= x and my >= y and mx < x + 60 and my < y + 14
+	d:rect(x, y, 60, 14, over and 0x666666 or 0x000000, 0.63)
+	d:text(x + 30 - d:measure(text) / 2, y + 3, text)
+	return over
+end
+
+local over_done = false
+oxide.input.bind({ id = "menu", name = "Open the menu", default = "N" }, function()
+	oxide.ui.open({
+		draw = function(d, mx, my)
+			over_done = button(d, d.width / 2 - 30, d.height / 2, "Done", mx, my)
+		end,
+		mouse_pressed = function(x, y, button)
+			if button == 0 and over_done then oxide.ui.close() end
+		end,
+	})
+end)
+```
+
+Escape closes a screen. A screen whose `key_pressed` returns true for `ESCAPE` stays open
+(a key chooser can take the key), but Escape pressed again within a second always closes
+it, as does a `key_pressed` that fails: a screen cannot hold the player in it.
+
 ## The API
 
-Version 0.1. A function's feature is the name a server will be able to block it by; today
+Version 0.2. A function's feature is the name a server will be able to block it by; today
 nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `version`) and
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
@@ -165,13 +240,16 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.client.username() -> string` | `client.read` | The player's name. |
 | `oxide.client.window_size() -> (number, number)` | `client.read` | The window's width and height in pixels. |
 | `oxide.client.gui_size() -> (number, number)` | `client.read` | The window's width and height in GUI units, which HUD layers draw in. |
-| `oxide.client.screen() -> string?` | `client.read` | The name of the screen that is open (`chat`, `pause`, `inventory`, `menu`, ...), or nil while the player has control of the game. |
+| `oxide.client.screen() -> string?` | `client.read` | The name of the screen that is open (`chat`, `pause`, `inventory`, `death`, `menu`, `mod` for a mod's screen, ...), or nil while the player has control of the game. |
 | `oxide.client.in_world() -> boolean` | `client.read` | Whether the player is in a world. |
 | `oxide.client.singleplayer() -> boolean` | `client.read` | Whether that world is a singleplayer one. |
 | `oxide.client.server() -> string?` | `client.read` | The address of the server joined, or nil. |
+| `oxide.client.world() -> string?` | `client.read` | The name of the singleplayer world's folder, or nil on a server. |
+| `oxide.client.gui_scale() -> number` | `client.read` | How many pixels a GUI unit is: 1, 2, 3 or more. |
 | `oxide.input.bind(binding: { id: string, name: string?, default: string? }, pressed: () -> ()) -> ()` | `input` | Gives the mod a key the player can change. `pressed` is called when the key goes down while the player has control of the game. `default` is a key by Beta's name (`R`, `LCONTROL`, `F6`); if something else already has that key the binding starts without one. |
 | `oxide.input.is_down(name: string) -> boolean` | `input` | Whether one of the mod's bindings is held, or one of the game's controls: `forward`, `back`, `left`, `right`, `jump`, `sneak`. A control reads as the player holds it, before any mod's override, and as released while a screen is open. |
 | `oxide.input.key(id: string) -> string?` | `input` | The name of the key a binding has now, or nil if it has none. |
+| `oxide.input.set_key(id: string, key: string?) -> (boolean, string?)` | `input` | Gives one of the mod's own bindings a key by Beta's name, or none with nil. The player's choice is kept. False, with the reason, if the game, another mod or another of the mod's bindings has the key. |
 | `oxide.player.position() -> (number?, number?, number?)` | `player.read` | The player's feet: x, y, z. Nothing outside a world, as with every `player` read. |
 | `oxide.player.look() -> (number?, number?)` | `player.read` | Yaw and pitch in degrees. |
 | `oxide.player.velocity() -> (number?, number?, number?)` | `player.read` | Blocks a tick: x, y, z. |
@@ -184,6 +262,13 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.chat.send(text: string) -> boolean` | `chat.send` | Sends a line of chat as the player: at most 100 characters, 5 lines in 10 seconds. The player sees which mod sent it. False if it was not sent. |
 | `oxide.ui.hud(name: string, draw: (d: Canvas) -> ()) -> ()` | `ui` | Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called every frame the HUD is shown. |
 | `oxide.ui.remove_hud(name: string) -> boolean` | `ui` | Removes a HUD layer. True if there was one. |
+| `oxide.ui.open(screen: Screen) -> boolean` | `ui` | Shows a screen of the mod's over the game and gives it the pointer and the keys; the mod's open screen, if it has one, is replaced. `screen` is a table of the functions listed below, each optional. False if a menu of the game's is open or the player is in no world. |
+| `oxide.ui.close() -> boolean` | `ui` | Closes the mod's screen and gives the player control again. True if one was open. |
+| `oxide.ui.is_open() -> boolean` | `ui` | Whether the mod has a screen open. |
+| `oxide.assets.image(path: string, options: { filter: string? }?) -> Image` | `ui` | An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side. |
+| `oxide.world.map(side: number?) -> Map` | `world.read` | A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4. |
+| `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
+| `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
 
 | Event | Handler | When |
 | --- | --- | --- |
@@ -195,11 +280,55 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 
 | Canvas | Type | What it does |
 | --- | --- | --- |
-| `d:text` | `(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean? }?) -> ()` | Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out). `§` colour codes work. |
+| `d:text` | `(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number? }?) -> ()` | Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out). `§` colour codes work. |
 | `d:rect` | `(self: Canvas, x: number, y: number, width: number, height: number, color: number?, alpha: number?) -> ()` | Fills a rectangle; `alpha` from 0 to 1. |
+| `d:image` | `(self: Canvas, image: Image, x: number, y: number, width: number, height: number, options: { u0: number?, v0: number?, u1: number?, v1: number?, color: number?, alpha: number?, filter: string? }?) -> ()` | Draws an image or a map over a rectangle. `u0`, `v0`, `u1`, `v1` choose the part shown, from 0 to 1 across the image; `color` tints it. |
+| `d:quad` | `(self: Canvas, image: Image?, corners: { number }, color: number?, alpha: number?) -> ()` | Draws a four-cornered shape. `corners` holds 16 numbers: `x`, `y`, `u`, `v` for each corner in order round the shape. With nil for the image the shape is filled with the colour. |
+| `d:push` | `(self: Canvas) -> ()` | Remembers the transform, for `pop` to bring back. At most 32 deep. |
+| `d:pop` | `(self: Canvas) -> ()` | Brings back the transform the matching `push` remembered. |
+| `d:translate` | `(self: Canvas, x: number, y: number) -> ()` | Moves what is drawn next. Transforms apply as OpenGL's do: the last one given is applied to the shape first. |
+| `d:rotate` | `(self: Canvas, degrees: number) -> ()` | Turns what is drawn next about the origin, clockwise on the screen. |
+| `d:scale` | `(self: Canvas, x: number, y: number?) -> ()` | Scales what is drawn next from the origin; `y` is `x` if left out. |
+| `d:mask` | `(self: Canvas, image: Image, x: number, y: number, width: number, height: number, keep: string?) -> ()` | Hides what is drawn next by an image placed over a rectangle: with `clear` (the default) it shows only where the image is clear, with `solid` only where it is solid. Outside the rectangle counts as clear. One mask at a time. |
+| `d:unmask` | `(self: Canvas) -> ()` | Ends the mask. |
 | `d:measure` | `(self: Canvas, text: string) -> number` | The width `text` would be drawn at. |
 | `d.width` | `number` | The window's width in GUI units. |
 | `d.height` | `number` | The window's height in GUI units. |
+
+| Screen | Type | What it does |
+| --- | --- | --- |
+| `screen.draw` | `((d: Canvas, mouse_x: number, mouse_y: number) -> ())?` | Called every frame the screen is open, after the HUD layers. It draws over everything. |
+| `screen.mouse_pressed` | `((x: number, y: number, button: number) -> ())?` | A mouse button went down: 0 the left, 1 the right, 2 the middle. |
+| `screen.mouse_released` | `((x: number, y: number, button: number) -> ())?` | A mouse button came up. |
+| `screen.mouse_scrolled` | `((x: number, y: number, notches: number) -> ())?` | The wheel turned: positive away from the player. |
+| `screen.key_pressed` | `((key: string, text: string?, shift: boolean) -> boolean?)?` | A key went down or repeated, by Beta's name (`ESCAPE`, `RETURN`, `BACK`, `A`), with the text it typed and whether Shift is held. Returning true for `ESCAPE` keeps the screen open; pressing Escape twice in a row always closes it. |
+| `screen.closed` | `((reason: string) -> ())?` | The game closed the screen: `escape`, `game` (another screen took its place, or the world was left) or `replaced` (another mod opened one). Not called when the mod closes or replaces it itself. It may open another screen. |
+
+| Image and Map | Type | What it does |
+| --- | --- | --- |
+| `image.width` | `number` | The image's width in pixels. |
+| `image.height` | `number` | The image's height in pixels. |
+| `image:set_filter` | `(self: Image, filter: string) -> ()` | `nearest` or `linear`: how the image is drawn from now on. |
+| `image:render` | `(self: Map, options: MapOptions) -> boolean` | Maps only. Asks for a picture of the terrain, centred on the block `x`, `z`; it is drawn on a worker and takes the texture's place when done. False while the last one is still being drawn, or outside a world. The options are listed below. |
+| `image:busy` | `(self: Map) -> boolean` | Maps only. Whether a picture is still being drawn. |
+| `image:drawn` | `(self: Map) -> (number?, number?, number?)` | Maps only. The `x` and `z` at the centre of the picture the texture holds, and how many pictures it has held; nothing before the first. |
+
+| Map options | Type | What it does |
+| --- | --- | --- |
+| `options.x` | `number` | The block at the picture's centre. |
+| `options.y` | `number` | The height the depth shading and the cave view are taken from. |
+| `options.z` | `number` |  |
+| `options.radius` | `number?` | How many chunks out from the centre's are drawn, up to 16; 8 if left out. The rest of the picture stays clear. |
+| `options.mode` | `string?` | `surface` (the default) or `cave`: open space around `y`, in green. |
+| `options.lighting` | `string?` | `dynamic` (the default: the sky as it is), `day`, `night` or `none`. |
+| `options.undulate` | `boolean?` | Slopes are lit from one side and shaded on the other. On if left out. |
+| `options.light_angle` | `number?` | The side slopes are lit from, in degrees; -45 if left out. |
+| `options.depth` | `boolean?` | Ground higher than `y` is lighter and lower ground darker. On if left out. |
+| `options.transparency` | `boolean?` | Water, glass and the like show what is under them. On if left out. |
+| `options.environment` | `boolean?` | Grass and leaves take the biome's colour. On if left out. |
+| `options.omit_height` | `boolean?` | Each column is read from its highest block that stops light, not from the top of the world: faster, and blind to glass roofs. On if left out. |
+| `options.hide_snow` | `boolean?` | Snow cover is looked through. Off if left out. |
+| `options.slime` | `boolean?` | Chunks slimes spawn in are tinted red, in the overworld. Off if left out. |
 <!-- api:end -->
 
 ## Limits
@@ -208,11 +337,13 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 
 | | Limit | Past it |
 | --- | --- | --- |
-| Time in one callback | 2 ms; 250 ms to load and for `init`; 50 ms for `shutdown` | The call ends with an error |
-| Time for all mods together | 4 ms in one update, and 4 ms in one frame | The callbacks left over are skipped that time, a different mod first each time |
+| Time in one callback | 2 ms; 250 ms to load and for `init`; 50 ms for `shutdown`. Time the script spent waiting rather than running (the system gave its thread's turn to another, or a call into the game was slow) is forgiven, up to 100 ms | The call ends with an error |
+| Time for all mods together | 4 ms in one update, and 4 ms in one frame. A callback counts for no more than its own limit | The callbacks left over are skipped that time, a different mod first each time |
 | Errors | 5 failed callbacks in 10 seconds | The mod is stopped, with a line in chat. `/mods reload <id>` starts it again |
 | Memory | 32 MiB, or the manifest's `memory_mib` up to 128 | The allocation fails as an error |
-| Drawing | 20,000 vertices a frame; 256 characters a call | The rest is left out |
+| Drawing | 20,000 vertices a frame in the HUD layers, and as many in a screen; 256 changes of image, filter or mask; 256 characters a call | The rest is left out |
+| Images and maps | 64 in all, 16 MiB decoded; an image 1024 pixels a side and 4 MiB as a file; 4 maps | Loading one raises an error |
+| Transforms | `d:push` 32 deep | `d:push` raises an error |
 | Storage | 1 MiB and 256 keys | `storage.set` raises an error |
 | Handlers, timers | 256 each | Adding one raises an error |
 | Bindings, HUD layers | 32 each | Adding one raises an error |
@@ -224,22 +355,29 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 
 There is no file, network, process or clipboard access in the API, for any mod; no way to
 send game packets or to click for the player; and no access to other mods' values or
-storage. The VM has no `io`, `package` or `debug` library, no `loadstring`, `getfenv` or
+storage. A mod reads its own pack's images and nothing else from the disk. A mod's screen
+hears the keys only while it is open, and the player can always close it. The VM has no `io`, `package` or `debug` library, no `loadstring`, `getfenv` or
 `setfenv`, and only source text is ever compiled. Luau's own libraries and the `oxide`
 tables are read-only.
 
 A mod can make the player sneak and can send chat as the player (which the player is shown,
-with the mod's name). A server that minds either has to check on its own side: nothing in
-the client restricts a local mod yet.
+with the mod's name). It can read where the other entities the client knows of are, and
+have a map drawn of the terrain the client has loaded, caves included. A server that minds
+any of these has to check on its own side: nothing in the client restricts a local mod yet.
+The Rei's Minimap mod keeps to the rule its original kept: on a server it shows the cave
+map and each kind of entity only if the server's welcome line allows it. That is the mod's
+own doing, not the API's.
 
 ## Not yet
 
 The design this follows (DocOps `docs/LUA_MODDING.md`) goes much further. Still to come:
 
-- Mod keys on the Controls screen. Until then: `/mods bind`.
-- The mod 2D pipeline: images, fonts, clipping, widgets and custom screens. Today a HUD
-  layer draws text and rectangles only.
-- World, entity and inventory reads; camera, sounds, animations; a movement profile.
+- Mod keys on the Controls screen. Until then: `/mods bind`, or a screen of the mod's own
+  with `oxide.input.set_key`.
+- Fonts of a mod's own, scissor clipping, and widgets made by the game (buttons, lists,
+  text fields): a mod draws and handles its own for now, as `rei-minimap` does.
+- Block, light and inventory reads; drawing in the world; camera, sounds, animations; a
+  movement profile.
 - Mods sent by servers, signed and downloaded over the Hydra channel; feature blocks;
   messages between a mod and a server's plugins.
 - Mods talking to each other. `depends` only orders them for now.

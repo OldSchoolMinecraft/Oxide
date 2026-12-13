@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     path::Path,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub const FORMAT: u64 = 1;
 /// The API this client implements, as major and minor. Major 0 is not frozen: a minor step
 /// may still change what a function does.
-pub const API_VERSION: (u32, u32) = (0, 1);
+pub const API_VERSION: (u32, u32) = (0, 2);
 /// The API's features: the names a manifest may list under `uses`, and the names a server
 /// will be able to block.
 pub const FEATURES: [&str; 17] = [
@@ -41,6 +42,10 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_SCRIPT: u64 = 1024 * 1024;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
+/// An image a mod may load, as the file it is in the pack.
+const MAX_IMAGE: u64 = 4 * 1024 * 1024;
+/// The parts of the game a mod may say it stands in for (`replaces`).
+pub const REPLACEABLE: [&str; 1] = ["minimap"];
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 /// A zip entry may inflate to this many times its packed size, past the first mebibyte.
 const MAX_RATIO: u64 = 200;
@@ -144,6 +149,9 @@ pub struct Manifest {
     pub uses: Vec<String>,
     pub depends: Vec<(String, Range)>,
     pub conflicts: Vec<String>,
+    /// The parts of the game this mod stands in for while it runs, from `REPLACEABLE`: the
+    /// game's own is switched off, and its keys are free.
+    pub replaces: Vec<String>,
     /// `"scope": "server"`: the mod belongs to the server that sent it.
     pub server_scope: bool,
     pub memory_mib: u32,
@@ -268,6 +276,14 @@ impl Manifest {
                 "\"conflicts\" names {other:?}, which is not an id"
             );
         }
+        let replaces = list("replaces", 32)?;
+        for part in &replaces {
+            ensure!(
+                REPLACEABLE.contains(&part.as_str()),
+                "\"replaces\" names {part:?}; a mod can replace: {}",
+                REPLACEABLE.join(", ")
+            );
+        }
         let server_scope = match text("scope", 16)?.as_deref() {
             None | Some("any") => false,
             Some("server") => true,
@@ -297,6 +313,7 @@ impl Manifest {
             uses,
             depends,
             conflicts,
+            replaces,
             server_scope,
             memory_mib,
         })
@@ -325,18 +342,38 @@ fn safe_name(name: &str) -> bool {
         })
 }
 
+/// The path under `assets/` an image is known by, if `name` is one a mod may load.
+fn image_name(name: &str) -> Option<String> {
+    let path = name.strip_prefix("assets/")?;
+    (path.len() > 4 && path.to_ascii_lowercase().ends_with(".png")).then(|| path.to_owned())
+}
+
+/// A pack's files as they were read, before the manifest is understood.
+pub struct Files {
+    pub manifest: Vec<u8>,
+    pub scripts: BTreeMap<String, String>,
+    pub images: BTreeMap<String, Arc<Vec<u8>>>,
+}
+
 /// A pack that passed every check, with its scripts in memory.
 #[derive(Clone, Debug)]
 pub struct Pack {
     pub manifest: Manifest,
     /// The Luau sources by module name (`main`, `shop/window`).
     pub scripts: BTreeMap<String, String>,
+    /// The PNG files under `assets/`, by their path from there, still encoded: a mod asks
+    /// for the ones it draws.
+    pub images: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
 impl Pack {
     /// Reads the pack at `path`: a folder holding `mod.json`, or an `.oxmod` zip of one.
     pub fn open(path: &Path) -> Result<Self> {
-        let (manifest, scripts) = if path.is_dir() {
+        let Files {
+            manifest,
+            scripts,
+            images,
+        } = if path.is_dir() {
             read_folder(path)?
         } else {
             read_zip(path)?
@@ -347,7 +384,11 @@ impl Pack {
             "the entry script scripts/{}.luau is not in the pack",
             manifest.entry
         );
-        Ok(Self { manifest, scripts })
+        Ok(Self {
+            manifest,
+            scripts,
+            images,
+        })
     }
 }
 
@@ -358,13 +399,17 @@ fn script_text(name: &str, bytes: Vec<u8>) -> Result<String> {
     Ok(text)
 }
 
-fn read_folder(root: &Path) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+fn read_folder(root: &Path) -> Result<Files> {
     let manifest = read_capped(&root.join("mod.json"), MAX_MANIFEST)
         .with_context(|| format!("{} has no readable mod.json", root.display()))?;
     let mut scripts = BTreeMap::new();
+    let mut images = BTreeMap::new();
     let mut total = manifest.len() as u64;
     let mut entries = 0;
-    let mut pending = vec![(root.join("scripts"), String::from("scripts"), 1)];
+    let mut pending = vec![
+        (root.join("scripts"), String::from("scripts"), 1),
+        (root.join("assets"), String::from("assets"), 1),
+    ];
     while let Some((folder, prefix, depth)) = pending.pop() {
         let Ok(listing) = std::fs::read_dir(&folder) else {
             continue;
@@ -403,10 +448,23 @@ fn read_folder(root: &Path) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
                     "the pack is larger than {MAX_TOTAL} bytes"
                 );
                 scripts.insert(module, script_text(&name, bytes)?);
+            } else if let Some(image) = image_name(&name) {
+                let bytes = read_capped(&entry.path(), MAX_IMAGE)
+                    .with_context(|| format!("reading {name}"))?;
+                total += bytes.len() as u64;
+                ensure!(
+                    total <= MAX_TOTAL,
+                    "the pack is larger than {MAX_TOTAL} bytes"
+                );
+                images.insert(image, Arc::new(bytes));
             }
         }
     }
-    Ok((manifest, scripts))
+    Ok(Files {
+        manifest,
+        scripts,
+        images,
+    })
 }
 
 fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>> {
@@ -421,16 +479,14 @@ fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_zip(path: &Path) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+fn read_zip(path: &Path) -> Result<Files> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     read_archive(file)
 }
 
 /// Reads a zipped pack. Every entry's name and stated size is checked before any is inflated,
 /// and each read stops at the entry's limit whatever the archive states.
-pub fn read_archive(
-    reader: impl Read + std::io::Seek,
-) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
     let mut archive = zip::ZipArchive::new(reader).context("the pack is not a zip")?;
     ensure!(
         archive.len() <= MAX_ENTRIES,
@@ -460,6 +516,8 @@ pub fn read_archive(
             MAX_MANIFEST
         } else if module_name(&name).is_some() {
             MAX_SCRIPT
+        } else if image_name(&name).is_some() {
+            MAX_IMAGE
         } else {
             MAX_FILE
         };
@@ -480,6 +538,7 @@ pub fn read_archive(
     }
     let mut manifest = None;
     let mut scripts = BTreeMap::new();
+    let mut images = BTreeMap::new();
     for (index, name, limit) in wanted {
         let entry = archive
             .by_index(index)
@@ -490,14 +549,19 @@ pub fn read_archive(
             bytes.len() as u64 <= limit,
             "{name} is larger than {limit} bytes"
         );
-        match module_name(&name) {
-            Some(module) => {
-                scripts.insert(module, script_text(&name, bytes)?);
-            }
-            None => manifest = Some(bytes),
+        if let Some(module) = module_name(&name) {
+            scripts.insert(module, script_text(&name, bytes)?);
+        } else if let Some(image) = image_name(&name) {
+            images.insert(image, Arc::new(bytes));
+        } else {
+            manifest = Some(bytes);
         }
     }
-    Ok((manifest.context("the pack has no mod.json")?, scripts))
+    Ok(Files {
+        manifest: manifest.context("the pack has no mod.json")?,
+        scripts,
+        images,
+    })
 }
 
 /// What a folder pack looks like on disk now: it changes when a file in it is added, removed
@@ -505,7 +569,7 @@ pub fn read_archive(
 pub fn fingerprint(root: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut pending = vec![root.join("scripts")];
+    let mut pending = vec![root.join("scripts"), root.join("assets")];
     let mut files = vec![root.join("mod.json")];
     let mut seen = 0;
     while let Some(folder) = pending.pop() {

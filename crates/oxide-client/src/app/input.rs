@@ -8,6 +8,10 @@ impl App {
             self.emote_editor_button(false, true);
             return;
         }
+        if self.gui.screen == gui::Screen::Mod {
+            self.mod_screen_button(0, true);
+            return;
+        }
         if self.gui.screen != gui::Screen::Game {
             let size = self.window.as_ref().unwrap().inner_size();
             // GuiControlsHMI.mouseClicked: a click off the waiting key's button lets it go.
@@ -63,6 +67,10 @@ impl App {
             self.emote_editor_button(false, false);
             return;
         }
+        if self.gui.screen == gui::Screen::Mod {
+            self.mod_screen_button(0, false);
+            return;
+        }
         if self.emote_wheel.open {
             self.emote_wheel_button(false);
         }
@@ -93,6 +101,10 @@ impl App {
         self.cursor = [position.x as f32, position.y as f32];
         if self.gui.screen == gui::Screen::EmoteEditor {
             self.emote_editor_moved();
+            return;
+        }
+        // A mod's screen reads the pointer when it draws.
+        if self.gui.screen == gui::Screen::Mod {
             return;
         }
         let size = self.window.as_ref().unwrap().inner_size();
@@ -126,6 +138,10 @@ impl App {
     pub(super) fn right_button(&mut self, state: ElementState) {
         if self.gui.screen == gui::Screen::EmoteEditor {
             self.emote_editor_button(true, state == ElementState::Pressed);
+            return;
+        }
+        if self.gui.screen == gui::Screen::Mod {
+            self.mod_screen_button(1, state == ElementState::Pressed);
             return;
         }
         // A right click on the open wheel edits the emote under the pointer, or starts a new
@@ -196,6 +212,7 @@ impl App {
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
         match self.gui.screen {
             gui::Screen::EmoteEditor => self.emote_editor_wheel(wheel_notches(delta)),
+            gui::Screen::Mod => self.mod_screen_wheel(wheel_notches(delta)),
             gui::Screen::Multiplayer => self.scroll_server_list(delta),
             gui::Screen::Singleplayer
             | gui::Screen::TexturePacks
@@ -475,6 +492,9 @@ impl App {
                     event_loop,
                 );
             }
+            // The minimap's keys are a mod's while one stands in for it.
+            KeyCode::KeyM | KeyCode::KeyZ | KeyCode::KeyX | KeyCode::KeyC
+                if !self.native_minimap() => {}
             KeyCode::KeyM => {
                 self.menu_action(gui::Action::MinimapSettings, event_loop);
             }

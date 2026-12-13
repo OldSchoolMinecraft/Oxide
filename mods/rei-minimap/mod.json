@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "id": "rei-minimap",
+  "name": "Rei's Minimap",
+  "version": "1.8.0",
+  "authors": ["ReiFNSK (Rei's Minimap v1.8 for Beta 1.7.3)", "Oxide (this port)"],
+  "description": "Rei's Minimap v1.8: a map of the land around you, with waypoints, a cave view and an entities radar.",
+  "api": "0.2",
+  "entry": "scripts/main.luau",
+  "uses": ["ui", "input", "storage", "client.read", "player.read", "world.read", "entities.read", "chat.read"],
+  "replaces": ["minimap"]
+}

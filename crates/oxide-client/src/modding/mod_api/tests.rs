@@ -28,6 +28,7 @@ fn load_scripts(scripts: &[(&str, &str)], limit: Duration) -> Loaded {
             .iter()
             .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
             .collect(),
+        images: Default::default(),
     };
     Loaded {
         vm: Vm::load(&pack, state.clone(), view.clone(), limit),
@@ -578,7 +579,7 @@ fn chat_lines_are_queued_cleaned_and_limited() {
         .iter()
         .filter_map(|command| match command {
             ModCommand::ChatSend(line) => Some(line.clone()),
-            ModCommand::ChatPrint(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(sent, ["line 1", "line 2", "line 3", "line 4", "line 5"]);
@@ -610,14 +611,8 @@ fn hud_layers_fill_the_draw_list() {
     let mut errors = Vec::new();
     vm.draw_hud(&mut budget(), &mut errors);
     assert_eq!(errors, []);
-    let mut builder = crate::hud::Builder {
-        mesh: Default::default(),
-        scale: 2.,
-        glyph_widths: &[6; 256],
-    };
-    state.borrow().draw.append_to(&mut builder);
     // A rectangle, five letters with their shadows, and five letters without.
-    assert_eq!(builder.mesh.vertices.len(), 4 + 5 * 2 * 4 + 5 * 4);
+    assert_eq!(state.borrow().draw.vertices.len(), 4 + 5 * 2 * 4 + 5 * 4);
     assert!(!state.borrow().draw.overflowed);
 }
 
@@ -637,14 +632,8 @@ fn drawing_past_the_limit_is_left_out() {
     );
     assert_eq!(errors, []);
     assert!(state.borrow().draw.overflowed);
-    let mut builder = crate::hud::Builder {
-        mesh: Default::default(),
-        scale: 1.,
-        glyph_widths: &[6; 256],
-    };
-    state.borrow().draw.append_to(&mut builder);
     assert_eq!(
-        builder.mesh.vertices.len(),
+        state.borrow().draw.vertices.len(),
         crate::modding::mod_ui::MAX_VERTICES
     );
 }
@@ -697,11 +686,11 @@ fn require_loads_the_packs_own_scripts_once() {
 fn has_knows_features_and_functions() {
     let (_, state, _) = running(
         r#"
-        print(oxide.has("ui"), oxide.has("player.set_sneaking"), oxide.has("world.read"), oxide.has("nonsense"))
+        print(oxide.has("ui"), oxide.has("player.set_sneaking"), oxide.has("inventory.read"), oxide.has("nonsense"))
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true false false", "nil 0 1 0.1"]);
+    assert_eq!(log_of(&state), ["true true false false", "nil 0 2 0.2"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -822,4 +811,604 @@ fn long_library_calls_end_promptly() {
         );
         assert!(took < Duration::from_secs(2), "{script} took {took:?}");
     }
+}
+
+fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(width, height, image::Rgba(rgba));
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+/// Loads `main` from a pack that also holds these images, by their path under `assets/`.
+fn running_with(
+    main: &str,
+    images: &[(&str, Vec<u8>)],
+) -> (Vm, Rc<RefCell<ModState>>, Rc<RefCell<HostView>>) {
+    let manifest = Manifest::parse(MANIFEST.as_bytes()).unwrap();
+    let state = Rc::new(RefCell::new(ModState {
+        id: manifest.id.clone(),
+        name: manifest.name.clone(),
+        version: manifest.version.to_string(),
+        ..ModState::default()
+    }));
+    let view = Rc::new(RefCell::new(HostView::default()));
+    let pack = Pack {
+        manifest,
+        scripts: [("main".to_owned(), main.to_owned())].into(),
+        images: images
+            .iter()
+            .map(|(name, bytes)| ((*name).to_owned(), Arc::new(bytes.clone())))
+            .collect(),
+    };
+    match Vm::load(
+        &pack,
+        state.clone(),
+        view.clone(),
+        Duration::from_millis(250),
+    ) {
+        Ok(vm) => (vm, state, view),
+        Err(error) => panic!("the script failed to load: {}", error.message),
+    }
+}
+
+#[test]
+fn images_come_from_the_pack_and_are_drawn() {
+    use crate::modding::mod_ui::Source;
+    let (vm, state, _) = running_with(
+        r#"
+        local dot = oxide.assets.image("dot.png")
+        local soft = oxide.assets.image("assets/art/soft.png", { filter = "linear" })
+        print(dot.width, dot.height, soft.width, soft.height)
+        -- The same file again is the same texture.
+        local again = oxide.assets.image("dot.png")
+        print(pcall(oxide.assets.image, "missing.png"))
+        print(pcall(oxide.assets.image, "broken.png"))
+        print(pcall(oxide.assets.image, "../mod.json"))
+        print(pcall(oxide.assets.image, "dot.png", { filter = "fuzzy" }))
+        oxide.ui.hud("art", function(d)
+            d:image(dot, 10, 20, 8, 4)
+            d:image(soft, 0, 0, 4, 4, { color = 0xFF0000, alpha = 0.5, u0 = 0.25, v1 = 0.5 })
+            d:quad(nil, { 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0 }, 0x00FF00)
+            d:quad(dot, { 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0 })
+            again:set_filter("linear")
+            d:image(again, 0, 0, 1, 1)
+            d:image(dot, 0, 0, 1, 1, { filter = "linear" })
+            print(pcall(d.image, d, 7, 0, 0, 1, 1))
+            print(pcall(d.quad, d, nil, { 1, 2, 3 }))
+            print(pcall(dot.render, dot, { x = 0, y = 0, z = 0 }))
+        end)
+        "#,
+        &[
+            ("dot.png", png(3, 2, [255, 0, 0, 255])),
+            ("art/soft.png", png(8, 8, [0, 0, 255, 128])),
+            ("broken.png", b"not a png at all".to_vec()),
+        ],
+    );
+    let log = log_of(&state);
+    assert_eq!(log[0], "3 2 8 8");
+    assert!(log[1].starts_with("false") && log[1].contains("no image assets/missing.png"));
+    assert!(log[2].starts_with("false") && log[2].contains("not a PNG"));
+    assert!(log[3].starts_with("false"));
+    assert!(log[4].starts_with("false") && log[4].contains("nearest"));
+    {
+        let state = state.borrow();
+        let sizes: Vec<_> = state
+            .textures
+            .iter()
+            .map(|t| (t.width, t.height, t.linear))
+            .collect();
+        assert_eq!(sizes, [(3, 2, false), (8, 8, true)]);
+        // The pixels wait for the renderer.
+        assert_eq!(state.uploads.len(), 2);
+        assert_eq!(state.uploads[0].rgba, [255, 0, 0, 255].repeat(6));
+        assert_eq!(state.uploads[1].rgba.len(), 8 * 8 * 4);
+    }
+    let mut errors = Vec::new();
+    vm.draw_hud(&mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let state = state.borrow();
+    let (dot, soft) = (state.textures[0].id, state.textures[1].id);
+    let batches: Vec<_> = state
+        .draw
+        .batches
+        .iter()
+        .map(|batch| (batch.material.source, batch.material.linear))
+        .collect();
+    assert_eq!(
+        batches,
+        [
+            (Source::Texture(dot), false),
+            (Source::Texture(soft), true),
+            (Source::White, false),
+            (Source::Texture(dot), false),
+            // The two smoothed draws of the same image are one batch.
+            (Source::Texture(dot), true),
+        ]
+    );
+    let first = &state.draw.vertices[..4];
+    assert_eq!(first[3].position, [10., 20.]);
+    assert_eq!(first[1].position, [18., 24.]);
+    assert_eq!((first[3].uv, first[1].uv), ([0., 0.], [1., 1.]));
+    let tinted = &state.draw.vertices[4..8];
+    assert_eq!(tinted[0].color, [255, 0, 0, 128]);
+    assert_eq!((tinted[3].uv, tinted[1].uv), ([0.25, 0.], [1., 0.5]));
+    assert_eq!(state.draw.vertices[8].color, [0, 255, 0, 255]);
+    let log: Vec<String> = state.log.iter().map(|(_, line)| line.clone()).collect();
+    assert!(log[5].starts_with("false"));
+    assert!(log[6].starts_with("false") && log[6].contains("16 numbers"));
+    assert!(log[7].starts_with("false") && log[7].contains("only a map"));
+}
+
+#[test]
+fn transforms_and_masks_reach_the_draw_list() {
+    use crate::modding::mod_ui::{MASK_CLEAR, MASK_SOLID};
+    let (vm, state, _) = running_with(
+        r#"
+        local cut = oxide.assets.image("cut.png")
+        oxide.ui.hud("map", function(d)
+            d:push()
+            d:translate(10, 10)
+            d:rotate(90)
+            d:translate(-10, -10)
+            d:rect(11, 10, 1, 0)
+            d:pop()
+            d:mask(cut, 0, 0, 8, 8)
+            d:rect(4, 4, 0, 0)
+            d:mask(cut, 0, 0, 8, 8, "solid")
+            d:rect(2, 6, 0, 0)
+            d:unmask()
+            d:scale(0.5)
+            d:text(8, 8, "A", 0xFFFFFF, { alpha = 0.25, shadow = false })
+            print(pcall(d.pop, d))
+            print(pcall(d.mask, d, cut, 0, 0, 1, 1, "sideways"))
+            for i = 1, 40 do
+                if not pcall(d.push, d) then print("pushed", i - 1) break end
+            end
+        end)
+        "#,
+        &[("cut.png", png(4, 4, [0, 0, 0, 255]))],
+    );
+    let mut errors = Vec::new();
+    vm.draw_hud(&mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let state = state.borrow();
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+    let vertices = &state.draw.vertices;
+    // A quarter turn about (10, 10) puts (11, 10) under it.
+    assert!(near(vertices[3].position, [10., 11.]));
+    assert_eq!(vertices[3].flags, 0);
+    assert_eq!(vertices[4].flags, MASK_CLEAR);
+    assert!(near(vertices[4].mask, [0.5, 0.5]));
+    assert_eq!(vertices[8].flags, MASK_SOLID);
+    assert!(near(vertices[8].mask, [0.25, 0.75]));
+    // Text at half size, a quarter there.
+    let letter = &vertices[12..16];
+    assert!(near(letter[3].position, [4., 4.]) && near(letter[1].position, [8., 8.]));
+    assert_eq!(letter[0].color[3], 64);
+    assert_eq!(
+        state.draw.batches[1].material.mask,
+        Some(state.textures[0].id)
+    );
+    let log: Vec<String> = state.log.iter().map(|(_, line)| line.clone()).collect();
+    assert!(log[0].starts_with("false") && log[0].contains("without a d:push"));
+    assert!(log[1].starts_with("false") && log[1].contains("clear"));
+    assert_eq!(log[2], "pushed 32");
+}
+
+#[test]
+fn a_screen_draws_and_hears_the_pointer_and_the_keys() {
+    let (vm, state, view) = running(
+        r#"
+        local screen = {
+            draw = function(d, x, y) d:rect(x, y, 2, 2) print("draw", d.width, d.height) end,
+            mouse_pressed = function(x, y, button) print("down", x, y, button) end,
+            mouse_released = function(x, y, button) print("up", x, y, button) end,
+            mouse_scrolled = function(x, y, notches) print("wheel", notches) end,
+            key_pressed = function(key, text, shift)
+                print("key", key, text, shift)
+                return key == "ESCAPE"
+            end,
+            closed = function(reason) print("closed", reason) end,
+        }
+        oxide.events.on("tick", function()
+            print(oxide.ui.is_open(), oxide.ui.open(screen), oxide.ui.is_open())
+        end)
+        oxide.events.on("leave", function() print(oxide.ui.close(), oxide.ui.close()) end)
+        "#,
+    );
+    let mut errors = Vec::new();
+    // Not in a world, and not over one of the game's own menus.
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    view.borrow_mut().in_world = true;
+    view.borrow_mut().screen = Some("pause");
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(state.borrow().commands.is_empty());
+    view.borrow_mut().screen = None;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert_eq!(state.borrow().commands, [ModCommand::OpenScreen]);
+    assert!(state.borrow().screen);
+    // Opened again over itself, it is replaced without another request.
+    view.borrow_mut().screen = Some("mod");
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert_eq!(state.borrow().commands, [ModCommand::OpenScreen]);
+    view.borrow_mut().gui = (427., 240.);
+    view.borrow_mut().cursor = (5., 7.);
+    vm.draw_screen(&mut budget(), &mut errors);
+    vm.screen_pointer(Pointer::Pressed(0), (5., 7.), &mut budget(), &mut errors);
+    vm.screen_pointer(Pointer::Released(1), (6., 8.), &mut budget(), &mut errors);
+    vm.screen_pointer(Pointer::Scrolled(-1.), (6., 8.), &mut budget(), &mut errors);
+    assert!(vm.screen_key("ESCAPE", None, false, &mut budget(), &mut errors));
+    assert!(!vm.screen_key("A", Some("a"), true, &mut budget(), &mut errors));
+    assert_eq!(errors, []);
+    {
+        let state = state.borrow();
+        // The screen draws into its own list, not the HUD's.
+        assert_eq!(state.screen_draw.vertices.len(), 4);
+        assert_eq!(state.screen_draw.vertices[3].position, [5., 7.]);
+        assert!(state.draw.vertices.is_empty());
+    }
+    vm.screen_closed("escape", &mut budget(), &mut errors);
+    assert!(!state.borrow().screen);
+    // Its functions went with it.
+    vm.draw_screen(&mut budget(), &mut errors);
+    vm.screen_pointer(Pointer::Pressed(0), (5., 7.), &mut budget(), &mut errors);
+    assert!(!vm.screen_key("A", None, false, &mut budget(), &mut errors));
+    state.borrow_mut().commands.clear();
+    view.borrow_mut().screen = None;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    vm.emit(&Event::Leave, &mut budget(), &mut errors);
+    assert_eq!(
+        state.borrow().commands,
+        [ModCommand::OpenScreen, ModCommand::CloseScreen]
+    );
+    assert_eq!(errors, []);
+    assert_eq!(
+        log_of(&state),
+        [
+            "false false false",
+            "false false false",
+            "false true true",
+            "true true true",
+            "draw 427 240",
+            "down 5 7 0",
+            "up 6 8 1",
+            "wheel -1",
+            "key ESCAPE nil false",
+            "key A a true",
+            "closed escape",
+            "false true true",
+            "true false",
+        ]
+    );
+}
+
+#[test]
+fn a_map_is_asked_for_and_reports_its_picture() {
+    use crate::modding::mod_events::MapRequest;
+    let (vm, state, view) = running(
+        r#"
+        local map = oxide.world.map(128)
+        print(map.width, map.height, map:busy(), map:drawn())
+        print(pcall(oxide.world.map, 100))
+        oxide.events.on("tick", function()
+            print(map:render({
+                x = 10.7, y = 65.2, z = -20.2, radius = 3, mode = "cave", lighting = "night",
+                undulate = false, hide_snow = true, slime = true, light_angle = 15,
+            }))
+            print(map:render({ x = 0, y = 0, z = 0 }), map:busy())
+            print(pcall(map.render, map, { x = 0, y = 0, z = 0, mode = "sideways" }))
+            print(pcall(map.render, map, { x = 0, z = 0 }))
+        end)
+        oxide.events.on("frame", function() print(map:busy(), map:drawn()) end)
+        oxide.events.on("leave", function()
+            for i = 1, 5 do
+                if not pcall(oxide.world.map) then print("maps", i) break end
+            end
+        end)
+        "#,
+    );
+    let mut errors = Vec::new();
+    // Outside a world nothing is asked for.
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(state.borrow().commands.is_empty());
+    view.borrow_mut().in_world = true;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    let texture = state.borrow().textures[0].id;
+    assert_eq!(
+        state.borrow().commands,
+        [ModCommand::RenderMap(MapRequest {
+            texture,
+            side: 128,
+            center: [10, 65, -21],
+            radius: 3,
+            cave: true,
+            lighting: 2,
+            undulate: false,
+            depth: true,
+            transparency: true,
+            environment: true,
+            omit_height: true,
+            hide_snow: true,
+            slime: true,
+            light_angle: 15.,
+        })]
+    );
+    {
+        // The map starts out clear, and the host says when its picture is there.
+        let mut state = state.borrow_mut();
+        assert_eq!(state.uploads[0].rgba, vec![0; 128 * 128 * 4]);
+        assert!(state.maps[0].busy);
+        state.maps[0].busy = false;
+        state.maps[0].drawn = Some(([10, -21], 1));
+    }
+    vm.emit(&Event::Frame(0.016), &mut budget(), &mut errors);
+    vm.emit(&Event::Leave, &mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let log = log_of(&state);
+    assert_eq!(log[0], "128 128 false nil nil nil");
+    assert!(log[1].starts_with("false") && log[1].contains("64, 128, 256 or 512"));
+    assert_eq!(log[2], "false");
+    assert_eq!(log[3], "false false");
+    assert!(log[4].starts_with("false") && log[5].starts_with("false"));
+    assert_eq!(log[6], "true");
+    assert_eq!(log[7], "false true");
+    assert!(log[8].contains("sideways") && log[9].starts_with("false"));
+    assert_eq!(log[10], "false 10 -21 1");
+    // One map made at the start, and room for three more.
+    assert_eq!(log[11], "maps 4");
+}
+
+#[test]
+fn a_mods_own_bindings_can_be_given_keys() {
+    use winit::keyboard::KeyCode;
+    let (vm, state, view) = running(
+        r#"
+        oxide.input.bind({ id = "a", default = "M" }, function() end)
+        oxide.input.bind({ id = "b" }, function() end)
+        oxide.events.on("tick", function()
+            print(oxide.input.set_key("a", "R"))
+            print(oxide.input.set_key("a", "W"))
+            print(oxide.input.set_key("a", "G"))
+            print(oxide.input.set_key("b", "R"))
+            print(oxide.input.set_key("b", "none"), oxide.input.key("b"))
+            print(oxide.input.set_key("a", nil), oxide.input.key("a"))
+            print(oxide.input.set_key("b", "LCONTROL"), oxide.input.key("b"))
+            print(pcall(oxide.input.set_key, "c", "R"))
+            print(pcall(oxide.input.set_key, "a", "NOKEY"))
+        end)
+        "#,
+    );
+    {
+        let mut view = view.borrow_mut();
+        view.taken = vec![KeyCode::KeyW];
+        view.mod_keys = vec![
+            ("other.mod".into(), KeyCode::KeyG),
+            ("test.mod".into(), KeyCode::KeyM),
+        ];
+    }
+    let mut errors = Vec::new();
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let log = log_of(&state);
+    assert_eq!(log[0], "true nil");
+    assert_eq!(log[1], "false W is one of the game's own keys");
+    assert_eq!(log[2], "false G is another mod's key");
+    assert_eq!(log[3], "false R is another of the mod's own keys");
+    // A call that is not the last in a list gives its first value alone.
+    assert_eq!(log[4], "true nil");
+    assert_eq!(log[5], "true nil");
+    assert_eq!(log[6], "true LCONTROL");
+    assert!(log[7].starts_with("false") && log[7].contains("no binding"));
+    assert!(log[8].starts_with("false") && log[8].contains("no key"));
+    // The host is told, to remember the player's choices.
+    assert_eq!(
+        state.borrow().rebinds,
+        [
+            ("a".to_owned(), Some(KeyCode::KeyR)),
+            ("b".to_owned(), None),
+            ("a".to_owned(), None),
+            ("b".to_owned(), Some(KeyCode::ControlLeft)),
+        ]
+    );
+}
+
+#[test]
+fn entities_and_the_client_are_read_from_the_view() {
+    use crate::modding::mod_events::EntityView;
+    let (vm, state, view) = running(
+        r#"
+        oxide.events.on("tick", function()
+            local list = oxide.entities.list()
+            print(#list)
+            for _, e in list do
+                print(e.id, e.kind, e.species, e.name, e.x, e.y, e.z, e.yaw)
+            end
+            print(oxide.client.gui_scale(), oxide.client.world(), oxide.client.screen())
+        end)
+        "#,
+    );
+    {
+        let mut view = view.borrow_mut();
+        view.gui_scale = 3.;
+        view.world = "New World".into();
+        view.entities = vec![
+            EntityView {
+                id: 7,
+                kind: "player",
+                species: 0,
+                name: "Alex".into(),
+                position: [1.5, 64., -2.5],
+                yaw: 90.,
+            },
+            EntityView {
+                id: 9,
+                kind: "mob",
+                species: 50,
+                name: String::new(),
+                position: [0., 70., 0.],
+                yaw: -45.,
+            },
+        ];
+    }
+    let mut errors = Vec::new();
+    // Outside a world there are no entities and no world.
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(std::mem::take(&mut state.borrow_mut().reads_entities));
+    {
+        let mut view = view.borrow_mut();
+        view.in_world = true;
+        view.singleplayer = true;
+        view.screen = Some("mod");
+    }
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    assert!(state.borrow().reads_entities);
+    assert_eq!(
+        log_of(&state),
+        [
+            "0",
+            "3 nil nil",
+            "2",
+            "7 player nil Alex 1.5 64 -2.5 90",
+            "9 mob 50 nil 0 70 0 -45",
+            "3 New World mod",
+        ]
+    );
+}
+
+#[test]
+fn a_point_of_the_world_is_placed_on_the_screen() {
+    use crate::modding::mod_events::CameraView;
+    let (vm, state, view) = running(
+        r#"
+        oxide.events.on("tick", function()
+            print(oxide.camera.project(100, 64, -10))
+            print(oxide.camera.project(100, 64, 10))
+            print(oxide.camera.project(105, 64, -10))
+            print(oxide.camera.project(0/0, 64, -10))
+        end)
+        "#,
+    );
+    {
+        let mut view = view.borrow_mut();
+        view.gui = (400., 200.);
+        // A camera at (100, 64, 0) looking along -z, a quarter turn wide, twice as wide as tall.
+        view.camera = Some(CameraView {
+            matrix: glam::Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 2., 0.05, 256.),
+            eye: glam::DVec3::new(100., 64., 0.),
+        });
+    }
+    let mut errors = Vec::new();
+    // Outside a world there is nothing to place.
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    view.borrow_mut().in_world = true;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    view.borrow_mut().camera = None;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let log = log_of(&state);
+    assert_eq!(log[..4], ["", "", "", ""]);
+    // Straight ahead is the middle of the screen, ten blocks off.
+    assert_eq!(log[4], "200 100 10");
+    // Behind the camera is nowhere.
+    assert_eq!(log[5], "");
+    // Five to the right at ten away: half way to the right edge at this width of view.
+    let right: Vec<f64> = log[6].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!((right[0] - 250.).abs() < 0.01 && (right[1] - 100.).abs() < 0.01);
+    assert!((right[2] - 125_f64.sqrt()).abs() < 0.001);
+    assert_eq!(log[7], "");
+    // Without a camera, as before the first frame, there is nothing either.
+    assert_eq!(log[8..], ["", "", "", ""]);
+}
+
+#[test]
+fn a_script_kept_waiting_is_not_blamed_for_the_wait() {
+    let (vm, _, _) = running(
+        r#"
+        return {
+            wait = function(stall, milliseconds) stall(milliseconds) return 1 end,
+            spin = function() while true do end end,
+            idle = function(stall) for i = 1, 400 do stall(1) end end,
+            count = function() local n = 0 for i = 1, 100000 do n += i end return n end,
+        }
+        "#,
+    );
+    // What the game does when a mod calls into it and the call is slow, and what the
+    // system does when it gives the thread's turn to another: time passes, and the script
+    // is not running.
+    let stall = vm
+        .lua
+        .create_function(|_, milliseconds: u64| {
+            std::thread::sleep(Duration::from_millis(milliseconds));
+            Ok(())
+        })
+        .unwrap();
+    let function = |name: &str| -> Function { vm.module.as_ref().unwrap().get(name).unwrap() };
+    let limit = Duration::from_millis(2);
+    // Ten times its limit asleep, and it is let finish.
+    let mut budget = Budget::new(limit, Duration::from_secs(1));
+    let mut errors = Vec::new();
+    let waited = vm.call_for::<i32>(
+        &function("wait"),
+        (stall.clone(), 20),
+        &mut budget,
+        &mut errors,
+    );
+    assert_eq!((waited, errors.len()), (Some(1), 0));
+    // It is charged its own limit of the time the mods share, not the wait.
+    assert!(
+        budget.left >= Duration::from_secs(1) - limit,
+        "{:?}",
+        budget.left
+    );
+    // A script that never stops is still stopped at its limit, not after the allowance.
+    let started = Instant::now();
+    vm.call(&function("spin"), (), &mut budget, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].failure, Failure::Time);
+    assert!(
+        started.elapsed() < STALL_ALLOWANCE,
+        "{:?}",
+        started.elapsed()
+    );
+    // So is one that does real work for longer than it may.
+    errors.clear();
+    let tight = Duration::from_micros(50);
+    vm.call(
+        &function("count"),
+        (),
+        &mut Budget::single(tight),
+        &mut errors,
+    );
+    assert_eq!(
+        errors.len(),
+        1,
+        "counting to 100000 takes longer than 50 microseconds"
+    );
+    // One that waits on and on is stopped once the allowance is spent.
+    errors.clear();
+    let started = Instant::now();
+    vm.call(
+        &function("idle"),
+        stall.clone(),
+        &mut Budget::single(limit),
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].failure, Failure::Time);
+    let took = started.elapsed();
+    assert!(
+        took >= STALL_ALLOWANCE && took < Duration::from_millis(390),
+        "{took:?}"
+    );
+    // And the mod runs again afterwards.
+    errors.clear();
+    let again = vm.call_for::<i32>(&function("wait"), (stall, 0), &mut budget, &mut errors);
+    assert_eq!((again, errors.len()), (Some(1), 0));
 }

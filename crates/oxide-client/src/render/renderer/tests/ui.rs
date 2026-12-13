@@ -2609,3 +2609,294 @@ fn classic_creative_inventory_renders() -> Result<()> {
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }
+
+/// Rei's Minimap as the mod draws it, on Beta's own terrain: the square and the round map,
+/// the large map, the radar, waypoints, and each of its screens. The captures go to
+/// `.local/screenshots/rei-minimap` to be looked at beside the original.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "GPU: captures Rei's Minimap, drawn by its Lua mod"]
+fn rei_minimap_mod_renders() -> Result<()> {
+    use crate::modding::{
+        mod_api::Pointer,
+        mod_events::{EntityView, HostView, PlayerView},
+        mod_host::{ModHost, Status},
+        mod_map,
+        mod_pack::tests::scratch,
+        mod_ui::Composite,
+    };
+    use winit::keyboard::KeyCode;
+
+    fn copy_pack(source: &Path, target: &Path) {
+        std::fs::create_dir_all(target).unwrap();
+        for entry in std::fs::read_dir(source).unwrap().flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_pack(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    let atlas = vanilla_test_atlas().or_else(|_| Atlas::load(None, false))?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/rei-minimap");
+    std::fs::create_dir_all(&dir)?;
+
+    // Beta's terrain for a seed, around the player.
+    let seed = 3257840388504953787_i64;
+    let generator = crate::generation::Generator::new(seed);
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.lighting.climate = std::sync::Arc::new(crate::biome::Climate::new(seed));
+    terrain.lighting.colors = std::sync::Arc::new(atlas.colors.clone());
+    for cx in -10..=10 {
+        for cz in -10..=10 {
+            terrain.chunks.insert((cx, cz), generator.chunk(cx, cz));
+        }
+    }
+
+    let root = scratch("render-rei-minimap").join("mods");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/rei-minimap");
+    copy_pack(&source, &root.join("local/rei-minimap"));
+    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
+    let mut host = ModHost::with_keys(
+        root.clone(),
+        None,
+        minimap.clone(),
+        vec![("minimap", minimap)],
+    );
+    let (scale, gui) = crate::hud::gui_size(size);
+    let mut view = HostView {
+        in_world: true,
+        singleplayer: true,
+        world: "New World".into(),
+        username: "Steve".into(),
+        window: size,
+        gui,
+        gui_scale: scale,
+        glyph_widths: atlas.ui.glyph_widths,
+        player: PlayerView {
+            position: [8.5, 70., 8.5],
+            yaw: 30.,
+            ..Default::default()
+        },
+        ..HostView::default()
+    };
+    let mut biomes = mod_map::Biomes::default();
+    let (mut hud, mut screen) = (Composite::default(), Composite::default());
+    // One frame of the game: the mods' update and frame, their maps drawn at once, their
+    // textures handed over, and what they drew given to the renderer.
+    let mut frame = |host: &mut ModHost, renderer: &mut Renderer, view: &HostView| {
+        for _ in 0..2 {
+            host.advance(view.clone(), false, Vec::new(), &[], 0.05);
+            host.frame(Some(view.clone()), 0.05, true);
+            let (uploads, dropped) = host.take_textures();
+            for upload in uploads {
+                renderer.upload_mod_texture(upload.id, upload.width, upload.height, &upload.rgba);
+            }
+            for id in dropped {
+                renderer.drop_mod_texture(id);
+            }
+            for request in host.take_map_requests() {
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let rgba = mod_map::draw(&terrain, Some(seed), &request, &mut biomes, &stop)
+                    .expect("the map is drawn");
+                if host.map_drawn(
+                    request.texture,
+                    Some([request.center[0], request.center[2]]),
+                ) {
+                    renderer.upload_mod_texture(request.texture, request.side, request.side, &rgba);
+                }
+            }
+        }
+        host.compose(&mut hud, &mut screen);
+        renderer.replace_mod_draw(&hud, &screen, u32::MAX);
+        let chat = host.take_chat();
+        let row = host.rows().remove(0);
+        assert!(
+            row.status == Status::Enabled && !chat.iter().any(|line| line.contains("error")),
+            "{chat:#?}"
+        );
+    };
+    let capture = |renderer: &Renderer, name: &str| -> Result<image::RgbaImage> {
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        Ok(pixels)
+    };
+    let press = |host: &mut ModHost,
+                 renderer: &mut Renderer,
+                 view: &HostView,
+                 key: KeyCode,
+                 frame: &mut dyn FnMut(&mut ModHost, &mut Renderer, &HostView)| {
+        let mut held = view.clone();
+        held.keys = vec![key];
+        frame(host, renderer, &held);
+        frame(host, renderer, view);
+    };
+    let click = |host: &mut ModHost, at: (f32, f32)| {
+        host.screen_pointer(Pointer::Pressed(0), at);
+        host.screen_pointer(Pointer::Released(0), at);
+    };
+
+    let blank = capture(&renderer, "0-blank")?;
+    frame(&mut host, &mut renderer, &view);
+    frame(&mut host, &mut renderer, &view);
+    let square = capture(&renderer, "1-square")?;
+    assert_ne!(blank, square);
+    // The map is in the top right corner: the middle of the screen is untouched.
+    assert_eq!(blank.get_pixel(427, 240), square.get_pixel(427, 240));
+    assert_ne!(
+        blank.get_pixel(854 - 74, 74),
+        square.get_pixel(854 - 74, 74)
+    );
+
+    // The menu, and each of its pages.
+    press(&mut host, &mut renderer, &view, KeyCode::KeyM, &mut frame);
+    assert!(host.screen_open());
+    view.screen = Some("mod");
+    frame(&mut host, &mut renderer, &view);
+    let menu = capture(&renderer, "2-menu")?;
+    assert_ne!(square, menu);
+    let centre_x = gui.0 / 2.;
+    let row = |rows: f32, row: f32| ((gui.1 - rows * 10.) / 2.).floor() + row * 10. + 5.;
+    for (index, name) in [
+        (3., "3-minimap-options"),
+        (4., "4-surface-options"),
+        (5., "5-radar-options"),
+        (6., "6-about"),
+    ] {
+        click(&mut host, (centre_x, row(7., index)));
+        frame(&mut host, &mut renderer, &view);
+        let page = capture(&renderer, name)?;
+        assert_ne!(menu, page);
+        // "Back" is under the page, in the middle.
+        host.screen_key(KeyCode::Escape, None, false);
+        view.screen = None;
+        frame(&mut host, &mut renderer, &view);
+        press(&mut host, &mut renderer, &view, KeyCode::KeyM, &mut frame);
+        view.screen = Some("mod");
+        frame(&mut host, &mut renderer, &view);
+    }
+    // Entities Radar on, from its page: the first row.
+    click(&mut host, (centre_x, row(7., 5.)));
+    frame(&mut host, &mut renderer, &view);
+    click(&mut host, (centre_x, row(7., 0.)));
+    frame(&mut host, &mut renderer, &view);
+    host.screen_key(KeyCode::Escape, None, false);
+    view.screen = None;
+    view.entities = vec![
+        EntityView {
+            id: 5,
+            kind: "player",
+            species: 0,
+            name: "Alex".into(),
+            position: [20.5, 70., 8.5],
+            yaw: 90.,
+        },
+        EntityView {
+            id: 6,
+            kind: "animal",
+            species: 90,
+            name: String::new(),
+            position: [8.5, 70., 30.5],
+            yaw: 0.,
+        },
+        EntityView {
+            id: 7,
+            kind: "mob",
+            species: 50,
+            name: String::new(),
+            position: [-10.5, 60., -4.5],
+            yaw: 200.,
+        },
+        EntityView {
+            id: 8,
+            kind: "mob",
+            species: 56,
+            name: String::new(),
+            position: [0.5, 90., 0.5],
+            yaw: 0.,
+        },
+    ];
+    frame(&mut host, &mut renderer, &view);
+    // A waypoint: C, a name, Enter through the fields.
+    press(&mut host, &mut renderer, &view, KeyCode::KeyC, &mut frame);
+    assert!(host.screen_open());
+    view.screen = Some("mod");
+    frame(&mut host, &mut renderer, &view);
+    for letter in ["H", "o", "m", "e"] {
+        host.screen_key(KeyCode::KeyH, Some(letter), false);
+    }
+    frame(&mut host, &mut renderer, &view);
+    capture(&renderer, "7-waypoint-editor")?;
+    for _ in 0..4 {
+        host.screen_key(KeyCode::Enter, None, false);
+    }
+    assert!(!host.screen_open());
+    view.screen = None;
+    // Walk away from it, so that it is off the small map's edge.
+    view.player.position = [8.5 + 90., 70., 8.5 - 40.];
+    frame(&mut host, &mut renderer, &view);
+    frame(&mut host, &mut renderer, &view);
+    capture(&renderer, "8-square-radar-waypoint")?;
+    view.player.position = [8.5, 70., 8.5];
+    frame(&mut host, &mut renderer, &view);
+    frame(&mut host, &mut renderer, &view);
+
+    // The waypoints list.
+    press(&mut host, &mut renderer, &view, KeyCode::KeyM, &mut frame);
+    view.screen = Some("mod");
+    frame(&mut host, &mut renderer, &view);
+    let below = ((gui.1 + 70.) / 2.).floor() + 7. + 7.;
+    click(&mut host, (centre_x, below));
+    frame(&mut host, &mut renderer, &view);
+    capture(&renderer, "9-waypoints")?;
+    // Back, Keyconfig.
+    click(
+        &mut host,
+        (centre_x - 45., ((gui.1 + 90.) / 2.).floor() + 14.),
+    );
+    frame(&mut host, &mut renderer, &view);
+    click(&mut host, (centre_x + 65., below));
+    frame(&mut host, &mut renderer, &view);
+    capture(&renderer, "10-keyconfig")?;
+    host.screen_key(KeyCode::Escape, None, false);
+    view.screen = None;
+    frame(&mut host, &mut renderer, &view);
+
+    // The round map: Minimap Options, Map Shape.
+    press(&mut host, &mut renderer, &view, KeyCode::KeyM, &mut frame);
+    view.screen = Some("mod");
+    frame(&mut host, &mut renderer, &view);
+    click(&mut host, (centre_x, row(7., 3.)));
+    frame(&mut host, &mut renderer, &view);
+    click(&mut host, (centre_x, row(10., 0.)));
+    frame(&mut host, &mut renderer, &view);
+    host.screen_key(KeyCode::Escape, None, false);
+    view.screen = None;
+    frame(&mut host, &mut renderer, &view);
+    frame(&mut host, &mut renderer, &view);
+    let round = capture(&renderer, "11-round")?;
+    assert_ne!(square, round);
+    // Zoomed in, and the zoom shown under the map.
+    press(&mut host, &mut renderer, &view, KeyCode::KeyZ, &mut frame);
+    for _ in 0..12 {
+        frame(&mut host, &mut renderer, &view);
+    }
+    capture(&renderer, "12-round-zoom")?;
+    // The large map, with the waypoints named while the zoom key is held.
+    press(&mut host, &mut renderer, &view, KeyCode::KeyX, &mut frame);
+    let mut held = view.clone();
+    held.keys = vec![KeyCode::KeyZ];
+    frame(&mut host, &mut renderer, &view);
+    frame(&mut host, &mut renderer, &held);
+    let large = capture(&renderer, "13-large")?;
+    assert_ne!(round, large);
+    assert_ne!(blank.get_pixel(427, 300), large.get_pixel(427, 300));
+    drop(host);
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    Ok(())
+}

@@ -416,6 +416,8 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
         let (depth, depth_view) = depth_texture(&device, size);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mod_draw = mod_draw::ModDraw::new(&device, &queue, format);
         let mut renderer = Self {
             #[cfg(debug_assertions)]
             prism_final: None,
@@ -518,6 +520,10 @@ impl Renderer {
             view_overlays: DynamicMesh::default(),
             hud_pipeline,
             crosshair_pipeline,
+            #[cfg(not(target_arch = "wasm32"))]
+            mod_draw,
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_split: u32::MAX,
             bindings,
             uniform,
             vertices,

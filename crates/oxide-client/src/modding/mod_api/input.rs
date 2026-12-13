@@ -94,5 +94,55 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 .map(|key| crate::key_names::name(Some(key))))
         })?,
     )?;
+    let rebinding = context.clone();
+    input.raw_set(
+        "set_key",
+        lua.create_function(move |_, (id, key): (String, Option<String>)| {
+            let key = match key.as_deref() {
+                None => None,
+                Some(name) if name.eq_ignore_ascii_case("none") => None,
+                Some(name) => Some(crate::key_names::from_name(name).ok_or_else(|| {
+                    mlua::Error::runtime(format!(
+                        "there is no key \"{name}\"; keys go by Beta's names, such as R, LCONTROL or F6"
+                    ))
+                })?),
+            };
+            let mut state = rebinding.state.borrow_mut();
+            let Some(at) = state.bindings.iter().position(|binding| binding.id == id) else {
+                return Err(mlua::Error::runtime(format!(
+                    "the mod has no binding \"{id}\""
+                )));
+            };
+            if let Some(key) = key {
+                let name = crate::key_names::name(Some(key));
+                let view = rebinding.view.borrow();
+                if view.taken.contains(&key) {
+                    return Ok((false, Some(format!("{name} is one of the game's own keys"))));
+                }
+                if view
+                    .mod_keys
+                    .iter()
+                    .any(|(owner, other)| *owner != state.id && *other == key)
+                {
+                    return Ok((false, Some(format!("{name} is another mod's key"))));
+                }
+                if state
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .any(|(other, binding)| other != at && binding.key == Some(key))
+                {
+                    return Ok((
+                        false,
+                        Some(format!("{name} is another of the mod's own keys")),
+                    ));
+                }
+            }
+            state.bindings[at].key = key;
+            state.bindings[at].pending = false;
+            state.rebinds.push((id, key));
+            Ok((true, None))
+        })?,
+    )?;
     oxide.raw_set("input", input)
 }

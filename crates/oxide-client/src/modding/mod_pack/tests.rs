@@ -240,15 +240,26 @@ fn folder_pack_needs_its_manifest_and_entry() {
 #[test]
 fn zipped_pack_is_read() {
     let manifest = manifest("zipped.mod", "");
-    let (found, scripts) = read_archive(zipped(&[
+    let Files {
+        manifest: found,
+        scripts,
+        images,
+    } = read_archive(zipped(&[
         ("mod.json", manifest.as_bytes()),
         ("scripts/main.luau", b"return {}"),
         ("scripts/lib/a.luau", b"return 1"),
         ("assets/textures/icon.png", &[0x89, b'P', b'N', b'G']),
+        ("assets/notes.txt", b"not an image"),
     ]))
     .unwrap();
     assert_eq!(found, manifest.as_bytes());
     assert_eq!(scripts.keys().collect::<Vec<_>>(), ["lib/a", "main"]);
+    // Images are kept, still encoded, by their path under assets/; nothing else is read.
+    assert_eq!(images.keys().collect::<Vec<_>>(), ["textures/icon.png"]);
+    assert_eq!(
+        **images.get("textures/icon.png").unwrap(),
+        [0x89, b'P', b'N', b'G']
+    );
 
     let root = scratch("zipped-pack");
     let file = root.join("zipped.oxmod");

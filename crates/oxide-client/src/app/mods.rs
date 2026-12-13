@@ -30,6 +30,29 @@ pub(crate) fn taken_keys(options: &settings::Settings) -> Vec<KeyCode> {
     keys
 }
 
+/// The keys of the parts of the game a mod may stand in for (`replaces` in its manifest):
+/// free for mods while one does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn freed_keys(options: &settings::Settings) -> Vec<(&'static str, Vec<KeyCode>)> {
+    vec![(
+        "minimap",
+        options.bindings[settings::MINIMAP_BINDINGS].to_vec(),
+    )]
+}
+
+/// What the game holds for its mods' drawing.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct Drawing {
+    /// This frame's HUD layers and screen, as the renderer takes them.
+    hud: mod_ui::Composite,
+    screen: mod_ui::Composite,
+    /// The maps being drawn for mods.
+    maps: mod_map::Maps,
+    /// A mod's screen is the one the game is showing.
+    shown: bool,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl App {
     /// The name mods know the open screen by; `None` while the player has control.
@@ -53,11 +76,12 @@ impl App {
             Screen::Death | Screen::Respawning => "death",
             Screen::Sleep => "sleep",
             Screen::Sign => "sign",
+            Screen::Mod => "mod",
             _ => "menu",
         })
     }
 
-    fn mod_view(&self) -> mod_events::HostView {
+    fn mod_view(&self, camera: Option<&Camera>) -> mod_events::HostView {
         let window = self.window.as_ref().map_or((0, 0), |window| {
             let size = window.inner_size();
             (size.width, size.height)
@@ -65,16 +89,36 @@ impl App {
         let pose = self.camera.network_pose();
         let held = self.gui.options.movement_keys(&self.keys);
         let control = |key| self.captured && held.contains(&key);
+        let (gui_scale, gui) = hud::gui_size(window);
+        let singleplayer =
+            self.local_server.is_some() || self.remote.as_ref().is_some_and(|s| s.is_local());
         mod_events::HostView {
             now: 0.,
             username: self.options.username.clone(),
             window,
-            gui: hud::gui_size(window).1,
+            gui,
+            gui_scale,
+            cursor: (self.cursor[0] / gui_scale, self.cursor[1] / gui_scale),
             screen: self.mod_screen(),
             in_world: self.remote.is_some(),
-            singleplayer: self.local_server.is_some()
-                || self.remote.as_ref().is_some_and(|s| s.is_local()),
+            singleplayer,
             server: self.options.server.clone().unwrap_or_default(),
+            world: if singleplayer {
+                self.playing_world.clone()
+            } else {
+                String::new()
+            },
+            camera: camera.map(|camera| mod_events::CameraView {
+                matrix: camera.relative_matrix(window.0 as f32 / window.1.max(1) as f32),
+                eye: camera.precise_position(),
+            }),
+            entities: if self.mods.wants_entities() {
+                self.mod_entities()
+            } else {
+                Vec::new()
+            },
+            taken: Vec::new(),
+            mod_keys: Vec::new(),
             player: mod_events::PlayerView {
                 position: self.player.feet.to_array(),
                 yaw: pose.yaw,
@@ -103,6 +147,51 @@ impl App {
         }
     }
 
+    /// The other entities, as a mod reads them.
+    fn mod_entities(&self) -> Vec<mod_events::EntityView> {
+        use crate::entities::Kind;
+        let Some(session) = &self.remote else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        session
+            .entities
+            .tracked
+            .iter()
+            .filter(|(id, _)| **id != 0 && Some(**id) != session.entities.own_id)
+            .map(|(id, entity)| {
+                let (feet, yaw) = entity.transform(now);
+                let (kind, name) = match &entity.kind {
+                    Kind::Player(name) => ("player", name.clone()),
+                    // EntityAnimal: pig, sheep, cow, chicken and wolf.
+                    Kind::Mob(90..=93 | 95) => ("animal", String::new()),
+                    Kind::Mob(94) => ("squid", String::new()),
+                    Kind::Mob(55) => ("slime", String::new()),
+                    Kind::Mob(_) => ("mob", String::new()),
+                    Kind::Item { .. } => ("item", String::new()),
+                    Kind::Painting { .. } => ("painting", String::new()),
+                    Kind::Object { .. } => ("object", String::new()),
+                };
+                mod_events::EntityView {
+                    id: *id,
+                    kind,
+                    species: match entity.kind {
+                        Kind::Mob(species) => species,
+                        _ => 0,
+                    },
+                    name,
+                    position: feet.to_array(),
+                    yaw: yaw.to_degrees(),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the game's own minimap is the one in use: not while a mod stands in for it.
+    pub(super) fn native_minimap(&self) -> bool {
+        !self.mods.replaces("minimap")
+    }
+
     /// Before the player's tick: the mods' timers, the session's events and the ticks owed.
     pub(super) fn update_mods(&mut self, paused: bool) {
         let chat = self
@@ -114,37 +203,144 @@ impl App {
         if self.mods.idle() {
             return;
         }
-        let view = self.mod_view();
+        if self.remote.is_none() {
+            // The world is gone, and the maps being drawn of it with it.
+            for texture in self.mod_draw.maps.cancel() {
+                self.mods.map_drawn(texture, None);
+            }
+        }
+        self.sync_mod_screen();
+        let view = self.mod_view(None);
         let taken = taken_keys(&self.gui.options);
+        self.mods.set_freed_keys(freed_keys(&self.gui.options));
         self.mods.update(view, paused, chat, &taken);
         self.apply_mods();
+        self.sync_mod_screen();
     }
 
-    /// A frame: the mods' `frame` event and their HUD layers, where the game's HUD shows.
-    pub(super) fn mods_frame(&mut self, seconds: f64) {
-        if self.mods.idle() {
+    /// A frame: the mods' `frame` event, their HUD layers where the game's HUD shows, and
+    /// the open screen; then their textures go to the renderer. `camera` is the one the
+    /// frame is drawn from.
+    pub(super) fn mods_frame(&mut self, camera: &Camera, seconds: f64) {
+        if !self.mods.idle() {
+            self.sync_mod_screen();
+            let hud = self.hud_visible
+                && self.remote.is_some()
+                && self.gui.shows_world()
+                && self.emote_editor.is_none();
+            let view = self.mod_view(Some(camera));
+            self.mods.frame(Some(view), seconds, hud);
+            self.apply_mods();
+            self.sync_mod_screen();
+        }
+        // A mod that stopped leaves textures to forget, even if it was the last one. New
+        // textures come before the maps' pictures: a map starts out clear.
+        let (uploads, dropped) = self.mods.take_textures();
+        if let Some(renderer) = &mut self.renderer {
+            for upload in uploads {
+                renderer.upload_mod_texture(upload.id, upload.width, upload.height, &upload.rgba);
+            }
+            for id in dropped {
+                renderer.drop_mod_texture(id);
+            }
+        }
+        if !self.mods.idle() {
+            for picture in self.mod_draw.maps.finished() {
+                let drawn = !picture.rgba.is_empty();
+                // A mod that stopped meanwhile has no use for the picture.
+                if self
+                    .mods
+                    .map_drawn(picture.texture, drawn.then_some(picture.center))
+                    && drawn
+                    && let Some(renderer) = &mut self.renderer
+                {
+                    renderer.upload_mod_texture(
+                        picture.texture,
+                        picture.side,
+                        picture.side,
+                        &picture.rgba,
+                    );
+                }
+            }
+        }
+        self.mods
+            .compose(&mut self.mod_draw.hud, &mut self.mod_draw.screen);
+    }
+
+    /// Hands the renderer what the mods drew this frame. `split` is how much of the UI's
+    /// mesh, in indices, their HUD layers are drawn over: the game's HUD and chat.
+    pub(super) fn draw_mods(&mut self, split: u32) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.replace_mod_draw(&self.mod_draw.hud, &self.mod_draw.screen, split);
+        }
+    }
+
+    /// Keeps the game's screen and the mods' in step: a screen a mod opened is shown, one
+    /// it closed gives way to the game, and one the game replaced is closed for the mod.
+    fn sync_mod_screen(&mut self) {
+        let wanted = self.mods.screen_open();
+        let showing = self.gui.screen == gui::Screen::Mod;
+        if self.mod_draw.shown && !showing {
+            // The game put another screen in its place, or left the world.
+            self.mod_draw.shown = false;
+            if wanted {
+                self.mods.close_screen("game");
+                self.apply_mods();
+            }
             return;
         }
-        let hud = self.hud_visible
-            && self.remote.is_some()
-            && self.gui.shows_world()
-            && self.emote_editor.is_none();
-        self.mods.frame(seconds, hud);
-        self.apply_mods();
+        if wanted && !showing {
+            if self.gui.screen == gui::Screen::Game && self.remote.is_some() {
+                self.gui.screen = gui::Screen::Mod;
+                self.mod_draw.shown = true;
+                self.capture(false);
+            } else {
+                self.mods.close_screen("game");
+                self.apply_mods();
+            }
+        } else if !wanted && showing {
+            self.gui.screen = gui::Screen::Game;
+            self.mod_draw.shown = false;
+            self.capture(true);
+        }
     }
 
-    /// What the mods drew this frame, as part of the UI's mesh.
-    pub(super) fn mods_hud_mesh(&self, size: (u32, u32)) -> Option<Mesh> {
-        if !self.mods.drew() {
-            return None;
-        }
-        let mut builder = hud::Builder {
-            mesh: Mesh::default(),
-            scale: hud::gui_size(size).0,
-            glyph_widths: &self.atlas.ui.glyph_widths,
+    /// The pointer, in the GUI units a mod's screen is told of it in.
+    fn mod_pointer(&self) -> (f32, f32) {
+        let size = self.window.as_ref().map_or((0, 0), |window| {
+            let size = window.inner_size();
+            (size.width, size.height)
+        });
+        let scale = hud::gui_size(size).0;
+        (self.cursor[0] / scale, self.cursor[1] / scale)
+    }
+
+    /// A mouse button over a mod's screen: 0 the left, 1 the right, 2 the middle.
+    pub(super) fn mod_screen_button(&mut self, button: u8, pressed: bool) {
+        let pointer = if pressed {
+            mod_api::Pointer::Pressed(button)
+        } else {
+            mod_api::Pointer::Released(button)
         };
-        self.mods.append_hud(&mut builder);
-        Some(builder.mesh)
+        self.mods.screen_pointer(pointer, self.mod_pointer());
+        self.apply_mods();
+        self.sync_mod_screen();
+    }
+
+    pub(super) fn mod_screen_wheel(&mut self, notches: f32) {
+        self.mods
+            .screen_pointer(mod_api::Pointer::Scrolled(notches), self.mod_pointer());
+        self.apply_mods();
+        self.sync_mod_screen();
+    }
+
+    /// A key pressed or repeating while a mod's screen is open.
+    pub(super) fn mod_screen_key(&mut self, key: KeyCode, text: Option<&str>) {
+        let shift =
+            self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+        self.mods.screen_key(key, text, shift);
+        self.apply_mods();
+        self.sync_mod_screen();
     }
 
     /// A key pressed while the player has control: the mods bound to it hear of it.
@@ -278,6 +474,17 @@ impl App {
     /// The one place the mods' requests reach the game: lines for the player's chat, and
     /// lines to send as the player.
     fn apply_mods(&mut self) {
+        for request in self.mods.take_map_requests() {
+            match &self.remote {
+                Some(session) => self
+                    .mod_draw
+                    .maps
+                    .start(&session.terrain, session.seed, request),
+                None => {
+                    self.mods.map_drawn(request.texture, None);
+                }
+            }
+        }
         // Outside a world there is no chat to show them in: they wait for one.
         if self.remote.is_none() {
             return;
@@ -302,10 +509,14 @@ impl App {
 #[cfg(target_arch = "wasm32")]
 impl App {
     pub(super) fn update_mods(&mut self, _paused: bool) {}
-    pub(super) fn mods_frame(&mut self, _seconds: f64) {}
-    pub(super) fn mods_hud_mesh(&self, _size: (u32, u32)) -> Option<Mesh> {
-        None
+    pub(super) fn mods_frame(&mut self, _camera: &Camera, _seconds: f64) {}
+    pub(super) fn draw_mods(&mut self, _split: u32) {}
+    pub(super) fn native_minimap(&self) -> bool {
+        true
     }
+    pub(super) fn mod_screen_button(&mut self, _button: u8, _pressed: bool) {}
+    pub(super) fn mod_screen_wheel(&mut self, _notches: f32) {}
+    pub(super) fn mod_screen_key(&mut self, _key: KeyCode, _text: Option<&str>) {}
     pub(super) fn mods_key(&mut self, _key: KeyCode) {}
     pub(super) fn mod_sneak(&self) -> Option<bool> {
         None

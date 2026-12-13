@@ -55,5 +55,21 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             Ok((view.in_world && !view.singleplayer).then(|| view.server.clone()))
         })?,
     )?;
+    let view = context.view.clone();
+    client.raw_set(
+        "gui_scale",
+        lua.create_function(move |_, ()| Ok(view.borrow().gui_scale))?,
+    )?;
+    let view = context.view.clone();
+    client.raw_set(
+        "world",
+        lua.create_function(move |_, ()| {
+            let view = view.borrow();
+            Ok(
+                (view.in_world && view.singleplayer && !view.world.is_empty())
+                    .then(|| view.world.clone()),
+            )
+        })?,
+    )?;
     oxide.raw_set("client", client)
 }

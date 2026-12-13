@@ -233,11 +233,6 @@ impl Renderer {
         if !self.underwater {
             self.draw_effects(&mut pass);
         }
-        if self.rain_mesh.count > 0 {
-            // Weather effects use the same depth buffer as the world.
-            pass.set_pipeline(&self.rain_pipeline);
-            draw_dynamic(&mut pass, &self.rain_mesh);
-        }
         if self.lightning_mesh.count > 0 {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
@@ -250,6 +245,12 @@ impl Renderer {
             }
             pass.set_pipeline(&self.atmosphere.cloud_pipeline);
             draw_dynamic(&mut pass, &self.atmosphere.clouds);
+        }
+        if self.rain_mesh.count > 0 {
+            // Rain and snow test depth without writing it, so they follow the clouds: drawn
+            // first, the nearer sheets were painted over by the clouds behind them.
+            pass.set_pipeline(&self.rain_pipeline);
+            draw_dynamic(&mut pass, &self.rain_mesh);
         }
         drop(pass);
         self.encode_first_person_hand(encoder, view, bindings, depth);
@@ -389,7 +390,11 @@ impl Renderer {
         }
         #[cfg(not(debug_assertions))]
         self.encode_native_scene(encoder, view);
-        if self.hud.count > 0 || self.crosshair.count > 0 {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mods = self.mods_drawn();
+        #[cfg(target_arch = "wasm32")]
+        let mods = false;
+        if self.hud.count > 0 || self.crosshair.count > 0 || mods {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HUD"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -403,11 +408,16 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.bindings, &[]);
-            pass.set_pipeline(&self.hud_pipeline);
-            draw_dynamic(&mut pass, &self.hud);
-            pass.set_pipeline(&self.crosshair_pipeline);
-            draw_dynamic(&mut pass, &self.crosshair);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.draw_ui_with_mods(&mut pass);
+            #[cfg(target_arch = "wasm32")]
+            {
+                pass.set_bind_group(0, &self.bindings, &[]);
+                pass.set_pipeline(&self.hud_pipeline);
+                draw_dynamic(&mut pass, &self.hud);
+                pass.set_pipeline(&self.crosshair_pipeline);
+                draw_dynamic(&mut pass, &self.crosshair);
+            }
         }
     }
 

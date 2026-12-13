@@ -1,10 +1,15 @@
-//! `oxide.ui`: HUD layers. A layer is a function the game calls each frame with a canvas
-//! `d`, which draws text and rectangles in GUI units from the window's top left.
+//! `oxide.ui`: HUD layers and screens. A layer is a function the game calls each frame with
+//! a canvas `d`; a screen is a table of functions that draws over everything and is given
+//! the pointer and the keys while it is open. Both draw in GUI units from the window's top
+//! left.
 
-use mlua::{Function, Lua, Table, Value};
+use mlua::{AnyUserData, Function, Lua, Table, Value};
 
-use super::Context;
-use crate::modding::{mod_events::MAX_HUD_LAYERS, mod_ui};
+use super::{Context, Screen, Target, assets::Handle};
+use crate::modding::{
+    mod_events::{MAX_COMMANDS, MAX_HUD_LAYERS, ModCommand},
+    mod_ui::{self, DrawList},
+};
 
 pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
     let ui = lua.create_table()?;
@@ -40,14 +45,93 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             Ok(callbacks.hud.len() != before)
         })?,
     )?;
+    let opening = context.clone();
+    ui.raw_set(
+        "open",
+        lua.create_function(move |_, screen: Table| {
+            // A screen opens over the game or over the mod's own screen, not over a menu.
+            {
+                let view = opening.view.borrow();
+                let free = matches!(view.screen, None | Some("released"));
+                if !view.in_world || !(free || opening.state.borrow().screen) {
+                    return Ok(false);
+                }
+            }
+            let function = |name: &str| screen.get::<Option<Function>>(name);
+            let callbacks = Screen {
+                draw: function("draw")?,
+                mouse_pressed: function("mouse_pressed")?,
+                mouse_released: function("mouse_released")?,
+                mouse_scrolled: function("mouse_scrolled")?,
+                key_pressed: function("key_pressed")?,
+                closed: function("closed")?,
+            };
+            let mut state = opening.state.borrow_mut();
+            if !state.screen {
+                if state.commands.len() >= MAX_COMMANDS {
+                    return Ok(false);
+                }
+                state.commands.push(ModCommand::OpenScreen);
+                state.screen = true;
+            }
+            opening.callbacks.borrow_mut().screen = Some(callbacks);
+            Ok(true)
+        })?,
+    )?;
+    let closing = context.clone();
+    ui.raw_set(
+        "close",
+        lua.create_function(move |_, ()| {
+            let mut state = closing.state.borrow_mut();
+            if !state.screen {
+                return Ok(false);
+            }
+            state.screen = false;
+            state.commands.push(ModCommand::CloseScreen);
+            closing.callbacks.borrow_mut().screen = None;
+            Ok(true)
+        })?,
+    )?;
+    let state = context.state.clone();
+    ui.raw_set(
+        "is_open",
+        lua.create_function(move |_, ()| Ok(state.borrow().screen))?,
+    )?;
     oxide.raw_set("ui", ui)
 }
 
-/// The canvas a draw callback is given: `d:text`, `d:rect`, `d:measure`, and the GUI's
-/// `d.width` and `d.height`, which the host sets before each frame's callbacks.
+/// The list a draw call goes to: the open screen's while it draws, the HUD's otherwise.
+fn with_list<R>(context: &Context, draw: impl FnOnce(&mut DrawList) -> R) -> R {
+    let mut state = context.state.borrow_mut();
+    match context.target.get() {
+        Target::Hud => draw(&mut state.draw),
+        Target::Screen => draw(&mut state.screen_draw),
+    }
+}
+
+fn image(value: &Value) -> mlua::Result<Option<mod_ui::Image>> {
+    match value {
+        Value::Nil => Ok(None),
+        Value::UserData(data) => Ok(Some(handle(data)?)),
+        _ => Err(mlua::Error::runtime(
+            "an image is what oxide.assets.image or oxide.world.map returned",
+        )),
+    }
+}
+
+fn handle(data: &AnyUserData) -> mlua::Result<mod_ui::Image> {
+    data.borrow::<Handle>()
+        .map(|handle| handle.image())
+        .map_err(|_| {
+            mlua::Error::runtime("an image is what oxide.assets.image or oxide.world.map returned")
+        })
+}
+
+/// The canvas a draw callback is given: the drawing functions, and the GUI's `d.width` and
+/// `d.height`, which the host sets before each frame's callbacks.
 pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
     let canvas = lua.create_table()?;
-    let state = context.state.clone();
+    let drawing = context.clone();
     canvas.raw_set(
         "text",
         lua.create_function(
@@ -60,19 +144,29 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                 Option<u32>,
                 Option<Table>,
             )| {
-                let shadow = match options {
-                    Some(options) => options.get::<Option<bool>>("shadow")?.unwrap_or(true),
-                    None => true,
+                let (shadow, alpha) = match options {
+                    Some(options) => (
+                        options.get::<Option<bool>>("shadow")?.unwrap_or(true),
+                        options.get::<Option<f32>>("alpha")?.unwrap_or(1.),
+                    ),
+                    None => (true, 1.),
                 };
-                state
-                    .borrow_mut()
-                    .draw
-                    .text(&text, [x, y], color.unwrap_or(0xFFFFFF), shadow);
+                let widths = drawing.view.borrow().glyph_widths;
+                with_list(&drawing, |list| {
+                    list.text(
+                        &text,
+                        [x, y],
+                        color.unwrap_or(0xFFFFFF),
+                        alpha,
+                        shadow,
+                        &widths,
+                    );
+                });
                 Ok(())
             },
         )?,
     )?;
-    let state = context.state.clone();
+    let drawing = context.clone();
     canvas.raw_set(
         "rect",
         lua.create_function(
@@ -86,14 +180,176 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                 Option<u32>,
                 Option<f32>,
             )| {
-                state.borrow_mut().draw.rect(
-                    [x, y, width, height],
-                    color.unwrap_or(0xFFFFFF),
-                    alpha.unwrap_or(1.),
-                );
+                with_list(&drawing, |list| {
+                    list.rect(
+                        [x, y, width, height],
+                        color.unwrap_or(0xFFFFFF),
+                        alpha.unwrap_or(1.),
+                    );
+                });
                 Ok(())
             },
         )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "image",
+        lua.create_function(
+            move |_,
+                  (_, picture, x, y, width, height, options): (
+                Value,
+                AnyUserData,
+                f32,
+                f32,
+                f32,
+                f32,
+                Option<Table>,
+            )| {
+                let mut picture = handle(&picture)?;
+                let (mut uv, mut color, mut alpha) = ([0., 0., 1., 1.], 0xFFFFFF, 1.);
+                if let Some(options) = options {
+                    for (at, key) in ["u0", "v0", "u1", "v1"].into_iter().enumerate() {
+                        if let Some(value) = options.get::<Option<f32>>(key)? {
+                            uv[at] = value;
+                        }
+                    }
+                    color = options.get::<Option<u32>>("color")?.unwrap_or(color);
+                    alpha = options.get::<Option<f32>>("alpha")?.unwrap_or(alpha);
+                    picture.linear = super::assets::filter(
+                        options.get::<Option<String>>("filter")?.as_deref(),
+                        picture.linear,
+                    )?;
+                }
+                with_list(&drawing, |list| {
+                    list.image(picture, [x, y, width, height], uv, color, alpha);
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "quad",
+        lua.create_function(
+            move |_,
+                  (_, picture, corners, color, alpha): (
+                Value,
+                Value,
+                Table,
+                Option<u32>,
+                Option<f32>,
+            )| {
+                let picture = image(&picture)?;
+                let mut numbers = [0_f32; 16];
+                for (at, number) in numbers.iter_mut().enumerate() {
+                    *number = corners.raw_get::<f32>(at + 1).map_err(|_| {
+                        mlua::Error::runtime(
+                            "a quad's corners are 16 numbers: x, y, u, v for each of four",
+                        )
+                    })?;
+                }
+                let corners = std::array::from_fn(|corner| {
+                    std::array::from_fn(|part| numbers[corner * 4 + part])
+                });
+                with_list(&drawing, |list| {
+                    list.quad(
+                        picture,
+                        corners,
+                        color.unwrap_or(0xFFFFFF),
+                        alpha.unwrap_or(1.),
+                    );
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "push",
+        lua.create_function(move |_, _: Value| {
+            if with_list(&drawing, DrawList::push) {
+                Ok(())
+            } else {
+                Err(mlua::Error::runtime(format!(
+                    "d:push is nested more than {} deep",
+                    mod_ui::MAX_TRANSFORMS
+                )))
+            }
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "pop",
+        lua.create_function(move |_, _: Value| {
+            if with_list(&drawing, DrawList::pop) {
+                Ok(())
+            } else {
+                Err(mlua::Error::runtime("d:pop without a d:push"))
+            }
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "translate",
+        lua.create_function(move |_, (_, x, y): (Value, f32, f32)| {
+            with_list(&drawing, |list| list.translate(x, y));
+            Ok(())
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "rotate",
+        lua.create_function(move |_, (_, degrees): (Value, f32)| {
+            with_list(&drawing, |list| list.rotate(degrees));
+            Ok(())
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "scale",
+        lua.create_function(move |_, (_, x, y): (Value, f32, Option<f32>)| {
+            with_list(&drawing, |list| list.scale(x, y.unwrap_or(x)));
+            Ok(())
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "mask",
+        lua.create_function(
+            move |_,
+                  (_, picture, x, y, width, height, keep): (
+                Value,
+                AnyUserData,
+                f32,
+                f32,
+                f32,
+                f32,
+                Option<String>,
+            )| {
+                let picture = handle(&picture)?;
+                let solid = match keep.as_deref() {
+                    None | Some("clear") => false,
+                    Some("solid") => true,
+                    Some(other) => {
+                        return Err(mlua::Error::runtime(format!(
+                            "a mask keeps \"clear\" or \"solid\", not \"{other}\""
+                        )));
+                    }
+                };
+                with_list(&drawing, |list| {
+                    list.set_mask(picture.texture, [x, y, width, height], solid);
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "unmask",
+        lua.create_function(move |_, _: Value| {
+            with_list(&drawing, DrawList::clear_mask);
+            Ok(())
+        })?,
     )?;
     let view = context.view.clone();
     canvas.raw_set(

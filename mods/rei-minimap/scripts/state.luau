@@ -1,0 +1,82 @@
+-- ReiMinimap's fields, with the values the original starts with.
+
+return {
+	-- Options (option.txt).
+	enable = true,
+	showMenuKey = true,
+	filtering = true,
+	mapPosition = 2,
+	mapTransparency = false,
+	lightmap = 0,
+	undulate = true,
+	transparency = true,
+	environmentColor = true,
+	omitHeightCalc = true,
+	updateFrequencySetting = 2,
+	threading = false,
+	threadPriority = 1,
+	hideSnow = false,
+	showSlimeChunk = false,
+	heightmap = true,
+	showCoordinate = true,
+	deathPoint = false,
+	roundmap = false,
+	renderType = 0,
+	defaultZoom = 1,
+	configEntitiesRadar = false,
+	configEntityPlayer = true,
+	configEntityAnimal = true,
+	configEntityMob = true,
+	configEntitySquid = true,
+	configEntitySlime = true,
+	configEntityDirection = false,
+
+	-- Not saved.
+	visibleWaypoints = true,
+	fullmap = false,
+	forceUpdate = true,
+	flagZoom = 1,
+	targetZoom = 1.0,
+	currentZoom = 1.0,
+	zoomVisible = 0.0,
+
+	-- The world.
+	inWorld = false,
+	multiplayer = false,
+	currentLevelName = nil :: string?,
+	currentDimension = 0,
+	waypointDimension = 0,
+	wayPtsMap = {} :: { [number]: { any } },
+	wayPts = {} :: { any },
+
+	-- What the server allows (its welcome line), and what is shown of it.
+	chatWelcomed = true,
+	chatTime = 0.0,
+	allowCavemap = true,
+	allowEntitiesRadar = true,
+	allowEntityPlayer = true,
+	allowEntityAnimal = true,
+	allowEntityMob = true,
+	allowEntitySquid = true,
+	allowEntitySlime = true,
+	visibleEntitiesRadar = false,
+	visibleEntityPlayer = false,
+	visibleEntityAnimal = false,
+	visibleEntityMob = false,
+	visibleEntitySquid = false,
+	visibleEntitySlime = false,
+
+	-- The player this frame: posX, posY (the eyes), posZ, the feet and rotationYaw.
+	posX = 0.0,
+	posY = 0.0,
+	posZ = 0.0,
+	feetY = 0.0,
+	yaw = 0.0,
+	-- The screen that was open last frame (guiScreen), and whether the map is drawn this one.
+	guiScreen = nil :: string?,
+	drawn = false,
+	previousTime = 0.0,
+	-- How far the map's picture has got: the strips drawn of the ones wanted (stripCounter).
+	stripCount = 0,
+	lastRequest = 0.0,
+}

@@ -27,6 +27,8 @@ mod chunk_pages;
 mod chunks;
 mod dynamic;
 mod frame;
+#[cfg(not(target_arch = "wasm32"))]
+mod mod_draw;
 mod scene_scale;
 mod setup;
 mod stereo;
@@ -455,6 +457,11 @@ pub struct Renderer {
     view_overlays: DynamicMesh,
     hud_pipeline: wgpu::RenderPipeline,
     crosshair_pipeline: wgpu::RenderPipeline,
+    /// What the mods draw, and how many of the UI mesh's indices come before their HUD layers.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod_draw: mod_draw::ModDraw,
+    #[cfg(not(target_arch = "wasm32"))]
+    ui_split: u32,
     bindings: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     vertices: wgpu::Buffer,
@@ -823,6 +830,8 @@ impl Renderer {
         #[cfg(debug_assertions)]
         self.rebuild_prism_terrain();
         self.ui_texture = ui;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reset_mod_fonts();
         self.hand_sprite_sizes = [
             atlas.ui.item_size.map(|side| side / 16),
             [atlas.pixels.width() / 16; 2],

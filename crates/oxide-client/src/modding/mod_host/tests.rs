@@ -1,4 +1,5 @@
 use super::*;
+use crate::modding::mod_api::Pointer;
 use crate::modding::mod_pack::tests::{scratch, write_mod};
 
 /// A data folder's `mods` with these mods in `local`, each `(id, extra manifest keys, main)`.
@@ -571,17 +572,13 @@ fn what_mods_ask_for_reaches_the_game_once() {
     assert!(chat[1].contains("Talker sent: /home"));
     assert_eq!((host.take_sends().len(), host.take_chat().len()), (0, 0));
     // The HUD layer draws only when the HUD is shown.
-    host.frame(0.016, false);
+    host.frame(None, 0.016, false);
     assert!(!host.drew());
-    host.frame(0.016, true);
+    host.frame(None, 0.016, true);
     assert!(host.drew());
-    let mut builder = crate::hud::Builder {
-        mesh: Default::default(),
-        scale: 2.,
-        glyph_widths: &[6; 256],
-    };
-    host.append_hud(&mut builder);
-    assert_eq!(builder.mesh.vertices.len(), 4);
+    let (mut hud, mut screen) = Default::default();
+    host.compose(&mut hud, &mut screen);
+    assert_eq!((hud.vertices.len(), screen.vertices.len()), (4, 0));
     drop(host);
     cleanup(&root);
 }
@@ -718,6 +715,703 @@ fn the_toggle_sneak_port_behaves_as_the_original() {
         ("ToggleSneak", "1.1.1")
     );
     check_sneak_toggle(&mut host, "toggle-sneak");
+    drop(host);
+    cleanup(&root);
+}
+
+/// Copies a pack's folder, with its scripts and images, into a mods folder.
+fn copy_pack(source: &Path, target: &Path) {
+    std::fs::create_dir_all(target).unwrap();
+    for entry in std::fs::read_dir(source).unwrap().flatten() {
+        let to = target.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_pack(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// A frame with the HUD shown, then what the mods drew: vertices of the HUD layers and of
+/// the open screen.
+fn frame(host: &mut ModHost, view: &HostView) -> (usize, usize) {
+    step(host, view, 0.05);
+    host.frame(Some(view.clone()), 0.016, true);
+    let (mut hud, mut screen) = Default::default();
+    host.compose(&mut hud, &mut screen);
+    (hud.vertices.len(), screen.vertices.len())
+}
+
+fn rei(name: &str) -> (PathBuf, ModHost) {
+    let root = scratch(name).join("mods");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/rei-minimap");
+    copy_pack(&source, &root.join("local/rei-minimap"));
+    // The minimap's own keys are among the game's until a mod stands in for it.
+    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
+    let mut taken = vec![KeyCode::ControlLeft, KeyCode::KeyW];
+    taken.extend(&minimap);
+    let host = ModHost::with_keys(root.clone(), None, taken, vec![("minimap", minimap)]);
+    (root, host)
+}
+
+/// The view of a player standing in a world, with the pointer at `cursor`.
+fn standing(singleplayer: bool, cursor: (f32, f32)) -> HostView {
+    HostView {
+        singleplayer,
+        world: if singleplayer {
+            "New World".into()
+        } else {
+            String::new()
+        },
+        gui: (427., 240.),
+        gui_scale: 2.,
+        window: (854, 480),
+        cursor,
+        player: crate::modding::mod_events::PlayerView {
+            position: [10.5, 64., -20.5],
+            yaw: 30.,
+            ..Default::default()
+        },
+        ..in_world()
+    }
+}
+
+fn healthy(host: &mut ModHost) {
+    let chat = host.take_chat();
+    assert!(
+        status(host, "rei-minimap") == Status::Enabled
+            && !chat
+                .iter()
+                .any(|line| line.contains("error") || line.contains("stopped")),
+        "{chat:#?}\n{:#?}",
+        host.log(40)
+    );
+}
+
+#[test]
+fn the_rei_minimap_port_draws_its_map_and_its_menu() {
+    let (root, mut host) = rei("host-rei-minimap");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("Rei's Minimap", "1.8.0", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    // It stands in for the game's minimap, whose keys are then its own: the original's.
+    assert!(host.replaces("minimap"));
+    let bound: Vec<(String, Option<KeyCode>)> = row
+        .bindings
+        .iter()
+        .map(|(id, _, key)| (id.clone(), *key))
+        .collect();
+    assert_eq!(bound.len(), 10);
+    for (id, key) in [
+        ("menu-key", KeyCode::KeyM),
+        ("toggle-zoom", KeyCode::KeyZ),
+        ("toggle-large-map", KeyCode::KeyX),
+        ("set-waypoint", KeyCode::KeyC),
+    ] {
+        assert!(bound.contains(&(id.to_owned(), Some(key))), "{bound:?}");
+    }
+    let view = standing(true, (0., 0.));
+    // Nothing is drawn until the map has its first picture, which it asks for at once.
+    assert_eq!(frame(&mut host, &view), (0, 0));
+    healthy(&mut host);
+    let requests = host.take_map_requests();
+    assert_eq!(requests.len(), 1, "{:#?}", host.log(20));
+    let request = requests[0];
+    // The player's block, at the eyes; a zoom of 1 reaches four chunks; Rei's defaults.
+    assert_eq!((request.center, request.radius), ([10, 65, -21], 4));
+    assert!(
+        !request.cave
+            && request.lighting == 0
+            && request.undulate
+            && request.depth
+            && request.transparency
+            && request.environment
+            && request.omit_height
+            && !request.hide_snow
+            && !request.slime
+            && request.light_angle == -45.
+    );
+    assert!(host.map_drawn(request.texture, Some([10, -21])));
+    let (hud, screen) = frame(&mut host, &view);
+    healthy(&mut host);
+    // The map, its frame, four compass letters, the arrow, and the two lines of text.
+    assert!(hud > 4 * 7 && screen == 0, "{hud} {screen}");
+
+    // M opens the menu: a screen of the mod's, with the map still drawn behind it.
+    let mut pressed = view.clone();
+    pressed.keys = vec![KeyCode::KeyM];
+    frame(&mut host, &pressed);
+    healthy(&mut host);
+    assert!(host.screen_open());
+    let mut menu = view.clone();
+    menu.screen = Some("mod");
+    let (hud, screen) = frame(&mut host, &menu);
+    healthy(&mut host);
+    assert!(hud > 0 && screen > 100, "{hud} {screen}");
+
+    // The first row is "Rei's Minimap: Enable". A click on it switches the map off.
+    let rows = 7.;
+    let row_y = ((240. - rows * 10.) / 2_f32).floor() + 5.;
+    host.screen_pointer(Pointer::Pressed(0), (213., row_y));
+    host.screen_pointer(Pointer::Released(0), (213., row_y));
+    healthy(&mut host);
+    let (hud, _) = frame(&mut host, &menu);
+    assert_eq!(hud, 0);
+    host.screen_pointer(Pointer::Pressed(0), (213., row_y));
+    host.screen_pointer(Pointer::Released(0), (213., row_y));
+    // Escape closes the menu.
+    host.screen_key(KeyCode::Escape, None, false);
+    healthy(&mut host);
+    assert!(!host.screen_open());
+    drop(host);
+    cleanup(&root);
+}
+
+const SCREEN_MOD: &str = r#"
+    local keep = false
+    local screen
+    screen = {
+        draw = function(d) d:rect(0, 0, 4, 4) end,
+        mouse_pressed = function(x, y, button)
+            if button == 1 then oxide.ui.close() end
+            if button == 2 then error("the screen broke") end
+        end,
+        key_pressed = function(key)
+            if key == "K" then keep = not keep end
+            if key == "B" then error("the screen broke") end
+            return keep
+        end,
+        closed = function(reason)
+            print("closed: " .. reason)
+            if reason == "game" then oxide.ui.open(screen) end
+        end,
+    }
+    oxide.events.on("chat", function(line)
+        if line == "open " .. oxide.mod.id then print("opened: " .. tostring(oxide.ui.open(screen))) end
+    end)
+"#;
+
+/// A chat line that tells the mod `id` to open its screen.
+fn open_screen(host: &mut ModHost, view: &HostView, id: &str) {
+    host.advance(view.clone(), false, vec![format!("open {id}")], &[], 0.05);
+}
+
+#[test]
+fn a_screen_closes_on_escape_unless_it_takes_the_key() {
+    let root = mods_folder(
+        "host-screen",
+        &[("first", "", SCREEN_MOD), ("second", "", SCREEN_MOD)],
+    );
+    let mut host = host(&root);
+    let view = in_world();
+    assert!(!host.screen_open());
+    open_screen(&mut host, &view, "first");
+    assert!(host.screen_open() && logged(&host, "opened: true"));
+    // Only the open screen draws, and into the screen's layer.
+    assert_eq!(frame(&mut host, &view), (0, 4));
+    // Escape closes it, and the mod is told why.
+    host.screen_key(KeyCode::Escape, None, false);
+    assert!(!host.screen_open() && logged(&host, "[first] closed: escape"));
+    assert_eq!(frame(&mut host, &view), (0, 0));
+    // A screen that says it took Escape stays, until Escape is pressed again at once.
+    open_screen(&mut host, &view, "first");
+    host.screen_key(KeyCode::KeyK, Some("k"), false);
+    host.screen_key(KeyCode::Escape, None, false);
+    assert!(host.screen_open());
+    host.screen_key(KeyCode::Escape, None, false);
+    assert!(!host.screen_open());
+    // A screen whose key handler fails cannot hold the player either.
+    open_screen(&mut host, &view, "first");
+    host.screen_key(KeyCode::KeyB, None, false);
+    assert!(host.screen_open());
+    host.screen_key(KeyCode::Escape, None, false);
+    assert!(host.screen_open(), "it still keeps Escape");
+    host.screen_key(KeyCode::KeyK, None, false);
+    host.screen_key(KeyCode::Escape, None, false);
+    assert!(!host.screen_open());
+    // The mod closes its own screen without being told so.
+    open_screen(&mut host, &view, "first");
+    let closes = host
+        .log(500)
+        .iter()
+        .filter(|l| l.contains("closed:"))
+        .count();
+    host.screen_pointer(Pointer::Pressed(1), (1., 1.));
+    assert!(!host.screen_open());
+    assert_eq!(
+        host.log(500)
+            .iter()
+            .filter(|l| l.contains("closed:"))
+            .count(),
+        closes
+    );
+    // Another mod's screen takes its place.
+    open_screen(&mut host, &view, "first");
+    open_screen(&mut host, &view, "second");
+    assert!(host.screen_open() && logged(&host, "[first] closed: replaced"));
+    // The game closing it lets the mod open it again; the game then shows it or not.
+    host.close_screen("game");
+    assert!(logged(&host, "[second] closed: game") && host.screen_open());
+    // A mod that is switched off takes its screen with it.
+    host.set_enabled("second", false).unwrap();
+    assert!(!host.screen_open());
+    assert_eq!(status(&host, "first"), Status::Enabled);
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+fn a_stopped_mod_gives_up_its_images_and_maps() {
+    let root = mods_folder(
+        "host-textures",
+        &[(
+            "painter",
+            "",
+            r#"
+            local dot = oxide.assets.image("dot.png")
+            local map = oxide.world.map(64)
+            oxide.events.on("tick", function() map:render({ x = 1, y = 2, z = 3 }) end)
+            oxide.ui.hud("dot", function(d) d:image(dot, 0, 0, 2, 2) end)
+            "#,
+        )],
+    );
+    let assets = root.join("local/painter/assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 8, 7, 255]))
+        .save(assets.join("dot.png"))
+        .unwrap();
+    let mut host = host(&root);
+    assert_eq!(
+        status(&host, "painter"),
+        Status::Enabled,
+        "{:#?}",
+        host.log(20)
+    );
+    // The image's pixels and the map's clear ones wait for the renderer.
+    let (uploads, dropped) = host.take_textures();
+    assert_eq!(
+        uploads
+            .iter()
+            .map(|u| (u.width, u.height))
+            .collect::<Vec<_>>(),
+        [(2, 2), (64, 64)]
+    );
+    assert!(dropped.is_empty());
+    assert_eq!(uploads[0].rgba, [9, 8, 7, 255].repeat(4));
+    let (image, map) = (uploads[0].id, uploads[1].id);
+    step(&mut host, &in_world(), 0.05);
+    let requests = host.take_map_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!((requests[0].texture, requests[0].center), (map, [1, 2, 3]));
+    // The mod asks again only once its picture is there, or could not be drawn.
+    step(&mut host, &in_world(), 0.05);
+    assert!(host.take_map_requests().is_empty());
+    assert!(host.map_drawn(map, None));
+    step(&mut host, &in_world(), 0.05);
+    assert_eq!(host.take_map_requests().len(), 1);
+    assert!(
+        !host.map_drawn(image, Some([0, 0])),
+        "an image is not a map"
+    );
+    // Switched off, its textures are the renderer's to forget, and its picture is not waited for.
+    step(&mut host, &in_world(), 0.05);
+    host.set_enabled("painter", false).unwrap();
+    assert!(host.take_map_requests().is_empty());
+    let (uploads, dropped) = host.take_textures();
+    assert!(uploads.is_empty());
+    assert_eq!(dropped, [image, map]);
+    assert!(!host.map_drawn(map, Some([0, 0])));
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+fn a_mod_that_replaces_part_of_the_game_has_its_keys() {
+    let stand_in = (
+        "stand-in",
+        r#","replaces":["minimap"]"#,
+        r#"
+        oxide.input.bind({ id = "menu", default = "M" }, function() end)
+        oxide.input.bind({ id = "walk", default = "W" }, function() end)
+        oxide.events.on("tick", function()
+            print("set: " .. tostring(oxide.input.set_key("walk", "Z")))
+        end)
+        "#,
+    );
+    let other = (
+        "bystander",
+        "",
+        r#"oxide.input.bind({ id = "map", default = "X" }, function() end)"#,
+    );
+    let keys = |host: &ModHost, id: &str| -> Vec<Option<KeyCode>> {
+        host.rows()
+            .into_iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .bindings
+            .iter()
+            .map(|(_, _, key)| *key)
+            .collect()
+    };
+    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX];
+    let taken = vec![KeyCode::KeyW, KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX];
+    let root = mods_folder("host-replaces", &[stand_in, other]);
+    let mut host = ModHost::with_keys(
+        root.clone(),
+        None,
+        taken.clone(),
+        vec![("minimap", minimap.clone())],
+    );
+    assert!(host.replaces("minimap") && !host.replaces("chat"));
+    // The minimap's keys are free, for every mod; the game's other keys are not.
+    assert_eq!(keys(&host, "stand-in"), [Some(KeyCode::KeyM), None]);
+    assert_eq!(keys(&host, "bystander"), [Some(KeyCode::KeyX)]);
+    host.advance(in_world(), false, Vec::new(), &taken, 0.05);
+    assert!(logged(&host, "set: true"));
+    assert_eq!(
+        keys(&host, "stand-in"),
+        [Some(KeyCode::KeyM), Some(KeyCode::KeyZ)]
+    );
+    // A key a mod gave itself is remembered like one the player chose.
+    let saved = std::fs::read_to_string(root.join("state.json")).unwrap();
+    assert!(
+        saved.contains("\"walk\"") && saved.contains("\"Z\""),
+        "{saved}"
+    );
+    assert!(
+        host.rebind("bystander", "map", Some(KeyCode::KeyW))
+            .is_err()
+    );
+    // Switched off, it replaces nothing: the minimap's keys are the game's again.
+    host.set_enabled("stand-in", false).unwrap();
+    assert!(!host.replaces("minimap"));
+    assert!(
+        host.rebind("bystander", "map", Some(KeyCode::KeyM))
+            .is_err()
+    );
+    drop(host);
+    cleanup(&root);
+
+    // Without such a mod the minimap's keys are taken, as any of the game's are.
+    let root = mods_folder("host-replaces-none", &[other]);
+    let host = ModHost::with_keys(root.clone(), None, taken, vec![("minimap", minimap)]);
+    assert!(!host.replaces("minimap"));
+    assert_eq!(keys(&host, "bystander"), [None]);
+    drop(host);
+    cleanup(&root);
+}
+
+/// Answers the map requests a frame made, as the game does once the picture is drawn.
+fn draw_maps(host: &mut ModHost) -> Vec<crate::modding::mod_events::MapRequest> {
+    let requests = host.take_map_requests();
+    for request in &requests {
+        host.map_drawn(
+            request.texture,
+            Some([request.center[0], request.center[2]]),
+        );
+    }
+    requests
+}
+
+#[test]
+fn the_rei_minimap_port_honours_a_servers_welcome() {
+    let (root, mut host) = rei("host-rei-welcome");
+    let view = standing(false, (0., 0.));
+    frame(&mut host, &view);
+    draw_maps(&mut host);
+    healthy(&mut host);
+    // On a server nothing is allowed until its welcome line says so. Other chat is not it.
+    host.advance(
+        view.clone(),
+        false,
+        vec!["§0§0§e§f no codes".into(), "<Alex> §0§0§1 hello".into()],
+        &[],
+        0.05,
+    );
+    assert!(host.take_chat().is_empty());
+    // §1 the cave map, §2 players and §4 mobs on the radar; §7 to §d mean nothing here.
+    host.advance(
+        view.clone(),
+        false,
+        vec!["§0§0§1§2§4§7§d§e§fWelcome!".into()],
+        &[],
+        0.05,
+    );
+    assert_eq!(
+        host.take_chat(),
+        [
+            "§E[Rei's Minimap] enabled: cavemapping.",
+            "§E[Rei's Minimap] enabled: entities radar (Player, Mob)",
+        ]
+    );
+    // Once welcomed, a second line changes nothing.
+    host.advance(view.clone(), false, vec!["§0§0§3§e§f".into()], &[], 0.05);
+    assert!(host.take_chat().is_empty());
+    drop(host);
+    cleanup(&root);
+
+    // A server that says nothing within ten seconds is one that allows nothing.
+    let (root, mut host) = rei("host-rei-no-welcome");
+    frame(&mut host, &view);
+    for _ in 0..11 {
+        host.advance(view.clone(), false, Vec::new(), &[], 1.);
+        host.frame(Some(view.clone()), 1., true);
+    }
+    host.advance(view.clone(), false, vec!["§0§0§1§e§f".into()], &[], 0.05);
+    assert!(host.take_chat().is_empty());
+    healthy(&mut host);
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+fn the_rei_minimap_port_keeps_waypoints_and_follows_its_keys() {
+    let (root, host) = rei("host-rei-waypoints");
+    // The original's options, as its option.txt would have held them: a round map, the
+    // death point on.
+    let storage = root.join("data/local/rei-minimap");
+    std::fs::create_dir_all(&storage).unwrap();
+    drop(host);
+    std::fs::write(
+        storage.join("storage.json"),
+        r#"{"options":{"MAP_SHAPE":"ROUND","DEATH_POINT":"ENABLE","DEFAULT_ZOOM":"X2_0"}}"#,
+    )
+    .unwrap();
+    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
+    let mut host = ModHost::with_keys(
+        root.clone(),
+        None,
+        minimap.clone(),
+        vec![("minimap", minimap)],
+    );
+    let view = standing(true, (0., 0.));
+    frame(&mut host, &view);
+    healthy(&mut host);
+    let first = draw_maps(&mut host);
+    // A round map lights its slopes as it turns: 45 degrees less the player's 30. The
+    // zoom eases from 1 to the default of 2, and the picture covers both on the way.
+    assert_eq!((first[0].light_angle, first[0].radius), (15., 4));
+    let press = |host: &mut ModHost, key: KeyCode| {
+        let mut held = view.clone();
+        held.keys = vec![key];
+        frame(host, &held);
+        frame(host, &view);
+    };
+    // X: the large map, seventeen chunks a side, lit from its top left.
+    press(&mut host, KeyCode::KeyX);
+    let large = draw_maps(&mut host);
+    assert_eq!((large[0].radius, large[0].light_angle), (8, -45.));
+    press(&mut host, KeyCode::KeyX);
+    draw_maps(&mut host);
+    // Z steps the zoom on, and with the sneak key held, back.
+    press(&mut host, KeyCode::KeyZ);
+    let mut radius = 0;
+    for _ in 0..80 {
+        frame(&mut host, &view);
+        if let Some(request) = draw_maps(&mut host).first() {
+            radius = request.radius;
+        }
+    }
+    assert_eq!(radius, 1, "zoom 4 reaches one chunk");
+    let mut sneaking = view.clone();
+    sneaking.keys = vec![KeyCode::KeyZ];
+    sneaking.controls[5] = true;
+    frame(&mut host, &sneaking);
+    for _ in 0..80 {
+        frame(&mut host, &view);
+        if let Some(request) = draw_maps(&mut host).first() {
+            radius = request.radius;
+        }
+    }
+    assert_eq!(radius, 2);
+
+    // C, let go: the editor for a new waypoint, where the player stands.
+    press(&mut host, KeyCode::KeyC);
+    assert!(host.screen_open());
+    let mut editing = view.clone();
+    editing.screen = Some("mod");
+    frame(&mut host, &editing);
+    for letter in ["B", "a", "s", "e", ":", "1"] {
+        host.screen_key(KeyCode::KeyB, Some(letter), false);
+    }
+    host.screen_key(KeyCode::Backspace, None, false);
+    // Return moves through the name and the three coordinates, and accepts at the last.
+    for _ in 0..4 {
+        assert!(host.screen_open());
+        host.screen_key(KeyCode::Enter, None, false);
+    }
+    assert!(!host.screen_open());
+    healthy(&mut host);
+
+    // Dying with Death Point on leaves a waypoint of its own kind.
+    let mut dead = view.clone();
+    dead.screen = Some("death");
+    frame(&mut host, &dead);
+    frame(&mut host, &dead);
+    healthy(&mut host);
+    drop(host);
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(storage.join("storage.json")).unwrap())
+            .unwrap();
+    let points = saved["points:New World"]["0"]
+        .as_array()
+        .expect("the overworld's waypoints");
+    assert_eq!(points.len(), 2, "{saved:#}");
+    // The name: the colon was refused and the 1 rubbed out. Then the player's block at
+    // the eyes, switched on, and its kind.
+    assert_eq!(points[0][0], "Base");
+    assert_eq!(
+        (
+            points[0][1].as_i64(),
+            points[0][2].as_i64(),
+            points[0][3].as_i64()
+        ),
+        (Some(10), Some(65), Some(-21))
+    );
+    assert_eq!(
+        (points[0][4].as_bool(), points[0][6].as_i64()),
+        (Some(true), Some(0))
+    );
+    assert_eq!(points[1][0], "Death Point");
+    assert_eq!(points[1][6].as_i64(), Some(1));
+    // The options were not touched: nothing saved them again.
+    assert_eq!(saved["options"]["MAP_SHAPE"], "ROUND");
+
+    // The waypoints are there again the next time the world is entered.
+    let minimap = vec![KeyCode::KeyM];
+    let mut host = ModHost::with_keys(
+        root.clone(),
+        None,
+        minimap.clone(),
+        vec![("minimap", minimap)],
+    );
+    frame(&mut host, &view);
+    assert_eq!(
+        host.take_chat(),
+        ["§E[Rei's Minimap] 2 Waypoints loaded for New World"]
+    );
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+#[ignore = "timing: prints how long the Rei mod's frame takes"]
+fn rei_minimap_frame_cost() {
+    let (root, mut host) = rei("host-rei-cost");
+    let mut view = standing(true, (100., 100.));
+    view.entities = (0..60)
+        .map(|i| crate::modding::mod_events::EntityView {
+            id: i,
+            kind: if i % 2 == 0 { "animal" } else { "mob" },
+            species: if i % 2 == 0 { 90 } else { 50 },
+            name: String::new(),
+            position: [
+                10.5 + f64::from(i % 9) * 3.,
+                64.,
+                -20.5 + f64::from(i / 9) * 3.,
+            ],
+            yaw: 0.,
+        })
+        .collect();
+    frame(&mut host, &view);
+    draw_maps(&mut host);
+    let time = |label: &str, host: &mut ModHost, view: &HostView| {
+        let mut worst = std::time::Duration::ZERO;
+        let started = std::time::Instant::now();
+        for _ in 0..500 {
+            let one = std::time::Instant::now();
+            host.frame(Some(view.clone()), 0.016, true);
+            worst = worst.max(one.elapsed());
+            draw_maps(host);
+        }
+        println!(
+            "{label}: mean {:?}, worst {:?}",
+            started.elapsed() / 500,
+            worst
+        );
+    };
+    time("square map", &mut host, &view);
+    let mut pressed = view.clone();
+    pressed.keys = vec![KeyCode::KeyM];
+    frame(&mut host, &pressed);
+    let mut menu = view.clone();
+    menu.screen = Some("mod");
+    time("menu open", &mut host, &menu);
+    healthy(&mut host);
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+fn the_rei_minimap_port_marks_waypoints_in_the_world() {
+    use crate::modding::mod_events::CameraView;
+    let (root, host) = rei("host-rei-markers");
+    drop(host);
+    // Two waypoints ten blocks north of the player, one of them switched off, and one in
+    // the Nether.
+    let storage = root.join("data/local/rei-minimap");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(
+        storage.join("storage.json"),
+        r#"{"points:New World":{
+            "0":[["Home",10,65,-31,true,16711680,0],["Mine",10,65,-31,false,255,0]],
+            "-1":[["Portal",10,65,-31,true,255,0]]}}"#,
+    )
+    .unwrap();
+    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
+    let mut host = ModHost::with_keys(
+        root.clone(),
+        None,
+        minimap.clone(),
+        vec![("minimap", minimap)],
+    );
+    let mut view = standing(true, (0., 0.));
+    frame(&mut host, &view);
+    draw_maps(&mut host);
+    let (plain, _) = frame(&mut host, &view);
+    healthy(&mut host);
+    // With a camera looking north from the player's eyes the waypoint is in view: its
+    // label's box, "Home (10m)" with its shadow, and the mark under it.
+    let ahead = CameraView {
+        matrix: glam::Mat4::perspective_rh(1.2, 427. / 240., 0.05, 256.),
+        eye: glam::DVec3::new(10.5, 65.62, -20.5),
+    };
+    view.camera = Some(ahead);
+    let (marked, _) = frame(&mut host, &view);
+    healthy(&mut host);
+    assert_eq!(marked - plain, 4 + "Home (10m)".len() * 2 * 4 + 4);
+    // The mark is in the middle of the screen, a little under the label.
+    let (mut hud, mut screen) = Default::default();
+    host.compose(&mut hud, &mut screen);
+    let mark = &hud.vertices[4 + "Home (10m)".len() * 8..][..4];
+    let (left, right) = (mark[3].position[0], mark[1].position[0]);
+    assert!(
+        (left + 1. - 213.5).abs() < 0.5 && right - left == 2.,
+        "{left} {right}"
+    );
+    assert!((mark[3].position[1] - 120.).abs() < 12.);
+    assert_eq!(mark[0].color, [0xEB, 0x85, 0xFF, 255]);
+    // Behind the player, or with a screen open, it is not marked.
+    view.camera = Some(CameraView {
+        matrix: ahead.matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI),
+        ..ahead
+    });
+    assert_eq!(frame(&mut host, &view).0, plain);
+    view.camera = Some(ahead);
+    let mut chatting = view.clone();
+    chatting.screen = Some("chat");
+    assert_eq!(frame(&mut host, &chatting).0, plain);
+    // In the Nether the mark is the Nether's waypoint.
+    view.player.dimension = -1;
+    frame(&mut host, &view);
+    draw_maps(&mut host);
+    let (nether, _) = frame(&mut host, &view);
+    assert_eq!(nether - plain, 4 + "Portal (10m)".len() * 2 * 4 + 4);
+    healthy(&mut host);
     drop(host);
     cleanup(&root);
 }

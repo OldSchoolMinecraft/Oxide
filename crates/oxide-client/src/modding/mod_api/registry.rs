@@ -156,7 +156,7 @@ pub const API: &[Entry] = &[
         "client.screen",
         "() -> string?",
         "client.read",
-        "The name of the screen that is open (`chat`, `pause`, `inventory`, `menu`, ...), or nil while the player has control of the game.",
+        "The name of the screen that is open (`chat`, `pause`, `inventory`, `death`, `menu`, `mod` for a mod's screen, ...), or nil while the player has control of the game.",
     ),
     entry(
         "client.in_world",
@@ -177,6 +177,18 @@ pub const API: &[Entry] = &[
         "The address of the server joined, or nil.",
     ),
     entry(
+        "client.world",
+        "() -> string?",
+        "client.read",
+        "The name of the singleplayer world's folder, or nil on a server.",
+    ),
+    entry(
+        "client.gui_scale",
+        "() -> number",
+        "client.read",
+        "How many pixels a GUI unit is: 1, 2, 3 or more.",
+    ),
+    entry(
         "input.bind",
         "(binding: { id: string, name: string?, default: string? }, pressed: () -> ()) -> ()",
         "input",
@@ -193,6 +205,12 @@ pub const API: &[Entry] = &[
         "(id: string) -> string?",
         "input",
         "The name of the key a binding has now, or nil if it has none.",
+    ),
+    entry(
+        "input.set_key",
+        "(id: string, key: string?) -> (boolean, string?)",
+        "input",
+        "Gives one of the mod's own bindings a key by Beta's name, or none with nil. The player's choice is kept. False, with the reason, if the game, another mod or another of the mod's bindings has the key.",
     ),
     entry(
         "player.position",
@@ -266,6 +284,48 @@ pub const API: &[Entry] = &[
         "ui",
         "Removes a HUD layer. True if there was one.",
     ),
+    entry(
+        "ui.open",
+        "(screen: Screen) -> boolean",
+        "ui",
+        "Shows a screen of the mod's over the game and gives it the pointer and the keys; the mod's open screen, if it has one, is replaced. `screen` is a table of the functions listed below, each optional. False if a menu of the game's is open or the player is in no world.",
+    ),
+    entry(
+        "ui.close",
+        "() -> boolean",
+        "ui",
+        "Closes the mod's screen and gives the player control again. True if one was open.",
+    ),
+    entry(
+        "ui.is_open",
+        "() -> boolean",
+        "ui",
+        "Whether the mod has a screen open.",
+    ),
+    entry(
+        "assets.image",
+        "(path: string, options: { filter: string? }?) -> Image",
+        "ui",
+        "An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side.",
+    ),
+    entry(
+        "world.map",
+        "(side: number?) -> Map",
+        "world.read",
+        "A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4.",
+    ),
+    entry(
+        "camera.project",
+        "(x: number, y: number, z: number) -> (number?, number?, number?)",
+        "player.read",
+        "Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world.",
+    ),
+    entry(
+        "entities.list",
+        "() -> { Entity }",
+        "entities.read",
+        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it.",
+    ),
 ];
 
 /// What the events give their handlers, in the order of `EVENTS`.
@@ -294,12 +354,12 @@ pub const EVENT_DOCS: [(&str, &str, &str); 5] = [
     ),
 ];
 
-/// The canvas a HUD layer draws with.
+/// The canvas a HUD layer or a screen draws with.
 #[cfg(test)]
-pub const CANVAS: [(&str, &str, &str); 5] = [
+pub const CANVAS: [(&str, &str, &str); 14] = [
     (
         "text",
-        "(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean? }?) -> ()",
+        "(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number? }?) -> ()",
         "Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out). `§` colour codes work.",
     ),
     (
@@ -308,12 +368,182 @@ pub const CANVAS: [(&str, &str, &str); 5] = [
         "Fills a rectangle; `alpha` from 0 to 1.",
     ),
     (
+        "image",
+        "(self: Canvas, image: Image, x: number, y: number, width: number, height: number, options: { u0: number?, v0: number?, u1: number?, v1: number?, color: number?, alpha: number?, filter: string? }?) -> ()",
+        "Draws an image or a map over a rectangle. `u0`, `v0`, `u1`, `v1` choose the part shown, from 0 to 1 across the image; `color` tints it.",
+    ),
+    (
+        "quad",
+        "(self: Canvas, image: Image?, corners: { number }, color: number?, alpha: number?) -> ()",
+        "Draws a four-cornered shape. `corners` holds 16 numbers: `x`, `y`, `u`, `v` for each corner in order round the shape. With nil for the image the shape is filled with the colour.",
+    ),
+    (
+        "push",
+        "(self: Canvas) -> ()",
+        "Remembers the transform, for `pop` to bring back. At most 32 deep.",
+    ),
+    (
+        "pop",
+        "(self: Canvas) -> ()",
+        "Brings back the transform the matching `push` remembered.",
+    ),
+    (
+        "translate",
+        "(self: Canvas, x: number, y: number) -> ()",
+        "Moves what is drawn next. Transforms apply as OpenGL's do: the last one given is applied to the shape first.",
+    ),
+    (
+        "rotate",
+        "(self: Canvas, degrees: number) -> ()",
+        "Turns what is drawn next about the origin, clockwise on the screen.",
+    ),
+    (
+        "scale",
+        "(self: Canvas, x: number, y: number?) -> ()",
+        "Scales what is drawn next from the origin; `y` is `x` if left out.",
+    ),
+    (
+        "mask",
+        "(self: Canvas, image: Image, x: number, y: number, width: number, height: number, keep: string?) -> ()",
+        "Hides what is drawn next by an image placed over a rectangle: with `clear` (the default) it shows only where the image is clear, with `solid` only where it is solid. Outside the rectangle counts as clear. One mask at a time.",
+    ),
+    ("unmask", "(self: Canvas) -> ()", "Ends the mask."),
+    (
         "measure",
         "(self: Canvas, text: string) -> number",
         "The width `text` would be drawn at.",
     ),
     ("width", "number", "The window's width in GUI units."),
     ("height", "number", "The window's height in GUI units."),
+];
+
+/// The functions of a screen (`oxide.ui.open`). Each is optional.
+#[cfg(test)]
+pub const SCREEN: [(&str, &str, &str); 6] = [
+    (
+        "draw",
+        "((d: Canvas, mouse_x: number, mouse_y: number) -> ())?",
+        "Called every frame the screen is open, after the HUD layers. It draws over everything.",
+    ),
+    (
+        "mouse_pressed",
+        "((x: number, y: number, button: number) -> ())?",
+        "A mouse button went down: 0 the left, 1 the right, 2 the middle.",
+    ),
+    (
+        "mouse_released",
+        "((x: number, y: number, button: number) -> ())?",
+        "A mouse button came up.",
+    ),
+    (
+        "mouse_scrolled",
+        "((x: number, y: number, notches: number) -> ())?",
+        "The wheel turned: positive away from the player.",
+    ),
+    (
+        "key_pressed",
+        "((key: string, text: string?, shift: boolean) -> boolean?)?",
+        "A key went down or repeated, by Beta's name (`ESCAPE`, `RETURN`, `BACK`, `A`), with the text it typed and whether Shift is held. Returning true for `ESCAPE` keeps the screen open; pressing Escape twice in a row always closes it.",
+    ),
+    (
+        "closed",
+        "((reason: string) -> ())?",
+        "The game closed the screen: `escape`, `game` (another screen took its place, or the world was left) or `replaced` (another mod opened one). Not called when the mod closes or replaces it itself. It may open another screen.",
+    ),
+];
+
+/// What an image and a map can do, besides being drawn.
+#[cfg(test)]
+pub const IMAGE: [(&str, &str, &str); 6] = [
+    ("width", "number", "The image's width in pixels."),
+    ("height", "number", "The image's height in pixels."),
+    (
+        "set_filter",
+        "(self: Image, filter: string) -> ()",
+        "`nearest` or `linear`: how the image is drawn from now on.",
+    ),
+    (
+        "render",
+        "(self: Map, options: MapOptions) -> boolean",
+        "Maps only. Asks for a picture of the terrain, centred on the block `x`, `z`; it is drawn on a worker and takes the texture's place when done. False while the last one is still being drawn, or outside a world. The options are listed below.",
+    ),
+    (
+        "busy",
+        "(self: Map) -> boolean",
+        "Maps only. Whether a picture is still being drawn.",
+    ),
+    (
+        "drawn",
+        "(self: Map) -> (number?, number?, number?)",
+        "Maps only. The `x` and `z` at the centre of the picture the texture holds, and how many pictures it has held; nothing before the first.",
+    ),
+];
+
+/// A map picture's options (`map:render`).
+#[cfg(test)]
+pub const MAP_OPTIONS: [(&str, &str, &str); 14] = [
+    ("x", "number", "The block at the picture's centre."),
+    (
+        "y",
+        "number",
+        "The height the depth shading and the cave view are taken from.",
+    ),
+    ("z", "number", ""),
+    (
+        "radius",
+        "number?",
+        "How many chunks out from the centre's are drawn, up to 16; 8 if left out. The rest of the picture stays clear.",
+    ),
+    (
+        "mode",
+        "string?",
+        "`surface` (the default) or `cave`: open space around `y`, in green.",
+    ),
+    (
+        "lighting",
+        "string?",
+        "`dynamic` (the default: the sky as it is), `day`, `night` or `none`.",
+    ),
+    (
+        "undulate",
+        "boolean?",
+        "Slopes are lit from one side and shaded on the other. On if left out.",
+    ),
+    (
+        "light_angle",
+        "number?",
+        "The side slopes are lit from, in degrees; -45 if left out.",
+    ),
+    (
+        "depth",
+        "boolean?",
+        "Ground higher than `y` is lighter and lower ground darker. On if left out.",
+    ),
+    (
+        "transparency",
+        "boolean?",
+        "Water, glass and the like show what is under them. On if left out.",
+    ),
+    (
+        "environment",
+        "boolean?",
+        "Grass and leaves take the biome's colour. On if left out.",
+    ),
+    (
+        "omit_height",
+        "boolean?",
+        "Each column is read from its highest block that stops light, not from the top of the world: faster, and blind to glass roofs. On if left out.",
+    ),
+    (
+        "hide_snow",
+        "boolean?",
+        "Snow cover is looked through. Off if left out.",
+    ),
+    (
+        "slime",
+        "boolean?",
+        "Chunks slimes spawn in are tinted red, in the overworld. Off if left out.",
+    ),
 ];
 
 /// Whether this client has a feature or a function by this name.
@@ -331,11 +561,25 @@ pub fn definitions() -> String {
          -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.\n\n",
         API_VERSION.0, API_VERSION.1
     );
-    text.push_str("export type Canvas = {\n");
-    for (name, signature, doc) in CANVAS {
-        text.push_str(&format!("\t-- {doc}\n\t{name}: {signature},\n"));
-    }
-    text.push_str("}\n\ndeclare oxide: {\n");
+    let mut table = |name: &str, rows: &[(&str, &str, &str)]| {
+        text.push_str(&format!("export type {name} = {{\n"));
+        for (field, signature, doc) in rows {
+            if !doc.is_empty() {
+                text.push_str(&format!("\t-- {doc}\n"));
+            }
+            text.push_str(&format!("\t{field}: {signature},\n"));
+        }
+        text.push_str("}\n\n");
+    };
+    table("MapOptions", &MAP_OPTIONS);
+    table("Image", &IMAGE[..3]);
+    table("Map", &IMAGE);
+    table("Canvas", &CANVAS);
+    table("Screen", &SCREEN);
+    text.push_str(
+        "export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number }\n\n",
+    );
+    text.push_str("declare oxide: {\n");
     text.push_str("\tapi: { major: number, minor: number, version: string },\n");
     text.push_str("\tmod: { id: string, name: string, version: string },\n");
     let mut namespace = "";
@@ -385,10 +629,25 @@ pub fn reference() -> String {
         debug_assert!(EVENTS.contains(&name));
         text.push_str(&format!("| `{name}` | `{signature}` | {doc} |\n"));
     }
-    text.push_str("\n| Canvas | Type | What it does |\n| --- | --- | --- |\n");
-    for (name, signature, doc) in CANVAS {
-        let call = if signature.starts_with('(') { ':' } else { '.' };
-        text.push_str(&format!("| `d{call}{name}` | `{signature}` | {doc} |\n"));
-    }
+    let mut table = |title: &str, object: &str, rows: &[(&str, &str, &str)]| {
+        text.push_str(&format!(
+            "\n| {title} | Type | What it does |\n| --- | --- | --- |\n"
+        ));
+        for (name, signature, doc) in rows {
+            let call = if signature.starts_with("(self") {
+                ':'
+            } else {
+                '.'
+            };
+            text.push_str(&format!(
+                "| `{object}{call}{name}` | `{}` | {doc} |\n",
+                signature.replace('|', "\\|")
+            ));
+        }
+    };
+    table("Canvas", "d", &CANVAS);
+    table("Screen", "screen", &SCREEN);
+    table("Image and Map", "image", &IMAGE);
+    table("Map options", "options", &MAP_OPTIONS);
     text
 }

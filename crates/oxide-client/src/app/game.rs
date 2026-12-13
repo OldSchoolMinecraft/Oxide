@@ -5,13 +5,18 @@ use super::*;
 
 impl App {
     pub(super) fn poll_remote(&mut self) -> Result<()> {
+        let native_minimap = self.native_minimap();
         let Some(session) = &mut self.remote else {
             return Ok(());
         };
         let was_disconnected = session.disconnected.is_some();
         let old_health = session.health;
         session.poll()?;
-        if old_health > 0 && session.health <= 0 && self.gui.options.map_death_point {
+        if old_health > 0
+            && session.health <= 0
+            && self.gui.options.map_death_point
+            && native_minimap
+        {
             let position = self.player.feet.floor().as_ivec3().to_array();
             let dimension = session.dimension;
             if !self.minimap.waypoints.iter().any(|point| {

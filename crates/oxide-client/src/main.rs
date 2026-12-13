@@ -492,15 +492,18 @@ fn main() -> Result<()> {
     let mods = if benchmark.is_some() || options.entity_preview || options.no_mods {
         mod_host::ModHost::inactive()
     } else {
-        mod_host::ModHost::new(
+        mod_host::ModHost::with_keys(
             settings::root().join("mods"),
             options.mod_dev.clone(),
             app::mods::taken_keys(&saved),
+            app::mods::freed_keys(&saved),
         )
     };
     let mut app = App {
         #[cfg(not(target_arch = "wasm32"))]
         mods,
+        #[cfg(not(target_arch = "wasm32"))]
+        mod_draw: Default::default(),
         items: item_browser::ItemBrowser::new(&item_config),
         spc,
         wake: event_loop.create_proxy(),
@@ -680,6 +683,9 @@ struct App {
     /// The Lua mods (`app::mods`).
     #[cfg(not(target_arch = "wasm32"))]
     mods: mod_host::ModHost,
+    /// What the mods draw, their maps being drawn, and whether a mod's screen is shown.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod_draw: app::mods::Drawing,
     wake: EventLoopProxy<()>,
     minimap: minimap::Minimap,
     minimap_palette: minimap::Palette,
