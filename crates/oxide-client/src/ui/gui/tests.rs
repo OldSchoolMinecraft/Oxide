@@ -1716,7 +1716,8 @@ fn death_screen_respawns_once() {
 fn disabled_buttons_and_chat_limit() {
     let mut g = Gui::new(true);
     let bs = buttons(&g, 320., 240.);
-    assert_eq!(bs.iter().filter(|b| b.enabled).count(), 5);
+    // Singleplayer, Multiplayer, Texture Packs, Mods, Options and Quit.
+    assert_eq!(bs.iter().filter(|b| b.enabled).count(), 6);
     assert_eq!(
         g.click([160., 115.], (320, 240)),
         Some(Action::Singleplayer)
@@ -1989,4 +1990,144 @@ fn oxide_settings_says_when_discord_has_nothing_to_show() {
             .len(),
         video
     );
+}
+
+#[test]
+fn mods_button_shares_the_texture_packs_row() {
+    use super::*;
+    let gui = Gui::new(true);
+    let controls = buttons(&gui, 320., 240.);
+    let rect = |action| controls.iter().find(|b| b.action == action).unwrap().rect;
+    // The two halves of the row Texture Packs had to itself, as Options and Quit share theirs.
+    assert_eq!(rect(Action::TexturePacks), [60., 156., 98., 20.]);
+    assert_eq!(rect(Action::Mods), [162., 156., 98., 20.]);
+    assert_eq!(rect(Action::Options), [60., 192., 98., 20.]);
+    assert_eq!(rect(Action::Quit), [162., 192., 98., 20.]);
+    let mut gui = Gui::new(true);
+    assert_eq!(gui.click([170., 160.], (320, 240)), Some(Action::Mods));
+    assert_eq!(
+        gui.click([150., 160.], (320, 240)),
+        Some(Action::TexturePacks)
+    );
+    // The pause menu has no Mods button.
+    gui.screen = Screen::Pause;
+    assert!(
+        buttons(&gui, 320., 240.)
+            .iter()
+            .all(|b| b.action != Action::Mods)
+    );
+}
+
+#[test]
+fn mods_screen_ticks_and_switches() {
+    use super::*;
+    let row = |id: &str, on: bool, usable: bool| crate::menus::ModRow {
+        id: id.into(),
+        name: id.to_uppercase(),
+        version: "1.0.0".into(),
+        on,
+        usable,
+        failed: !usable,
+        ..Default::default()
+    };
+    let states = |gui: &Gui| -> Vec<(String, bool)> {
+        buttons(gui, 320., 240.)
+            .iter()
+            .map(|b| (b.label.clone(), b.enabled))
+            .collect()
+    };
+    let labelled = |pairs: &[(&str, bool)]| -> Vec<(String, bool)> {
+        pairs
+            .iter()
+            .map(|(label, on)| ((*label).to_owned(), *on))
+            .collect()
+    };
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Mods;
+    assert!(!gui.shows_world());
+    // With no mods there is nothing to tick or switch, but the folder can be opened.
+    assert_eq!(
+        states(&gui),
+        labelled(&[
+            ("Enable", false),
+            ("Disable", false),
+            ("Select all", false),
+            ("Open mods folder", true),
+            ("Done", true),
+        ])
+    );
+    let controls = buttons(&gui, 320., 240.);
+    assert_eq!(controls[0].rect, [6., 188., 100., 20.]);
+    assert_eq!(controls[1].rect, [110., 188., 100., 20.]);
+    assert_eq!(controls[2].rect, [214., 188., 100., 20.]);
+    assert_eq!(controls[3].rect, [6., 212., 150., 20.]);
+    assert_eq!(controls[4].rect, [164., 212., 150., 20.]);
+    assert_eq!(
+        gui.click([80., 220.], (320, 240)),
+        Some(Action::OpenModsFolder)
+    );
+    assert_eq!(gui.click([240., 220.], (320, 240)), Some(Action::ModsDone));
+    assert_eq!(gui.click([20., 195.], (320, 240)), None);
+
+    // More rows than the list shows at once, so it starts from its top.
+    gui.mods = vec![
+        row("on", true, true),
+        row("off", false, true),
+        row("broken", false, false),
+    ];
+    gui.mods
+        .extend((0..7).map(|n| row(&format!("more{n}"), true, true)));
+    // A click anywhere on a row is a tick for that row, and may be made on several.
+    assert_eq!(
+        gui.click([100., 40.], (320, 240)),
+        Some(Action::CheckMod(0))
+    );
+    assert_eq!(
+        gui.click([200., 76.], (320, 240)),
+        Some(Action::CheckMod(1))
+    );
+    assert_eq!(
+        gui.click([100., 112.], (320, 240)),
+        Some(Action::CheckMod(2))
+    );
+    // Nothing ticked: nothing to switch.
+    assert_eq!(
+        states(&gui)[..3],
+        labelled(&[("Enable", false), ("Disable", false), ("Select all", true)])
+    );
+    // Enable is for ticked mods that are off, Disable for ticked mods that are on.
+    gui.mods[0].checked = true;
+    assert_eq!(
+        states(&gui)[..2],
+        labelled(&[("Enable", false), ("Disable", true)])
+    );
+    assert_eq!(
+        gui.click([150., 195.], (320, 240)),
+        Some(Action::SwitchMods(false))
+    );
+    assert_eq!(gui.click([50., 195.], (320, 240)), None);
+    gui.mods[1].checked = true;
+    assert_eq!(
+        states(&gui)[..2],
+        labelled(&[("Enable", true), ("Disable", true)])
+    );
+    assert_eq!(
+        gui.click([50., 195.], (320, 240)),
+        Some(Action::SwitchMods(true))
+    );
+    gui.mods[0].checked = false;
+    assert_eq!(
+        states(&gui)[..2],
+        labelled(&[("Enable", true), ("Disable", false)])
+    );
+    // The third button ticks them all, and clears them once they all are. A mod that cannot
+    // run does not count.
+    assert_eq!(
+        gui.click([260., 195.], (320, 240)),
+        Some(Action::CheckAllMods)
+    );
+    for row in gui.mods.iter_mut().filter(|row| row.usable) {
+        row.checked = true;
+    }
+    assert_eq!(states(&gui)[2], ("Select none".to_owned(), true));
 }

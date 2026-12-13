@@ -200,6 +200,7 @@ impl App {
             gui::Screen::Singleplayer
             | gui::Screen::TexturePacks
             | gui::Screen::Language
+            | gui::Screen::Mods
             | gui::Screen::Dogs
             | gui::Screen::Statistics => self.scroll_list(delta),
             gui::Screen::Chat | gui::Screen::Sleep => self.scroll_chat(delta),
@@ -327,6 +328,10 @@ impl App {
             return;
         }
         if event.state == ElementState::Pressed {
+            // A mod's own key, pressed while the player has control.
+            if !event.repeat && self.captured {
+                self.mods_key(key);
+            }
             if self.game_press(key, event.text.as_deref(), event.repeat, event_loop) {
                 return;
             }

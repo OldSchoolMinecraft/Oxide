@@ -724,6 +724,22 @@ impl App {
                 std::fs::create_dir_all(&path)?;
                 open_folder(&path)?;
             }
+            Action::Mods => self.open_mods_screen(),
+            Action::CheckMod(row) => {
+                if let Some(row) = self.gui.mods.get_mut(row).filter(|row| row.usable) {
+                    row.checked = !row.checked;
+                }
+            }
+            Action::SwitchMods(enable) => self.switch_checked_mods(enable),
+            Action::CheckAllMods => {
+                // Everything ticked already is cleared; otherwise everything is ticked.
+                let all = self.gui.mods.iter().all(|row| row.checked || !row.usable);
+                for row in &mut self.gui.mods {
+                    row.checked = row.usable && !all;
+                }
+            }
+            Action::OpenModsFolder => self.open_mods_folder()?,
+            Action::ModsDone => self.gui.screen = Screen::Main,
             Action::RetryTextures => {
                 if !self.retry_textures(true)? {
                     anyhow::bail!(
@@ -1146,6 +1162,7 @@ impl App {
                     self.menu_action(Action::Main, event_loop)
                 }
                 Screen::TexturePacks => self.gui.close_texture_packs(),
+                Screen::Mods => self.gui.screen = Screen::Main,
                 Screen::Language => self.gui.screen = Screen::Options,
                 Screen::Singleplayer => self.menu_action(Action::Main, event_loop),
                 Screen::Credits => self.menu_action(Action::CreditsDone, event_loop),
@@ -1160,7 +1177,9 @@ impl App {
                 if matches!(self.gui.screen, Screen::Chat | Screen::Sleep) {
                     let sleeping = self.gui.screen == Screen::Sleep;
                     let message = self.gui.submitted();
-                    if self.remote.as_ref().is_some_and(|s| s.is_local()) {
+                    if self.mods_command(&message) {
+                        // `/mods ...` is the client's own: it is sent nowhere.
+                    } else if self.remote.as_ref().is_some_and(|s| s.is_local()) {
                         // EntityPlayerSP.sendChatMessage: SinglePlayerCommands.
                         self.run_command(&message);
                     } else if !message.is_empty()

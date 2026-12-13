@@ -201,6 +201,7 @@ impl Gui {
                 | Screen::RenameWorld
                 | Screen::DeleteWorld
                 | Screen::TexturePacks
+                | Screen::Mods
                 | Screen::Language
                 | Screen::Travelling
         ) || (self.screen.is_shaders() && !self.shows_world())
@@ -318,6 +319,7 @@ impl Gui {
             // GuiSelectWorld.
             Screen::Singleplayer => self.draw_world_list(b, w, h),
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
+            Screen::Mods => self.draw_mods(b, w, h),
             Screen::Language => self.draw_languages(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
             Screen::DeleteWorld => self.draw_delete_world(b, w),
@@ -1035,6 +1037,29 @@ impl Gui {
         );
         if !self.settings_error.is_empty() {
             b.center(&self.settings_error, w / 2., h - 12., [1., 0.4, 0.4]);
+        }
+    }
+
+    /// The Mods screen: the list under its title, what to do when it is empty, and a line
+    /// between the list and the buttons when something needs saying.
+    fn draw_mods(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let l = crate::menus::Layout::mods(w, h, self.mods.len());
+        crate::menus::mods(b, &l, self.list.scrolled, &self.mods);
+        let middle = (w / 2.).floor();
+        b.center("Mods", middle, 16., [1.; 3]);
+        if self.mods.is_empty() {
+            let y = ((l.top + l.bottom) / 2.).floor();
+            b.center("No mods installed", middle, y - 10., [1.; 3]);
+            b.center(
+                "Open the mods folder and put a mod's folder in it.",
+                middle,
+                y + 2.,
+                [128. / 255.; 3],
+            );
+        }
+        if !self.mods_notice.is_empty() {
+            let notice = crate::hud::fit(&self.mods_notice, b, w - 8.);
+            b.center(&notice, middle, h - 62., [1., 0.4, 0.4]);
         }
     }
 

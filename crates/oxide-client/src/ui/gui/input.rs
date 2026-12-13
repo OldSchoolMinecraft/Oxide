@@ -342,6 +342,13 @@ impl Gui {
                     return Some(Action::Select(row));
                 }
             }
+            // A click anywhere on a mod's row ticks its box, or clears it.
+            Screen::Mods => {
+                let l = crate::menus::Layout::mods(w, h, self.mods.len());
+                if let Press::Slot(row, _) = self.list.press(&l, p) {
+                    return Some(Action::CheckMod(row));
+                }
+            }
             Screen::Language => {
                 let l = crate::menus::Layout::languages(w, h, self.languages.len());
                 if let Press::Slot(row, _) = self.list.press(&l, p) {
@@ -453,6 +460,10 @@ impl Gui {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
                 self.list.drag(&l, p[1]);
             }
+            Screen::Mods => {
+                let l = crate::menus::Layout::mods(w, h, self.mods.len());
+                self.list.drag(&l, p[1]);
+            }
             Screen::Language => {
                 let l = crate::menus::Layout::languages(w, h, self.languages.len());
                 self.list.drag(&l, p[1]);
@@ -483,6 +494,10 @@ impl Gui {
             }
             Screen::TexturePacks => {
                 let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
+                self.list.wheel(&l, notches);
+            }
+            Screen::Mods => {
+                let l = crate::menus::Layout::mods(w, h, self.mods.len());
                 self.list.wheel(&l, notches);
             }
             Screen::Language => {

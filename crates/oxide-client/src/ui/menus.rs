@@ -45,6 +45,10 @@ impl Layout {
         layout.bottom = h - 51.;
         layout
     }
+    /// The Mods screen's list, with two rows of buttons under it as GuiSelectWorld has.
+    pub fn mods(w: f32, h: f32, count: usize) -> Self {
+        Self::new(w, h, 36., 0., count)
+    }
     /// GuiLanguage's list.
     pub fn languages(w: f32, h: f32, count: usize) -> Self {
         let mut layout = Self::new(w, h, 18., 0., count);
@@ -364,6 +368,94 @@ pub fn texture_packs(
             b.text(&pack.description[0], x + 34., y + 12., [128. / 255.; 3]);
             b.text(&pack.description[1], x + 34., y + 22., [128. / 255.; 3]);
         }
+    });
+}
+
+/// A mod in the Mods screen's list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModRow {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// The line under the description: where the mod is from, or why it is not running.
+    pub detail: String,
+    /// It is switched on and running.
+    pub on: bool,
+    /// Its pack is sound, so it can be switched on and off.
+    pub usable: bool,
+    /// Its box is ticked: Enable and Disable act on it.
+    pub checked: bool,
+    /// It was stopped for failing, or could not be loaded: `detail` says why.
+    pub failed: bool,
+}
+
+/// A row's tick box: ten pixels square, with the tick when the row is chosen.
+fn check_box(b: &mut Builder<'_>, x: f32, y: f32, checked: bool) {
+    b.solid([x, y, 10., 10.], [160. / 255.; 3]);
+    b.solid([x + 1., y + 1., 8., 8.], [0.; 3]);
+    if checked {
+        // A short stroke down to the right, then a long one up.
+        for (px, py) in [
+            (1., 4.),
+            (2., 5.),
+            (3., 6.),
+            (4., 5.),
+            (5., 4.),
+            (6., 3.),
+            (7., 2.),
+        ] {
+            b.solid([x + 1. + px, y + py, 1., 2.], [1.; 3]);
+        }
+    }
+}
+
+/// A mod's slot: its tick box, its name and version with ON or OFF at the right, what it says
+/// of itself, and its id or the reason it is not running. A mod that cannot run has no box.
+pub fn mods(b: &mut Builder<'_>, l: &Layout, scrolled: f32, rows: &[ModRow]) {
+    // The text starts past the box, and runs to the slot's right edge.
+    const INDENT: f32 = 16.;
+    const WIDTH: f32 = 212. - INDENT;
+    let (grey, red) = ([128. / 255.; 3], [1., 85. / 255., 85. / 255.]);
+    list(b, l, scrolled, None, &mut |b, row, x, y| {
+        let Some(row) = row.and_then(|row| rows.get(row)) else {
+            return;
+        };
+        if row.usable {
+            check_box(b, x + 2., y + 11., row.checked);
+        }
+        let x = x + 2. + INDENT;
+        let (state, color) = if row.on {
+            ("ON", [85. / 255., 1., 85. / 255.])
+        } else if !row.usable {
+            ("ERROR", red)
+        } else if row.failed {
+            ("STOPPED", red)
+        } else {
+            ("OFF", grey)
+        };
+        let state_width = b.width(state);
+        b.text(state, x + WIDTH - state_width, y + 1., color);
+        let name = crate::hud::fit(&row.name, b, WIDTH - state_width - 8.);
+        b.text(&name, x, y + 1., [1.; 3]);
+        let version_at = b.width(&name) + 4.;
+        if version_at + b.width(&row.version) <= WIDTH - state_width - 8. {
+            b.text(&row.version, x + version_at, y + 1., grey);
+        }
+        // A row with nothing to say of itself has its last line straight under its name.
+        let detail_at = if row.description.is_empty() { 12. } else { 22. };
+        b.text(
+            &crate::hud::fit(&row.description, b, WIDTH),
+            x,
+            y + 12.,
+            grey,
+        );
+        b.text(
+            &crate::hud::fit(&row.detail, b, WIDTH),
+            x,
+            y + detail_at,
+            if row.failed { red } else { [80. / 255.; 3] },
+        );
     });
 }
 

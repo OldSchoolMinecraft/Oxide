@@ -404,6 +404,8 @@ pub struct Session {
     pub lightning: Vec<crate::lightning::Strike>,
     time_received: Instant,
     pub chat: std::collections::VecDeque<(String, Instant)>,
+    /// The server's chat lines the mods have still to be told of, passwords blanked.
+    pub mod_chat: Vec<String>,
     close_requested: bool,
     pub closed_window: bool,
     connection: Option<Connection>,
@@ -724,6 +726,7 @@ impl Session {
             lightning: Vec::new(),
             time_received: Instant::now(),
             chat: std::collections::VecDeque::new(),
+            mod_chat: Vec::new(),
             close_requested: false,
             closed_window: false,
             connection,

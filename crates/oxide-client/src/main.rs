@@ -5,6 +5,8 @@ mod benchmark;
 mod entity;
 mod fs;
 mod gameplay;
+#[cfg(not(target_arch = "wasm32"))]
+mod modding;
 mod net;
 mod render;
 mod save;
@@ -18,6 +20,8 @@ mod world;
 mod worldgen;
 
 // Each folder's modules are also reachable by their own name, as `crate::<module>`.
+#[cfg(not(target_arch = "wasm32"))]
+use modding::*;
 use {
     audio::*, entity::*, gameplay::*, net::*, render::*, save::*, simulation::*, ui::*, visuals::*,
     world::*, worldgen::*,
@@ -119,6 +123,12 @@ struct Options {
     width: u32,
     #[arg(long,default_value_t=800,value_parser=clap::value_parser!(u32).range(64..=4096))]
     height: u32,
+    /// Load the unpacked mod in this folder, and load it again whenever a file in it changes.
+    #[arg(long, value_name = "FOLDER")]
+    mod_dev: Option<PathBuf>,
+    /// Run without any Lua mods.
+    #[arg(long)]
+    no_mods: bool,
     /// Render a PNG without opening a window, then exit.
     #[arg(long, value_name = "PNG")]
     snapshot: Option<PathBuf>,
@@ -477,7 +487,20 @@ fn main() -> Result<()> {
     // mod_HowManyItems: Config.init.
     let item_config = item_browser::Config::load(&item_browser::Config::path());
     let spc = commands::Spc::new(commands::Spc::folder());
+    // Lua mods. The benchmark and the previews run without them.
+    #[cfg(not(target_arch = "wasm32"))]
+    let mods = if benchmark.is_some() || options.entity_preview || options.no_mods {
+        mod_host::ModHost::inactive()
+    } else {
+        mod_host::ModHost::new(
+            settings::root().join("mods"),
+            options.mod_dev.clone(),
+            app::mods::taken_keys(&saved),
+        )
+    };
     let mut app = App {
+        #[cfg(not(target_arch = "wasm32"))]
+        mods,
         items: item_browser::ItemBrowser::new(&item_config),
         spc,
         wake: event_loop.create_proxy(),
@@ -654,6 +677,9 @@ impl Drop for Connecting {
     }
 }
 struct App {
+    /// The Lua mods (`app::mods`).
+    #[cfg(not(target_arch = "wasm32"))]
+    mods: mod_host::ModHost,
     wake: EventLoopProxy<()>,
     minimap: minimap::Minimap,
     minimap_palette: minimap::Palette,

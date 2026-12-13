@@ -82,6 +82,89 @@ fn main_menu_logo_choices() -> Result<()> {
 }
 
 #[test]
+#[ignore = "GPU: captures the title screen's Mods button and the Mods screen"]
+fn mods_screen_renders() -> Result<()> {
+    use crate::{
+        gui::{Gui, Screen},
+        menus::ModRow,
+    };
+    let atlas = Atlas::load(None, false)?;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/mods-screen");
+    std::fs::create_dir_all(&dir)?;
+    let mut gui = Gui::new(true);
+    let mut capture = |gui: &Gui, name: &str| -> Result<image::RgbaImage> {
+        renderer.replace_ui(
+            &gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None),
+            true,
+        );
+        let pixels = renderer.capture_image()?;
+        pixels.save(dir.join(format!("{name}.png")))?;
+        Ok(pixels)
+    };
+    let title = capture(&gui, "title")?;
+    gui.screen = Screen::Mods;
+    let empty = capture(&gui, "empty")?;
+    assert_ne!(title, empty);
+    let row = |id: &str, name: &str, version: &str, description: &str| ModRow {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        description: description.into(),
+        detail: id.into(),
+        on: true,
+        usable: true,
+        ..ModRow::default()
+    };
+    gui.mods = vec![
+        row(
+            "toggle-sneak",
+            "ToggleSneak",
+            "1.1.1",
+            "A key that turns sneaking on and off.",
+        ),
+        ModRow {
+            on: false,
+            ..row(
+                "compass",
+                "Compass Strip",
+                "0.3.0",
+                "A compass across the top of the screen, with a much longer description \
+                 than the row has room for.",
+            )
+        },
+        ModRow {
+            on: false,
+            failed: true,
+            detail: "Stopped: too many errors: main.luau:12: attempt to index nil".into(),
+            ..row("clock", "Clock", "2.0.0", "The time of day on the HUD.")
+        },
+        ModRow {
+            on: false,
+            usable: false,
+            failed: true,
+            detail: "Not loaded: mod.json is not JSON".into(),
+            ..row("broken", "broken", "", "")
+        },
+    ];
+    let listed = capture(&gui, "listed")?;
+    assert_ne!(empty, listed);
+    // Two ticked, one of them on and one off: both buttons are live.
+    gui.mods[0].checked = true;
+    gui.mods[1].checked = true;
+    let ticked = capture(&gui, "ticked")?;
+    assert_ne!(listed, ticked);
+    for row in gui.mods.iter_mut().filter(|row| row.usable) {
+        row.checked = true;
+    }
+    gui.mods_notice = "Compass Strip cannot run: it needs the mod osm.core".into();
+    assert_ne!(ticked, capture(&gui, "all-ticked")?);
+    Ok(())
+}
+
+#[test]
 #[ignore = "GPU: captures underlined chat links and external website confirmation"]
 fn chat_links_and_warning_render() -> Result<()> {
     let atlas = vanilla_test_atlas()?;

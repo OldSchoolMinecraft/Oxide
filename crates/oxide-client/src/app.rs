@@ -16,6 +16,7 @@ mod input;
 mod items;
 mod languages;
 mod menu;
+pub(crate) mod mods;
 mod pets;
 mod presence;
 #[cfg(target_arch = "wasm32")]
@@ -230,8 +231,13 @@ impl App {
     }
 
     /// Minecraft.setIngameNotInFocus: an open screen lets go of the sneak key.
-    fn sneaking(&self) -> bool {
+    fn sneak_input(&self) -> bool {
         self.captured && (self.pad.sneaking || self.gui.options.sneaking(&self.keys))
+    }
+
+    /// Whether the player sneaks: by their own key, unless a mod holds the control.
+    fn sneaking(&self) -> bool {
+        self.mod_sneak().unwrap_or_else(|| self.sneak_input())
     }
 
     fn reset_zoom(&mut self) {
