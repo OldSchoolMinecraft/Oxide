@@ -1230,6 +1230,7 @@ fn entities_and_the_client_are_read_from_the_view() {
                 print(e.id, e.kind, e.species, e.name, e.x, e.y, e.z, e.yaw)
             end
             print(oxide.client.gui_scale(), oxide.client.world(), oxide.client.screen())
+            print(oxide.client.debug_shown())
         end)
         "#,
     );
@@ -1265,6 +1266,7 @@ fn entities_and_the_client_are_read_from_the_view() {
         view.in_world = true;
         view.singleplayer = true;
         view.screen = Some("mod");
+        view.debug_shown = true;
     }
     vm.emit(&Event::Tick, &mut budget(), &mut errors);
     assert_eq!(errors, []);
@@ -1274,10 +1276,12 @@ fn entities_and_the_client_are_read_from_the_view() {
         [
             "0",
             "3 nil nil",
+            "false",
             "2",
             "7 player nil Alex 1.5 64 -2.5 90",
             "9 mob 50 nil 0 70 0 -45",
             "3 New World mod",
+            "true",
         ]
     );
 }

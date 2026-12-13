@@ -100,6 +100,7 @@ impl App {
             gui_scale,
             cursor: (self.cursor[0] / gui_scale, self.cursor[1] / gui_scale),
             screen: self.mod_screen(),
+            debug_shown: self.show_performance,
             in_world: self.remote.is_some(),
             singleplayer,
             server: self.options.server.clone().unwrap_or_default(),

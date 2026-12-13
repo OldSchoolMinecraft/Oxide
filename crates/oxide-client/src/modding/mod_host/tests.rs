@@ -1395,6 +1395,11 @@ fn the_rei_minimap_port_marks_waypoints_in_the_world() {
     );
     assert!((mark[3].position[1] - 120.).abs() < 12.);
     assert_eq!(mark[0].color, [0xEB, 0x85, 0xFF, 255]);
+    // With the F3 screen showing nothing of the mod's is drawn, so that it can be read.
+    let mut debugging = view.clone();
+    debugging.debug_shown = true;
+    assert_eq!(frame(&mut host, &debugging), (0, 0));
+    assert_eq!(frame(&mut host, &view).0, marked);
     // Behind the player, or with a screen open, it is not marked.
     view.camera = Some(CameraView {
         matrix: ahead.matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI),

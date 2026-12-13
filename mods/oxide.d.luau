@@ -167,6 +167,8 @@ declare oxide: {
 		world: () -> string?,
 		-- How many pixels a GUI unit is: 1, 2, 3 or more.
 		gui_scale: () -> number,
+		-- Whether the F3 debug screen is showing. A HUD layer that would cover its text can leave itself out.
+		debug_shown: () -> boolean,
 	},
 	input: {
 		-- Gives the mod a key the player can change. `pressed` is called when the key goes down while the player has control of the game. `default` is a key by Beta's name (`R`, `LCONTROL`, `F6`); if something else already has that key the binding starts without one.

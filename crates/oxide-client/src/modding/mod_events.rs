@@ -64,6 +64,8 @@ pub struct HostView {
     pub cursor: (f32, f32),
     /// The screen shown over the game or in place of it; `None` while the player has control.
     pub screen: Option<&'static str>,
+    /// The F3 debug screen is showing.
+    pub debug_shown: bool,
     /// The player is in a world: `player` is theirs.
     pub in_world: bool,
     pub singleplayer: bool,
@@ -98,6 +100,7 @@ impl Default for HostView {
             gui_scale: 1.,
             cursor: (0., 0.),
             screen: None,
+            debug_shown: false,
             in_world: false,
             singleplayer: false,
             server: String::new(),

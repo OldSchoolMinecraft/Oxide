@@ -189,6 +189,12 @@ pub const API: &[Entry] = &[
         "How many pixels a GUI unit is: 1, 2, 3 or more.",
     ),
     entry(
+        "client.debug_shown",
+        "() -> boolean",
+        "client.read",
+        "Whether the F3 debug screen is showing. A HUD layer that would cover its text can leave itself out.",
+    ),
+    entry(
         "input.bind",
         "(binding: { id: string, name: string?, default: string? }, pressed: () -> ()) -> ()",
         "input",

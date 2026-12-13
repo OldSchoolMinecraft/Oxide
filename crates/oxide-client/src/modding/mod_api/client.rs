@@ -62,6 +62,11 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     )?;
     let view = context.view.clone();
     client.raw_set(
+        "debug_shown",
+        lua.create_function(move |_, ()| Ok(view.borrow().debug_shown))?,
+    )?;
+    let view = context.view.clone();
+    client.raw_set(
         "world",
         lua.create_function(move |_, ()| {
             let view = view.borrow();

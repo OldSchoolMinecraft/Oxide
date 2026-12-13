@@ -246,6 +246,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.client.server() -> string?` | `client.read` | The address of the server joined, or nil. |
 | `oxide.client.world() -> string?` | `client.read` | The name of the singleplayer world's folder, or nil on a server. |
 | `oxide.client.gui_scale() -> number` | `client.read` | How many pixels a GUI unit is: 1, 2, 3 or more. |
+| `oxide.client.debug_shown() -> boolean` | `client.read` | Whether the F3 debug screen is showing. A HUD layer that would cover its text can leave itself out. |
 | `oxide.input.bind(binding: { id: string, name: string?, default: string? }, pressed: () -> ()) -> ()` | `input` | Gives the mod a key the player can change. `pressed` is called when the key goes down while the player has control of the game. `default` is a key by Beta's name (`R`, `LCONTROL`, `F6`); if something else already has that key the binding starts without one. |
 | `oxide.input.is_down(name: string) -> boolean` | `input` | Whether one of the mod's bindings is held, or one of the game's controls: `forward`, `back`, `left`, `right`, `jump`, `sneak`. A control reads as the player holds it, before any mod's override, and as released while a screen is open. |
 | `oxide.input.key(id: string) -> string?` | `input` | The name of the key a binding has now, or nil if it has none. |

@@ -350,6 +350,11 @@ function render.draw(d)
 	if not S.drawn then
 		return
 	end
+	-- Not the original's: the F3 screen is left clear to be read. Its text fills the top
+	-- corners, where the map is, and the performance panel the right side.
+	if oxide.has("client.debug_shown") and oxide.client.debug_shown() then
+		return
+	end
 	drawWorldMarkers(d)
 	if map:drawn() == nil then
 		return

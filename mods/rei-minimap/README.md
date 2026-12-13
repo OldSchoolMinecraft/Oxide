@@ -71,8 +71,10 @@ or more of the codes below, then `§e§f`. In singleplayer everything is allowed
 
 ## Differences from the original
 
-- **F1 hides it.** The original drew through a ModLoader hook that ignored F1; here the map
-  is part of the HUD.
+- **F1 hides it, and so does F3.** The original drew through a ModLoader hook that ignored
+  F1, and drew over the debug screen; here the map is part of the HUD, and while F3 is
+  showing the map, the large map and the waypoints' marks in the world are left out so
+  that its text and the performance panel can be read. The keys go on working.
 - **Keys are kept as soon as they are set.** The original kept them when **Save** was
   pressed. The button is there and says the same.
 - **Update Frequency, Threading and Thread Priority** are in the menu, and the map is
