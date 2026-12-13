@@ -2,407 +2,44 @@
   <img src="assets/oxide-logo.png" alt="Oxide" width="420">
 </p>
 
-##
-A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play like the original, with some improvements and exclusive features.
+Oxide is a native Rust client for **Minecraft Beta 1.7.3** on Windows, Linux and macOS.
+Play solo or join a Beta 1.7.3, Beta 1.1_02 or Alpha 1.2.6 server.
 
-<p align="center">
-  <img src="docs/images/main-menu.png" alt="The main menu" width="1040">
-  <br>
-  <img src="docs/images/gameplay.png" alt="In-game" width="1040">
-  <br>
-  <img src="docs/images/gameplay-beta-11_02.png" alt="In-game" width="1040">
-</p>
+**[Download Oxide](https://github.com/OldSchoolMinecraft/Oxide/releases)** · [Player guide](docs/PLAYER_GUIDE.md) · [Controls](docs/PLAYER_GUIDE.md#controls)
+
+![Minecraft Beta 1.7.3 running in Oxide](docs/images/gameplay.png)
+
+[Main menu](docs/images/main-menu.png) · [Beta 1.1_02 gameplay](docs/images/gameplay-beta-11_02.png)
 
 ## Features
 
-- **Multiplayer** on Beta 1.7.3, 1.1_02 & Alpha 1.2.6 servers, with a server browser, saved servers
-  and optional auto login.
-- **Singleplayer** with Beta world generation, mobs, redstone, pistons, the
-  Nether and McRegion saves. Java Beta worlds can be
-  imported.
-- **Creative mode** in singleplayer: release 1.6.4's, with only Beta 1.7.3's blocks and items, and a choice of 1.6.4's or 1.0's Creative inventory.
-- **Languages:** release 1.6.4's translations, chosen under Options > Language.
-- **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
-- **Texture packs**, including HD packs.
-- **Skins and cloaks**, including slim (Alex) skins.
-- **Emotes and pets:** an emote wheel, and a cat, a rabbit, a parrot that dances to music, a farm animal, a mini ghast, enderman, Herobrine or dragon, or a mini you that plays your emotes with you, that follows you about.
-- **Performance options**, zoom, FOV and brightness sliders, and an F3
-  performance panel.
-- **Discord Rich Presence**, which can be turned off.
-- **Windows, Linux and macOS** on DirectX 12, Vulkan, Metal or OpenGL, plus a
-  web build with touch controls.
+- Play Survival or Creative, or import a world from Java Beta.
+- Browse and save servers with optional automatic login.
+- Use the built-in Rei's Minimap, HowManyItems and SinglePlayerCommands.
+- Customise your game with HD texture packs, skins, cloaks and language options.
+- Hold **B** for emotes or choose a pet in **Options > Oxide Settings > Pets**. Other Oxide players can see both on HydraProtocol servers.
 
-## Download
+## First launch
 
-Ready-made builds for Windows, Linux and macOS are on the
-[releases page](https://github.com/OldSchoolMinecraft/Oxide/releases).
+Extract the archive and run `oxide-client` (`oxide-client.exe` on Windows).
+Oxide downloads missing textures and sounds. To play offline, choose the built-in
+Legacypack or supply your own texture pack. See [launch options](docs/PLAYER_GUIDE.md#launch-options).
+
+Discord Rich Presence is on by default and can show your world name or server address.
+Turn it off under **Options > Oxide Settings > Discord Status**.
 
 ## Build from source
 
-You need a current stable [Rust toolchain](https://rustup.rs) with edition 2024 support.
+Install [stable Rust](https://rustup.rs) with edition 2024 support, then run this command from the repository root.
 
 ```bash
 cargo run --release --locked -p oxide-client
 ```
 
-This opens the main menu. Useful options:
+The [web build](scripts/build-web.sh) also supports touch controls.
 
-| Option | What it does |
-| --- | --- |
-| `--username Name` | Sets your player name (default `Oxide_Explorer`) |
-| `--server host:port` | Joins a server directly |
-| `--graphics-backend vulkan` | Picks `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
-| `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
-| `--pet-textures path` | Copies pet textures: the cats', the rabbits', the parrots', the enderman's and the dragon's from a Minecraft JAR (1.2 or later; 1.8 or later for the rabbits, 1.12 for the parrots) or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP, and in a debug build the dogs from the Better Dogs pack's folder or ZIP. With a JAR a launcher installed, the pets' sounds are copied from that launcher's assets too |
-| `--sounds path` | Uses sounds from a legacy `resources` folder |
-| `--mute` | Turns sound off |
-| `--offline` | Never downloads textures, sounds or languages |
-
-The default textures are not in the source tree either: the client downloads them
-once (about 450 KB) into its data folder and shows them as the "Default" texture pack.
-Without a connection, or with `--offline`, it asks you to add a texture pack instead.
-Sounds and music are not included in the source tree;
-the client looks for them beside the executable and in your existing Minecraft
-installation. If it finds none, it downloads them once (about 26 MB) into its data
-folder, and they play as they arrive.
-
-## Controls
-
-| Key | Action |
-| --- | --- |
-| WASD, Space, Shift | Move, jump, sneak |
-| Left / right mouse | Mine or attack / place or use |
-| 1–9, mouse wheel | Select hotbar slot |
-| E, Q | Inventory, drop item |
-| T, / | Chat, command |
-| Left Ctrl | Zoom |
-| B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll to turn the page, drag an emote to move it |
-| M, X, C | Minimap settings, large map, add waypoint |
-| O, R, U | Item list, recipes, uses (in a container) |
-| F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
-
-Keys can be changed under **Options > Controls**. Game controllers work too.
-The **Sensitivity** slider under **Options** matches Beta 1.7.3 Java's mouse
-look curve and ranges from **\*yawn\*** to **HYPERSPEED!!!**.
-
-## Emotes
-
-Hold **B** for the emote wheel. Other Oxide players see your emotes on servers that run
-HydraProtocol.
-
-The wheel opens on its first page, which holds the emotes you use most; every other emote is
-on the pages after it. Scroll to turn the page: the middle of the wheel shows which one you are
-on. To rearrange, press an emote and drag it onto another slot; scroll while holding it to drop
-it on another page.
-
-**Making your own (debug builds).** The emote editor is a developer's tool: it is only in
-builds made without `--release`. Right click an emote on the wheel to open it in the editor,
-or right click an empty slot for a new one. In the editor:
-
-- Click a limb on the player (or its name on the left) to choose it; drag in the view to turn
-  the camera, scroll to move it in and out.
-- Drag a value on the right sideways to change it (Shift for fine steps, the mouse wheel for
-  whole steps, right click to reset). Each change sets a key at the playhead. Limbs and the
-  torso bend in the middle as well as turn.
-- Drag along the timeline to move the playhead, or drag a key to move it in time.
-- Space plays, the arrow keys step, Delete removes the chosen limb's keys at the playhead,
-  Ctrl+C / Ctrl+V copy and paste a pose, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+S saves.
-
-- **Import** converts another program's animation to fit the player: a binary `.fbx` or a
-  `.glb` (binary glTF; its first animation) put in the `emotes` folder, or dropped on the
-  window. The skeleton's joints are found by name
-  (Unreal, Mixamo, 3ds Max Biped and Blender-style names are known) and its motion is refitted to the
-  player's proportions and bends. **Blend end to start**, under **Clip**, closes a motion that
-  does not quite loop.
-
-Emotes are saved as `.json` files in the `emotes` folder of the client's data folder, and files
-dropped there (Emotecraft's and Player Animation Library's too) appear among the wheel's emotes
-the next time it opens. The
-file format is described at the top of `crates/oxide-client/src/entity/emote.rs`.
-
-**Custom models.** An emote can bring models with it: a hat, something in the hand, a chair.
-Make the model in [Blockbench](https://www.blockbench.net) as a *Bedrock Entity*, export its
-geometry (`name.geo.json`) and texture (`name.png`), and put both in `emotes/models`. In the
-editor choose **Add model**, then what it rides on (the head, a hand, the hips, ...). A model
-is drawn where it was made, over a player standing at the origin, so model it over Blockbench's
-player and it will sit right. Groups named after the player's own (`head`, `rightArm`,
-`right_forearm`, ...) ride that part by themselves. The model's own groups can be keyed like
-limbs. Textures are drawn at up to 64 by 64 pixels; larger ones are scaled down.
-
-## Pets
-
-**Options > Oxide Settings > Pets...** opens the Pets screen. Every kind of pet is there in a
-grid, drawn as it looks in the world: click one to have it, or **OFF** for none. A kind that
-comes in several coats (the cats, the rabbits, the parrots) shows them in a row under the
-grid, to click the one you want. Beside the grid the one you chose turns about under its
-name, at its true size against the others. Under them are its name and **Pet Age**.
-
-The pets are the tuxedo, tabby and siamese cats and the ocelot of Minecraft 1.6.4, backported
-with that release's model, a pig, a sheep, a cow, a chicken, and a mini ghast. **Pet Age**
-makes yours a young one, drawn as 1.6.4 draws young animals (a young mini ghast is simply
-smaller). The pet follows you: it walks after you, runs when you
-get ahead, swims, jumps up blocks, and appears beside you again when it is left far behind. A
-cat also creeps beside you while you sneak, and sits down when you stand still for a few
-seconds; a chicken flutters down from a height. The mini ghast does not walk at all: it flies
-after you and hovers beside your shoulder, bobbing, and rises over what is in its way. It keeps
-out to your side: it does not fly into you or settle over your head, and it backs away when you
-walk at it.
-
-A fifth cat is Oxide's own: **Mr Chonks**. He is white with a few blobs of ginger on his
-back, ginger over the top of his head and down to his green eyes with a white blaze between,
-ginger ears, and a tail ringed ginger and white. His model is his own too: the cat's, with a
-body half as wide again, legs set wider under it and a thicker tail. He does everything the other cats do. His coat is
-Oxide's own (`assets/pets/mr_chonks.png`), and is downloaded with the other pets' textures.
-
-Four more are animals of the Aether mod, drawn as the mod's models draw them: the **Flying
-Pig** (the phyg) and the **Flying Cow**, which are mini and fly as the mini ghast does, beating
-their wings, and the **Sheepuff** and the **Aerbunny**, which walk, and puff up and float down
-when they fall.
-
-Eight are rabbits, as Minecraft 1.8.9 has them, drawn with that release's model: brown, white,
-black, black and white, gold, and salt and pepper, and with them **Toast** and the **Killer
-Bunny**, which is as gentle a pet as the rest. A rabbit does not walk: it follows you in hops,
-low ones beside you and long bounds when you get ahead, and leaps up a block that is in its
-way. A young one keeps its full-sized head on a body half the size.
-
-Five are parrots, as Minecraft 1.12 has them, drawn with that release's model: red, blue,
-green, cyan and grey. A parrot flies beside your shoulder, beating its wings. While there is
-music to hear, it comes down to the ground beside you and dances, as Minecraft's parrots do
-by a jukebox: its head rocking and the whole bird circling. Music is a record playing in a
-jukebox within 32 blocks, or the game's own music, at a volume above nothing. It flies up
-again to follow you when you move off, and when the music ends.
-
-**Dogs** are in debug builds only: a release build has none, on its Pets screen or beside
-anyone. They are a resource pack's, the Better Dogs pack by MrBlueYeti, whose models and
-textures are its author's, so they are neither part of Oxide nor downloaded by it; in a debug
-build you bring the pack in yourself. Drop its folder or its ZIP on the Pets screen, or start
-Oxide once with
-`--pet-textures <the pack's folder or ZIP>`. A **Dog** square then joins the grid. There are
-over a hundred dogs, so they have a screen of their own, which that square opens: **Dogs**.
-On its left are the pack's breeds by name (labs, huskies, corgis, pugs, dalmatians and more
-than thirty others), a screen's worth at a time; the mouse wheel and the two arrows beside
-the list go through them. Click a breed, and its colors are in a row under the list, each
-drawn as it looks: click the one you want. The chosen dog turns under its name on the right.
-**Done**, or Escape, goes back to the Pets screen for its name and age. A dog is
-drawn with the pack's own model for its breed and moves as the pack has it move, ears, tail
-and tongue. It follows you as a cat does, sits down beside you when you stay, and sits with
-its head on one side when you pat it. Without the pack there are no dogs: none on the Pets
-screen, and another player's dog is drawn only if you have the pack too. The pack's glowing
-eyes, collars and wolf armor are not drawn.
-
-Three walk upright, all at half their size. **Mini Me** is you over again: the player's own
-model in your own skin, just under a block tall. When you play an emote it plays the same
-one, begun at the same moment, so the two of you keep time, and it stops when you stop. The
-**Mini Herobrine** is the same model in Herobrine's skin. With **Pet Age** on Young either is
-the baby: its body half the size again, under a head nearly as large as before. The **Mini
-Enderman** is Minecraft 1.6.4's enderman, drawn with that release's model: long thin limbs
-that swing half as far as yours, a jaw under its head, and eyes that glow in the dark. Purple
-portal particles drift into it, two every tick, as they do into Minecraft's enderman; they
-follow the **Particles** setting.
-
-Two are dragons. The **Mini Ender Dragon** is Minecraft 1.6.4's ender dragon at an eighth of
-its size, drawn with that release's model: it beats its wings, slower the faster it flies,
-works its jaw, banks into its turns, and its neck and tail curve along the way it has come.
-Its eyes glow in the dark. The **Red Dragon** is the dragon Minecraft never got: the same
-model in red, with horn-colored bones and amber eyes. Both fly beside you as the mini ghast
-does, and a young one is smaller.
-
-**Name** puts a name over the pet, as players have. Type it on the Pets screen, and click one
-of the sixteen colors under it to color what you type next: that puts `&` and the color's
-digit where the cursor is, as chat colors are written, so `&6Sir &bTom` shows a gold "Sir" and
-an aqua "Tom", and `&r` goes back to white. The digits are `0` to `9` and `a` to `f`. The
-picture shows the name as it will look over the pet while you type. Leave it empty for none.
-
-**Patting.** Sneak and right-click a pet with an empty hand to pat it: your arm swings, it
-turns to look at you, and hearts rise about it as they do about an animal in love in later
-Minecraft: seven at once, and one more every half second while you hold the button. A pig, a
-sheep, a cow, a chicken, a flying pig, a flying cow, a sheepuff or a dog answers with Beta's
-own sound for it. A cat purrs and a mini enderman makes an enderman's sound; Beta has neither,
-so those are a later Minecraft's (see **Textures and sounds** below), and are heard once you
-have them. Some make more of it:
-
-- a cat or a dog sits down and holds its head on one side;
-- a rabbit hops where it is;
-- a chicken beats its wings;
-- a sheepuff and an aerbunny puff up;
-- a **mini ghast turns into a happy ghast**, grown or young: its tears are gone, its brows
-  are up and it smiles, its tentacles are the short ones of Minecraft 1.21.6's happy ghast,
-  and it has that ghast's voice (a young one a ghastling's). It stays one for half a minute
-  after its last pat. The face is Oxide's own, painted over the ghast's own texture, so it
-  needs no file and a texture pack's ghast wears it too. Without the happy ghast's sounds
-  it moans as Beta's ghast does.
-
-Every pet can be patted but the two that are people, Mini Me and the Mini Herobrine, and the
-parrots, which are on the wing. Another player's pet can be patted as well as your own.
-Without sneaking, or with something in your hand, the click does what it always did, so a pet
-in the way never stops you building or eating. Other players see your arm swing and, where
-they see your pet at all, your own cat or dog sit, rabbit hop or ghast turn happy, but not the
-hearts.
-
-A pet cannot be hurt, and it is your own client that moves it. On servers that run
-HydraProtocol other Oxide players see it beside you, with its name; on any other server only
-you do.
-
-**Textures and sounds.** The cats', the rabbits', the enderman's and the dragon's textures
-are Minecraft's and the Aether animals' are the Aether mod's; none is part of Oxide, and nor
-is Herobrine's skin. Nor are the sounds the patted make that Beta has none for: a cat's purr,
-an enderman's idle sound, and a happy ghast's and a ghastling's voices. On launch the client
-downloads what it does not have into `pets` in its data folder (`pets/cat`, `pets/rabbit`,
-`pets/parrot`, `pets/aether`, `pets/dragon`, `pets/enderman`, `pets/herobrine` and
-`pets/sounds`), as it downloads the default textures. Mr Chonks's coat, which is Oxide's
-own, comes with them. A file already there is never replaced, so your own drawings stay, and
-`--offline` downloads nothing.
-
-The sounds are `cat/purr1.ogg` to `purr3.ogg`, `enderman/idle1.ogg` to `idle5.ogg`,
-`happy_ghast/ambient1.ogg` to `ambient14.ogg` and `ghastling/ambient1.ogg` to `ambient7.ogg`
-in `pets/sounds`. `--pet-textures <a Minecraft JAR>` copies them, where the JAR is one a
-launcher installed (Minecraft 1.21.6 or later has them all), out of that launcher's assets
-beside it (the Minecraft launcher's, MultiMC's or Prism's `assets` folder).
-
-Without the download, the first time a pet is shown the client looks for the cats' in the
-versions the Minecraft launcher has installed (releases 1.2 to 1.13 first, which have the cats
-as 1.6.4 drew them). To choose the source yourself, start the client once with
-`--pet-textures <path>`, or drop the file on the Pets screen: a Minecraft 1.2 or
-later JAR or a resource pack ZIP for the cats, the enderman and the dragon (1.8 or later has
-the rabbits too, and 1.12 or later the parrots), the Aether mod's ZIP (Aether 1.02 for Beta
-1.7.3) for its animals.
-
-The cats' four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
-pixels each (larger ones are scaled down), and your own drawings in their place work too. A
-pet with no texture is drawn in plain colors. Mr Chonks's coat is `mr_chonks.png`, beside
-them in `pets/cat` and laid out the same way: your own drawing in its place repaints him.
-
-The rabbits' eight files are `brown.png`, `white.png`, `black.png`, `white_splotched.png`,
-`gold.png`, `salt.png`, `toast.png` and `caerbannog.png`, 64 by 32 pixels each as the cats'
-are.
-
-The parrots' five files are `parrot_red_blue.png`, `parrot_blue.png`, `parrot_green.png`,
-`parrot_yellow_blue.png` and `parrot_grey.png`, 32 pixels square each.
-
-The enderman's two files are `enderman.png` and `enderman_eyes.png` (what of it glows), 64 by
-32 each. Herobrine's is `herobrine.png`, a player's skin: 64 pixels square as skins have been
-since release 1.8, or 64 by 32 as they were before. Any skin put there under that name is
-worn by the pet; without one it wears the default skin.
-
-The dragon's two files are `dragon.png` and `dragon_eyes.png` (what of it glows), 256 pixels
-square. The red dragon has no file of Minecraft's: it is the ender dragon's texture painted
-red. To give it a texture of your own, put a `red.png` in `pets/dragon`, laid out as
-`dragon.png` is, and a `red_eyes.png` for its glow if you want another.
-
-## Creative mode
-
-**Create New World** has a **Game Mode** button: Survival or Creative. A world already made
-changes with `/gamemode creative` and `/gamemode survival` (or `/gamemode` alone, which
-switches to the other). The mode is kept in the world's `level.dat` as `GameType`, as release
-1.6.4 keeps it; Java Beta 1.7.3 ignores it.
-
-Creative mode is 1.6.4's, in Beta's world:
-
-- Nothing hurts you but falling out of the world and `/kill`, and monsters leave you alone.
-  The health, air and armour bars are hidden.
-- Blocks break at a click and drop nothing; held, another breaks every few ticks. A sword in
-  the hand breaks nothing.
-- What you use is not used up: blocks, food, buckets, tools. The bow needs no arrows.
-- Tap jump twice to fly: jump rises, sneak sinks, and landing ends the flight.
-- You reach 5 blocks instead of 4, and the middle mouse button takes the block you look at.
-- The inventory key opens the Creative inventory: 1.6.4's tabs (Building Blocks, Decoration
-  Blocks, Redstone, Transportation, Miscellaneous, Foodstuffs, Tools, Combat, Materials), a
-  search, and your own inventory with a slot that destroys what is put in it. Only Beta
-  1.7.3's blocks and items are in it, in 1.6.4's tabs and order. Click an item to take one,
-  Shift-click for a stack, a number key to put a stack in that hotbar slot.
-
-The screen is laid out as 1.6.4 lays it out and drawn from 1.6.4's own textures: its tabs
-(Brewing's place stays empty), backgrounds and scroll bar. Those are Mojang's and are not part
-of Oxide: the first time the screen is opened the client fetches them from Mojang's servers,
-out of 1.6.4's 5 MB jar, into `creative` in its data folder. Until they are there, and with
-`--offline`, the same screen is drawn from flat colors.
-
-**Options > Oxide Settings > Creative Menu** chooses between that screen (**1.6.4**) and
-release 1.0's (**1.0**): one list of every block and item, eight across and nine down, with
-a scroll bar beside it and your hotbar under it, and nothing else. It has no tabs, no search
-and none of your other slots. The list is 1.0's own, in 1.0's order, with only what Beta
-1.7.3 has. Click an item to take one, Shift-click for a stack; click it again for one more,
-right-click for one less. It behaves as 1.0's does, quirks and all: it tells an item by its
-kind alone, so red wool held over white wool is one more red; Shift-click does nothing on
-the hotbar; and what you hold when you shut it is thrown, not kept. It is drawn from 1.0's
-own `allitems.png`, fetched from Mojang's servers out of 1.0's jar the first time it is
-opened, and from flat colors until then.
-
-What 1.6.4 keeps out of its tabs is out here too (fire, fluids, the monster spawner, and the
-like); HowManyItems and `/give` still have them. A monster spawner you place makes pigs, as
-in Beta, where pigs can spawn: on grass in the light.
-
-## Server list
-
-**Multiplayer** is laid out as Minecraft 1.6.4's server list is: its title, slots 36 pixels
-high in a list 220 wide, the one you chose in a grey box, and under the list its two rows of
-buttons where 1.6.4 has them. Each slot has the server's name, a line of what it says of
-itself with the players at its right, and its address under that.
-
-What the Legacy Tracker knows of a server is kept in that shape. Its icon is at the slot's
-left, and a featured server has a gold star and name. Point at the player count for the list
-of players (scroll it with the wheel). The bars at the slot's top right are how the tracker
-fares for that server, which a note says when you point at them: all five for a server it
-lists, three for its last answer kept from before, none for one it does not list, and crossed
-out when it cannot be reached. The arrow beside a slot opens the server's full description
-under it, with **Auto Login...** for that server.
-
-## Item tooltips
-
-**Options > Oxide Settings > Item Tooltips** chooses how the name of the item under the pointer
-is drawn, on every screen that names one: your inventory, chests and the other containers,
-the Creative inventory, HowManyItems and its recipes, and the Pets screen's notes. The other
-notes that appear under the pointer are drawn in the same box: the list of players when you
-point at a server's player count, and the hints of the Video Settings and Performance
-screens, where every option says what it does while the pointer is on it. A hint is beside
-the pointer and follows it, as a button's tooltip does in later Minecraft: a little to its
-right and above it, or to its left where the screen ends.
-
-- **Classic** is Beta 1.7.3's: the name in white on a plain dark box.
-- **Modern** is release 1.6.4's: a dark box with a purple edge, turned to the pointer's other
-  side rather than left to run off the screen.
-
-It is Classic until you change it, the Creative inventory's included: its search still adds
-the item's tab on a line under the name.
-
-## Languages
-
-**Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the
-containers' titles and the items' names in it. Oxide's own additions (Oxide Settings, the
-minimap, emotes, pets) have no translation in 1.6.4 and stay in English.
-
-The translations are Mojang's and are not part of Oxide. The first time the list or a
-language is wanted, the client downloads it from Mojang's servers into `lang` in its data
-folder (a language is about 100 KB; 1.6.4's Unicode font, for the letters Beta's font does
-not have, is fetched once with the list, out of 1.6.4's 5 MB jar). Every file is checked against
-the SHA-1 Mojang names it by. With `--offline` nothing is fetched; the files can be put there
-by hand instead: `languages.json` (1.6.4's `pack.mcmeta`), `xx_XX.lang`, and
-`font/glyph_sizes.bin` with `font/unicode_page_xx.png`.
-
-Languages written in other letters (Russian, Greek, Chinese, Japanese, Korean and the rest)
-are drawn in 1.6.4's Unicode font, and Hebrew and Arabic right to left, Arabic with its
-letters joined.
-
-## Discord
-
-Oxide tells the Discord app on the same computer what you are doing: in the menus, playing
-singleplayer (Survival or Creative, and in the Nether) or playing multiplayer.
-**Options > Oxide Settings > Discord Status** is **ON** or **OFF**. On, it also names the
-world or the server's address; turn it off to show nothing.
-
-A presence is shown as a Discord application, whose name is the "Playing" title. The picture
-is the application's Rich Presence art asset named `oxide` (`assets/discord-presence.png`),
-or its icon if it has no asset of that name. Oxide has its own application, so there is
-nothing to set up. To show another, make one at <https://discord.com/developers/applications>
-and build with `OXIDE_DISCORD_APP_ID` set to its ID; the same variable at run time, or a
-`discord-app-id.txt` in the data folder holding the ID, overrides the build's. The file is
-looked for again every fifteen seconds.
-
-Discord itself must be running on the same computer, with sharing your activity turned on in
-its Activity Privacy settings. A build made with an empty ID and given none has nothing to
-show, whatever Discord Status says: Oxide Settings then says so under its buttons.
-
-## Development checks
+<details>
+<summary>Development checks</summary>
 
 ```bash
 cargo fmt -p oxide-client -- --check
@@ -410,12 +47,12 @@ cargo test --locked --workspace --all-targets
 cargo clippy --locked -p oxide-client --all-targets --no-deps -- -D warnings
 ```
 
+</details>
+
 ## Credits
 
-Oxide Client is not affiliated with Mojang or Microsoft. In-game credits for
-contributors, Rei's Minimap, Minecraft and its music are under
-**Options > Oxide Settings > Credits**.
+See **Options > Oxide Settings > Credits** for contributors, mods and music.
+Oxide is not affiliated with Mojang or Microsoft.
 
 > [!NOTE]
-> Development is AI-assisted, but the final product is reviewed and tested by experienced human programmers.
-
+> Development is AI-assisted. Experienced programmers review and test the final product.
