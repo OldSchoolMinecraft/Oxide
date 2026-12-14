@@ -24,6 +24,11 @@ pub(crate) fn better_weather() -> WeatherSpec {
         frequent_rain: false,
         cloud_tile: 136,
         circle_tiles: Some([137, 138, 139, 141, 142, 143]),
+        // As the mod in `mods/better-weather` sets them.
+        storm_front: 0.25,
+        rain_fog: 0.2,
+        rain_darkness: 0.5,
+        cloud_height: None,
     }
 }
 
@@ -32,6 +37,7 @@ fn field(time: f64) -> WeatherField {
         spec: Arc::new(better_weather()),
         time,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     }
 }
 
@@ -174,6 +180,7 @@ fn eternal_and_frequent_rain_change_the_front() {
         spec: Arc::new(spec.clone()),
         time: 0.,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     };
     let usual = field(0.);
     // Frequent rain leaves the second map out, which only ever takes from a front.
@@ -194,6 +201,7 @@ fn eternal_and_frequent_rain_change_the_front() {
         spec: Arc::new(spec),
         time: 0.,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     };
     assert_eq!(eternal.sample_front(12, -900, 0.1), 1.);
 }
@@ -224,6 +232,7 @@ fn rain_falls_in_the_open_under_a_front_and_drifts_with_the_clouds() {
         spec: Arc::new(spec),
         time: 0.,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     };
     assert!(eternal.raining(&terrain, 8, 65, 8));
     assert!(eternal.raining(&terrain, 8, 100, 8));
@@ -268,6 +277,7 @@ fn a_cloud_chunk_is_its_cells_with_an_open_side() {
         spec: Arc::new(spec),
         time: 0.,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     };
     let cells = cloud_chunk(&storm, 3, -2);
     assert!(cells.len() > 500, "{}", cells.len());
@@ -325,14 +335,14 @@ fn the_volume_builds_the_nearest_chunks_first_and_follows_the_camera() {
     let mut volume = CloudVolume::new(Arc::new(spec));
     let eye = DVec3::new(-54_461.5, 70., 6_478.5);
     let mut built = Vec::new();
-    let first = volume.update(eye, 0., 0.);
+    let first = volume.update(eye, 0., 0., 108);
     assert!(first.reset && first.built.is_empty());
     // The anchor is the chunk over the camera: the origin is within a chunk of it.
     assert!(first.origin[0].abs() <= 32. && first.origin[2].abs() <= 32.);
     assert_eq!(first.origin[1], 38.);
     let started = std::time::Instant::now();
     while built.len() < 9 && started.elapsed() < std::time::Duration::from_secs(20) {
-        let changes = volume.update(eye, 0., 0.);
+        let changes = volume.update(eye, 0., 0., 108);
         assert!(!changes.reset);
         built.extend(changes.built);
         std::thread::yield_now();
@@ -357,12 +367,12 @@ fn the_volume_builds_the_nearest_chunks_first_and_follows_the_camera() {
     }
     // As the clouds drift the origin moves with them, and the camera's chunk in their
     // place changes; far enough, the built chunks behind are dropped.
-    let later = volume.update(eye, 500., 0.);
+    let later = volume.update(eye, 500., 0., 108);
     assert!((later.origin[2] - first.origin[2] - 16.).abs() < 1e-3);
-    let far = volume.update(eye + DVec3::X * 32. * 40., 0., 0.);
+    let far = volume.update(eye + DVec3::X * 32. * 40., 0., 0., 108);
     assert!(!far.reset && far.dropped.len() >= 9);
     // Very far, a float no longer holds a cell's place: everything starts again there.
-    let moved = volume.update(eye + DVec3::X * 32. * 500., 0., 0.);
+    let moved = volume.update(eye + DVec3::X * 32. * 500., 0., 0., 108);
     assert!(moved.reset);
 }
 
@@ -384,6 +394,7 @@ fn precipitation_is_sheets_where_it_rains_and_rings_on_water() {
         spec: Arc::new(spec),
         time: 3.,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     };
     let mesh = precipitation(&storm, &terrain, viewer, true);
     let sheets: Vec<_> = mesh
@@ -435,6 +446,7 @@ fn precipitation_is_sheets_where_it_rains_and_rings_on_water() {
         spec: Arc::new(spec),
         time: 3.,
         storm: 0.,
+        height: CLOUD_HEIGHT,
     };
     assert_eq!(
         precipitation(&plain, &terrain, viewer, true).vertices.len(),
@@ -463,6 +475,7 @@ fn how_much_it_rains() {
             spec: Arc::new(spec),
             time: 0.,
             storm,
+            height: CLOUD_HEIGHT,
         };
         let (mut wet, mut front, mut cloud, mut all) = (0, 0, 0, 0);
         for x in (-20000..20000).step_by(16) {
@@ -496,6 +509,7 @@ fn the_worlds_rain_brings_a_front_everywhere() {
             spec: Arc::new(better_weather()),
             time: 0.,
             storm,
+            height: CLOUD_HEIGHT,
         };
         let mut wet = 0;
         for x in (-4000..4000).step_by(16) {
@@ -516,6 +530,7 @@ fn the_worlds_rain_brings_a_front_everywhere() {
         spec: Arc::new(better_weather()),
         time: 0.,
         storm: 0.5,
+        height: CLOUD_HEIGHT,
     };
     assert_eq!(field.sample_front(0, 0, 0.1), 0.5);
     assert_eq!(field.sample_front(-17, 250, 0.2), 0.5);
@@ -535,6 +550,7 @@ fn field_cells(storm: f32) -> Vec<CloudCell> {
         spec: Arc::new(better_weather()),
         time: 0.,
         storm,
+        height: CLOUD_HEIGHT,
     };
     (0..6).flat_map(|x| cloud_chunk(&field, x, 5)).collect()
 }
@@ -547,7 +563,7 @@ fn the_clouds_are_built_again_as_the_worlds_rain_changes() {
         let mut built = Vec::new();
         let started = std::time::Instant::now();
         while built.len() < count && started.elapsed() < std::time::Duration::from_secs(20) {
-            let changes = volume.update(eye, 0., storm);
+            let changes = volume.update(eye, 0., storm, 108);
             assert!(changes.dropped.is_empty());
             built.extend(changes.built);
             std::thread::yield_now();
@@ -555,7 +571,7 @@ fn the_clouds_are_built_again_as_the_worlds_rain_changes() {
         assert!(built.len() >= count, "the worker built {}", built.len());
         built
     };
-    let first = volume.update(eye, 0., 0.);
+    let first = volume.update(eye, 0., 0., 108);
     assert!(first.reset);
     let calm = wait(&mut volume, 0., 5);
     // The same chunks again, nearest first, once the rain has risen a step; a change
@@ -565,7 +581,7 @@ fn the_clouds_are_built_again_as_the_worlds_rain_changes() {
     let cells = |built: &[BuiltChunk]| built.iter().map(|chunk| chunk.2.len()).sum::<usize>();
     assert!(cells(&stormy) > cells(&calm));
     // Nothing is reset for it: a chunk is drawn as it was until its new cells come.
-    assert!(!volume.update(eye, 0., 1.).reset);
+    assert!(!volume.update(eye, 0., 1., 108).reset);
 }
 
 #[test]
@@ -596,6 +612,7 @@ fn snow_falls_where_the_biome_is_cold() {
             spec: Arc::new(spec),
             time: 0.,
             storm: 0.,
+            height: CLOUD_HEIGHT,
         };
         let viewer = DVec3::new(f64::from(x) + 0.5, 66.62, f64::from(z) + 0.5);
         (
@@ -623,4 +640,110 @@ fn snow_falls_where_the_biome_is_cold() {
     let (x, z) = find(false);
     let (rain, ..) = storm(x, z);
     assert!(rain.vertices.chunks(4).any(|quad| quad[0].mode == 0.));
+}
+
+#[test]
+#[ignore = "prints cloud cover and rain for fronts of each strength"]
+fn cover_by_front() {
+    let field = field(0.);
+    for step in 0..=10 {
+        let front = step as f32 / 10.;
+        let (mut wet, mut cloud, mut all) = (0, 0, 0);
+        for x in (-8000..8000).step_by(16) {
+            for z in (-8000..8000).step_by(16) {
+                all += 1;
+                wet += usize::from(
+                    front >= 0.2
+                        && field.cloud_density(x, 7, z, front) > WeatherField::coverage(front),
+                );
+                cloud += usize::from((0..32).any(|y| {
+                    field.cloud_density(x, y * 2, z, front) > WeatherField::coverage(front)
+                }));
+            }
+        }
+        println!(
+            "front {front}: rain {:.1}%, cloud overhead {:.1}%",
+            wet as f64 * 100. / all as f64,
+            cloud as f64 * 100. / all as f64
+        );
+    }
+}
+
+/// The world's rain need not close the sky: the mod says how strong a front it brings.
+#[test]
+fn a_weak_storm_front_leaves_gaps_in_the_clouds() {
+    let spec = better_weather();
+    // Whole by the time the world's rain is half come on, and never past the mod's limit.
+    assert_eq!(spec.front_of(0.), 0.);
+    assert_eq!(spec.front_of(0.25), 0.125);
+    assert_eq!(spec.front_of(0.5), 0.25);
+    assert_eq!(spec.front_of(1.), 0.25);
+    assert_eq!(spec.front_of(7.), 0.25);
+    let field = WeatherField {
+        storm: spec.front_of(1.),
+        height: CLOUD_HEIGHT,
+        spec: Arc::new(spec),
+        time: 0.,
+    };
+    let (mut wet, mut cloud, mut all) = (0, 0, 0);
+    for x in (-4000..4000).step_by(16) {
+        for z in (-4000..4000).step_by(16) {
+            all += 1;
+            wet += usize::from(field.raining_over(x, z));
+            let front = field.sample_front(x, z, 0.1);
+            cloud +=
+                usize::from((0..32).any(|y| {
+                    field.cloud_density(x, y * 2, z, front) > WeatherField::coverage(front)
+                }));
+        }
+    }
+    let (wet, cloud) = (wet as f32 / all as f32, cloud as f32 / all as f32);
+    // About a third of the land is rained on and about a third of the sky is open.
+    assert!((0.3..0.45).contains(&wet), "{wet}");
+    assert!((0.55..0.75).contains(&cloud), "{cloud}");
+}
+
+/// The clouds' floor is where the mod or the player's Cloud Height setting puts it: the
+/// clouds, the top of the rain and what counts as inside a cloud all move with it.
+#[test]
+fn the_weather_follows_the_height_of_the_clouds() {
+    let terrain = crate::weather::test_world();
+    let mut spec = better_weather();
+    spec.eternal_rain = true;
+    let at = |height: i32| WeatherField {
+        spec: Arc::new(spec.clone()),
+        time: 0.,
+        storm: 0.,
+        height,
+    };
+    let (low, high) = (at(CLOUD_HEIGHT), at(200));
+    // Rain falls from eight blocks above the floor, wherever that is.
+    assert!(!low.raining(&terrain, 8, 150, 8));
+    assert!(high.raining(&terrain, 8, 150, 8));
+    assert!(!high.raining(&terrain, 8, 209, 8));
+    let viewer = DVec3::new(8.5, 66.62, 8.5);
+    let top = |field: &WeatherField| {
+        precipitation(field, &terrain, viewer, true)
+            .vertices
+            .iter()
+            .filter(|v| v.mode == 0.)
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max)
+    };
+    assert!((top(&low) - (116. - viewer.y as f32)).abs() < 1e-3);
+    assert!((top(&high) - (208. - viewer.y as f32)).abs() < 1e-3);
+    // The same clouds, 92 blocks higher: a place inside one is inside it there.
+    let inside = (0..64)
+        .map(|y| DVec3::new(8., f64::from(CLOUD_HEIGHT + y), 8.))
+        .find(|place| low.in_cloud(&terrain, *place) == 1.)
+        .expect("a storm has cloud over the origin");
+    assert_eq!(high.in_cloud(&terrain, inside + DVec3::Y * 92.), 1.);
+    assert_eq!(low.in_cloud(&terrain, inside + DVec3::Y * 92.), 0.);
+    // The volume's cells do not change with it: only where they are drawn from.
+    let mut volume = CloudVolume::new(Arc::new(spec.clone()));
+    let eye = DVec3::new(8., 70., 8.);
+    assert_eq!(volume.update(eye, 0., 0., CLOUD_HEIGHT).origin[1], 38.);
+    let moved = volume.update(eye, 0., 0., 200);
+    assert_eq!(moved.origin[1], 130.);
+    assert!(!moved.reset && moved.dropped.is_empty());
 }

@@ -810,7 +810,7 @@ fn cloud_volume_renders() -> Result<()> {
         let started = std::time::Instant::now();
         let mut built = 0;
         while built < wait && started.elapsed() < std::time::Duration::from_secs(60) {
-            let changes = volume.update(eye, 0., 0.);
+            let changes = volume.update(eye, 0., 0., 108);
             built += changes.built.len();
             renderer.update_cloud_volume(changes);
             std::thread::yield_now();

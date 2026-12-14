@@ -26,17 +26,19 @@ try it without installing: `oxide-client --mod-dev mods/better-weather`.
   lighter on top, darker underneath and where a rain front thickens them, and take the
   colour of the hour. They drift south at a block every second and a half.
 - **Rain and snow where the clouds bring it.** When the game's weather turns to rain (a
-  server's, or your singleplayer world's), the sky clouds over and it rains under the
-  thicker clouds: about three quarters of the land at the height of a storm, in patches
-  that drift with the clouds, and snow in snowy biomes. When the game's rain stops, the
-  sky clears again. A map of the mod's own rain fronts drifts with the clouds as well, so
+  server's, or your singleplayer world's), more and thicker clouds come over, with gaps
+  between them: about two thirds of the sky. It rains under the thicker of them, about a
+  third of the land, in patches that drift with the clouds, and snows in snowy biomes.
+  When the game's rain stops, the sky clears again. A map of the mod's own rain fronts drifts with the clouds as well, so
   now and then a shower passes in fair weather too.
 - **Splashes only where it rains.** The drops that splash on the ground fall only where
   rain is falling, not everywhere the game's weather says it is raining.
 - **Rings on water**, where rain falls on still water near you.
-- **Fog and sky.** In the rain the sky and the fog darken and the fog closes in, to a
-  quarter of its reach in the thick of it. Fly into a cloud and you are in fog.
+- **Fog and sky.** In the rain the sky and the fog darken by half and the fog closes in a
+  little, by a fifth of its reach in the thick of it. Fly into a cloud and you are in fog.
 - **The sound of rain**, as loud as there is rain about you, dull and low under a roof.
+  It takes the place of the game's own rain sound, which is not played while the mod is
+  on.
 
 The clouds follow **Options > Video Settings > Clouds**: with clouds off there are none,
 though the rain still falls from where they would be.
@@ -52,12 +54,24 @@ The original's four options are at the top of `scripts/main.luau`:
 | `eternalRain` | `false` | Rain over the whole world |
 | `frequentRain` | `false` | Larger and more common rain fronts |
 
+Three more are this port's own:
+
+| Option | Default | |
+| --- | --- | --- |
+| `stormFront` | `0.25` | How strong a front the game's rain brings, from 0 to 1. At 1 the sky is one blanket and it rains under three quarters of the land; below 0.2 it brings cloud and no rain; at 0 the game's weather is not heeded, as in the original |
+| `rainFog` | `0.2` | How much of its reach the fog loses in the thick of the rain. The original has 0.75 |
+| `rainDarkness` | `0.5` | How much of their light the sky and the fog lose there. The original has 0.75 |
+| `cloudHeight` | `nil` | The height of the clouds' floor. With `nil` it follows **Options > Video Settings > Cloud Height** (108 to 256), and moves as you move the slider; a number fixes it, from 0 to 512. The original has 108 |
+
 ## Differences from the original
 
 - **The game's rain brings the mod's rain.** The original paid no heed to a server's
   weather: its rain fell by its own maps alone, which rain on a twenty-fifth of the world
   at a time, so on a server that was raining there was usually none to see. Here the
-  game's rain lays a front over everything, as strong as that rain is.
+  game's rain lays a front over everything, a weak one by default so that the clouds
+  keep their gaps (`stormFront`).
+- **Less fog and less dark in the rain** than the original, by default (`rainFog`,
+  `rainDarkness`).
 - **Splashes.** The original left Minecraft's own splashes on the ground wherever the
   server's rain fell, also where the mod showed none. Here they follow the mod's rain.
 - **Snow is drawn.** The original has the code for snow; here it is checked to fall, as

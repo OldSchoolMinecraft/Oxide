@@ -631,6 +631,9 @@ struct Atmosphere {
     cloud_uv: vec4<f32>,
     volume_origin: vec4<f32>,
     volume_tile: vec4<f32>,
+    sky_rotation: mat4x4<f32>,
+    sky: vec4<f32>,
+    sky_line: vec4<f32>,
 }
 @group(1) @binding(1) var<uniform> atmosphere: Atmosphere;
 struct SkyVertex {
@@ -677,6 +680,8 @@ fn fs_celestial(in: SkyRay) -> @location(0) vec4<f32> {
     if abs(local.y)<0.000001 {discard;}
     let hit=local.xz*(100.0/abs(local.y));
     let sun=local.y>0.0;
+    // A mod's sky may draw a sun or a moon of its own in the game's place.
+    if (atmosphere.celestial.z & select(2u,1u,sun)) != 0u {discard;}
     let half_size=select(20.0,30.0,sun);
     if any(abs(hit)>vec2(half_size)) {discard;}
     let uv=select(vec2(0.5-hit.x/40.0,0.5+hit.y/40.0),vec2(0.5)+hit/60.0,sun);
@@ -692,7 +697,10 @@ struct SunriseVertex {
 @vertex
 fn vs_sunrise(@location(0) position: vec3<f32>, @location(2) tint: vec3<f32>, @location(3) shade: f32) -> SunriseVertex {
     var out: SunriseVertex;
-    out.position=atmosphere.matrix*vec4(position,1.0);
+    // A mod's sky turns the glow about the vertical, to where its sun rises and sets.
+    let gs=sin(atmosphere.sky_line.w); let gc=cos(atmosphere.sky_line.w);
+    let turned=vec3(position.x*gc-position.z*gs,position.y,position.x*gs+position.z*gc);
+    out.position=atmosphere.matrix*vec4(turned,1.0);
     out.position.z=SKY_DEPTH*out.position.w;
     out.color=vec4(tint,shade);out.height=position.y;
     return out;
@@ -701,6 +709,105 @@ fn vs_sunrise(@location(0) position: vec3<f32>, @location(2) tint: vec3<f32>, @l
 fn fs_sunrise(in: SunriseVertex) -> @location(0) vec4<f32> {
     if in.height<0.0 {discard;}
     return in.color;
+}
+// A mod's sky (modding/mod_sky.rs). A vertex's tile holds the kind of the piece in its low
+// four bits (0 a dot, 1 a disc, 2 a glow, 3 a streak, 4 one of the game's pictures, 5 an
+// atlas tile, 6 a line, 7 a square), then flags: 16 fixed among the stars, 32 solid, 64 a round body,
+// 128 a round mask; the picture in the next byte and the body's share of the sprite in the
+// one after, and how strongly its unlit part is drawn in the top byte. `mode` is the lit share of the body, below 0 for none; `low` is the mask's
+// centre and half width in the sprite's own measure, or for a fixed star its twinkle's seed
+// (below 0 for haze, which does not twinkle).
+struct ModSkyVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) height: f32,
+    @location(3) @interpolate(flat) bits: u32,
+    @location(4) @interpolate(flat) extra: vec4<f32>,
+}
+@vertex
+fn vs_mod_sky(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) tint: vec3<f32>,
+              @location(3) shade: f32, @location(4) mode: f32, @location(5) tile: u32,
+              @location(6) low: vec3<f32>) -> ModSkyVertex {
+    var place=position; var color=vec4(tint,shade); var extra=vec4(mode,low);
+    if (tile & 16u) != 0u {
+        place=(atmosphere.sky_rotation*vec4(position,0.0)).xyz;
+        extra=vec4(-1.0,0.0,0.0,0.0);
+        if (tile & 15u) == 6u {
+            color=vec4(atmosphere.sky_line.rgb,atmosphere.sky.w);
+        } else if low.x < 0.0 {
+            // Haze: steady.
+            color.a=atmosphere.sky.x;
+        } else {
+            let pace=1.5+fract(low.x*7.13)*4.0;
+            let dim=atmosphere.sky.y*(0.5+0.5*sin(atmosphere.sky.z*pace+low.x*6.2832));
+            color.a=atmosphere.sky.x*(1.0-dim);
+        }
+        // Stars and lines fade into the haze of the horizon.
+        color.a*=clamp(place.y/12.0,0.0,1.0);
+    }
+    var out: ModSkyVertex;
+    out.position=atmosphere.matrix*vec4(place,1.0);
+    out.position.z=SKY_DEPTH*out.position.w;
+    out.uv=uv;out.color=color;out.height=place.y;out.bits=tile;out.extra=extra;
+    return out;
+}
+@fragment
+fn fs_mod_sky(in: ModSkyVertex) -> @location(0) vec4<f32> {
+    if in.height<0.0 {discard;}
+    let kind=in.bits & 15u;
+    let picture=(in.bits>>8u) & 255u;
+    let r=length(in.uv);
+    var color=in.color.rgb;
+    var alpha=1.0;
+    let texture_uv=vec2(in.uv.x*0.5+0.5,0.5-in.uv.y*0.5);
+    if kind == 0u {
+        // A core with a faint halo, so that a large star glows and a small one is a point.
+        alpha=(1.0-smoothstep(0.45,0.8,r))+0.25*pow(max(1.0-r,0.0),2.0);
+    } else if kind == 1u {
+        alpha=1.0-smoothstep(0.9,1.0,r);
+    } else if kind == 2u {
+        alpha=exp(-5.0*r*r)*(1.0-smoothstep(0.7,1.0,r));
+    } else if kind == 3u {
+        // The head is at u = 1: the trail thins and fades behind it.
+        let along=clamp(in.uv.x*0.5+0.5,0.0,1.0);
+        let width=0.25+0.75*along;
+        alpha=along*along*exp(-4.0*in.uv.y*in.uv.y/(width*width))
+            *(1.0-smoothstep(0.85,1.0,in.uv.x))*(1.0-smoothstep(0.7,1.0,abs(in.uv.y)));
+    } else if kind == 4u {
+        let size=vec2<f32>(textureDimensions(ui_textures));
+        let texel=textureLoad(ui_textures,vec2<i32>(clamp(floor(texture_uv*size.x),vec2(0.0),size-vec2(1.0))),i32(picture),0);
+        color*=texel.rgb;alpha=texel.a;
+    } else if kind == 5u {
+        let texel=sample_tile(picture,texture_uv);
+        color*=texel.rgb;alpha=texel.a;
+    } else if kind == 6u {
+        alpha=1.0-abs(in.uv.y);
+    }
+    // The body's phase: lit from the right, the dark side all but lost in the sky.
+    if in.extra.x >= 0.0 {
+        let body=max(f32((in.bits>>16u) & 255u)/255.0,0.01);
+        var q=in.uv/body;
+        var share=in.extra.x;
+        // Past full the body wanes: the lit side is the left.
+        if share > 1.0 {share=2.0-share;q.x=-q.x;}
+        let round=(in.bits & 64u) != 0u;
+        let lit=2.0*share-1.0;
+        if select(max(abs(q.x),abs(q.y)),length(q),round) <= 1.0 {
+            let edge=-lit*select(1.0,sqrt(max(1.0-q.y*q.y,0.0)),round);
+            alpha*=mix(f32(in.bits>>24u)/255.0,1.0,clamp((q.x-edge)*16.0+share,0.0,1.0));
+        } else {
+            alpha*=share;
+        }
+    }
+    // The mask: what stands before the sprite hides it.
+    if in.extra.w > 0.0 {
+        let from_mask=in.uv-in.extra.yz;
+        if select(max(abs(from_mask.x),abs(from_mask.y)),length(from_mask),(in.bits & 128u) != 0u) < in.extra.w {discard;}
+    }
+    // Rain hides the sky's bodies, as it hides the game's own.
+    alpha*=in.color.a*atmosphere.stars.z;
+    return vec4(color*alpha,select(0.0,min(alpha,1.0),(in.bits & 32u) != 0u));
 }
 @vertex
 fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(3) shade: f32) -> SkyVertex {

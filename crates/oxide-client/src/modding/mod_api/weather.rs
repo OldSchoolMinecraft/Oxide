@@ -42,6 +42,12 @@ fn spec(context: &Context, table: &Table) -> mlua::Result<WeatherSpec> {
     };
     let flag =
         |key: &str| -> mlua::Result<bool> { Ok(table.get::<Option<bool>>(key)?.unwrap_or(false)) };
+    let share = |key: &str, default: f32| -> mlua::Result<f32> {
+        let value = table.get::<Option<f64>>(key)?;
+        Ok(value
+            .filter(|value| value.is_finite())
+            .map_or(default, |value| value.clamp(0., 1.) as f32))
+    };
     let Some(cloud) = table.get::<Option<f64>>("cloud")? else {
         return Err(mlua::Error::runtime(
             "the weather needs its cloud: the tile a cloud's cell is drawn from",
@@ -79,6 +85,13 @@ fn spec(context: &Context, table: &Table) -> mlua::Result<WeatherSpec> {
         frequent_rain: flag("frequent_rain")?,
         cloud_tile: tile(cloud)?,
         circle_tiles,
+        storm_front: share("storm_front", 0.25)?,
+        rain_fog: share("rain_fog", 0.75)?,
+        rain_darkness: share("rain_darkness", 0.75)?,
+        cloud_height: table
+            .get::<Option<f64>>("cloud_height")?
+            .filter(|height| height.is_finite())
+            .map(|height| height.round().clamp(0., 512.) as i32),
     })
 }
 

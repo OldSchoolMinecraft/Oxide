@@ -339,8 +339,11 @@ impl ApplicationHandler for App {
             self.camera.precise_position(),
             paused,
             (
+                // A mod's weather has a rain sound of its own: the game's is not played
+                // over it (BetterWeather held Minecraft's back in the same way).
                 self.remote
                     .as_ref()
+                    .filter(|_| !self.mod_weather_on())
                     .map_or(0., |s| s.visual_rain_strength()),
                 self.gui.options.fancy,
             ),

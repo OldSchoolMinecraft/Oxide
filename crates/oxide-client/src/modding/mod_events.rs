@@ -164,6 +164,8 @@ pub struct HostView {
     pub blocks: Option<Arc<WorldView>>,
     /// The weather at the camera, while a mod's weather is set.
     pub weather: Option<WeatherHere>,
+    /// The world's time in ticks, with the part of a tick, as the sky is drawn.
+    pub time: Option<f64>,
     /// `CONTROLS`, as the game reads them before any mod's override: a screen lets them go.
     pub controls: [bool; CONTROLS.len()],
     /// The keys held while the player has control.
@@ -196,6 +198,7 @@ impl Default for HostView {
             entities: Vec::new(),
             blocks: None,
             weather: None,
+            time: None,
             controls: [false; CONTROLS.len()],
             keys: Vec::new(),
             taken: Vec::new(),
@@ -511,6 +514,11 @@ pub struct ModState {
     /// The weather the mod puts in the game's place, if it does.
     pub weather: Option<Arc<super::mod_weather::WeatherSpec>>,
     pub weather_changed: bool,
+    /// The stars and lines the mod fixes in the sky, if it does, and what it draws there
+    /// for the time being.
+    pub sky: Option<Arc<super::mod_sky::SkySpec>>,
+    pub sky_changed: bool,
+    pub sky_frame: Option<Arc<super::mod_sky::SkyFrame>>,
     /// The looping sounds the mod holds, by the host's name for each, and what it has
     /// asked of them since the host last took it.
     pub loops: Vec<u32>,

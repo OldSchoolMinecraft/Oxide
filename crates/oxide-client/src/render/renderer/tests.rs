@@ -4,6 +4,7 @@ use super::*;
 mod blocks;
 mod device;
 mod entities;
+mod night_sky;
 mod sky;
 mod terrain;
 mod texture_packs;

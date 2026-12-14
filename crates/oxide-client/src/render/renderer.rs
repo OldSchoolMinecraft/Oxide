@@ -289,6 +289,24 @@ struct ChunkMesh {
     #[cfg(debug_assertions)]
     full: DynamicMesh,
 }
+/// The sky of a mod's making as a frame draws it (`modding::mod_sky`, where each field is
+/// told of).
+#[derive(Clone)]
+pub struct ModSky {
+    pub latitude: f32,
+    pub sidereal: Option<f32>,
+    pub stars: Option<f32>,
+    pub twinkle: f32,
+    pub lines: f32,
+    pub line_color: [f32; 3],
+    pub sun: bool,
+    pub moon: bool,
+    pub darkness: f32,
+    pub glow: f32,
+    /// The sprites' mesh, for the turn from the stars' frame to the world's.
+    pub sprites: std::sync::Arc<dyn Fn(glam::Mat3) -> Mesh + Send + Sync>,
+}
+
 /// The weather of a mod's making as a frame draws it (`modding::mod_weather`).
 pub struct ModWeather {
     /// Its rain, snow and rings on water, placed from the camera.
@@ -297,6 +315,10 @@ pub struct ModWeather {
     pub dim: f32,
     /// How far inside a cloud the camera is, from 0 to 1.
     pub cloud: f32,
+    /// How much of its reach the fog loses in the thick of the rain, and how much of their
+    /// light the sky and the fog lose, each from 0 to 1.
+    pub fog: f32,
+    pub darkness: f32,
 }
 
 #[repr(C)]
@@ -312,6 +334,12 @@ struct AtmosphereUniform {
     /// is, and the atlas tile a cell is drawn from, in tiles across and down.
     volume_origin: [f32; 4],
     volume_tile: [f32; 4],
+    /// A mod's sky: from the stars' frame to the world's; how bright its stars are, how
+    /// much they twinkle, the seconds that time it and how strong its lines are; and the
+    /// lines' colour with the turn of the sunrise glow.
+    sky_rotation: [[f32; 4]; 4],
+    sky: [f32; 4],
+    sky_line: [f32; 4],
 }
 
 struct SignTextGpu {
@@ -707,6 +735,23 @@ impl Renderer {
     pub fn set_mod_weather(&mut self, weather: Option<ModWeather>) {
         self.mod_weather = weather;
     }
+    /// The stars, haze and lines a mod fixes in the sky, as a mesh in the stars' own
+    /// frame; with `replace` they stand in for the game's stars. An empty mesh that
+    /// replaces nothing gives the game's sky back.
+    pub fn set_mod_stars(&mut self, mesh: &Mesh, replace: bool) {
+        upload_mesh(
+            &self.device,
+            &self.queue,
+            &mut self.atmosphere.mod_stars,
+            mesh,
+        );
+        self.atmosphere.mod_stars_replace = replace;
+    }
+    /// What a mod draws in the sky from the next frame on: how its stars are turned, its
+    /// sprites, and whether the game's own sun and moon are drawn. `None` for nothing.
+    pub fn set_mod_sky(&mut self, sky: Option<ModSky>) {
+        self.atmosphere.mod_sky = sky;
+    }
     /// What the next `set_environment` draws besides rain: thunder and the fog's reach.
     pub fn set_storm(&mut self, thunder: f32, render_distance: u8) {
         self.storm = (thunder, render_distance.min(3));
@@ -767,17 +812,20 @@ impl Renderer {
             fog = [0.2, 0.03, 0.03];
         }
         // mod_BetterWeather.inject_updateFogColor and mod_color3f: under rain the sky and
-        // the fog lose up to three quarters of their light and the fog closes in by as
-        // much; inside a cloud the fog takes the clouds' colour and all but shuts.
+        // the fog lose some of their light and the fog closes in (three quarters of each
+        // in the original; the mod says how much); inside a cloud the fog takes the
+        // clouds' colour and all but shuts.
         self.weather_fog = 1.;
         if let Some(weather) = self
             .mod_weather
             .as_ref()
             .filter(|_| lighting.dimension != -1)
         {
-            let dim = 1. - weather.dim.clamp(0., 1.) * 0.75;
-            sky = sky.map(|c| c * dim);
-            fog = fog.map(|c| c * dim);
+            let rain = weather.dim.clamp(0., 1.);
+            let dark = 1. - rain * weather.darkness.clamp(0., 1.);
+            sky = sky.map(|c| c * dark);
+            fog = fog.map(|c| c * dark);
+            let dim = 1. - rain * weather.fog.clamp(0., 1.);
             self.weather_fog = dim;
             let cloud = weather.cloud.clamp(0., 1.);
             if cloud > 0. {
@@ -787,6 +835,17 @@ impl Renderer {
                 }
                 self.weather_fog = dim + (0.02 - dim) * cloud;
             }
+        }
+        // A mod's sky may take light from the sky and the fog: an eclipse.
+        if let Some(frame) = self
+            .atmosphere
+            .mod_sky
+            .as_ref()
+            .filter(|_| lighting.dimension != -1)
+        {
+            let dark = 1. - frame.darkness.clamp(0., 1.);
+            sky = sky.map(|c| c * dark);
+            fog = fog.map(|c| c * dark);
         }
         self.sky_color = [sky[0], sky[1], sky[2], 1.];
         self.fog_color = [fog[0], fog[1], fog[2], 1.];
@@ -1192,6 +1251,14 @@ struct Atmosphere {
     cloud_topology: Option<crate::sky::CloudTopology>,
     /// The clouds of a mod's weather, drawn in place of the game's while one is set.
     volume: cloud_volume::Volume,
+    /// A mod's sky (`modding::mod_sky`): its pipeline, the stars and lines it fixed, whether
+    /// those stars stand in for the game's, what it draws for the time being, and that
+    /// frame's sprites.
+    mod_sky_pipeline: wgpu::RenderPipeline,
+    mod_stars: DynamicMesh,
+    mod_stars_replace: bool,
+    mod_sky: Option<ModSky>,
+    mod_sprites: DynamicMesh,
     texture_size: [u32; 2],
     started: web_time::Instant,
     enabled: bool,

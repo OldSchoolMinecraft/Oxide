@@ -4,19 +4,21 @@ Oxide runs mods written in [Luau](https://luau.org), each in its own sandboxed V
 a folder (or a zip of one) with a `mod.json` and scripts; it is not compiled into the
 client, and the client runs the same with or without it.
 
-This is the mod API as it stands: **version 0.3, not frozen**. It covers events, timers, key
+This is the mod API as it stands: **version 0.4, not frozen**. It covers events, timers, key
 bindings, storage, the player and client, chat, the other entities, drawing on the HUD with
 text, shapes and the mod's own images, screens of the mod's own, maps of the terrain
 drawn by the game, and, since 0.3, the world itself: reading blocks, light and weather,
-playing the game's sounds, particles, and how blocks are drawn. What is still to come is
-listed at the end. Native builds only: the browser build has no mods.
+playing the game's sounds, particles, and how blocks are drawn; and, since 0.4, the sky. What
+is still to come is listed at the end. Native builds only: the browser build has no mods.
 
-Six mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
+Seven mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
 small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
 API; `cave-sounds`, which reads blocks and light and plays a sound; `falling-leaves`,
 which gives leaf blocks a model of its own and drops particles from them; `better-light`,
-which colours the light of torches and lava; and `better-weather`, which puts clouds with
-depth and rain of its own in the game's place and plays a sound from its own pack.
+which colours the light of torches and lava; `better-weather`, which puts clouds with
+depth and rain of its own in the game's place and plays a sound from its own pack; and
+`better-night-sky`, which puts the real stars in the sky and moves a sun, a moon and
+planets among them.
 
 ## Installing a mod
 
@@ -300,13 +302,67 @@ end)
 
 While a mod's weather is set the game's own clouds, rain and storm-darkened sky are not
 drawn; what the world's weather does (in singleplayer, to fire and farmland) goes on. The
-world's rain is not lost, though: while it rains, a front of its strength lies over the
-whole of the mod's sky, so it rains under the thicker clouds, and the ground is splashed
-only where it does.
+world's rain is not lost, though: while it rains, a front lies over the whole of the mod's
+sky (`storm_front` says how strong, and so how much of the sky it closes), so it rains
+under the thicker clouds, and the ground is splashed only where it does.
+
+### The sky
+
+`oxide.sky` gives a mod the sky behind the land and the clouds. It is in two parts, for the
+two kinds of thing a sky holds.
+
+What is fixed among the stars is given once (`oxide.sky.set`): stars in the game's place,
+patches of haze, and lines from star to star. The game builds them and turns them with the
+sky. What moves is given as often as it moves (`oxide.sky.draw`, each frame for a smooth
+sky): how the stars are turned and how bright they are, and a list of sprites, each a place
+in the sky with a size and a picture. A script places thousands of stars once and a few dozen
+sprites a frame; the drawing is the game's.
+
+```lua
+oxide.sky.set({
+	-- Right ascension, declination, degrees across, colour: Sirius, Canopus, Arcturus.
+	stars = { 101.29, -16.72, 1.5, 0xCAD7FF, 95.99, -52.7, 1.3, 0xFFFFFF, 213.92, 19.18, 1.2, 0xFFC68A },
+	lines = { 101.29, -16.72, 95.68, -17.96 },
+})
+
+oxide.events.on("frame", function()
+	local time = oxide.world.time()
+	if not time then return end
+	oxide.sky.draw({
+		latitude = 40,                        -- the pole stands 40 degrees up, at -X
+		sidereal = time / 24000 * 360,        -- the stars turn once a day
+		twinkle = 0.3,
+		moon = false,                         -- a moon of the mod's own, half lit
+		sprites = {
+			{ ra = 30, dec = 10, size = 23, texture = "moon", phase = 0.5, body = 0.25 },
+			{ x = 0, y = 1, z = 0, size = 3, texture = "glow", color = 0x80FFB0 },
+		},
+	})
+end)
+```
+
+- A place is either among the stars (`ra` and `dec`, in degrees, which turn with them) or
+  by the world's axes (`x`, `y`, `z` from the eye, `y` up, which stay put). The game's sun
+  rises at -Z, passes overhead and sets at +Z, so the sky turns about the X axis; with a
+  `latitude` the stars' pole is raised that far above the horizon at -X.
+- Left alone the stars turn as the game's do: `sidereal` left out is the game's celestial
+  angle, and right ascension 0 on the equator is then where the game's sun is.
+- The light of day is the game's and follows the game's sun, wherever a mod draws one.
+  A mod that moves the sun (`sun = false`, and a sprite with the `sun` texture) should
+  have its own cross the horizon when the game's does: `better-night-sky` shows how.
+- A sprite's light is added to the sky's, as the game's sun, moon and stars are, so black
+  is nothing; `solid` makes it cover what is behind. `phase` lights part of a body, `mask`
+  cuts another body's shape out of it (the moon before the sun), and `toward` points it at
+  a place, which is how a meteor's trail or a comet's tail is aimed.
+- `darkness` takes light from the sky, the fog and the land under the sky together, for an
+  eclipse. It changes what the player sees and nothing else: mobs spawn by the world's own
+  light.
+- Rain hides a mod's sky as it hides the game's sun and stars, and nothing is drawn below
+  the horizon or in the Nether.
 
 ## The API
 
-Version 0.3. A function's feature is the name a server will be able to block it by; today
+Version 0.4. A function's feature is the name a server will be able to block it by; today
 nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `version`) and
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
@@ -364,6 +420,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.world.block(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The block at a place and its metadata: 0 for air. Nothing where no chunk is loaded or outside a world. The first call may give nothing: the game fills the blocks in while a mod reads them, as it does for `light` and `weather`. They are a tick old at most, and reach 10 chunks from the player. |
 | `oxide.world.light(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain. |
 | `oxide.world.weather() -> (number?, number?)` | `world.read` | How hard it is raining and thundering, each from 0 to 1. Beta counts it as raining above 0.2 and as thundering above 0.9. A Beta server tells its players of rain and never of thunder. |
+| `oxide.world.time() -> number?` | `world.read` | The world's time in ticks, with the part of a tick: 24000 a day, and it goes on counting from day to day. A day begins at sunrise; 6000 into it is noon and 18000 midnight. Nothing outside a world. |
 | `oxide.world.map(side: number?) -> Map` | `world.read` | A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4. |
 | `oxide.blocks.model(id: number, model: BlockModel?) -> ()` | `world.draw` | Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below. |
 | `oxide.blocks.light(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts. |
@@ -371,8 +428,10 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.particles.spawn(particle: Particle) -> boolean` | `world.draw` | Adds a particle to the world: a tile of the terrain atlas that faces the camera, lit by where it is, and moves as Beta's particles do. False outside a world or when the mod has asked for 256 since the game's last turn; all the mods together have at most 1000 in the air, and none while particles are off in the options. The particle's fields are listed below. |
 | `oxide.audio.play(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean` | `audio` | Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing. |
 | `oxide.audio.loop(path: string) -> Loop` | `audio` | A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4. |
-| `oxide.weather.set(weather: Weather?) -> ()` | `world.draw` | Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything, as strong as it is, and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below. |
+| `oxide.weather.set(weather: Weather?) -> ()` | `world.draw` | Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything (`storm_front` says how strong), and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below. |
 | `oxide.weather.here() -> (number?, boolean?, number?)` | `world.read` | The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world. |
+| `oxide.sky.set(sky: Sky?) -> ()` | `world.draw` | Fixes stars of the mod's own in the sky, in the game's place, and lines among them: the game builds them once and turns them with the sky, by its own celestial angle or as `sky.draw` says. nil gives the game's stars back. Where two mods fix a sky, the one loaded last wins. The table's fields are listed below. |
+| `oxide.sky.draw(frame: SkyFrame?) -> ()` | `world.draw` | What the mod has in the sky from now until it says otherwise: how the stars are turned and how bright they are, sprites placed among the stars or by the world's axes (a sun, a moon with its phase, planets, meteors), and whether the game's own sun and moon are drawn. Call it each frame for what moves. Everything is drawn behind the land and the clouds, nothing below the horizon, and rain hides it as it hides the game's sun. nil draws nothing. The table's fields are listed below. |
 | `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
 
@@ -476,6 +535,52 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `weather.clouds_speed` | `number?` | How fast the clouds drift south, in 32-block chunks a tick; 0.001 if left out, 0.1 at most. |
 | `weather.eternal_rain` | `boolean?` | A rain front covers the whole world. Off if left out. |
 | `weather.frequent_rain` | `boolean?` | The second map is left out, so fronts are larger and more common. Off if left out. |
+| `weather.cloud_height` | `number?` | The height of the clouds' floor, from 0 to 512; they reach 64 blocks up from it, and rain falls from a little above it. If left out it is the player's own Cloud Height setting, which is 108 unless they change it. |
+| `weather.storm_front` | `number?` | How strong a front the world's own rain lays over everything, from 0 to 1; 0.25 if left out. At 1 the sky is one blanket of cloud and it rains under three quarters of the land; at 0.25 a third of the sky stays open and it rains under a third; below 0.2 the world's rain brings cloud and no rain; at 0 the world's weather is not heeded at all. |
+| `weather.rain_fog` | `number?` | How much of its reach the fog loses in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's. |
+| `weather.rain_darkness` | `number?` | How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's. |
+
+| Sky | Type | What it does |
+| --- | --- | --- |
+| `sky.stars` | `{ number }?` | Stars in the game's place, four numbers each: right ascension and declination in degrees, how many degrees across the star is drawn (the game's own are from 0.3 to 0.6), and its light as `0xRRGGBB`. Each is a plain square turned its own way, as the game's are. 8192 stars at most. Without it the game's own stars stay. |
+| `sky.haze` | `{ number }?` | Patches of faint light among the stars, each a plain square turned its own way as a star is, four numbers each as a star's: right ascension, declination, degrees across (40 at most) and light. Many faint ones overlapping make a Milky Way. 1024 at most. They are as bright as `frame.stars` says, and do not twinkle. |
+| `sky.lines` | `{ number }?` | Lines among the stars, four numbers each: the right ascension and declination of one end, then of the other. 1024 at most. They are drawn only as strongly as `frame.lines` says. |
+
+| Sky frame | Type | What it does |
+| --- | --- | --- |
+| `frame.latitude` | `number?` | How far the stars' pole stands above the horizon, in degrees, at -X; 0 if left out, which is the game's sky: the pole on the horizon. |
+| `frame.sidereal` | `number?` | The right ascension that is on the meridian, in degrees: what turns the stars. Left out, they turn as the game's do, with right ascension 0 on the equator where the game's sun is. |
+| `frame.stars` | `number?` | How bright the fixed stars are, from 0 to 1. Left out, as bright as the game's own at that hour. |
+| `frame.twinkle` | `number?` | How much of its light a star loses and regains as it twinkles, from 0 to 1; 0 if left out. |
+| `frame.lines` | `number?` | How strongly the fixed lines are drawn, from 0 to 1; 0 if left out. |
+| `frame.line_color` | `number?` | The lines' colour as `0xRRGGBB`. |
+| `frame.sun` | `boolean?` | False leaves the game's own sun out, for a sprite to stand in for it. The light of day still follows the game's sun. |
+| `frame.moon` | `boolean?` | False leaves the game's own moon out. |
+| `frame.darkness` | `number?` | How much of their light the sky and the fog lose, from 0 to 1, as in an eclipse; the land under the sky darkens with them as it does at night. 0 if left out. |
+| `frame.glow` | `number?` | Degrees the glow of sunrise and sunset is turned about the vertical, for a sun that does not rise at -Z: positive from -Z toward +X in the morning, and from +Z toward -X in the evening. |
+| `frame.sprites` | `{ Sprite }?` | What else is in the sky, drawn in this order over the stars: 256 at most. |
+
+| Sprite | Type | What it does |
+| --- | --- | --- |
+| `sprite.ra` | `number?` | Where it is among the stars: right ascension and declination, in degrees. It turns with them. |
+| `sprite.dec` | `number?` |  |
+| `sprite.x` | `number?` | Or where it is by the world's axes, `y` up, from the eye: any length. The game's sun rises at -Z and sets at +Z. |
+| `sprite.y` | `number?` |  |
+| `sprite.z` | `number?` |  |
+| `sprite.size` | `number?` | Degrees across and up; 1 if left out. The game's sun is 33 and its moon 23. |
+| `sprite.width` | `number?` | Degrees across, over `size`. |
+| `sprite.height` | `number?` | Degrees up, over `size`. |
+| `sprite.texture` | `(string \| number)?` | What it is drawn from: `dot` (a round point of light with a soft edge, and the default), `square` (a plain square, as the game's stars are), `disc`, `glow` (light fading from the centre), `streak` (a trail whose head is at the sprite's place and which lies `width` degrees behind it), `sun` or `moon` (the game's pictures, a texture pack's included), or a tile of the terrain atlas, such as `oxide.assets.tile` gives. |
+| `sprite.color` | `number?` | A tint as `0xRRGGBB`; white if left out. |
+| `sprite.alpha` | `number?` | How strongly it is drawn, from 0 to 4; 1 if left out. |
+| `sprite.solid` | `boolean?` | It covers what is behind it. Left out, its light is added to the sky's, as the game's sun, moon and stars are: black is nothing. |
+| `sprite.rotation` | `number?` | Degrees it is turned, anticlockwise. Unturned, its top is toward the stars' pole, or for a place by the world's axes toward the zenith. |
+| `sprite.toward` | `{ ra: number?, dec: number?, x: number?, y: number?, z: number? }?` | A place its right-hand side points at, in place of `rotation`: where a streak is going, or the sun for a moon's lit side. |
+| `sprite.phase` | `number?` | How much of the body is lit: from 0 (new) to 1 (full) the right-hand side is lit, and from 1 on to 2 (new again) the left-hand side is, as a moon wanes. The rest is all but dark. |
+| `sprite.dark` | `number?` | How strongly the unlit part of the body is drawn beside the lit, from 0 to 1: the earth's light on a crescent moon. 0 if left out. |
+| `sprite.body` | `number?` | How much of the sprite the body fills, from its centre: 1 if left out. The moon of the game's own picture fills half. |
+| `sprite.round` | `boolean?` | The body is a disc; a square if left out, as the game's sun and moon are. |
+| `sprite.mask` | `{ ra: number?, dec: number?, x: number?, y: number?, z: number?, size: number?, round: boolean? }?` | A square (or, with `round`, a disc) `size` degrees across at a place in the sky, inside which the sprite is not drawn: the moon before the sun. |
 
 | Loop | Type | What it does |
 | --- | --- | --- |
@@ -502,6 +607,7 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 | Looping sounds | 4 a mod; a file 4 MiB | `audio.loop` raises an error; a larger file is not in the pack |
 | Light colours | 64 blocks, or kinds of a block, a mod | `blocks.light` raises an error |
 | Weather | One for all the mods: the last loaded that set one | The others' are not drawn |
+| Sky | 8192 stars, 1024 patches of haze and 1024 lines fixed; 256 sprites a frame. One sky for all the mods: the last loaded that set or drew one | `sky.set` raises an error past its limits; sprites past 256 are left out; the others' skies are not drawn |
 | Display ticks | 256 a tick, of the blocks listened for | The rest are not told |
 | Block reads | 10 chunks from the player, a tick old at most | Nothing is returned |
 | Transforms | `d:push` 32 deep | `d:push` raises an error |
@@ -527,7 +633,8 @@ the blocks and the light within 10 chunks of the player, and have a map drawn of
 terrain the client has loaded, caves included. It can change how whole cubes look to the
 player, as a texture pack can (their tiles, and for leaves, glass and ice their shape;
 never what is there, and an opaque block always keeps its faces), add particles, and play
-the game's sounds. None of that is sent to a server or seen by anyone else. A server that minds
+the game's sounds. It can draw a sky of its own behind the land, and with it dim the sky
+and the land as an eclipse would. None of that is sent to a server or seen by anyone else. A server that minds
 any of these has to check on its own side: nothing in the client restricts a local mod yet.
 The Rei's Minimap mod keeps to the rule its original kept: on a server it shows the cave
 map and each kind of entity only if the server's welcome line allows it. That is the mod's

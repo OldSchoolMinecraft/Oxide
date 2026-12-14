@@ -1745,7 +1745,7 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("BetterWeather", "0.1.0", &Status::Enabled),
+        ("BetterWeather", "0.1.1", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );
@@ -1821,3 +1821,5 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     drop(host);
     cleanup(&root);
 }
+
+mod sky;

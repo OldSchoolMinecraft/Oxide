@@ -6,6 +6,7 @@ use super::*;
 impl App {
     pub(super) fn poll_remote(&mut self) -> Result<()> {
         let native_minimap = self.native_minimap();
+        let mod_sky_darkness = self.mod_sky_darkness();
         let Some(session) = &mut self.remote else {
             return Ok(());
         };
@@ -180,6 +181,12 @@ impl App {
             session.visual_rain_strength(),
             session.visual_thunder_strength(),
         );
+        // A mod's sky may darken the land as night does: an eclipse.
+        let darkness = if session.dimension == -1 {
+            darkness
+        } else {
+            darkness.max(mod_sky_darkness)
+        };
         if darkness != session.terrain.lighting.sky_subtracted {
             session.terrain.lighting.sky_subtracted = darkness;
             // The terrain shader applies darkening. Only meshes with CPU-baked

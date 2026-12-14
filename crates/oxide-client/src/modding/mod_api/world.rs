@@ -59,6 +59,17 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
         })?,
     )?;
+    let clock = context.clone();
+    world.raw_set(
+        "time",
+        lua.create_function(move |lua, ()| {
+            let view = clock.view.borrow();
+            match view.time.filter(|_| view.in_world) {
+                Some(time) => time.into_lua_multi(lua),
+                None => Ok(MultiValue::new()),
+            }
+        })?,
+    )?;
     let mapping = context.clone();
     world.raw_set(
         "map",

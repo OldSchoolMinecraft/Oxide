@@ -17,6 +17,7 @@ mod core;
 mod input;
 mod player;
 pub mod registry;
+mod sky;
 mod storage;
 mod ui;
 mod weather;
@@ -295,6 +296,7 @@ impl Vm {
         blocks::install(&lua, &oxide, &context)?;
         audio::install(&lua, &oxide, &context)?;
         weather::install(&lua, &oxide, &context)?;
+        sky::install(&lua, &oxide, &context)?;
         camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {

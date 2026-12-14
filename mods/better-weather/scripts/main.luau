@@ -18,6 +18,20 @@ local CONFIG = {
 	eternalRain = false,
 	-- Larger and more common rain fronts.
 	frequentRain = false,
+
+	-- Not in the original, which paid no heed to the game's weather:
+	-- How strong a front the game's rain brings over everything, from 0 to 1. At 0.25 about
+	-- a third of the sky stays open and it rains under a third of the land; at 1 the sky
+	-- is one blanket and it rains under three quarters. Below 0.2 it brings no rain.
+	stormFront = 0.25,
+	-- How much of its reach the fog loses in the thick of the rain, and how much of their
+	-- light the sky and the fog lose, from 0 to 1. The original has 0.75 for both.
+	rainFog = 0.2,
+	rainDarkness = 0.5,
+	-- The height of the clouds' floor; they reach 64 blocks up from it. With nil it is your
+	-- own Cloud Height setting (Options > Video Settings), which is 108 unless you change
+	-- it; a number here fixes it whatever that setting is.
+	cloudHeight = nil :: number?,
 }
 
 local mod = {}
@@ -47,6 +61,10 @@ function mod.init()
 		clouds_speed = CONFIG.cloudsSpeed,
 		eternal_rain = CONFIG.eternalRain,
 		frequent_rain = CONFIG.frequentRain,
+		storm_front = CONFIG.stormFront,
+		rain_fog = CONFIG.rainFog,
+		rain_darkness = CONFIG.rainDarkness,
+		cloud_height = CONFIG.cloudHeight,
 	})
 
 	-- WeatherSounds.updateSound: the rain is heard as loud as there is rain about, at half

@@ -7,6 +7,7 @@ pub mod mod_events;
 pub mod mod_host;
 pub mod mod_map;
 pub mod mod_pack;
+pub mod mod_sky;
 pub mod mod_store;
 pub mod mod_ui;
 pub mod mod_weather;

@@ -180,9 +180,15 @@ impl Renderer {
             if self.atmosphere.sun_and_moon.count > 0 {
                 pass.draw(0..3, 0..1);
             }
-            if self.atmosphere.brightness > 0. {
+            if self.atmosphere.brightness > 0. && !self.atmosphere.mod_stars_replace {
                 pass.set_pipeline(&self.atmosphere.star_pipeline);
                 draw_dynamic(&mut pass, &self.atmosphere.stars);
+            }
+            // A mod's sky: the stars and lines it fixed, then this frame's sprites.
+            if self.atmosphere.mod_stars.count > 0 || self.atmosphere.mod_sprites.count > 0 {
+                pass.set_pipeline(&self.atmosphere.mod_sky_pipeline);
+                draw_dynamic(&mut pass, &self.atmosphere.mod_stars);
+                draw_dynamic(&mut pass, &self.atmosphere.mod_sprites);
             }
         }
         self.draw_entities(&mut pass);

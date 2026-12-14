@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.3. Written by the client from its API list
+-- The Oxide mod API, version 0.4. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type MapOptions = {
@@ -98,6 +98,86 @@ export type Weather = {
 	eternal_rain: boolean?,
 	-- The second map is left out, so fronts are larger and more common. Off if left out.
 	frequent_rain: boolean?,
+	-- The height of the clouds' floor, from 0 to 512; they reach 64 blocks up from it, and rain falls from a little above it. If left out it is the player's own Cloud Height setting, which is 108 unless they change it.
+	cloud_height: number?,
+	-- How strong a front the world's own rain lays over everything, from 0 to 1; 0.25 if left out. At 1 the sky is one blanket of cloud and it rains under three quarters of the land; at 0.25 a third of the sky stays open and it rains under a third; below 0.2 the world's rain brings cloud and no rain; at 0 the world's weather is not heeded at all.
+	storm_front: number?,
+	-- How much of its reach the fog loses in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's.
+	rain_fog: number?,
+	-- How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's.
+	rain_darkness: number?,
+}
+
+export type Sky = {
+	-- Stars in the game's place, four numbers each: right ascension and declination in degrees, how many degrees across the star is drawn (the game's own are from 0.3 to 0.6), and its light as `0xRRGGBB`. Each is a plain square turned its own way, as the game's are. 8192 stars at most. Without it the game's own stars stay.
+	stars: { number }?,
+	-- Patches of faint light among the stars, each a plain square turned its own way as a star is, four numbers each as a star's: right ascension, declination, degrees across (40 at most) and light. Many faint ones overlapping make a Milky Way. 1024 at most. They are as bright as `frame.stars` says, and do not twinkle.
+	haze: { number }?,
+	-- Lines among the stars, four numbers each: the right ascension and declination of one end, then of the other. 1024 at most. They are drawn only as strongly as `frame.lines` says.
+	lines: { number }?,
+}
+
+export type Sprite = {
+	-- Where it is among the stars: right ascension and declination, in degrees. It turns with them.
+	ra: number?,
+	dec: number?,
+	-- Or where it is by the world's axes, `y` up, from the eye: any length. The game's sun rises at -Z and sets at +Z.
+	x: number?,
+	y: number?,
+	z: number?,
+	-- Degrees across and up; 1 if left out. The game's sun is 33 and its moon 23.
+	size: number?,
+	-- Degrees across, over `size`.
+	width: number?,
+	-- Degrees up, over `size`.
+	height: number?,
+	-- What it is drawn from: `dot` (a round point of light with a soft edge, and the default), `square` (a plain square, as the game's stars are), `disc`, `glow` (light fading from the centre), `streak` (a trail whose head is at the sprite's place and which lies `width` degrees behind it), `sun` or `moon` (the game's pictures, a texture pack's included), or a tile of the terrain atlas, such as `oxide.assets.tile` gives.
+	texture: (string | number)?,
+	-- A tint as `0xRRGGBB`; white if left out.
+	color: number?,
+	-- How strongly it is drawn, from 0 to 4; 1 if left out.
+	alpha: number?,
+	-- It covers what is behind it. Left out, its light is added to the sky's, as the game's sun, moon and stars are: black is nothing.
+	solid: boolean?,
+	-- Degrees it is turned, anticlockwise. Unturned, its top is toward the stars' pole, or for a place by the world's axes toward the zenith.
+	rotation: number?,
+	-- A place its right-hand side points at, in place of `rotation`: where a streak is going, or the sun for a moon's lit side.
+	toward: { ra: number?, dec: number?, x: number?, y: number?, z: number? }?,
+	-- How much of the body is lit: from 0 (new) to 1 (full) the right-hand side is lit, and from 1 on to 2 (new again) the left-hand side is, as a moon wanes. The rest is all but dark.
+	phase: number?,
+	-- How strongly the unlit part of the body is drawn beside the lit, from 0 to 1: the earth's light on a crescent moon. 0 if left out.
+	dark: number?,
+	-- How much of the sprite the body fills, from its centre: 1 if left out. The moon of the game's own picture fills half.
+	body: number?,
+	-- The body is a disc; a square if left out, as the game's sun and moon are.
+	round: boolean?,
+	-- A square (or, with `round`, a disc) `size` degrees across at a place in the sky, inside which the sprite is not drawn: the moon before the sun.
+	mask: { ra: number?, dec: number?, x: number?, y: number?, z: number?, size: number?, round: boolean? }?,
+}
+
+export type SkyFrame = {
+	-- How far the stars' pole stands above the horizon, in degrees, at -X; 0 if left out, which is the game's sky: the pole on the horizon.
+	latitude: number?,
+	-- The right ascension that is on the meridian, in degrees: what turns the stars. Left out, they turn as the game's do, with right ascension 0 on the equator where the game's sun is.
+	sidereal: number?,
+	-- How bright the fixed stars are, from 0 to 1. Left out, as bright as the game's own at that hour.
+	stars: number?,
+	-- How much of its light a star loses and regains as it twinkles, from 0 to 1; 0 if left out.
+	twinkle: number?,
+	-- How strongly the fixed lines are drawn, from 0 to 1; 0 if left out.
+	lines: number?,
+	-- The lines' colour as `0xRRGGBB`.
+	line_color: number?,
+	-- False leaves the game's own sun out, for a sprite to stand in for it. The light of day still follows the game's sun.
+	sun: boolean?,
+	-- False leaves the game's own moon out.
+	moon: boolean?,
+	-- How much of their light the sky and the fog lose, from 0 to 1, as in an eclipse; the land under the sky darkens with them as it does at night. 0 if left out.
+	darkness: number?,
+	-- Degrees the glow of sunrise and sunset is turned about the vertical, for a sun that does not rise at -Z: positive from -Z toward +X in the morning, and from +Z toward -X in the evening.
+	glow: number?,
+	-- What else is in the sky, drawn in this order over the stars: 256 at most.
+	sprites: { Sprite }?,
 }
 
 export type Loop = {
@@ -305,6 +385,8 @@ declare oxide: {
 		light: (x: number, y: number, z: number) -> (number?, number?),
 		-- How hard it is raining and thundering, each from 0 to 1. Beta counts it as raining above 0.2 and as thundering above 0.9. A Beta server tells its players of rain and never of thunder.
 		weather: () -> (number?, number?),
+		-- The world's time in ticks, with the part of a tick: 24000 a day, and it goes on counting from day to day. A day begins at sunrise; 6000 into it is noon and 18000 midnight. Nothing outside a world.
+		time: () -> number?,
 		-- A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4.
 		map: (side: number?) -> Map,
 	},
@@ -327,10 +409,16 @@ declare oxide: {
 		loop: (path: string) -> Loop,
 	},
 	weather: {
-		-- Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything, as strong as it is, and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below.
+		-- Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything (`storm_front` says how strong), and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below.
 		set: (weather: Weather?) -> (),
 		-- The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world.
 		here: () -> (number?, boolean?, number?),
+	},
+	sky: {
+		-- Fixes stars of the mod's own in the sky, in the game's place, and lines among them: the game builds them once and turns them with the sky, by its own celestial angle or as `sky.draw` says. nil gives the game's stars back. Where two mods fix a sky, the one loaded last wins. The table's fields are listed below.
+		set: (sky: Sky?) -> (),
+		-- What the mod has in the sky from now until it says otherwise: how the stars are turned and how bright they are, sprites placed among the stars or by the world's axes (a sun, a moon with its phase, planets, meteors), and whether the game's own sun and moon are drawn. Call it each frame for what moves. Everything is drawn behind the land and the clouds, nothing below the horizon, and rain hides it as it hides the game's sun. nil draws nothing. The table's fields are listed below.
+		draw: (frame: SkyFrame?) -> (),
 	},
 	camera: {
 		-- Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world.

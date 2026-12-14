@@ -25,7 +25,8 @@ use crate::{
     terrain::Terrain,
 };
 
-/// Dimension.getCloudHeight.
+/// Dimension.getCloudHeight: where the clouds' floor is unless the mod or the player's
+/// Cloud Height setting says otherwise.
 pub const CLOUD_HEIGHT: i32 = 108;
 /// Cloud chunks out from the one over the camera, each 32 blocks square and 64 high.
 const RADIUS: i32 = 9;
@@ -112,6 +113,25 @@ pub struct WeatherSpec {
     /// makes on water, if the mod draws them.
     pub cloud_tile: u8,
     pub circle_tiles: Option<[u8; 6]>,
+    /// How strong a front the world's own rain lays over everything, from 0 to 1. At 1 the
+    /// sky is one blanket of cloud; at a quarter a third of it stays open, and it rains
+    /// under a third of the land.
+    pub storm_front: f32,
+    /// How much of its reach the fog loses in the thick of the rain, and how much of their
+    /// light the sky and the fog lose, each from 0 to 1. The original has 0.75 for both.
+    pub rain_fog: f32,
+    pub rain_darkness: f32,
+    /// The height of the clouds' floor, if the mod fixes it; otherwise it is the player's
+    /// Cloud Height setting. The original has it at 108, where Beta's clouds are.
+    pub cloud_height: Option<i32>,
+}
+
+impl WeatherSpec {
+    /// The front the world's own rain brings, for rain of this strength (0 to 1): whole
+    /// by the time the rain is half come on, so that it is not long in showing.
+    pub fn front_of(&self, rain: f32) -> f32 {
+        self.storm_front.clamp(0., 1.) * (rain.clamp(0., 1.) * 2.).min(1.)
+    }
 }
 
 /// The weather at a moment: the maps, and how far the clouds have drifted.
@@ -120,11 +140,13 @@ pub struct WeatherField {
     pub spec: Arc<WeatherSpec>,
     /// World.getWorldTime, with the part of a tick.
     pub time: f64,
-    /// How hard the world's own weather rains, from 0 to 1: the server's, or the
-    /// singleplayer world's. While it does, a front of that strength lies over everything,
-    /// so the clouds thicken and rain falls under the thicker of them. The original had no
-    /// such tie: on a server its rain came and went by its own maps alone.
+    /// The front the world's own weather lays over everything while it rains, from 0 to 1
+    /// (`WeatherSpec::front_of` the server's rain, or the singleplayer world's): the
+    /// clouds thicken and rain falls under the thicker of them. The original had no such
+    /// tie: on a server its rain came and went by its own maps alone.
     pub storm: f32,
+    /// The height of the clouds' floor: rain falls from a little above it.
+    pub height: i32,
 }
 
 impl WeatherField {
@@ -190,8 +212,8 @@ impl WeatherField {
 
     /// WeatherAPI.getRainHeight: where rain falling on a column stops. `None` where the
     /// column is not loaded.
-    pub fn rain_height(terrain: &Terrain, x: i32, z: i32) -> Option<i32> {
-        crate::weather::surface(terrain, x, z).map(|surface| surface.clamp(0, CLOUD_HEIGHT + 4))
+    pub fn rain_height(&self, terrain: &Terrain, x: i32, z: i32) -> Option<i32> {
+        crate::weather::surface(terrain, x, z).map(|surface| surface.clamp(0, self.height + 4))
     }
 
     /// WeatherAPI.isRaining, for a place in the open at or above its column's rain height.
@@ -212,10 +234,10 @@ impl WeatherField {
 
     /// WeatherAPI.isRaining.
     pub fn raining(&self, terrain: &Terrain, x: i32, y: i32, z: i32) -> bool {
-        if terrain.lighting.dimension != 0 || y > CLOUD_HEIGHT + 8 {
+        if terrain.lighting.dimension != 0 || y > self.height + 8 {
             return false;
         }
-        match Self::rain_height(terrain, x, z) {
+        match self.rain_height(terrain, x, z) {
             Some(height) if y >= height => self.raining_over(x, z),
             _ => false,
         }
@@ -263,11 +285,11 @@ impl WeatherField {
     }
 
     fn cloud_at(&self, x: i32, y: i32, z: i32) -> bool {
-        if !(CLOUD_HEIGHT..=CLOUD_HEIGHT + 64).contains(&y) {
+        if !(self.height..=self.height + 64).contains(&y) {
             return false;
         }
         let front = self.sample_front(x, z, 0.1);
-        self.cloud_density(x, y - CLOUD_HEIGHT, z, front) > Self::coverage(front)
+        self.cloud_density(x, y - self.height, z, front) > Self::coverage(front)
     }
 
     /// WeatherAPI.inCloud: how far inside a cloud a place is, from 0 to 1.
@@ -459,7 +481,7 @@ pub type BuiltChunk = ((i32, i32), [f32; 2], Vec<CloudCell>);
 type WorkedChunk = ((i32, i32), Arc<WeatherSpec>, u8, Vec<CloudCell>);
 
 /// The world's rain is taken in this many steps: the clouds are built again at each.
-const STORM_STEPS: f32 = 8.;
+const STORM_STEPS: f32 = 40.;
 
 /// What the renderer is to do with the clouds after an update.
 #[derive(Default)]
@@ -540,16 +562,18 @@ impl CloudVolume {
         &self.spec
     }
 
-    /// The clouds as they should be with the camera at `eye` at world time `time`, the
-    /// world's own rain at `storm`: asks the worker for the nearest chunk still missing or
+    /// The clouds as they should be with the camera at `eye` at world time `time`, under
+    /// the front `storm` that the world's own rain brings: asks the worker for the nearest chunk still missing or
     /// built for another storm, and takes what it has finished. A chunk stays as it was
-    /// until its new cells are ready.
-    pub fn update(&mut self, eye: DVec3, time: f64, storm: f32) -> CloudChanges {
+    /// until its new cells are ready. `height` is where the clouds' floor is: the cells do
+    /// not depend on it, so moving it builds nothing again.
+    pub fn update(&mut self, eye: DVec3, time: f64, storm: f32, height: i32) -> CloudChanges {
         let step = (storm.clamp(0., 1.) * STORM_STEPS).round() as u8;
         let field = WeatherField {
             spec: Arc::clone(&self.spec),
             time,
             storm: f32::from(step) / STORM_STEPS,
+            height,
         };
         let drift = field.drift();
         // The camera in the clouds' own place, and the chunk it is over.
@@ -618,7 +642,7 @@ impl CloudVolume {
         }
         changes.origin = [
             (f64::from(self.anchor.0) * 32. - eye.x) as f32,
-            (f64::from(CLOUD_HEIGHT) - eye.y) as f32,
+            (f64::from(height) - eye.y) as f32,
             (f64::from(self.anchor.1) * 32. + drift - eye.z) as f32,
         ];
         changes
@@ -651,7 +675,7 @@ pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fan
     let center = viewer.floor().as_ivec3();
     let radius: i32 = if fancy { 10 } else { 5 };
     let middle = radius / 2 - 1;
-    let top = CLOUD_HEIGHT
+    let top = field.height
         + if field.spec.vanilla_clouds.is_some() {
             2
         } else {
@@ -695,7 +719,7 @@ pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fan
         let near = (-radius..=radius)
             .flat_map(|dx| (-radius..=radius).map(move |dz| (center.x + dx, center.z + dz)));
         for (x, z) in far.chain(near) {
-            let Some(ground) = WeatherField::rain_height(terrain, x, z) else {
+            let Some(ground) = field.rain_height(terrain, x, z) else {
                 continue;
             };
             if ground - center.y > 40
@@ -757,7 +781,7 @@ pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fan
                 };
                 if (height - center.y).abs() > 40
                     || terrain.block(IVec3::new(x, height - 1, z)) != crate::block::WATER_STILL
-                    || height > CLOUD_HEIGHT + 8
+                    || height > field.height + 8
                     || !field.raining_over(x, z)
                 {
                     continue;

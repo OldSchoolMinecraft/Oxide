@@ -154,6 +154,7 @@ pub struct ModHost {
     models_dirty: bool,
     lights_dirty: bool,
     weather_dirty: bool,
+    sky_dirty: bool,
     loop_commands: Vec<LoopCommand>,
     particles: Vec<ModParticle>,
     sounds: Vec<SoundRequest>,
@@ -196,6 +197,7 @@ impl ModHost {
             models_dirty: false,
             lights_dirty: false,
             weather_dirty: false,
+            sky_dirty: false,
             loop_commands: Vec::new(),
             particles: Vec::new(),
             sounds: Vec::new(),
@@ -355,6 +357,7 @@ impl ModHost {
                 self.models_dirty = true;
                 self.lights_dirty = true;
                 self.weather_dirty = true;
+                self.sky_dirty = true;
                 // What the VMs hold may be half changed: they are left as they are, not
                 // dropped.
                 std::mem::forget(std::mem::take(&mut self.slots));
@@ -570,6 +573,7 @@ impl ModHost {
         self.models_dirty |= !state.models.is_empty();
         self.lights_dirty |= !state.light_colors.is_empty();
         self.weather_dirty |= state.weather.is_some();
+        self.sky_dirty |= state.sky.is_some();
         // Its looping sounds end with it; what it had still to ask of them is not needed.
         self.loop_commands.retain(|command| {
             let (LoopCommand::Start { id, .. }
@@ -626,6 +630,7 @@ impl ModHost {
             self.models_dirty |= std::mem::take(&mut state.models_changed);
             self.lights_dirty |= std::mem::take(&mut state.lights_changed);
             self.weather_dirty |= std::mem::take(&mut state.weather_changed);
+            self.sky_dirty |= std::mem::take(&mut state.sky_changed);
             self.loop_commands.append(&mut state.loop_commands);
             let room = PARTICLES_WAITING.saturating_sub(self.particles.len());
             self.particles.extend(state.particles.drain(..).take(room));
@@ -912,6 +917,30 @@ impl ModHost {
                 .filter_map(|slot| slot.state.borrow().weather.clone())
                 .last()
         })
+    }
+
+    /// The stars and lines a running mod fixes in the sky, if that changed since this was
+    /// last asked: `Some(None)` when none does any more. The mod loaded last wins.
+    pub fn take_sky(&mut self) -> Option<Option<std::sync::Arc<super::mod_sky::SkySpec>>> {
+        std::mem::take(&mut self.sky_dirty).then(|| {
+            self.slots
+                .iter()
+                .filter(|slot| slot.vm.is_some())
+                .filter_map(|slot| slot.state.borrow().sky.clone())
+                .last()
+        })
+    }
+
+    /// What a running mod draws in the sky for the time being: the last loaded that does.
+    pub fn sky_frame(&self) -> Option<std::sync::Arc<super::mod_sky::SkyFrame>> {
+        if !self.active {
+            return None;
+        }
+        self.slots
+            .iter()
+            .filter(|slot| slot.vm.is_some())
+            .filter_map(|slot| slot.state.borrow().sky_frame.clone())
+            .last()
     }
 
     /// What the mods asked of their looping sounds, in the order they asked.

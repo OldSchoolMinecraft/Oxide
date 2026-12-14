@@ -64,6 +64,8 @@ pub(crate) struct Drawing {
     weather_here: Option<(mod_events::WeatherHere, Instant, f32)>,
     /// That weather as the last frame had it, for where its rain splashes.
     weather_field: Option<crate::modding::mod_weather::WeatherField>,
+    /// How much of its light a mod's sky takes from the land under it: an eclipse.
+    sky_darkness: f32,
 }
 
 /// How far from the player's chunk the mods can read blocks, in chunks, and how old what
@@ -228,6 +230,7 @@ impl App {
                 .as_ref()
                 .map(|(world, ..)| world.clone()),
             weather: self.mod_draw.weather_here.map(|(here, ..)| here),
+            time: self.remote.as_ref().map(|s| s.visual_time_exact()),
             taken: Vec::new(),
             mod_keys: Vec::new(),
             player: mod_events::PlayerView {
@@ -422,12 +425,19 @@ impl App {
         let time = session.visual_time_exact();
         // The world's own rain brings a front over everything: the mod's weather shows
         // when the game's says it rains, and where is the clouds' doing.
-        let storm = session.visual_rain_strength();
-        let changes = volume.update(eye, time, storm);
+        // How strong a front, and so how much of the sky it closes, is the mod's to say.
+        let storm = volume.spec().front_of(session.visual_rain_strength());
+        // The clouds' floor: the mod's, or else the player's own Cloud Height setting.
+        let height = volume
+            .spec()
+            .cloud_height
+            .unwrap_or(i32::from(self.gui.options.cloud_height));
+        let changes = volume.update(eye, time, storm, height);
         let field = WeatherField {
             spec: volume.spec().clone(),
             time,
             storm,
+            height,
         };
         self.mod_draw.weather_field = Some(field.clone());
         let terrain = &session.terrain;
@@ -440,7 +450,8 @@ impl App {
             let block = eye.floor().as_ivec3();
             let here = mod_events::WeatherHere {
                 rain: field.rain_density(terrain, eye, false),
-                roof: WeatherField::rain_height(terrain, block.x, block.z)
+                roof: field
+                    .rain_height(terrain, block.x, block.z)
                     .is_some_and(|height| eye.y < f64::from(height)),
                 cloud: field.in_cloud(terrain, eye),
             };
@@ -459,7 +470,31 @@ impl App {
             rain: precipitation(&field, terrain, eye, self.gui.options.fancy),
             dim,
             cloud,
+            fog: field.spec.rain_fog,
+            darkness: field.spec.rain_darkness,
         }));
+    }
+
+    /// How dark a mod's sky makes the land under it, as Beta counts the sky's darkening:
+    /// from 0 to 11.
+    pub(super) fn mod_sky_darkness(&self) -> u8 {
+        (self.mod_draw.sky_darkness.clamp(0., 1.) * 11.) as u8
+    }
+
+    /// The sky a mod draws: the stars and lines it fixed, when they change, and what it
+    /// has in the sky for this frame.
+    fn update_mod_sky(&mut self) {
+        let fixed = self.mods.take_sky();
+        let frame = self.mods.sky_frame();
+        self.mod_draw.sky_darkness = frame.as_ref().map_or(0., |frame| frame.darkness);
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        if let Some(sky) = fixed {
+            let mesh = sky.as_ref().map(|sky| sky.mesh()).unwrap_or_default();
+            renderer.set_mod_stars(&mesh, sky.is_some_and(|sky| sky.stars.is_some()));
+        }
+        renderer.set_mod_sky(frame.map(|frame| frame.for_renderer()));
     }
 
     /// The mods' tiles painted into a texture pack's atlas as it is loaded.
@@ -530,6 +565,7 @@ impl App {
         // even if it was the last one.
         self.sync_mod_terrain();
         self.update_mod_weather(camera);
+        self.update_mod_sky();
         // New textures come before the maps' pictures: a map starts out clear.
         let (uploads, dropped) = self.mods.take_textures();
         if let Some(renderer) = &mut self.renderer {
@@ -835,6 +871,9 @@ impl App {
     }
     pub(super) fn mod_weather_on(&self) -> bool {
         false
+    }
+    pub(super) fn mod_sky_darkness(&self) -> u8 {
+        0
     }
     pub(super) fn mod_rain(&self) -> Option<fn(i32, i32) -> bool> {
         None

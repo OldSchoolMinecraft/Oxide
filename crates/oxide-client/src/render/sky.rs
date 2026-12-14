@@ -95,6 +95,21 @@ pub fn sun_and_moon() -> Mesh {
     mesh
 }
 
+/// From the stars' own frame (x toward right ascension 0 on the equator, z toward the pole)
+/// to the world's, for a pole `latitude` degrees above the horizon at -X and `sidereal`
+/// degrees of right ascension on the meridian. With no latitude a place on the equator at
+/// right ascension 0 goes round as renderSky's sun does, `sidereal` being the celestial
+/// angle. A mod's sky is turned by this (`modding::mod_sky`).
+pub fn star_rotation(latitude: f32, sidereal: f32) -> glam::Mat3 {
+    let (sin_lat, cos_lat) = latitude.to_radians().sin_cos();
+    let (sin_turn, cos_turn) = sidereal.to_radians().sin_cos();
+    glam::Mat3::from_cols(
+        Vec3::new(sin_lat * cos_turn, cos_lat * cos_turn, sin_turn),
+        Vec3::new(sin_lat * sin_turn, cos_lat * sin_turn, -cos_turn),
+        Vec3::new(-cos_lat, sin_lat, 0.),
+    )
+}
+
 /// WorldProvider.calcSunriseSunsetColors.
 pub fn sunrise_color(angle: f32) -> Option<[f32; 4]> {
     use crate::lighting::{java_cos, java_sin};

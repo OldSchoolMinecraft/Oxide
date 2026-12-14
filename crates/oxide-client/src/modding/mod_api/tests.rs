@@ -691,7 +691,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true false false", "nil 0 3 0.3"]);
+    assert_eq!(log_of(&state), ["true true false false", "nil 0 4 0.4"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -1834,6 +1834,7 @@ fn a_mods_weather_is_held_for_the_host() {
             spec,
             time: 0.,
             storm: 0.,
+            height: 108,
         };
         assert_eq!(field.sample_front(7, -3, 0.1), 0.4);
         state.log.clear();
@@ -1919,3 +1920,5 @@ fn a_looping_sound_is_started_set_and_stopped() {
         .count();
     assert_eq!(stops, 1);
 }
+
+mod sky;
