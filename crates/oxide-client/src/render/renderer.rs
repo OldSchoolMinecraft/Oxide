@@ -321,6 +321,8 @@ pub struct ModWeather {
     /// light the sky and the fog lose, each from 0 to 1.
     pub fog: f32,
     pub darkness: f32,
+    /// How much of the low sun's colour its clouds take at sunrise and sunset, from 0 to 1.
+    pub glow: f32,
 }
 
 #[repr(C)]
@@ -333,9 +335,13 @@ struct AtmosphereUniform {
     cloud_origin: [f32; 4],
     cloud_uv: [f32; 4],
     /// A mod's clouds: where their anchor is from the camera and how many blocks a cell
-    /// is, and the atlas tile a cell is drawn from, in tiles across and down.
+    /// is; the atlas tile a cell is drawn from, in tiles across and down, then where the
+    /// low sun's glow is (x and z); and the colour the clouds toward the glow take and
+    /// those across the sky from it, each with how much of it (`sky::cloud_glow`).
     volume_origin: [f32; 4],
     volume_tile: [f32; 4],
+    volume_glow: [f32; 4],
+    volume_blush: [f32; 4],
     /// A mod's sky: from the stars' frame to the world's; how bright its stars are, how
     /// much they twinkle, the seconds that time it and how strong its lines are; and the
     /// lines' colour with the turn of the sunrise glow.
@@ -879,6 +885,7 @@ impl Renderer {
             crate::lighting::celestial_angle(time, lighting.dimension) * std::f32::consts::TAU;
         self.atmosphere.brightness = crate::sky::star_brightness(time, rain);
         self.atmosphere.visible = 1. - rain;
+        self.atmosphere.volume_glow = self.mod_weather.as_ref().map_or(0., |weather| weather.glow);
         let rain_mesh = match &self.mod_weather {
             // The mod's rain falls where its clouds bring it, whatever the game's does.
             Some(weather) => weather.rain.clone(),
@@ -1286,6 +1293,8 @@ struct Atmosphere {
     cloud_topology: Option<crate::sky::CloudTopology>,
     /// The clouds of a mod's weather, drawn in place of the game's while one is set.
     volume: cloud_volume::Volume,
+    /// How much of the low sun's colour those clouds take, from 0 to 1.
+    volume_glow: f32,
     /// A mod's sky (`modding::mod_sky`): its pipeline, the stars and lines it fixed, whether
     /// those stars stand in for the game's, what it draws for the time being, and that
     /// frame's sprites.

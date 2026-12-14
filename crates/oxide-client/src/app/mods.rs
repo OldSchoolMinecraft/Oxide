@@ -411,7 +411,19 @@ impl App {
     /// fog dimmed under it.
     fn update_mod_weather(&mut self, camera: &Camera) {
         use crate::modding::mod_weather::{CloudVolume, WeatherField, precipitation};
-        if let Some(spec) = self.mods.take_weather() {
+        // A change that leaves the clouds what they were (the sunset's colour switched on
+        // or off, say) keeps them as they are built.
+        let changed =
+            self.mods
+                .take_weather()
+                .filter(|spec| match (&mut self.mod_draw.weather, spec) {
+                    (Some(volume), Some(spec)) if volume.spec().same_clouds(spec) => {
+                        volume.restyle(spec.clone());
+                        false
+                    }
+                    _ => true,
+                });
+        if let Some(spec) = changed {
             self.mod_draw.weather = spec.map(CloudVolume::new);
             self.mod_draw.weather_here = None;
             if let Some(renderer) = &mut self.renderer {
@@ -480,6 +492,7 @@ impl App {
             cloud,
             fog: field.spec.rain_fog,
             darkness: field.spec.rain_darkness,
+            glow: field.spec.sunset_glow,
         }));
     }
 

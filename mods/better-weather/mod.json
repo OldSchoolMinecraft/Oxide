@@ -2,10 +2,10 @@
   "format": 1,
   "id": "better-weather",
   "name": "BetterWeather",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "authors": ["paulevs (BetterWeather for StationAPI)", "Oxide (this port)"],
   "description": "Clouds with depth that drift across the sky, and rain that falls only under the clouds that bring it.",
   "api": "0.3",
   "entry": "scripts/main.luau",
-  "uses": ["world.read", "world.draw", "audio"]
+  "uses": ["world.read", "world.draw", "audio", "input", "storage"]
 }

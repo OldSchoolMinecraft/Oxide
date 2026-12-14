@@ -636,6 +636,8 @@ struct Atmosphere {
     cloud_uv: vec4<f32>,
     volume_origin: vec4<f32>,
     volume_tile: vec4<f32>,
+    volume_glow: vec4<f32>,
+    volume_blush: vec4<f32>,
     sky_rotation: mat4x4<f32>,
     sky: vec4<f32>,
     sky_line: vec4<f32>,
@@ -845,6 +847,7 @@ struct VolumeVertex {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec3<f32>,
     @location(2) distance: f32,
+    @location(3) haze: vec4<f32>,
 }
 @vertex
 fn vs_cloud_volume(@location(0) corner: vec3<f32>, @location(1) uv: vec2<f32>,
@@ -853,8 +856,17 @@ fn vs_cloud_volume(@location(0) corner: vec3<f32>, @location(1) uv: vec2<f32>,
     var out: VolumeVertex;
     out.position = camera.relative_view_projection * vec4(relative, 1.0);
     out.uv = uv;
-    out.color = color.rgb;
     out.distance = length(relative);
+    // The low sun (sky::cloud_glow): a cloud toward the glow takes its warm pink, one across
+    // the sky from it a cooler and fainter one, and each keeps its own cells' shading under it.
+    let toward = dot(relative.xz, atmosphere.volume_tile.zw) / max(out.distance, 0.001);
+    let glow = mix(atmosphere.volume_blush, atmosphere.volume_glow, smoothstep(-0.6, 0.8, toward));
+    let shade = 0.35 + 0.65 * dot(color.rgb, vec3(0.3, 0.59, 0.11));
+    out.color = mix(atmosphere.cloud.rgb * color.rgb, glow.rgb * shade, glow.a);
+    // Far off a cloud fades into the fog, which has none of that colour: while the sky
+    // glows it fades into the fog tinted with the glow, and not quite all the way, so the
+    // clouds at the edge of sight change colour with the near ones.
+    out.haze = vec4(mix(camera.fog.rgb, glow.rgb * 0.9, glow.a * 0.8), 1.0 - 0.3 * glow.a);
     return out;
 }
 @fragment
@@ -863,9 +875,9 @@ fn fs_cloud_volume(in: VolumeVertex) -> @location(0) vec4<f32> {
     let at = (atmosphere.volume_tile.xy + clamp(in.uv, vec2(0.0), vec2(0.9999))) * side;
     let texel = textureLoad(atlas, vec2<i32>(at), 0);
     if texel.a < 0.1 {discard;}
-    let tint = floor(clamp(atmosphere.cloud.rgb * in.color, vec3(0.0), vec3(1.0)) * 255.0) / 255.0;
-    let fog = fog_amount(in.distance);
-    return vec4(mix(tint, camera.fog.rgb, fog), 1.0);
+    let tint = floor(clamp(in.color, vec3(0.0), vec3(1.0)) * 255.0) / 255.0;
+    let fog = fog_amount(in.distance) * in.haze.a;
+    return vec4(mix(tint, in.haze.rgb, fog), 1.0);
 }
 
 // Weather geometry is already relative to the view position, independently of

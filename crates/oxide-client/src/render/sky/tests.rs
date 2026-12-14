@@ -46,6 +46,47 @@ fn sunrise_and_celestial_quads_match_java() {
 }
 
 #[test]
+fn clouds_take_the_low_suns_colour_only_while_the_sky_glows() {
+    // Noon, midnight, and a mod that asks for none: nothing.
+    assert_eq!(cloud_glow(0., 1.), CloudGlow::default());
+    assert_eq!(cloud_glow(0.5, 1.), CloudGlow::default());
+    assert_eq!(cloud_glow(0.25, 0.), CloudGlow::default());
+    // The sun on the horizon: all of it, and pink, not the sky's orange (more blue than
+    // green in it): a warm pink toward the sun and a cooler one across from it.
+    let dusk = cloud_glow(0.25, 1.);
+    let [r, g, b, amount] = dusk.toward;
+    assert!(
+        (amount - 0.9).abs() < 1e-3 && r > b && b > g + 0.08,
+        "{dusk:?}"
+    );
+    let warmth = b / r;
+    let [r, g, b, across] = dusk.across;
+    assert!(
+        (across - 0.65).abs() < 1e-3 && r > b && b > g + 0.08,
+        "{dusk:?}"
+    );
+    assert!(b / r > warmth, "{dusk:?}");
+    // Dawn is the same light from the other side, and half a share is half of it.
+    let dawn = cloud_glow(0.75, 1.);
+    for (a, b) in dusk.toward.into_iter().zip(dawn.toward) {
+        assert!((a - b).abs() < 1e-3, "{dusk:?} {dawn:?}");
+    }
+    assert!((cloud_glow(0.25, 0.5).toward[3] - 0.45).abs() < 1e-3);
+    // The sun well down: deeper and dimmer toward it, and none left across the sky.
+    let late = cloud_glow(0.3, 1.);
+    assert!(late.toward[3] > 0. && late.toward[3] < amount, "{late:?}");
+    assert!(late.toward[1] < dusk.toward[1] && late.toward[0] < dusk.toward[0]);
+    assert_eq!(late.across[3], 0.);
+    // The sun still up: fainter, and paler than at the horizon.
+    let early = cloud_glow(0.2, 1.);
+    assert!(
+        early.toward[3] > 0. && early.toward[3] < amount,
+        "{early:?}"
+    );
+    assert!(early.toward[1] > dusk.toward[1] && early.across[3] > 0.);
+}
+
+#[test]
 fn cloud_geometry_matches_java() {
     let reference: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../data/vanilla-sky.json")).unwrap();

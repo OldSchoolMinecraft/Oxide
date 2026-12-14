@@ -154,6 +154,48 @@ pub fn sunrise(angle: f32) -> Mesh {
     mesh
 }
 
+/// The low sun's light on clouds with depth (a mod's weather): the colour those toward
+/// the glow take and the colour those across the sky from it take, each with how far a
+/// cloud goes toward it, from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CloudGlow {
+    pub toward: [f32; 4],
+    pub across: [f32; 4],
+}
+
+/// The glow on clouds for this celestial angle, `share` of it (0 to 1). It comes and goes
+/// with the sky's own glow (`sunrise_color`), but its colour is its own, pink where the
+/// sky's is orange: a warm rose toward the sun, paler while the sun is up and deeper once
+/// it is down, and a cooler pink across the sky that goes out first as night comes on.
+/// Not the game's: Beta's clouds take no colour.
+pub fn cloud_glow(angle: f32, share: f32) -> CloudGlow {
+    let share = share.clamp(0., 1.);
+    let Some([r, _, _, alpha]) = sunrise_color(angle).filter(|_| share > 0.) else {
+        return CloudGlow::default();
+    };
+    // `sunrise_color` gives its alpha squared, and its red is 0.7 + 0.3 t, where t is how
+    // high the sun stands: 0.5 on the horizon, 1 where the glow ends by day, 0 by night.
+    let strength = alpha.sqrt() * share;
+    let height = ((r - 0.7) / 0.3).clamp(0., 1.);
+    // The clouds dim as the sun sinks under the horizon, those across the sky sooner.
+    let light = 0.65 + 0.35 * (height * 2.).min(1.);
+    let facing = ((height - 0.15) / 0.35).clamp(0., 1.);
+    CloudGlow {
+        toward: [
+            light,
+            (0.38 + 0.26 * height) * light,
+            (0.54 + 0.2 * height) * light,
+            strength * 0.9,
+        ],
+        across: [
+            0.96 * light,
+            (0.5 + 0.16 * height) * light,
+            (0.74 + 0.08 * height) * light,
+            strength * 0.65 * facing,
+        ],
+    }
+}
+
 pub fn star_brightness(time: i64, rain: f32) -> f32 {
     let angle = crate::lighting::celestial_angle(time, 0);
     let darkness = (1.

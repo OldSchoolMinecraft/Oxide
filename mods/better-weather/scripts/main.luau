@@ -25,9 +25,17 @@ local CONFIG = {
 	-- is one blanket and it rains under three quarters. Below 0.2 it brings no rain.
 	stormFront = 0.25,
 	-- How much of its reach the fog loses in the thick of the rain, and how much of their
-	-- light the sky and the fog lose, from 0 to 1. The original has 0.75 for both.
-	rainFog = 0.2,
-	rainDarkness = 0.5,
+	-- light the sky and the fog lose, from 0 to 1. At 0 the rain changes neither: you see
+	-- as far and as bright under a rain cloud as in the open. The original has 0.75 for both.
+	rainFog = 0,
+	rainDarkness = 0,
+	-- How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1:
+	-- a warm pink toward the sun, a cooler and fainter one across the sky from it. The
+	-- original has none. The key below switches it off and on in the game.
+	sunsetGlow = 1,
+	-- The key that switches that colour off and on, by Beta's name; nil for none. The
+	-- player can change it: /mods bind better-weather glow <key>.
+	glowKey = "G" :: string?,
 	-- The height of the clouds' floor; they reach 64 blocks up from it. With nil it is your
 	-- own Cloud Height setting (Options > Video Settings), which is 108 unless you change
 	-- it; a number here fixes it whatever that setting is.
@@ -49,23 +57,42 @@ function mod.init()
 		})
 	end
 
-	oxide.weather.set({
-		main_shape = "textures/main_shape.png",
-		large_details = "textures/large_details.png",
-		variation = "textures/variation.png",
-		fronts = "textures/rain_fronts.png",
-		rain_density = "textures/rain_density.png",
-		vanilla_clouds = if CONFIG.useVanillaClouds then "textures/vanilla_clouds.png" else nil,
-		cloud = cloud,
-		circles = circles,
-		clouds_speed = CONFIG.cloudsSpeed,
-		eternal_rain = CONFIG.eternalRain,
-		frequent_rain = CONFIG.frequentRain,
-		storm_front = CONFIG.stormFront,
-		rain_fog = CONFIG.rainFog,
-		rain_darkness = CONFIG.rainDarkness,
-		cloud_height = CONFIG.cloudHeight,
-	})
+	-- Whether the clouds take the low sun's colour: the player's choice, kept from one run
+	-- of the game to the next, and on until they make one.
+	local glow = oxide.storage.get("glow") ~= false
+
+	-- The weather as the config and that choice have it. Setting it again with only the
+	-- glow changed leaves the clouds as they are built.
+	local function set()
+		oxide.weather.set({
+			main_shape = "textures/main_shape.png",
+			large_details = "textures/large_details.png",
+			variation = "textures/variation.png",
+			fronts = "textures/rain_fronts.png",
+			rain_density = "textures/rain_density.png",
+			vanilla_clouds = if CONFIG.useVanillaClouds then "textures/vanilla_clouds.png" else nil,
+			cloud = cloud,
+			circles = circles,
+			clouds_speed = CONFIG.cloudsSpeed,
+			eternal_rain = CONFIG.eternalRain,
+			frequent_rain = CONFIG.frequentRain,
+			storm_front = CONFIG.stormFront,
+			rain_fog = CONFIG.rainFog,
+			rain_darkness = CONFIG.rainDarkness,
+			sunset_glow = if glow then CONFIG.sunsetGlow else 0,
+			cloud_height = CONFIG.cloudHeight,
+		})
+	end
+	set()
+
+	oxide.input.bind({ id = "glow", name = "Sunset colours on clouds", default = CONFIG.glowKey }, function()
+		glow = not glow
+		oxide.storage.set("glow", glow)
+		set()
+		oxide.chat.print(
+			"§d[BetterWeather]§f Sunrise and sunset colours on the clouds: " .. (if glow then "on" else "off")
+		)
+	end)
 
 	-- WeatherSounds.updateSound: the rain is heard as loud as there is rain about, at half
 	-- the sound volume at most, and dull and low under a roof.

@@ -121,6 +121,9 @@ pub struct WeatherSpec {
     /// light the sky and the fog lose, each from 0 to 1. The original has 0.75 for both.
     pub rain_fog: f32,
     pub rain_darkness: f32,
+    /// How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1.
+    /// The original has none.
+    pub sunset_glow: f32,
     /// The height of the clouds' floor, if the mod fixes it; otherwise it is the player's
     /// Cloud Height setting. The original has it at 108, where Beta's clouds are.
     pub cloud_height: Option<i32>,
@@ -131,6 +134,42 @@ impl WeatherSpec {
     /// by the time the rain is half come on, so that it is not long in showing.
     pub fn front_of(&self, rain: f32) -> f32 {
         self.storm_front.clamp(0., 1.) * (rain.clamp(0., 1.) * 2.).min(1.)
+    }
+
+    /// Whether `other` would build the same cloud cells, drawn from the same tile: it
+    /// differs at most in what the built clouds do not hold (how strong the world's rain
+    /// makes the front, which each update is told; the fog, the dark and the sunset's
+    /// colour; the height; the rings on water). A volume can take such a spec as it is
+    /// (`CloudVolume::restyle`).
+    pub fn same_clouds(&self, other: &Self) -> bool {
+        let Self {
+            main_shape,
+            large_details,
+            variation,
+            fronts,
+            rain_density,
+            vanilla_clouds,
+            clouds_speed,
+            eternal_rain,
+            frequent_rain,
+            cloud_tile,
+            circle_tiles: _,
+            storm_front: _,
+            rain_fog: _,
+            rain_darkness: _,
+            sunset_glow: _,
+            cloud_height: _,
+        } = self;
+        *clouds_speed == other.clouds_speed
+            && *eternal_rain == other.eternal_rain
+            && *frequent_rain == other.frequent_rain
+            && *cloud_tile == other.cloud_tile
+            && *main_shape == other.main_shape
+            && *large_details == other.large_details
+            && *variation == other.variation
+            && *fronts == other.fronts
+            && *rain_density == other.rain_density
+            && *vanilla_clouds == other.vanilla_clouds
     }
 }
 
@@ -560,6 +599,14 @@ impl CloudVolume {
 
     pub fn spec(&self) -> &Arc<WeatherSpec> {
         &self.spec
+    }
+
+    /// Takes a spec that builds the same clouds (`WeatherSpec::same_clouds`) in place of
+    /// its own: every chunk built stays as it is, where a new volume would start with an
+    /// empty sky. Only a chunk the worker is on at that moment is built once more.
+    pub fn restyle(&mut self, spec: Arc<WeatherSpec>) {
+        debug_assert!(self.spec.same_clouds(&spec));
+        self.spec = spec;
     }
 
     /// The clouds as they should be with the camera at `eye` at world time `time`, under

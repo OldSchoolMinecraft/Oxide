@@ -1,0 +1,616 @@
+diff --git a/crates/oxide-client/src/app/mods.rs b/crates/oxide-client/src/app/mods.rs
+index 9a43431..d8e5e83 100644
+--- a/crates/oxide-client/src/app/mods.rs
++++ b/crates/oxide-client/src/app/mods.rs
+@@ -411,7 +411,19 @@ impl App {
+     /// fog dimmed under it.
+     fn update_mod_weather(&mut self, camera: &Camera) {
+         use crate::modding::mod_weather::{CloudVolume, WeatherField, precipitation};
+-        if let Some(spec) = self.mods.take_weather() {
++        // A change that leaves the clouds what they were (the sunset's colour switched on
++        // or off, say) keeps them as they are built.
++        let changed =
++            self.mods
++                .take_weather()
++                .filter(|spec| match (&mut self.mod_draw.weather, spec) {
++                    (Some(volume), Some(spec)) if volume.spec().same_clouds(spec) => {
++                        volume.restyle(spec.clone());
++                        false
++                    }
++                    _ => true,
++                });
++        if let Some(spec) = changed {
+             self.mod_draw.weather = spec.map(CloudVolume::new);
+             self.mod_draw.weather_here = None;
+             if let Some(renderer) = &mut self.renderer {
+diff --git a/crates/oxide-client/src/modding/mod_api/registry.rs b/crates/oxide-client/src/modding/mod_api/registry.rs
+index 69c20f0..5359b31 100644
+--- a/crates/oxide-client/src/modding/mod_api/registry.rs
++++ b/crates/oxide-client/src/modding/mod_api/registry.rs
+@@ -832,7 +832,7 @@ pub const WEATHER: [(&str, &str, &str); 16] = [
+     (
+         "sunset_glow",
+         "number?",
+-        "How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: orange toward the sun, a fainter pink across the sky from it. 0 if left out, which is BetterWeather's.",
++        "How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: a warm pink toward the sun and a cooler, fainter one across the sky from it, on the far clouds as on the near. 0 if left out, which is BetterWeather's. Set again with only this changed, the clouds stay as they are built.",
+     ),
+ ];
+ 
+diff --git a/crates/oxide-client/src/modding/mod_host/tests.rs b/crates/oxide-client/src/modding/mod_host/tests.rs
+index 8603390..401ff03 100644
+--- a/crates/oxide-client/src/modding/mod_host/tests.rs
++++ b/crates/oxide-client/src/modding/mod_host/tests.rs
+@@ -1789,7 +1789,7 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
+     let row = host.rows().remove(0);
+     assert_eq!(
+         (row.name.as_str(), row.version.as_str(), &row.status),
+-        ("BetterWeather", "0.1.2", &Status::Enabled),
++        ("BetterWeather", "0.1.3", &Status::Enabled),
+         "{:#?}",
+         host.log(20)
+     );
+@@ -1856,6 +1856,32 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
+     assert_eq!(heard(&mut host, here(0.5, false)), [], "no change");
+     assert_eq!(heard(&mut host, here(1., true)), set(0.5, 0.25));
+     assert_eq!(heard(&mut host, None), set(0., 1.));
++    // Its key takes the sunset's colour off the clouds and puts it back, with a line of
++    // chat each time, and changes nothing the clouds are built from.
++    host.take_chat();
++    assert!(host.key_pressed(KeyCode::KeyG));
++    let plain = host
++        .take_weather()
++        .expect("the weather changed")
++        .expect("the mod set one");
++    assert_eq!(plain.sunset_glow, 0.);
++    assert!(plain.same_clouds(&weather));
++    let chat = host.take_chat();
++    assert!(
++        chat.len() == 1 && chat[0].ends_with("clouds: off"),
++        "{chat:?}"
++    );
++    assert!(host.key_pressed(KeyCode::KeyG));
++    let again = host
++        .take_weather()
++        .expect("the weather changed")
++        .expect("the mod set one");
++    assert_eq!(*again, *weather);
++    let chat = host.take_chat();
++    assert!(
++        chat.len() == 1 && chat[0].ends_with("clouds: on"),
++        "{chat:?}"
++    );
+     healthy_mod(&mut host, "better-weather");
+     // Switched off: the game's weather back, the sound ended, the tiles given up.
+     assert!(host.set_enabled("better-weather", false).is_ok());
+diff --git a/crates/oxide-client/src/modding/mod_weather.rs b/crates/oxide-client/src/modding/mod_weather.rs
+index 4d06af8..06b37f8 100644
+--- a/crates/oxide-client/src/modding/mod_weather.rs
++++ b/crates/oxide-client/src/modding/mod_weather.rs
+@@ -135,6 +135,42 @@ impl WeatherSpec {
+     pub fn front_of(&self, rain: f32) -> f32 {
+         self.storm_front.clamp(0., 1.) * (rain.clamp(0., 1.) * 2.).min(1.)
+     }
++
++    /// Whether `other` would build the same cloud cells, drawn from the same tile: it
++    /// differs at most in what the built clouds do not hold (how strong the world's rain
++    /// makes the front, which each update is told; the fog, the dark and the sunset's
++    /// colour; the height; the rings on water). A volume can take such a spec as it is
++    /// (`CloudVolume::restyle`).
++    pub fn same_clouds(&self, other: &Self) -> bool {
++        let Self {
++            main_shape,
++            large_details,
++            variation,
++            fronts,
++            rain_density,
++            vanilla_clouds,
++            clouds_speed,
++            eternal_rain,
++            frequent_rain,
++            cloud_tile,
++            circle_tiles: _,
++            storm_front: _,
++            rain_fog: _,
++            rain_darkness: _,
++            sunset_glow: _,
++            cloud_height: _,
++        } = self;
++        *clouds_speed == other.clouds_speed
++            && *eternal_rain == other.eternal_rain
++            && *frequent_rain == other.frequent_rain
++            && *cloud_tile == other.cloud_tile
++            && *main_shape == other.main_shape
++            && *large_details == other.large_details
++            && *variation == other.variation
++            && *fronts == other.fronts
++            && *rain_density == other.rain_density
++            && *vanilla_clouds == other.vanilla_clouds
++    }
+ }
+ 
+ /// The weather at a moment: the maps, and how far the clouds have drifted.
+@@ -565,6 +601,14 @@ impl CloudVolume {
+         &self.spec
+     }
+ 
++    /// Takes a spec that builds the same clouds (`WeatherSpec::same_clouds`) in place of
++    /// its own: every chunk built stays as it is, where a new volume would start with an
++    /// empty sky. Only a chunk the worker is on at that moment is built once more.
++    pub fn restyle(&mut self, spec: Arc<WeatherSpec>) {
++        debug_assert!(self.spec.same_clouds(&spec));
++        self.spec = spec;
++    }
++
+     /// The clouds as they should be with the camera at `eye` at world time `time`, under
+     /// the front `storm` that the world's own rain brings: asks the worker for the nearest chunk still missing or
+     /// built for another storm, and takes what it has finished. A chunk stays as it was
+diff --git a/crates/oxide-client/src/modding/mod_weather/tests.rs b/crates/oxide-client/src/modding/mod_weather/tests.rs
+index 0dfb06a..40d2c74 100644
+--- a/crates/oxide-client/src/modding/mod_weather/tests.rs
++++ b/crates/oxide-client/src/modding/mod_weather/tests.rs
+@@ -585,6 +585,76 @@ fn the_clouds_are_built_again_as_the_worlds_rain_changes() {
+     assert!(!volume.update(eye, 0., 1., 108).reset);
+ }
+ 
++#[test]
++fn a_change_of_look_keeps_the_clouds_that_are_built() {
++    // The sunset's colour, the fog, the dark, the front's strength and the height are not
++    // in the cells; the maps, the drift and the tile are.
++    let spec = better_weather();
++    let look = WeatherSpec {
++        sunset_glow: 0.,
++        rain_fog: 0.75,
++        rain_darkness: 0.75,
++        storm_front: 1.,
++        cloud_height: Some(200),
++        circle_tiles: None,
++        ..spec.clone()
++    };
++    assert!(spec.same_clouds(&look) && look.same_clouds(&spec));
++    for other in [
++        WeatherSpec {
++            clouds_speed: 0.002,
++            ..spec.clone()
++        },
++        WeatherSpec {
++            eternal_rain: true,
++            ..spec.clone()
++        },
++        WeatherSpec {
++            frequent_rain: true,
++            ..spec.clone()
++        },
++        WeatherSpec {
++            cloud_tile: 141,
++            ..spec.clone()
++        },
++        WeatherSpec {
++            vanilla_clouds: Some(map("vanilla_clouds.png", true)),
++            ..spec.clone()
++        },
++        WeatherSpec {
++            variation: spec.main_shape.clone(),
++            ..spec.clone()
++        },
++    ] {
++        assert!(!spec.same_clouds(&other));
++    }
++    // A volume that takes the new look goes on from where it was: nothing is reset, and
++    // the chunks it had built are not built again.
++    let mut volume = CloudVolume::new(Arc::new(spec));
++    let eye = DVec3::new(8., 70., 8.);
++    let wait = |volume: &mut CloudVolume, count: usize| {
++        let mut built = Vec::new();
++        let started = std::time::Instant::now();
++        while built.len() < count && started.elapsed() < std::time::Duration::from_secs(20) {
++            let changes = volume.update(eye, 0., 0., 108);
++            assert!(!changes.reset && changes.dropped.is_empty());
++            built.extend(changes.built.into_iter().map(|chunk| chunk.0));
++            std::thread::yield_now();
++        }
++        assert!(built.len() >= count, "the worker built {}", built.len());
++        built
++    };
++    assert!(volume.update(eye, 0., 0., 108).reset);
++    let before = wait(&mut volume, 5);
++    volume.restyle(Arc::new(WeatherSpec {
++        sunset_glow: 0.,
++        ..better_weather()
++    }));
++    assert_eq!(volume.spec().sunset_glow, 0.);
++    let after = wait(&mut volume, 5);
++    assert!(after.iter().all(|key| !before.contains(key)), "{after:?}");
++}
++
+ #[test]
+ fn snow_falls_where_the_biome_is_cold() {
+     // A cold place and a warm one, by the game's own climate.
+diff --git a/crates/oxide-client/src/render/renderer/terrain.wgsl b/crates/oxide-client/src/render/renderer/terrain.wgsl
+index 4c8d562..5e3f7cb 100644
+--- a/crates/oxide-client/src/render/renderer/terrain.wgsl
++++ b/crates/oxide-client/src/render/renderer/terrain.wgsl
+@@ -847,6 +847,7 @@ struct VolumeVertex {
+     @location(0) uv: vec2<f32>,
+     @location(1) color: vec3<f32>,
+     @location(2) distance: f32,
++    @location(3) haze: vec4<f32>,
+ }
+ @vertex
+ fn vs_cloud_volume(@location(0) corner: vec3<f32>, @location(1) uv: vec2<f32>,
+@@ -856,12 +857,16 @@ fn vs_cloud_volume(@location(0) corner: vec3<f32>, @location(1) uv: vec2<f32>,
+     out.position = camera.relative_view_projection * vec4(relative, 1.0);
+     out.uv = uv;
+     out.distance = length(relative);
+-    // The low sun (sky::cloud_glow): a cloud toward the glow takes its orange, one across
+-    // the sky from it a fainter pink, and each keeps its own cells' shading under it.
++    // The low sun (sky::cloud_glow): a cloud toward the glow takes its warm pink, one across
++    // the sky from it a cooler and fainter one, and each keeps its own cells' shading under it.
+     let toward = dot(relative.xz, atmosphere.volume_tile.zw) / max(out.distance, 0.001);
+     let glow = mix(atmosphere.volume_blush, atmosphere.volume_glow, smoothstep(-0.6, 0.8, toward));
+     let shade = 0.35 + 0.65 * dot(color.rgb, vec3(0.3, 0.59, 0.11));
+     out.color = mix(atmosphere.cloud.rgb * color.rgb, glow.rgb * shade, glow.a);
++    // Far off a cloud fades into the fog, which has none of that colour: while the sky
++    // glows it fades into the fog tinted with the glow, and not quite all the way, so the
++    // clouds at the edge of sight change colour with the near ones.
++    out.haze = vec4(mix(camera.fog.rgb, glow.rgb * 0.9, glow.a * 0.8), 1.0 - 0.3 * glow.a);
+     return out;
+ }
+ @fragment
+@@ -871,8 +876,8 @@ fn fs_cloud_volume(in: VolumeVertex) -> @location(0) vec4<f32> {
+     let texel = textureLoad(atlas, vec2<i32>(at), 0);
+     if texel.a < 0.1 {discard;}
+     let tint = floor(clamp(in.color, vec3(0.0), vec3(1.0)) * 255.0) / 255.0;
+-    let fog = fog_amount(in.distance);
+-    return vec4(mix(tint, camera.fog.rgb, fog), 1.0);
++    let fog = fog_amount(in.distance) * in.haze.a;
++    return vec4(mix(tint, in.haze.rgb, fog), 1.0);
+ }
+ 
+ // Weather geometry is already relative to the view position, independently of
+diff --git a/crates/oxide-client/src/render/renderer/tests/sky.rs b/crates/oxide-client/src/render/renderer/tests/sky.rs
+index 2225c81..8061f72 100644
+--- a/crates/oxide-client/src/render/renderer/tests/sky.rs
++++ b/crates/oxide-client/src/render/renderer/tests/sky.rs
+@@ -902,12 +902,15 @@ fn cloud_volume_renders() -> Result<()> {
+     }
+     // The low sun on the clouds: toward the glow (+Z at dusk, -Z at dawn) and across the
+     // sky from it, with the mod's share of it and with none. At noon it changes nothing.
++    // The far cases are at Short's render distance, where every cloud in sight is past
++    // the end of the fog: those change colour too, which they did not while a cloud faded
++    // into the fog's own colour.
+     let eye = DVec3::new(8., 66., 8.);
+     let mut volume = CloudVolume::new(Arc::new(spec.clone()));
+     renderer.set_cloud_volume(Some(spec.cloud_tile));
+     let started = std::time::Instant::now();
+     let mut built = 0;
+-    while built < 120 && started.elapsed() < std::time::Duration::from_secs(60) {
++    while built < 361 && started.elapsed() < std::time::Duration::from_secs(60) {
+         let changes = volume.update(eye, 0., 0., 108);
+         built += changes.built.len();
+         renderer.update_cloud_volume(changes);
+@@ -922,15 +925,25 @@ fn cloud_volume_renders() -> Result<()> {
+         darkness: 0.,
+         glow,
+     };
+-    for (name, time, look, glows) in [
+-        ("noon", 6000, Vec3::new(0.3, 0.45, 1.), false),
+-        ("before-sunset", 12300, Vec3::new(0.3, 0.45, 1.), true),
+-        ("sunset-toward", 13000, Vec3::new(0.3, 0.45, 1.), true),
+-        ("sunset-side", 13000, Vec3::new(1., 0.45, 0.2), true),
+-        ("sunset-across", 13000, Vec3::new(-0.3, 0.45, -1.), true),
+-        ("after-sunset", 13500, Vec3::new(0.3, 0.45, 1.), true),
+-        ("sunrise-toward", 23000, Vec3::new(0.3, 0.45, -1.), true),
++    let (west, side, east) = (
++        Vec3::new(0.3, 0.45, 1.),
++        Vec3::new(1., 0.45, 0.2),
++        Vec3::new(-0.3, 0.45, -1.),
++    );
++    let low = Vec3::new(1., 2. / 3., 1.);
++    for (name, time, look, reach, glows) in [
++        ("noon", 6000, west, 256., false),
++        ("before-sunset", 12300, west, 256., true),
++        ("sunset-toward", 13000, west, 256., true),
++        ("sunset-side", 13000, side, 256., true),
++        ("sunset-across", 13000, east, 256., true),
++        ("after-sunset", 13500, west, 256., true),
++        ("sunrise-toward", 23000, east, 256., true),
++        ("sunset-far-toward", 13000, west * low, 64., true),
++        ("sunset-far-across", 13000, east * low, 64., true),
++        ("noon-far", 6000, west * low, 64., false),
+     ] {
++        renderer.render_distance = reach;
+         camera.look_at(eye.as_vec3(), eye.as_vec3() + look);
+         let shot = |renderer: &mut Renderer, glow| -> Result<_> {
+             renderer.set_mod_weather(Some(weather(glow)));
+@@ -944,24 +957,30 @@ fn cloud_volume_renders() -> Result<()> {
+         if glows {
+             plain.save(dir.join(format!("glow-{name}-without.png")))?;
+         }
+-        let (mut changed, mut warmer) = (0, 0);
++        let (mut changed, mut warmer, mut pink) = (0, 0, 0);
+         for (a, b) in plain.pixels().zip(lit.pixels()).filter(|(a, b)| a != b) {
+             changed += 1;
+             // Warmer: more red beside the blue than it had.
+             if i32::from(b[0]) - i32::from(b[2]) > i32::from(a[0]) - i32::from(a[2]) {
+                 warmer += 1;
+             }
++            // Pink or, far across the sky, mauve: green the least of the three, where
++            // orange and yellow have more green than blue.
++            if b[0] > b[1] && b[2] > b[1] {
++                pink += 1;
++            }
+         }
+-        println!("glow {name}: {changed} pixels changed, {warmer} warmer");
++        println!("glow {name}: {changed} pixels changed, {warmer} warmer, {pink} pink");
+         anyhow::ensure!(
+             if glows {
+-                changed > 5_000 && warmer * 10 > changed * 9
++                changed > 5_000 && warmer * 10 > changed * 9 && pink * 10 > changed * 9
+             } else {
+                 changed == 0
+             },
+-            "{name}: {changed} pixels changed, {warmer} warmer"
++            "{name}: {changed} pixels changed, {warmer} warmer, {pink} pink"
+         );
+     }
++    renderer.render_distance = 256.;
+     renderer.set_mod_weather(None);
+     renderer.set_cloud_volume(None);
+     Ok(())
+diff --git a/crates/oxide-client/src/render/sky.rs b/crates/oxide-client/src/render/sky.rs
+index 7efdcba..9c84870 100644
+--- a/crates/oxide-client/src/render/sky.rs
++++ b/crates/oxide-client/src/render/sky.rs
+@@ -164,12 +164,13 @@ pub struct CloudGlow {
+ }
+ 
+ /// The glow on clouds for this celestial angle, `share` of it (0 to 1). It comes and goes
+-/// with the sky's own glow (`sunrise_color`) and starts from its colour, lightened as
+-/// cloud is: orange toward the sun, redder once the sun is down, and a pink across the sky
+-/// that goes out first as night comes on. Not the game's: Beta's clouds take no colour.
++/// with the sky's own glow (`sunrise_color`), but its colour is its own, pink where the
++/// sky's is orange: a warm rose toward the sun, paler while the sun is up and deeper once
++/// it is down, and a cooler pink across the sky that goes out first as night comes on.
++/// Not the game's: Beta's clouds take no colour.
+ pub fn cloud_glow(angle: f32, share: f32) -> CloudGlow {
+     let share = share.clamp(0., 1.);
+-    let Some([r, g, b, alpha]) = sunrise_color(angle).filter(|_| share > 0.) else {
++    let Some([r, _, _, alpha]) = sunrise_color(angle).filter(|_| share > 0.) else {
+         return CloudGlow::default();
+     };
+     // `sunrise_color` gives its alpha squared, and its red is 0.7 + 0.3 t, where t is how
+@@ -181,16 +182,16 @@ pub fn cloud_glow(angle: f32, share: f32) -> CloudGlow {
+     let facing = ((height - 0.15) / 0.35).clamp(0., 1.);
+     CloudGlow {
+         toward: [
+-            (r + 0.15).min(1.) * light,
+-            (g + 0.22).min(1.) * light,
+-            (b + 0.12) * light,
++            light,
++            (0.38 + 0.26 * height) * light,
++            (0.54 + 0.2 * height) * light,
+             strength * 0.9,
+         ],
+         across: [
+-            0.95 * light,
+-            (0.45 + g * 0.25) * light,
+-            0.62 * light,
+-            strength * 0.5 * facing,
++            0.96 * light,
++            (0.5 + 0.16 * height) * light,
++            (0.74 + 0.08 * height) * light,
++            strength * 0.65 * facing,
+         ],
+     }
+ }
+diff --git a/crates/oxide-client/src/render/sky/tests.rs b/crates/oxide-client/src/render/sky/tests.rs
+index 07dc851..ae3b035 100644
+--- a/crates/oxide-client/src/render/sky/tests.rs
++++ b/crates/oxide-client/src/render/sky/tests.rs
+@@ -51,24 +51,33 @@ fn clouds_take_the_low_suns_colour_only_while_the_sky_glows() {
+     assert_eq!(cloud_glow(0., 1.), CloudGlow::default());
+     assert_eq!(cloud_glow(0.5, 1.), CloudGlow::default());
+     assert_eq!(cloud_glow(0.25, 0.), CloudGlow::default());
+-    // The sun on the horizon: all of it, orange toward the sun and pink across from it.
++    // The sun on the horizon: all of it, and pink, not the sky's orange (more blue than
++    // green in it): a warm pink toward the sun and a cooler one across from it.
+     let dusk = cloud_glow(0.25, 1.);
+     let [r, g, b, amount] = dusk.toward;
+-    assert!((amount - 0.9).abs() < 1e-3 && r > g && g > b, "{dusk:?}");
++    assert!(
++        (amount - 0.9).abs() < 1e-3 && r > b && b > g + 0.08,
++        "{dusk:?}"
++    );
++    let warmth = b / r;
+     let [r, g, b, across] = dusk.across;
+-    assert!((across - 0.5).abs() < 1e-3 && r > b && b > g, "{dusk:?}");
++    assert!(
++        (across - 0.65).abs() < 1e-3 && r > b && b > g + 0.08,
++        "{dusk:?}"
++    );
++    assert!(b / r > warmth, "{dusk:?}");
+     // Dawn is the same light from the other side, and half a share is half of it.
+     let dawn = cloud_glow(0.75, 1.);
+     for (a, b) in dusk.toward.into_iter().zip(dawn.toward) {
+         assert!((a - b).abs() < 1e-3, "{dusk:?} {dawn:?}");
+     }
+     assert!((cloud_glow(0.25, 0.5).toward[3] - 0.45).abs() < 1e-3);
+-    // The sun well down: redder and dimmer toward it, and no pink left across the sky.
++    // The sun well down: deeper and dimmer toward it, and none left across the sky.
+     let late = cloud_glow(0.3, 1.);
+     assert!(late.toward[3] > 0. && late.toward[3] < amount, "{late:?}");
+     assert!(late.toward[1] < dusk.toward[1] && late.toward[0] < dusk.toward[0]);
+     assert_eq!(late.across[3], 0.);
+-    // The sun still up: fainter, and yellower than at the horizon.
++    // The sun still up: fainter, and paler than at the horizon.
+     let early = cloud_glow(0.2, 1.);
+     assert!(
+         early.toward[3] > 0. && early.toward[3] < amount,
+diff --git a/docs/MODDING.md b/docs/MODDING.md
+index 0a8dace..7a865a7 100644
+--- a/docs/MODDING.md
++++ b/docs/MODDING.md
+@@ -572,7 +572,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
+ | `weather.storm_front` | `number?` | How strong a front the world's own rain lays over everything, from 0 to 1; 0.25 if left out. At 1 the sky is one blanket of cloud and it rains under three quarters of the land; at 0.25 a third of the sky stays open and it rains under a third; below 0.2 the world's rain brings cloud and no rain; at 0 the world's weather is not heeded at all. |
+ | `weather.rain_fog` | `number?` | How much of its reach the fog loses in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's. |
+ | `weather.rain_darkness` | `number?` | How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's. |
+-| `weather.sunset_glow` | `number?` | How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: orange toward the sun, a fainter pink across the sky from it. 0 if left out, which is BetterWeather's. |
++| `weather.sunset_glow` | `number?` | How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: a warm pink toward the sun and a cooler, fainter one across the sky from it, on the far clouds as on the near. 0 if left out, which is BetterWeather's. Set again with only this changed, the clouds stay as they are built. |
+ 
+ | Lod | Type | What it does |
+ | --- | --- | --- |
+diff --git a/mods/better-weather/README.md b/mods/better-weather/README.md
+index 0b5fda1..bbed76a 100644
+--- a/mods/better-weather/README.md
++++ b/mods/better-weather/README.md
+@@ -25,8 +25,11 @@ try it without installing: `oxide-client --mod-dev mods/better-weather`.
+   height 108 up, in cells of two blocks, out to nine 32-block chunks from you. They are
+   lighter on top, darker underneath and where a rain front thickens them, and take the
+   colour of the hour. They drift south at a block every second and a half.
+-- **Sunrise and sunset on the clouds.** While the sky glows, the clouds toward the sun
+-  turn orange, redder once it is down, and those across the sky from it a fainter pink.
++- **Sunrise and sunset on the clouds.** While the sky glows, the clouds turn pink: a
++  warm pink toward the sun, deeper once it is down, and a cooler, fainter one across the
++  sky from it. The clouds far off turn with the near ones. **G** switches the colour off
++  and on again (`/mods bind better-weather glow <key>` changes the key); the choice is
++  remembered.
+ - **Rain and snow where the clouds bring it.** When the game's weather turns to rain (a
+   server's, or your singleplayer world's), more and thicker clouds come over, with gaps
+   between them: about two thirds of the sky. It rains under the thicker of them, about a
+@@ -57,7 +60,7 @@ The original's four options are at the top of `scripts/main.luau`:
+ | `eternalRain` | `false` | Rain over the whole world |
+ | `frequentRain` | `false` | Larger and more common rain fronts |
+ 
+-Five more are this port's own:
++Six more are this port's own:
+ 
+ | Option | Default | |
+ | --- | --- | --- |
+@@ -65,6 +68,7 @@ Five more are this port's own:
+ | `rainFog` | `0` | How much of its reach the fog loses in the thick of the rain, from 0 to 1. The original has 0.75 |
+ | `rainDarkness` | `0` | How much of their light the sky and the fog lose there, from 0 to 1. The original has 0.75 |
+ | `sunsetGlow` | `1` | How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1. The original has none |
++| `glowKey` | `"G"` | The key that switches that colour off and on in the game; `nil` for none |
+ | `cloudHeight` | `nil` | The height of the clouds' floor. With `nil` it follows **Options > Video Settings > Cloud Height** (108 to 256), and moves as you move the slider; a number fixes it, from 0 to 512. The original has 108 |
+ 
+ ## Differences from the original
+@@ -77,8 +81,8 @@ Five more are this port's own:
+ - **No fog and no dark in the rain**, by default (`rainFog`, `rainDarkness`). In the
+   original the sky and the fog lost three quarters of their light under a front and the
+   fog three quarters of its reach.
+-- **The clouds take the colour of sunrise and sunset** (`sunsetGlow`). The original's
+-  only darken and lighten with the hour.
++- **The clouds take the colour of sunrise and sunset** (`sunsetGlow`), with a key to
++  switch it off (`glowKey`). The original's only darken and lighten with the hour.
+ - **Splashes.** The original left Minecraft's own splashes on the ground wherever the
+   server's rain fell, also where the mod showed none. Here they follow the mod's rain.
+ - **Snow is drawn.** The original has the code for snow; here it is checked to fall, as
+diff --git a/mods/better-weather/mod.json b/mods/better-weather/mod.json
+index 7a3af9c..760f715 100644
+--- a/mods/better-weather/mod.json
++++ b/mods/better-weather/mod.json
+@@ -2,10 +2,10 @@
+   "format": 1,
+   "id": "better-weather",
+   "name": "BetterWeather",
+-  "version": "0.1.2",
++  "version": "0.1.3",
+   "authors": ["paulevs (BetterWeather for StationAPI)", "Oxide (this port)"],
+   "description": "Clouds with depth that drift across the sky, and rain that falls only under the clouds that bring it.",
+   "api": "0.3",
+   "entry": "scripts/main.luau",
+-  "uses": ["world.read", "world.draw", "audio"]
++  "uses": ["world.read", "world.draw", "audio", "input", "storage"]
+ }
+diff --git a/mods/better-weather/scripts/main.luau b/mods/better-weather/scripts/main.luau
+index 569d1f4..030863e 100644
+--- a/mods/better-weather/scripts/main.luau
++++ b/mods/better-weather/scripts/main.luau
+@@ -30,8 +30,12 @@ local CONFIG = {
+ 	rainFog = 0,
+ 	rainDarkness = 0,
+ 	-- How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1:
+-	-- orange toward the sun, a fainter pink across the sky from it. The original has none.
++	-- a warm pink toward the sun, a cooler and fainter one across the sky from it. The
++	-- original has none. The key below switches it off and on in the game.
+ 	sunsetGlow = 1,
++	-- The key that switches that colour off and on, by Beta's name; nil for none. The
++	-- player can change it: /mods bind better-weather glow <key>.
++	glowKey = "G" :: string?,
+ 	-- The height of the clouds' floor; they reach 64 blocks up from it. With nil it is your
+ 	-- own Cloud Height setting (Options > Video Settings), which is 108 unless you change
+ 	-- it; a number here fixes it whatever that setting is.
+@@ -53,24 +57,42 @@ function mod.init()
+ 		})
+ 	end
+ 
+-	oxide.weather.set({
+-		main_shape = "textures/main_shape.png",
+-		large_details = "textures/large_details.png",
+-		variation = "textures/variation.png",
+-		fronts = "textures/rain_fronts.png",
+-		rain_density = "textures/rain_density.png",
+-		vanilla_clouds = if CONFIG.useVanillaClouds then "textures/vanilla_clouds.png" else nil,
+-		cloud = cloud,
+-		circles = circles,
+-		clouds_speed = CONFIG.cloudsSpeed,
+-		eternal_rain = CONFIG.eternalRain,
+-		frequent_rain = CONFIG.frequentRain,
+-		storm_front = CONFIG.stormFront,
+-		rain_fog = CONFIG.rainFog,
+-		rain_darkness = CONFIG.rainDarkness,
+-		sunset_glow = CONFIG.sunsetGlow,
+-		cloud_height = CONFIG.cloudHeight,
+-	})
++	-- Whether the clouds take the low sun's colour: the player's choice, kept from one run
++	-- of the game to the next, and on until they make one.
++	local glow = oxide.storage.get("glow") ~= false
++
++	-- The weather as the config and that choice have it. Setting it again with only the
++	-- glow changed leaves the clouds as they are built.
++	local function set()
++		oxide.weather.set({
++			main_shape = "textures/main_shape.png",
++			large_details = "textures/large_details.png",
++			variation = "textures/variation.png",
++			fronts = "textures/rain_fronts.png",
++			rain_density = "textures/rain_density.png",
++			vanilla_clouds = if CONFIG.useVanillaClouds then "textures/vanilla_clouds.png" else nil,
++			cloud = cloud,
++			circles = circles,
++			clouds_speed = CONFIG.cloudsSpeed,
++			eternal_rain = CONFIG.eternalRain,
++			frequent_rain = CONFIG.frequentRain,
++			storm_front = CONFIG.stormFront,
++			rain_fog = CONFIG.rainFog,
++			rain_darkness = CONFIG.rainDarkness,
++			sunset_glow = if glow then CONFIG.sunsetGlow else 0,
++			cloud_height = CONFIG.cloudHeight,
++		})
++	end
++	set()
++
++	oxide.input.bind({ id = "glow", name = "Sunset colours on clouds", default = CONFIG.glowKey }, function()
++		glow = not glow
++		oxide.storage.set("glow", glow)
++		set()
++		oxide.chat.print(
++			"§d[BetterWeather]§f Sunrise and sunset colours on the clouds: " .. (if glow then "on" else "off")
++		)
++	end)
+ 
+ 	-- WeatherSounds.updateSound: the rain is heard as loud as there is rain about, at half
+ 	-- the sound volume at most, and dull and low under a roof.
+diff --git a/mods/oxide.d.luau b/mods/oxide.d.luau
+index f53aea3..cfa6cd9 100644
+--- a/mods/oxide.d.luau
++++ b/mods/oxide.d.luau
+@@ -106,7 +106,7 @@ export type Weather = {
+ 	rain_fog: number?,
+ 	-- How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's.
+ 	rain_darkness: number?,
+-	-- How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: orange toward the sun, a fainter pink across the sky from it. 0 if left out, which is BetterWeather's.
++	-- How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: a warm pink toward the sun and a cooler, fainter one across the sky from it, on the far clouds as on the near. 0 if left out, which is BetterWeather's. Set again with only this changed, the clouds stay as they are built.
+ 	sunset_glow: number?,
+ }
+ 

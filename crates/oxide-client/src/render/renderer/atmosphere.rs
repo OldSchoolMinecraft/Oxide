@@ -171,6 +171,7 @@ impl Atmosphere {
             show_clouds: true,
             cloud_topology: None,
             volume: cloud_volume::Volume::new(device, &pipeline_layout, shader, format),
+            volume_glow: 0.,
             started: web_time::Instant::now(),
             texture_size: [256; 2],
             enabled: false,
@@ -232,6 +233,12 @@ impl Atmosphere {
             &(sky.sprites)(sky_rotation),
         );
         let hidden = u32::from(!sky.sun) | u32::from(!sky.moon) << 1;
+        // The low sun on a mod's clouds: none in the rain, which hides the sun, and from
+        // where the glow is, which a mod's sky may have turned (`vs_sunrise`).
+        let turns = self.angle / std::f32::consts::TAU;
+        let glow = crate::sky::cloud_glow(turns, self.volume_glow * self.visible);
+        let side = if turns > 0.5 { -1. } else { 1. };
+        let (glow_sin, glow_cos) = sky.glow.to_radians().sin_cos();
         let data = AtmosphereUniform {
             matrix: camera
                 .sky_matrix(size.0 as f32 / size.1 as f32)
@@ -261,9 +268,11 @@ impl Atmosphere {
             volume_tile: [
                 f32::from(self.volume.tile % 16),
                 f32::from(self.volume.tile / 16),
-                0.,
-                0.,
+                -side * glow_sin,
+                side * glow_cos,
             ],
+            volume_glow: glow.toward,
+            volume_blush: glow.across,
             sky_rotation: glam::Mat4::from_mat3(sky_rotation).to_cols_array_2d(),
             sky: [
                 // The game's own stars are drawn at half their light at most.

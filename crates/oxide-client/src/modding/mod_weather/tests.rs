@@ -26,8 +26,9 @@ pub(crate) fn better_weather() -> WeatherSpec {
         circle_tiles: Some([137, 138, 139, 141, 142, 143]),
         // As the mod in `mods/better-weather` sets them.
         storm_front: 0.25,
-        rain_fog: 0.2,
-        rain_darkness: 0.5,
+        rain_fog: 0.,
+        rain_darkness: 0.,
+        sunset_glow: 1.,
         cloud_height: None,
     }
 }
@@ -582,6 +583,76 @@ fn the_clouds_are_built_again_as_the_worlds_rain_changes() {
     assert!(cells(&stormy) > cells(&calm));
     // Nothing is reset for it: a chunk is drawn as it was until its new cells come.
     assert!(!volume.update(eye, 0., 1., 108).reset);
+}
+
+#[test]
+fn a_change_of_look_keeps_the_clouds_that_are_built() {
+    // The sunset's colour, the fog, the dark, the front's strength and the height are not
+    // in the cells; the maps, the drift and the tile are.
+    let spec = better_weather();
+    let look = WeatherSpec {
+        sunset_glow: 0.,
+        rain_fog: 0.75,
+        rain_darkness: 0.75,
+        storm_front: 1.,
+        cloud_height: Some(200),
+        circle_tiles: None,
+        ..spec.clone()
+    };
+    assert!(spec.same_clouds(&look) && look.same_clouds(&spec));
+    for other in [
+        WeatherSpec {
+            clouds_speed: 0.002,
+            ..spec.clone()
+        },
+        WeatherSpec {
+            eternal_rain: true,
+            ..spec.clone()
+        },
+        WeatherSpec {
+            frequent_rain: true,
+            ..spec.clone()
+        },
+        WeatherSpec {
+            cloud_tile: 141,
+            ..spec.clone()
+        },
+        WeatherSpec {
+            vanilla_clouds: Some(map("vanilla_clouds.png", true)),
+            ..spec.clone()
+        },
+        WeatherSpec {
+            variation: spec.main_shape.clone(),
+            ..spec.clone()
+        },
+    ] {
+        assert!(!spec.same_clouds(&other));
+    }
+    // A volume that takes the new look goes on from where it was: nothing is reset, and
+    // the chunks it had built are not built again.
+    let mut volume = CloudVolume::new(Arc::new(spec));
+    let eye = DVec3::new(8., 70., 8.);
+    let wait = |volume: &mut CloudVolume, count: usize| {
+        let mut built = Vec::new();
+        let started = std::time::Instant::now();
+        while built.len() < count && started.elapsed() < std::time::Duration::from_secs(20) {
+            let changes = volume.update(eye, 0., 0., 108);
+            assert!(!changes.reset && changes.dropped.is_empty());
+            built.extend(changes.built.into_iter().map(|chunk| chunk.0));
+            std::thread::yield_now();
+        }
+        assert!(built.len() >= count, "the worker built {}", built.len());
+        built
+    };
+    assert!(volume.update(eye, 0., 0., 108).reset);
+    let before = wait(&mut volume, 5);
+    volume.restyle(Arc::new(WeatherSpec {
+        sunset_glow: 0.,
+        ..better_weather()
+    }));
+    assert_eq!(volume.spec().sunset_glow, 0.);
+    let after = wait(&mut volume, 5);
+    assert!(after.iter().all(|key| !before.contains(key)), "{after:?}");
 }
 
 #[test]

@@ -1789,7 +1789,7 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("BetterWeather", "0.1.1", &Status::Enabled),
+        ("BetterWeather", "0.1.3", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );
@@ -1856,6 +1856,32 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     assert_eq!(heard(&mut host, here(0.5, false)), [], "no change");
     assert_eq!(heard(&mut host, here(1., true)), set(0.5, 0.25));
     assert_eq!(heard(&mut host, None), set(0., 1.));
+    // Its key takes the sunset's colour off the clouds and puts it back, with a line of
+    // chat each time, and changes nothing the clouds are built from.
+    host.take_chat();
+    assert!(host.key_pressed(KeyCode::KeyG));
+    let plain = host
+        .take_weather()
+        .expect("the weather changed")
+        .expect("the mod set one");
+    assert_eq!(plain.sunset_glow, 0.);
+    assert!(plain.same_clouds(&weather));
+    let chat = host.take_chat();
+    assert!(
+        chat.len() == 1 && chat[0].ends_with("clouds: off"),
+        "{chat:?}"
+    );
+    assert!(host.key_pressed(KeyCode::KeyG));
+    let again = host
+        .take_weather()
+        .expect("the weather changed")
+        .expect("the mod set one");
+    assert_eq!(*again, *weather);
+    let chat = host.take_chat();
+    assert!(
+        chat.len() == 1 && chat[0].ends_with("clouds: on"),
+        "{chat:?}"
+    );
     healthy_mod(&mut host, "better-weather");
     // Switched off: the game's weather back, the sound ended, the tiles given up.
     assert!(host.set_enabled("better-weather", false).is_ok());

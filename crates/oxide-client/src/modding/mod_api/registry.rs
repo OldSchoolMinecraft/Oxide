@@ -753,7 +753,7 @@ pub const PARTICLE: [(&str, &str, &str); 15] = [
 
 /// A mod's weather (`oxide.weather.set`).
 #[cfg(test)]
-pub const WEATHER: [(&str, &str, &str); 15] = [
+pub const WEATHER: [(&str, &str, &str); 16] = [
     (
         "main_shape",
         "string",
@@ -828,6 +828,11 @@ pub const WEATHER: [(&str, &str, &str); 15] = [
         "rain_darkness",
         "number?",
         "How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's.",
+    ),
+    (
+        "sunset_glow",
+        "number?",
+        "How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: a warm pink toward the sun and a cooler, fainter one across the sky from it, on the far clouds as on the near. 0 if left out, which is BetterWeather's. Set again with only this changed, the clouds stay as they are built.",
     ),
 ];
 

@@ -900,5 +900,88 @@ fn cloud_volume_renders() -> Result<()> {
         anyhow::ensure!(renderer.cloud_volume_cells() > 1000 && changed > 5_000);
         renderer.set_cloud_volume(None);
     }
+    // The low sun on the clouds: toward the glow (+Z at dusk, -Z at dawn) and across the
+    // sky from it, with the mod's share of it and with none. At noon it changes nothing.
+    // The far cases are at Short's render distance, where every cloud in sight is past
+    // the end of the fog: those change colour too, which they did not while a cloud faded
+    // into the fog's own colour.
+    let eye = DVec3::new(8., 66., 8.);
+    let mut volume = CloudVolume::new(Arc::new(spec.clone()));
+    renderer.set_cloud_volume(Some(spec.cloud_tile));
+    let started = std::time::Instant::now();
+    let mut built = 0;
+    while built < 361 && started.elapsed() < std::time::Duration::from_secs(60) {
+        let changes = volume.update(eye, 0., 0., 108);
+        built += changes.built.len();
+        renderer.update_cloud_volume(changes);
+        std::thread::yield_now();
+    }
+    anyhow::ensure!(built >= 120, "only {built} chunks were built");
+    let weather = |glow| crate::renderer::ModWeather {
+        rain: Mesh::default(),
+        dim: 0.,
+        cloud: 0.,
+        fog: 0.,
+        darkness: 0.,
+        glow,
+    };
+    let (west, side, east) = (
+        Vec3::new(0.3, 0.45, 1.),
+        Vec3::new(1., 0.45, 0.2),
+        Vec3::new(-0.3, 0.45, -1.),
+    );
+    let low = Vec3::new(1., 2. / 3., 1.);
+    for (name, time, look, reach, glows) in [
+        ("noon", 6000, west, 256., false),
+        ("before-sunset", 12300, west, 256., true),
+        ("sunset-toward", 13000, west, 256., true),
+        ("sunset-side", 13000, side, 256., true),
+        ("sunset-across", 13000, east, 256., true),
+        ("after-sunset", 13500, west, 256., true),
+        ("sunrise-toward", 23000, east, 256., true),
+        ("sunset-far-toward", 13000, west * low, 64., true),
+        ("sunset-far-across", 13000, east * low, 64., true),
+        ("noon-far", 6000, west * low, 64., false),
+    ] {
+        renderer.render_distance = reach;
+        camera.look_at(eye.as_vec3(), eye.as_vec3() + look);
+        let shot = |renderer: &mut Renderer, glow| -> Result<_> {
+            renderer.set_mod_weather(Some(weather(glow)));
+            renderer.set_environment(&terrain, time, 0., eye.as_vec3());
+            renderer.update_camera(&camera);
+            renderer.capture_image()
+        };
+        let plain = shot(&mut renderer, 0.)?;
+        let lit = shot(&mut renderer, 1.)?;
+        lit.save(dir.join(format!("glow-{name}.png")))?;
+        if glows {
+            plain.save(dir.join(format!("glow-{name}-without.png")))?;
+        }
+        let (mut changed, mut warmer, mut pink) = (0, 0, 0);
+        for (a, b) in plain.pixels().zip(lit.pixels()).filter(|(a, b)| a != b) {
+            changed += 1;
+            // Warmer: more red beside the blue than it had.
+            if i32::from(b[0]) - i32::from(b[2]) > i32::from(a[0]) - i32::from(a[2]) {
+                warmer += 1;
+            }
+            // Pink or, far across the sky, mauve: green the least of the three, where
+            // orange and yellow have more green than blue.
+            if b[0] > b[1] && b[2] > b[1] {
+                pink += 1;
+            }
+        }
+        println!("glow {name}: {changed} pixels changed, {warmer} warmer, {pink} pink");
+        anyhow::ensure!(
+            if glows {
+                changed > 5_000 && warmer * 10 > changed * 9 && pink * 10 > changed * 9
+            } else {
+                changed == 0
+            },
+            "{name}: {changed} pixels changed, {warmer} warmer, {pink} pink"
+        );
+    }
+    renderer.render_distance = 256.;
+    renderer.set_mod_weather(None);
+    renderer.set_cloud_volume(None);
     Ok(())
 }

@@ -572,6 +572,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `weather.storm_front` | `number?` | How strong a front the world's own rain lays over everything, from 0 to 1; 0.25 if left out. At 1 the sky is one blanket of cloud and it rains under three quarters of the land; at 0.25 a third of the sky stays open and it rains under a third; below 0.2 the world's rain brings cloud and no rain; at 0 the world's weather is not heeded at all. |
 | `weather.rain_fog` | `number?` | How much of its reach the fog loses in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's. |
 | `weather.rain_darkness` | `number?` | How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's. |
+| `weather.sunset_glow` | `number?` | How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: a warm pink toward the sun and a cooler, fainter one across the sky from it, on the far clouds as on the near. 0 if left out, which is BetterWeather's. Set again with only this changed, the clouds stay as they are built. |
 
 | Lod | Type | What it does |
 | --- | --- | --- |

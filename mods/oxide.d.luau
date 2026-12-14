@@ -106,6 +106,8 @@ export type Weather = {
 	rain_fog: number?,
 	-- How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's.
 	rain_darkness: number?,
+	-- How much of the low sun's colour the clouds take at sunrise and sunset, from 0 to 1: a warm pink toward the sun and a cooler, fainter one across the sky from it, on the far clouds as on the near. 0 if left out, which is BetterWeather's. Set again with only this changed, the clouds stay as they are built.
+	sunset_glow: number?,
 }
 
 export type Lod = {

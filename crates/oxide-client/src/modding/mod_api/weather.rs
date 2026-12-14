@@ -88,6 +88,7 @@ fn spec(context: &Context, table: &Table) -> mlua::Result<WeatherSpec> {
         storm_front: share("storm_front", 0.25)?,
         rain_fog: share("rain_fog", 0.75)?,
         rain_darkness: share("rain_darkness", 0.75)?,
+        sunset_glow: share("sunset_glow", 0.)?,
         cloud_height: table
             .get::<Option<f64>>("cloud_height")?
             .filter(|height| height.is_finite())
