@@ -236,7 +236,8 @@ impl App {
                 .mod_draw
                 .lod
                 .as_ref()
-                .map_or((0, 0), |lod| lod.progress()),
+                .map(|lod| lod.progress())
+                .unwrap_or_default(),
             time: self.remote.as_ref().map(|s| s.visual_time_exact()),
             taken: Vec::new(),
             mod_keys: Vec::new(),
@@ -507,6 +508,11 @@ impl App {
         let world = World {
             seed,
             colors: terrain.lighting.colors.clone(),
+            folder: Some(
+                crate::settings::root()
+                    .join("lod")
+                    .join(&self.playing_world),
+            ),
         };
         let changes = lod.update(camera.precise_position(), &world, terrain);
         // The far plane is past the land's edge as seen from high above it.

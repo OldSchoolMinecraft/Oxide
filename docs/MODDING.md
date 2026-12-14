@@ -370,15 +370,19 @@ is NoFog's, which leaves none in sight, and `oxide.fog.set()` gives the game's b
 sky's fade into the horizon and the fog under water and in lava are not a mod's to move.
 
 `oxide.lod.set({ distance = 1024, detail = 1 })` has the land drawn beyond the chunks, out
-to `distance` blocks: square tiles of plain coloured cells, one block across near the edge
-of the loaded chunks and doubling with each doubling of the distance. The game builds them
-on worker threads, from the chunks it has had loaded and, where it never had one, from the
-world's seed: the generator's heights, sea, beaches, snow and biome colours, without caves
-or anything built there. The fog over the land moves out to `distance`, and a tile is never
-drawn over a chunk the game draws itself. `oxide.lod.progress()` gives how many tiles are
-built and how many are wanted. It is for singleplayer's Overworld only: on a server and in
-the Nether the call is accepted and nothing is drawn. `oxide.lod.set()` gives the game's
-own view back.
+to `distance` blocks: square tiles of plain coloured cells, one block across out to 512
+blocks, two out to 1024, four out to 2048 and eight beyond (`detail` scales those reaches).
+The game builds them on worker threads. What it has had loaded is drawn as it was. The rest
+is first an estimate from the world's seed, within seconds, and then the real thing,
+nearest first: the game generates and decorates those chunks itself in the background, as
+it will when the player gets there, so every hill, lake and tree is in its place. A cell
+keeps the air under a tree's crown or an overhang, and the colour of its sides apart from
+its top's. What is generated is saved under `lod/` in the data folder for the next time.
+The fog over the land moves out to `distance`, and a tile is never drawn over a chunk the
+game draws itself. `oxide.lod.progress()` gives how many tiles are built, how many are
+wanted, and how many squares of chunks are still to be generated. It is for singleplayer's
+Overworld only: on a server and in the Nether the call is accepted and nothing is drawn.
+`oxide.lod.set()` gives the game's own view back.
 
 ## The API
 
@@ -453,8 +457,8 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.sky.set(sky: Sky?) -> ()` | `world.draw` | Fixes stars of the mod's own in the sky, in the game's place, and lines among them: the game builds them once and turns them with the sky, by its own celestial angle or as `sky.draw` says. nil gives the game's stars back. Where two mods fix a sky, the one loaded last wins. The table's fields are listed below. |
 | `oxide.sky.draw(frame: SkyFrame?) -> ()` | `world.draw` | What the mod has in the sky from now until it says otherwise: how the stars are turned and how bright they are, sprites placed among the stars or by the world's axes (a sun, a moon with its phase, planets, meteors), and whether the game's own sun and moon are drawn. Call it each frame for what moves. Everything is drawn behind the land and the clouds, nothing below the horizon, and rain hides it as it hides the game's sun. nil draws nothing. The table's fields are listed below. |
 | `oxide.fog.set(near: number?, far: number?) -> ()` | `world.draw` | Where the fog over the land begins and where it is whole, as shares of the render distance: the game's own are 0.25 and 1, and `oxide.fog.set(0, 1000)` leaves none in sight, as NoFog does. One left out is the game's; with neither, the fog is the game's again. Each is 0 or more, 1000 at most, and `far` is past `near`. It is the fog on the land, the clouds and what moves among them: the sky's fade into the horizon, the fog under water and in lava, and the Nether's beginning at the eye stay the game's. Where two mods set it, the one loaded last wins. |
-| `oxide.lod.set(options: Lod?) -> ()` | `world.draw` | Has the land drawn beyond the chunks, out to a distance of the mod's choosing and at less detail the farther off it is: what the game has had loaded as it was, and the rest as the world's seed makes it, without caves, ores or anything built there. The fog over the land moves out with it. nil draws no further than the game does. Singleplayer only, and only in the Overworld: on a server and in the Nether it does nothing. Where two mods set it, the one loaded last wins. The table's fields are listed below. |
-| `oxide.lod.progress() -> (number, number)` | `world.draw` | How many of the far land's tiles are built, and how many are wanted for where the camera is: equal once all of it is drawn. Two zeros while none is asked for. |
+| `oxide.lod.set(options: Lod?) -> ()` | `world.draw` | Has the land drawn beyond the chunks, out to a distance of the mod's choosing, at less detail only where it is too far off to tell. What the game has had loaded is drawn as it was. The rest is first an estimate from the world's seed, and then, nearest first, the real thing: the game generates and decorates those chunks itself in the background, so hills, lakes and trees are where they will be when the player gets there. Tree crowns and overhangs have the air under them. What is generated is kept in the game's data folder (`lod/`) for the next time the world is played. The fog over the land moves out with it. nil draws no further than the game does. Singleplayer only, and only in the Overworld: on a server and in the Nether it does nothing. Where two mods set it, the one loaded last wins. The table's fields are listed below. |
+| `oxide.lod.progress() -> (number, number, number)` | `world.draw` | How much of the far land is ready: how many of its tiles are built, how many are wanted for where the camera is, and how many squares of 8 by 8 chunks are still to be generated for real. The land is all drawn once the first two are equal, and all exact once the third is 0. Three zeros while none is asked for. |
 | `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
 
@@ -566,7 +570,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | Lod | Type | What it does |
 | --- | --- | --- |
 | `lod.distance` | `number?` | How far the land is drawn, in blocks: from 128 to 4096, and 1024 if left out. The game's own Far is 256. |
-| `lod.detail` | `number?` | How far each level of detail reaches, beside the default: from 0.5 to 2, and 1 if left out. At 1 the land is drawn block by block out to some 128 blocks, in cells of 2 out to 256, of 4 out to 512, and so on; at 2 each reaches twice as far, for four times the work. |
+| `lod.detail` | `number?` | How far each level of detail reaches, beside the default: from 0.25 to 2, and 1 if left out. At 1 the land is drawn block by block out to 512 blocks, in cells of 2 out to 1024, of 4 out to 2048 and of 8 beyond, and chunks are generated for real out to 2048; at 0.5 each reaches half as far, for a quarter of the work. |
 
 | Sky | Type | What it does |
 | --- | --- | --- |

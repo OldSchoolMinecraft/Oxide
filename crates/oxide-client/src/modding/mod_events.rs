@@ -164,9 +164,8 @@ pub struct HostView {
     pub blocks: Option<Arc<WorldView>>,
     /// The weather at the camera, while a mod's weather is set.
     pub weather: Option<WeatherHere>,
-    /// How many of the far land's tiles are built, and how many are wanted, while a mod
-    /// has it drawn (`oxide.lod.set`).
-    pub lod: (usize, usize),
+    /// How much of the far land is ready, while a mod has it drawn (`oxide.lod.set`).
+    pub lod: super::mod_lod::Progress,
     /// The world's time in ticks, with the part of a tick, as the sky is drawn.
     pub time: Option<f64>,
     /// `CONTROLS`, as the game reads them before any mod's override: a screen lets them go.
@@ -201,7 +200,7 @@ impl Default for HostView {
             entities: Vec::new(),
             blocks: None,
             weather: None,
-            lod: (0, 0),
+            lod: Default::default(),
             time: None,
             controls: [false; CONTROLS.len()],
             keys: Vec::new(),

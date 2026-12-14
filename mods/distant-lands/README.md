@@ -21,15 +21,26 @@ Mods screen.
 
 ## What it draws
 
-- **Where you have been** in this session: the land as it was when its chunks were last
-  loaded, with what is built on it, read block by block.
-- **Everywhere else**: the land as the world's seed makes it. Heights, sea, ice, beaches,
-  deserts, snow and the biome's grass colour are the generator's own; forests are drawn as
-  tree-coloured cells where the biome grows them, not tree by tree.
+As Distant Horizons does, in three steps:
 
-Near the edge of the loaded chunks a cell of the far land is one block; each doubling of
-the distance doubles the cells, so at a kilometre they are eight blocks across. The far
-land is never drawn over a chunk the game draws itself.
+1. **At once, an estimate.** Within a few seconds the whole distance is filled with the
+   land's shape as the world's seed gives it: heights, sea, ice, beaches, deserts, snow
+   and each biome's colours, with forests as tree-coloured cells.
+2. **Then the real thing, nearest first.** In the background the game generates and
+   decorates the far chunks exactly as it will when you walk there, and the estimate is
+   replaced by them: every hill, lake, cliff and tree where it will really be. Tree crowns
+   and overhangs have the air under them; hillsides show their dirt and stone. A kilometre
+   around you takes about half a minute on a recent computer.
+3. **Where you have been**, the land as it was when its chunks were last loaded, with
+   whatever is built on it.
+
+What is generated and seen is kept in `lod/<world>/` in Oxide's data folder, so the next
+time you play the world it is there at once. Deleting that folder loses nothing but the
+time to make it again.
+
+Detail falls only with distance. A cell of the far land is one block out to 512 blocks, two
+blocks out to 1024, four out to 2048 and eight beyond, which on a 1080p screen is about as
+fine as the eye can tell. The far land is never drawn over a chunk the game draws itself.
 
 ## Settings
 
@@ -38,16 +49,19 @@ Two numbers at the top of `scripts/main.luau`:
 | | Default | Range | |
 | --- | --- | --- | --- |
 | `DISTANCE` | 1024 | 128 to 4096 | How far the land is drawn, in blocks. |
-| `DETAIL` | 1 | 0.5 to 2 | How far each level of detail reaches. 2 is sharper land for four times the faces. |
+| `DETAIL` | 1 | 0.25 to 2 | How far each level of detail reaches. 0.5 halves each reach for a quarter of the faces; 2 doubles it. |
 
 ## Limits
 
 - Singleplayer and the Overworld only. On a server, and in the Nether, it does nothing.
-- Land you have not visited has no caves, ores, lakes above sea level, or anything built
-  on it, and its trees are approximate. It is replaced by the real thing as you go there.
-- What was built in chunks visited in an earlier session shows only once those chunks have
-  been loaded again: nothing is saved to disk yet.
+- Past 2048 blocks (times `DETAIL`) the land stays the estimate: chunks that far off are
+  not generated.
+- A chunk that was changed in a session played before this mod was installed, and has not
+  been loaded since, shows as the seed makes it until you go near it again.
+- A column of the far land has one gap at most: a crown over the ground, a ledge over a
+  beach. What is more intricate than that (a bridge over a bridge) is simplified.
 - The far land is lit by the sky alone: it darkens at night, but torches and lava far off
-  do not glow.
+  do not glow. Water far off is not see-through.
 - With a shader pack on (debug builds), the far land is not drawn through the pack.
 - With `no-fog` on as well, the far land has no fog either and ends at a hard edge.
+- It uses memory and a few background threads: about 40 MB for a kilometre around you.

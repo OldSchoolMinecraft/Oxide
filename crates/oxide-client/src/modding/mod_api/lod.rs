@@ -5,7 +5,7 @@
 use mlua::{Lua, Table};
 
 use super::Context;
-use crate::modding::mod_lod::{LodSpec, MAX_DISTANCE, MIN_DISTANCE};
+use crate::modding::mod_lod::{LodSpec, MAX_DETAIL, MAX_DISTANCE, MIN_DETAIL, MIN_DISTANCE};
 
 /// How far the land is drawn if the mod does not say.
 const DISTANCE: f32 = 1024.;
@@ -31,7 +31,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 None => None,
                 Some(options) => Some(LodSpec {
                     distance: number(&options, "distance", DISTANCE, (MIN_DISTANCE, MAX_DISTANCE))?,
-                    detail: number(&options, "detail", 1., (0.5, 2.))?,
+                    detail: number(&options, "detail", 1., (MIN_DETAIL, MAX_DETAIL))?,
                 }),
             };
             setting.state.borrow_mut().lod = spec;
@@ -42,8 +42,8 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     lod.raw_set(
         "progress",
         lua.create_function(move |_, ()| {
-            let (built, wanted) = asking.view.borrow().lod;
-            Ok((built, wanted))
+            let progress = asking.view.borrow().lod;
+            Ok((progress.built, progress.wanted, progress.generating))
         })?,
     )?;
     oxide.raw_set("lod", lod)

@@ -1,15 +1,14 @@
 use super::*;
 use crate::block;
-use glam::IVec3;
 
 const SPEC: LodSpec = LodSpec {
     distance: 1024.,
     detail: 1.,
 };
 
-fn tints() -> Tints {
-    Tints {
-        climate: Arc::new(Climate::new(173)),
+fn land() -> Land {
+    Land {
+        generator: Generator::new(173),
         colors: Arc::default(),
     }
 }
@@ -34,6 +33,18 @@ fn chunk(height: impl Fn(i32, i32) -> i32) -> Arc<Chunk> {
     chunk
 }
 
+/// Runs `f` on a thread with the stack populate's springs need.
+fn with_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn_scoped(s, f)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
 #[test]
 fn the_tiles_chosen_cover_the_land_once_and_are_finer_nearby() {
     let (x, z) = (1234.5, -987.25);
@@ -44,36 +55,50 @@ fn the_tiles_chosen_cover_the_land_once_and_are_finer_nearby() {
             assert!(!a.overlaps(*b), "{a:?} and {b:?} share land");
         }
     }
-    // Every block within reach is in a tile, and the one underfoot in a tile of level 0.
     let holding = |bx: i32, bz: i32| {
         tiles.iter().copied().find(|tile| {
             let (min_x, min_z) = tile.origin();
             (min_x..min_x + tile.side()).contains(&bx) && (min_z..min_z + tile.side()).contains(&bz)
         })
     };
-    assert_eq!(holding(1234, -988).map(|tile| tile.level), Some(0));
-    for (dx, dz) in [(0, 900), (-700, 0), (500, -500), (60, 70), (-200, 130)] {
+    // Block by block out to 512 blocks, and in cells of two beyond.
+    for (dx, dz, level) in [
+        (0, 0, 0),
+        (60, 70, 0),
+        (-200, 130, 0),
+        (300, -300, 0),
+        (0, 440, 0),
+        (0, 900, 1),
+        (-700, 0, 1),
+        (500, -500, 1),
+    ] {
         let tile = holding(1234 + dx, -988 + dz).expect("a tile holds the block");
-        let far = f64::from(dx).hypot(f64::from(dz));
-        // No tile is nearer than twice its own width, but for those of level 0.
-        assert!(
-            tile.level == 0 || far >= f64::from(tile.side()) * 2. - 1.,
-            "{tile:?} at {far}"
-        );
+        assert_eq!(tile.level, level, "{dx}, {dz}");
     }
-    assert!(tiles.iter().any(|tile| tile.level >= 3));
-    // More detail reaches further; less land is fewer tiles.
-    let finer = select(LodSpec { detail: 2., ..SPEC }, x, z);
-    assert!(finer.len() > tiles.len());
-    let nearer = select(
+    // Twice the land has cells of four at its edge; more detail reaches further.
+    let farther = select(
         LodSpec {
-            distance: 256.,
+            distance: 2048.,
             ..SPEC
         },
         x,
         z,
     );
-    assert!(nearer.len() < tiles.len());
+    assert!(farther.iter().any(|tile| tile.level == 2));
+    assert!(farther.iter().all(|tile| tile.level <= 2));
+    let finer = select(LodSpec { detail: 2., ..SPEC }, x, z);
+    assert!(finer.len() > tiles.len());
+    assert!(finer.iter().all(|tile| tile.level == 0));
+    let coarser = select(
+        LodSpec {
+            detail: 0.25,
+            ..SPEC
+        },
+        x,
+        z,
+    );
+    assert!(coarser.len() < tiles.len() / 4);
+    assert!(coarser.iter().any(|tile| tile.level == 3));
 }
 
 #[test]
@@ -100,6 +125,7 @@ fn a_tile_overlaps_itself_its_parents_and_its_children_only() {
     }));
     assert_eq!(tile.origin(), (-384, 640));
     // The chunks it reads are its own and the ring of cells about it.
+    assert_eq!(tile.chunks(), [(-25, -16), (39, 48)]);
     assert!(tile.reads((-24, 40)) && tile.reads((-25, 40)) && tile.reads((-17, 47)));
     assert!(tile.reads((-16, 48)) && !tile.reads((-26, 40)) && !tile.reads((-15, 40)));
 }
@@ -112,20 +138,44 @@ fn a_chunk_is_read_as_its_highest_blocks_that_show_from_afar() {
     blocks.set_block(IVec3::new(0, 64, 0), 37, 0);
     blocks.set_block(IVec3::new(1, 64, 0), 50, 5);
     blocks.set_block(IVec3::new(2, 64, 0), block::WATER_STILL, 0);
-    blocks.set_block(IVec3::new(3, 68, 0), 18, 0);
     blocks.set_block(IVec3::new(4, 64, 0), block::SNOW, 0);
-    let lod = ChunkLod::read(&chunk, 0, 0, &tints());
-    let grass = lod.cell(0, 5, 5);
-    assert_eq!(grass.height, 64);
+    blocks.set_block(IVec3::new(4, 62, 0), block::DIRT, 0);
+    // A tree: its trunk at (5, 5) and a crown over it and the column beside it.
+    for y in 64..68 {
+        blocks.set_block(IVec3::new(5, y, 5), 17, 0);
+    }
+    for y in 67..70 {
+        blocks.set_block(IVec3::new(5, y, 6), 18, 0);
+    }
+    blocks.set_block(IVec3::new(5, 68, 5), 18, 0);
+    // A cave deep under a hill is not air under a crown.
+    for y in 20..24 {
+        blocks.set_block(IVec3::new(12, y, 3), 0, 0);
+    }
+    let lod = ChunkLod::read(&chunk, 0, 0, &land());
+    let grass = lod.cell(0, 7, 7);
+    assert_eq!((grass.height, grass.bottom, grass.under), (64, 0, 0));
+    // Grass on stone has the stone's sides; on dirt, soil's.
+    assert_eq!((grass.side_rgb, grass.soil), ([0x68; 3], 0));
     assert_eq!(lod.cell(0, 0, 0), grass);
     assert_eq!(lod.cell(0, 1, 0), grass);
     let water = lod.cell(0, 2, 0);
     assert_eq!(water.height, 65);
     assert!(water.rgb[2] > water.rgb[0] * 2);
-    assert_eq!(lod.cell(0, 3, 0).height, 69);
     let snow = lod.cell(0, 4, 0);
     assert_eq!((snow.height, snow.rgb), (65, [0xEB, 0xEF, 0xEF]));
-    assert_eq!(lod.cell(0, 12, 3).height, 70);
+    assert_eq!((snow.side_rgb, snow.soil), ([0x79, 0x55, 0x3A], 1));
+    // The trunk's column is whole; the one beside it has air under its leaves, and the
+    // grass under that.
+    let trunk = lod.cell(0, 5, 5);
+    assert_eq!((trunk.height, trunk.bottom), (69, 0));
+    let crown = lod.cell(0, 5, 6);
+    assert_eq!((crown.height, crown.bottom, crown.under), (70, 67, 64));
+    assert_eq!(crown.rgb, trunk.rgb);
+    assert_eq!(crown.under_rgb, grass.rgb);
+    assert_eq!(crown.ground(), 64);
+    let hill = lod.cell(0, 12, 3);
+    assert_eq!((hill.height, hill.bottom, hill.ground()), (70, 0, 70));
     // Coarser cells take after most of their blocks, not the one that stands out.
     assert_eq!(lod.cell(1, 4, 0), grass);
     assert_eq!(lod.cell(4, 0, 0).height, 70);
@@ -133,14 +183,26 @@ fn a_chunk_is_read_as_its_highest_blocks_that_show_from_afar() {
     assert_eq!(lod.cell(3, 8, 0).height, 70);
     // Coordinates are the world's: only their place in the chunk counts.
     assert_eq!(lod.cell(0, 16 + 12, -16 + 3).height, 70);
-    // Kept once: the same again is no change.
-    let store = Store::default();
-    assert!(store.put((0, 0), lod.clone()));
-    assert!(!store.put((0, 0), lod));
 }
 
 #[test]
-fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_higher() {
+fn a_chunk_the_game_had_is_kept_over_one_generated() {
+    let land = land();
+    let store = Store::default();
+    let flat = ChunkLod::read(&chunk(|_, _| 64), 0, 0, &land);
+    let high = ChunkLod::read(&chunk(|_, _| 90), 0, 0, &land);
+    // Generated, then seen as the same: no change to what shows.
+    assert!(store.put((0, 0), flat.clone(), false));
+    assert!(!store.put((0, 0), flat.clone(), false));
+    assert!(!store.put((0, 0), flat.clone(), true));
+    // Seen otherwise: kept. Generated again: not.
+    assert!(store.put((0, 0), high.clone(), true));
+    assert!(!store.put((0, 0), flat, false));
+    assert!(*store.lock().kept[&(0, 0)].lod == high);
+}
+
+#[test]
+fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
     let key = TileKey {
         level: 1,
         x: 0,
@@ -149,6 +211,8 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_higher() {
     let flat = Cell {
         height: 64,
         rgb: [100, 200, 50],
+        side_rgb: [100, 200, 50],
+        ..Cell::default()
     };
     let cells = vec![flat; RING * RING];
     let mesh = tile_mesh(key, &cells);
@@ -165,24 +229,72 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_higher() {
         .map(|v| v.position[0].max(v.position[2]))
         .fold(0., f32::max);
     assert_eq!(reach, 64.);
+    let between = |mesh: &TileMesh, low: f32, high: f32| {
+        mesh.vertices
+            .chunks(4)
+            .filter(|face| {
+                face.iter().any(|v| v.position[1] == high)
+                    && face.iter().any(|v| v.position[1] == low)
+            })
+            .map(|face| face[0].color[0])
+            .collect::<Vec<u8>>()
+    };
     // One cell stands 6 higher: its own top, four sides, and the rest in a few runs.
     let mut cells = vec![flat; RING * RING];
     cells[11 * RING + 11].height = 70;
     let mesh = tile_mesh(key, &cells);
-    let sides: Vec<_> = mesh
-        .vertices
-        .chunks(4)
-        .filter(|face| {
-            face.iter().any(|v| v.position[1] == 70.) && face.iter().any(|v| v.position[1] == 64.)
-        })
-        .collect();
+    let sides = between(&mesh, 64., 70.);
     assert_eq!(sides.len(), 4);
     // East and west are darker than north and south, as a block's are.
-    let shades: Vec<u8> = sides.iter().map(|face| face[0].color[0]).collect();
-    assert_eq!(shades.iter().filter(|c| **c == 60).count(), 2);
-    assert_eq!(shades.iter().filter(|c| **c == 80).count(), 2);
+    assert_eq!(sides.iter().filter(|c| **c == 60).count(), 2);
+    assert_eq!(sides.iter().filter(|c| **c == 80).count(), 2);
     assert!(mesh.vertices.len() / 4 < 1 + 4 * 32 + 4 + 8);
+    // A crown over the ground: its top, its underside, the ground under it, and its four
+    // sides from where the air ends up. The ground under it has no sides of its own.
+    let mut cells = vec![flat; RING * RING];
+    cells[11 * RING + 11] = Cell {
+        height: 70,
+        rgb: [20, 90, 20],
+        bottom: 67,
+        under: 64,
+        under_rgb: flat.rgb,
+        side_rgb: [20, 90, 20],
+        soil: 0,
+    };
+    let mesh = tile_mesh(key, &cells);
+    assert_eq!(between(&mesh, 67., 70.).len(), 4);
+    assert!(between(&mesh, 64., 67.).is_empty() && between(&mesh, 64., 70.).is_empty());
+    let level = |y: f32| {
+        mesh.vertices
+            .chunks(4)
+            .filter(|face| face.iter().all(|v| v.position[1] == y))
+            .map(|face| face[0].color)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(level(70.), [[20, 90, 20, 255]]);
+    assert_eq!(level(67.), [[10, 45, 10, 255]]);
+    assert!(level(64.).contains(&[70, 140, 35, 255]));
+    // Two crowns side by side are one: no leaves between them.
+    cells[11 * RING + 12] = cells[11 * RING + 11];
+    let mesh = tile_mesh(key, &cells);
+    assert_eq!(between(&mesh, 67., 70.).len(), 6);
+    // A crown beside a cliff that reaches halfway up it shows only above the cliff.
+    cells[11 * RING + 12] = Cell { height: 68, ..flat };
+    let mesh = tile_mesh(key, &cells);
+    assert_eq!(between(&mesh, 67., 70.).len(), 3);
+    assert_eq!(between(&mesh, 68., 70.).len(), 1);
     assert!(mesh.vertices.len() / 4 <= MAX_FACES);
+    // A hillside of soil: its own colour for four blocks down, and stone under that.
+    let mut cells = vec![flat; RING * RING];
+    cells[11 * RING + 11] = Cell {
+        height: 80,
+        side_rgb: [120, 80, 60],
+        soil: 1,
+        ..flat
+    };
+    let mesh = tile_mesh(key, &cells);
+    assert_eq!(between(&mesh, 76., 80.), [72, 72, 96, 96]);
+    assert_eq!(between(&mesh, 64., 76.), [62, 62, 83, 83]);
     // Nothing where there is nothing.
     let mesh = tile_mesh(key, &vec![Cell::default(); RING * RING]);
     assert!(mesh.vertices.is_empty());
@@ -217,35 +329,139 @@ fn the_grids_height_is_the_height_the_generator_gives_the_land() {
 }
 
 #[test]
-fn land_never_loaded_is_as_the_seed_makes_it_and_what_was_loaded_is_as_it_was() {
-    let land = Land {
-        generator: Generator::new(173),
-        colors: Arc::default(),
-    };
+fn land_never_loaded_is_estimated_and_what_was_loaded_is_as_it_was() {
+    let land = land();
     let store = Store::default();
     let key = TileKey {
         level: 2,
         x: 3,
         z: -2,
     };
-    let generated = tile_cells(key, &store, Some(&land));
-    assert_eq!(generated.len(), RING * RING);
-    assert!(generated.iter().all(|cell| cell.height >= 64));
+    let estimated = tile_cells(key, &store, Some(&land));
+    assert_eq!(estimated.len(), RING * RING);
+    assert!(estimated.iter().all(|cell| cell.height >= 64));
     // The same again: nothing in it is rolled.
-    assert_eq!(generated, tile_cells(key, &store, Some(&land)));
-    assert!(generated.iter().any(|cell| *cell != generated[0]));
+    assert_eq!(estimated, tile_cells(key, &store, Some(&land)));
+    assert!(estimated.iter().any(|cell| *cell != estimated[0]));
     // With no seed to go by, there is nothing where no chunk was.
     let empty = tile_cells(key, &store, None);
     assert!(empty.iter().all(|cell| cell.height == 0));
     // A chunk that was loaded shows as it was, whatever the seed says.
     let (x, z) = key.origin();
-    let built = ChunkLod::read(&chunk(|_, _| 120), x >> 4, z >> 4, &tints());
-    store.put((x >> 4, z >> 4), built);
+    let built = ChunkLod::read(&chunk(|_, _| 120), x >> 4, z >> 4, &land);
+    store.put((x >> 4, z >> 4), built, true);
     let cells = tile_cells(key, &store, Some(&land));
     let inside = |i: usize, k: usize| cells[(i + 1) * RING + k + 1];
     assert_eq!(inside(0, 0).height, 120);
     assert_eq!(inside(3, 3).height, 120);
-    assert_eq!(inside(4, 0), generated[5 * RING + 1]);
+    assert_eq!(inside(4, 0), estimated[5 * RING + 1]);
+}
+
+#[test]
+fn chunks_are_generated_as_the_game_generates_and_decorates_them() {
+    with_stack(|| {
+        let land = land();
+        let store = Store::default();
+        // One the game had loaded is left as it was.
+        let seen = ChunkLod::read(&chunk(|_, _| 120), 3, 3, &land);
+        store.put((3, 3), seen.clone(), true);
+        let started = std::time::Instant::now();
+        let changed = generate((0, 0), &store, &land);
+        println!("64 chunks generated in {:?}", started.elapsed());
+        assert_eq!(changed.len(), 63);
+        assert!(!changed.contains(&(3, 3)));
+        assert!(*store.lock().kept[&(3, 3)].lod == seen);
+        // Each is the chunk ChunkProviderGenerate makes, with what populate adds to it
+        // from itself and its three neighbours: here, checked against the world the
+        // decoration's own tests build chunk by chunk.
+        let mut area = Area {
+            generator: &land.generator,
+            chunks: HashMap::new(),
+            populated: HashSet::new(),
+            lights: light_queue::Queue::default(),
+            ticks: Ticks::default(),
+        };
+        for cx in 3..6 {
+            for cz in 4..7 {
+                for key in [(cx, cz), (cx + 1, cz), (cx, cz + 1), (cx + 1, cz + 1)] {
+                    area.chunk(key);
+                }
+                crate::decoration::populate(&mut area, &land.generator, (cx, cz));
+            }
+        }
+        let alone = ChunkLod::read(&area.chunks[&(4, 5)], 4, 5, &land);
+        assert!(*store.lock().kept[&(4, 5)].lod == alone);
+        // There are trees in it: crowns with air and ground under them.
+        let crowns = store
+            .lock()
+            .kept
+            .values()
+            .flat_map(|kept| kept.lod.0[..256].to_vec())
+            .filter(|cell| cell.bottom > 0 && cell.under > 0)
+            .count();
+        println!("{crowns} columns have air under what stands highest");
+        assert!(crowns > 20);
+        // Done once: nothing is left to generate there.
+        assert!(generate((0, 0), &store, &land).is_empty());
+    });
+}
+
+#[test]
+fn chunks_kept_are_saved_and_read_back_for_the_same_world_only() {
+    let folder = std::env::temp_dir().join(format!("oxide-lod-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let land = land();
+    let high = ChunkLod::read(&chunk(|x, z| 70 + x + z), -1, 40, &land);
+    let flat = ChunkLod::read(&chunk(|_, _| 64), 5, 5, &land);
+    let stamped = stamp(173, &land.colors);
+    assert_ne!(stamped, stamp(174, &land.colors));
+    {
+        let store = Store::new(Some(folder.clone()), stamped);
+        store.put((-1, 40), high.clone(), true);
+        store.put((5, 5), flat.clone(), false);
+        store.save_changed();
+        assert!(store.take_changed().is_empty());
+    }
+    assert!(folder.join("r.-1.1.lod").is_file() && folder.join("r.0.0.lod").is_file());
+    let store = Store::new(Some(folder.clone()), stamped);
+    assert!(store.lock().kept.is_empty());
+    store.read_around((-1, 40), (5, 40));
+    {
+        let chunks = store.lock();
+        assert_eq!(chunks.kept.len(), 1);
+        assert!(*chunks.kept[&(-1, 40)].lod == high && chunks.kept[&(-1, 40)].seen);
+    }
+    // A tile's cells read the files they need; a chunk read back as generated gives way
+    // to one the game then loads.
+    let cells = tile_cells(
+        TileKey {
+            level: 0,
+            x: 2,
+            z: 2,
+        },
+        &store,
+        None,
+    );
+    assert_eq!(cells[17 * RING + 17].height, 64);
+    assert!(!store.lock().kept[&(5, 5)].seen);
+    assert!(store.put((5, 5), high.clone(), true));
+    // Saving a region keeps what its file held and this session never asked for.
+    let other = Store::new(Some(folder.clone()), stamped);
+    other.put((6, 6), flat.clone(), true);
+    other.save_changed();
+    let again = Store::new(Some(folder.clone()), stamped);
+    again.read((0, 0));
+    assert_eq!(again.lock().kept.len(), 2);
+    // Another world of the same name, or other colours, reads nothing of it; nor is a
+    // damaged file read.
+    let stranger = Store::new(Some(folder.clone()), stamp(174, &land.colors));
+    stranger.read((0, 0));
+    assert!(stranger.lock().kept.is_empty());
+    let file = std::fs::read(folder.join("r.0.0.lod")).unwrap();
+    assert!(parse_region(&file, stamped).is_some());
+    assert!(parse_region(&file[..file.len() - 9], stamped).is_none());
+    assert!(parse_region(b"something else", stamped).is_none());
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -255,15 +471,17 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
     let world = World {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
+        folder: None,
     };
     let mut lod = Lod::new(LodSpec {
-        distance: 256.,
-        detail: 0.5,
+        distance: 160.,
+        detail: 0.25,
     });
     let mut held: HashSet<TileKey> = HashSet::new();
     let mut shown = Vec::new();
     let run = |lod: &mut Lod, eye: DVec3, held: &mut HashSet<TileKey>, shown: &mut Vec<TileKey>| {
         let started = std::time::Instant::now();
+        let mut drawn = None;
         loop {
             let changes = lod.update(eye, &world, &terrain);
             if changes.reset {
@@ -281,16 +499,20 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
                 }
                 *shown = now;
             }
-            let (built, wanted) = lod.progress();
-            if wanted > 0 && built == wanted && lod.stale.is_empty() && lod.building.is_empty() {
+            let progress = lod.progress();
+            if drawn.is_none() && progress.wanted > 0 && progress.built == progress.wanted {
+                drawn = Some(started.elapsed());
+            }
+            if lod.settled() {
                 break;
             }
             assert!(
-                started.elapsed().as_secs() < 120,
-                "{built} of {wanted} tiles were built"
+                started.elapsed().as_secs() < 300,
+                "the land did not settle: {progress:?}"
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        println!("drawn in {drawn:?}, exact in {:?}", started.elapsed());
     };
     let eye = DVec3::new(8., 70., 8.);
     run(&mut lod, eye, &mut held, &mut shown);
@@ -298,7 +520,8 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
     shown.sort_unstable();
     assert_eq!(shown, wanted);
     assert_eq!(held.len(), wanted.len());
-    // The loaded chunk was read meanwhile, and is in the tile over it as it is.
+    // The loaded chunk was read meanwhile, and is in the tile over it as it is; the chunk
+    // beside it was generated.
     let cells = tile_cells(
         TileKey {
             level: 0,
@@ -309,8 +532,14 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
         None,
     );
     assert_eq!(cells[RING + 1].height, 100);
-    // Far off, other tiles are wanted; those left behind are dropped once they are built.
-    let eye = DVec3::new(900., 70., 8.);
+    assert!(cells[17 * RING + 1].height >= 60);
+    {
+        let chunks = lod.store.lock();
+        assert!(chunks.kept[&(0, 0)].seen && !chunks.kept[&(1, 0)].seen);
+        assert!(chunks.kept.len() >= 300);
+    }
+    // Farther on, other tiles are wanted; those left behind are dropped once they are built.
+    let eye = DVec3::new(300., 70., 8.);
     run(&mut lod, eye, &mut held, &mut shown);
     let wanted = select(lod.spec, eye.x, eye.z);
     shown.sort_unstable();
@@ -323,5 +552,5 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
     };
     let changes = lod.update(eye, &other, &terrain);
     assert!(changes.reset && changes.built.is_empty());
-    assert_eq!(lod.progress().0, 0);
+    assert_eq!(lod.progress().built, 0);
 }

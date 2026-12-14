@@ -2,8 +2,9 @@
 use super::*;
 
 /// Seed 173's land: the chunks about the origin as the game draws them, and the land
-/// beyond them as `mod_lod` builds it, seen from the ground and from high above. The
-/// pictures go to `.local/screenshots/lod/`.
+/// beyond them as `mod_lod` builds it, seen from the ground and from high above: first as
+/// estimated, then with its chunks generated for real. The pictures go to
+/// `.local/screenshots/lod/`.
 #[test]
 #[ignore = "GPU: captures the far land of a mod"]
 fn far_land_renders() -> Result<()> {
@@ -34,65 +35,68 @@ fn far_land_renders() -> Result<()> {
     let world = World {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
+        folder: None,
     };
     let spec = LodSpec {
         distance: 1024.,
         detail: 1.,
     };
+    let views = [
+        ("ground", surface + 2.6, Vec3::new(1., -0.02, 0.6)),
+        ("hill", surface + 30., Vec3::new(-0.7, -0.15, 1.)),
+        ("above", 220., Vec3::new(1., -0.45, -0.3)),
+    ];
     let mut camera = Camera::new(&terrain);
-    for (name, eye, look) in [
-        (
-            "ground",
-            DVec3::new(8., surface + 2.6, 8.),
-            Vec3::new(1., -0.02, 0.6),
-        ),
-        (
-            "hill",
-            DVec3::new(8., surface + 30., 8.),
-            Vec3::new(-0.7, -0.15, 1.),
-        ),
-        (
-            "above",
-            DVec3::new(8., 220., 8.),
-            Vec3::new(1., -0.45, -0.3),
-        ),
-    ] {
-        camera.set_far(0.);
-        camera.look_at(eye.as_vec3(), eye.as_vec3() + look);
-        renderer.set_lod(None);
-        renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
-        renderer.update_camera(&camera);
-        let plain = renderer.capture_image()?;
-        plain.save(dir.join(format!("{name}-game.png")))?;
-        let mut lod = Lod::new(spec);
-        renderer.set_lod(Some(spec.distance));
-        camera.set_far(spec.distance * 1.5 + 512.);
-        let started = std::time::Instant::now();
-        loop {
-            renderer.update_lod(lod.update(eye, &world, &terrain));
-            let (built, wanted) = lod.progress();
-            if wanted > 0 && built == wanted && started.elapsed().as_secs() >= 3 {
-                break;
+    let mut capture =
+        |renderer: &mut Renderer, far: bool, stage: &str| -> Result<Vec<image::RgbaImage>> {
+            let mut pictures = Vec::new();
+            for (name, y, look) in views {
+                let eye = Vec3::new(8., y as f32, 8.);
+                camera.set_far(if far { spec.distance * 1.5 + 512. } else { 0. });
+                camera.look_at(eye, eye + look);
+                renderer.set_environment(&terrain, 6000, 0., eye);
+                renderer.update_camera(&camera);
+                let picture = renderer.capture_image()?;
+                picture.save(dir.join(format!("{name}-{stage}.png")))?;
+                pictures.push(picture);
             }
-            anyhow::ensure!(
-                started.elapsed().as_secs() < 180,
-                "only {built} of {wanted} tiles were built"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            Ok(pictures)
+        };
+    let plain = capture(&mut renderer, false, "game")?;
+    let mut lod = Lod::new(spec);
+    renderer.set_lod(Some(spec.distance));
+    let eye = DVec3::new(8., surface + 2.6, 8.);
+    let started = std::time::Instant::now();
+    let mut estimated = None;
+    loop {
+        renderer.update_lod(lod.update(eye, &world, &terrain));
+        let progress = lod.progress();
+        if estimated.is_none() && progress.wanted > 0 && progress.built == progress.wanted {
+            estimated = Some(started.elapsed());
+            capture(&mut renderer, true, "estimate")?;
         }
-        let took = started.elapsed();
-        renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
-        renderer.update_camera(&camera);
-        let far = renderer.capture_image()?;
-        far.save(dir.join(format!("{name}-lod.png")))?;
+        if lod.settled() {
+            break;
+        }
+        anyhow::ensure!(
+            started.elapsed().as_secs() < 900,
+            "the land did not settle: {progress:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let exact = started.elapsed();
+    let far = capture(&mut renderer, true, "lod")?;
+    let (held, _) = renderer.lod_tiles();
+    println!("{held} tiles: drawn as estimated in {estimated:?}, exact in {exact:?}");
+    for ((name, ..), (plain, far)) in views.iter().zip(plain.iter().zip(&far)) {
         let changed = plain
             .pixels()
             .zip(far.pixels())
             .filter(|(a, b)| a != b)
             .count();
-        let (held, visible) = renderer.lod_tiles();
-        println!("{name}: {held} tiles in {took:?}, {visible} in view, {changed} pixels changed");
-        anyhow::ensure!(held > 50 && visible > 10 && changed > 20_000);
+        println!("{name}: {changed} pixels changed");
+        anyhow::ensure!(changed > 20_000);
     }
+    anyhow::ensure!(held > 500);
     Ok(())
 }
