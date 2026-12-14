@@ -921,3 +921,378 @@ fn sections_near_a_coloured_light_are_meshed_block_by_block() {
     assert!(!colors.near_section(&terrain, (1, 0), 1));
     assert!(!colors.near_section(&terrain, (0, 0), 0));
 }
+
+/// Everything `mesh_sections` gives for a column: what is drawn, and what decides whether
+/// it is. Where no shader pack draws the terrain (`lighting.greedy`), the block id a debug
+/// build notes beside each vertex for such a pack is left out of it for the liquids, since
+/// nothing reads it there and every mesh is built again when a pack is turned on.
+fn drawn(terrain: &Terrain, key: ChunkPos) -> Vec<u8> {
+    let sections = mesh_sections(terrain, key, crate::terrain::ALL_SECTIONS, || false)
+        .expect("the column is loaded");
+    let mut bytes = Vec::new();
+    for section in &sections {
+        let prepared = &section.prepared;
+        let bounds = [prepared.bounds, prepared.water.bounds].map(|b| b.map(|b| (b.min, b.max)));
+        bytes.extend(
+            format!(
+                "{} {:?} {:?} {} {bounds:?} {:?} {}",
+                section.section,
+                section.visibility,
+                section.greedy,
+                prepared.sky_baked,
+                prepared.packed.origin,
+                prepared.packed.cutout_start,
+            )
+            .bytes(),
+        );
+        bytes.extend(bytemuck::cast_slice::<_, u8>(&prepared.packed.vertices));
+        bytes.extend(prepared.packed.indices.bytes());
+        for mesh in [&prepared.opaque, &prepared.water.mesh] {
+            #[allow(unused_mut)]
+            let mut vertices = mesh.vertices.clone();
+            #[cfg(debug_assertions)]
+            if terrain.lighting.greedy {
+                for vertex in &mut vertices {
+                    let id = plain_look((vertex.prism.material as u8, 0)).0;
+                    vertex.prism.material = f32::from(id);
+                }
+            }
+            bytes.extend(bytemuck::cast_slice::<_, u8>(&vertices));
+            bytes.extend(bytemuck::cast_slice::<_, u8>(&mesh.indices));
+        }
+    }
+    bytes
+}
+
+/// One scene written three ways that should be drawn as one: every block there is, at each
+/// of its metadata values, with water, lava and leaves against it, and beside them a mix of
+/// liquids at every level, leaves, ice, glass, stone and air over two chunks. `liquids`
+/// and `leaves` choose which of a liquid's two blocks is written and which of a leaf's two
+/// flags are set: 0 for the still block and no flag, 1 for the flowing block and the decay
+/// flag, 2 for a mix from cell to cell. Returns the terrain and its columns.
+fn unseen_scene(liquids: u8, leaves: u8) -> (Terrain, Vec<ChunkPos>) {
+    let mut seed = 173_u32;
+    // The same numbers in the same order whatever is chosen, so only the choice differs.
+    let mut next = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    let liquid = |still: u8, r: u32| match liquids {
+        0 => still,
+        1 => still - 1,
+        _ => still - (r >> 20 & 1) as u8,
+    };
+    let water = |r: u32| (liquid(block::WATER_STILL, r), level(r));
+    let lava = |r: u32| (liquid(block::LAVA_STILL, r), level(r >> 5));
+    let leaf = |r: u32| {
+        let flags = match leaves {
+            0 => 0,
+            1 => 8,
+            _ => [0, 4, 8, 12][(r >> 16 & 3) as usize],
+        };
+        (block::LEAVES, (r >> 12 & 3) as u8 | flags)
+    };
+    let mut cells: BTreeMap<ChunkPos, Arc<Chunk>> = BTreeMap::new();
+    let mut put = |pos: IVec3, (id, state): (u8, u8)| {
+        let chunk = cells
+            .entry((pos.x.div_euclid(16), pos.z.div_euclid(16)))
+            .or_insert_with(Chunk::new);
+        Arc::make_mut(chunk).set_block(pos, id, state);
+    };
+    // Every block: five by five to a layer, a layer every four blocks up, chunk after chunk.
+    let states = (1..=255_u8)
+        .filter(|&id| crate::registry::block(id).is_some())
+        .flat_map(|id| (0..16).map(move |state| (id, state)));
+    for (slot, state) in states.enumerate() {
+        let r = next();
+        let (chunk, slot) = (slot / 775, slot % 775);
+        let pos = IVec3::new(
+            chunk as i32 * 16 + 1 + 3 * (slot % 5) as i32,
+            2 + 4 * (slot / 25) as i32,
+            1 + 3 * (slot / 5 % 5) as i32,
+        );
+        put(pos, state);
+        put(pos - IVec3::X, water(r));
+        put(pos + IVec3::X, lava(r));
+        put(pos - IVec3::Z, leaf(r));
+        put(pos - IVec3::Y, water(r >> 3));
+        if slot % 2 == 0 {
+            put(pos + IVec3::Y, leaf(r >> 2));
+        }
+    }
+    // The mix, in two chunks side by side and away from the others.
+    for x in 0..32 {
+        for z in 32..48 {
+            for y in 0..24 {
+                let r = next();
+                let state = match r % 20 {
+                    0..=5 => water(r >> 5),
+                    6..=8 => lava(r >> 5),
+                    9..=12 => leaf(r),
+                    13 => (block::ICE, 0),
+                    14 => (block::STONE, 0),
+                    15 => (block::GLASS, 0),
+                    16 => (block::LOG, 0),
+                    _ => (block::AIR, 0),
+                };
+                put(IVec3::new(x, y, z), state);
+            }
+        }
+    }
+    // Light that differs from cell to cell, and is the same however the scene is written.
+    for (&(cx, cz), chunk) in &mut cells {
+        let chunk = Arc::make_mut(chunk);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..128 {
+                    let pos = IVec3::new(cx * 16 + x, y, cz * 16 + z);
+                    chunk.set_sky_light(pos, ((x * 7 + y * 13 + z * 3) % 16) as u8);
+                    chunk.set_block_light(pos, ((x * 5 + y * 3 + z * 11) % 16) as u8);
+                }
+            }
+        }
+    }
+    let columns = cells.keys().copied().collect();
+    let mut terrain = Terrain::empty();
+    terrain.chunks = cells;
+    (terrain, columns)
+}
+
+/// A liquid's metadata: half are sources, the rest every level and the falling ones.
+fn level(r: u32) -> u8 {
+    if r & 1 == 0 { 0 } else { (r >> 1 & 15) as u8 }
+}
+
+#[test]
+fn changes_that_do_not_show_leave_every_mesh_as_it_was() {
+    let mut scenes =
+        [(0, 0), (1, 1), (2, 2)].map(|(liquids, leaves)| unseen_scene(liquids, leaves).0);
+    let columns = unseen_scene(0, 0).1;
+    assert!(columns.len() >= 4, "{columns:?}");
+    let first = &scenes[0];
+    // The scenes differ, and only in what `same_look` says is not seen.
+    for other in &scenes[1..] {
+        let mut differing = [0; 3];
+        for &(cx, cz) in &columns {
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in 0..128 {
+                        let pos = IVec3::new(cx * 16 + x, y, cz * 16 + z);
+                        let (before, after) = (first.block_state(pos), other.block_state(pos));
+                        assert!(same_look(first, before, after), "{before:?} {after:?}");
+                        assert!(same_look(first, after, before), "{after:?} {before:?}");
+                        if before != after {
+                            differing[match before.0 {
+                                block::LEAVES => 0,
+                                id if is_water(id) => 1,
+                                _ => 2,
+                            }] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(differing.iter().all(|&cells| cells > 500), "{differing:?}");
+    }
+    for (smooth, fancy) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut meshes = scenes.iter_mut().map(|terrain| {
+            terrain.lighting.smooth = smooth;
+            terrain.lighting.fancy = fancy;
+            assert!(terrain.lighting.greedy);
+            columns
+                .iter()
+                .map(|&key| drawn(terrain, key))
+                .collect::<Vec<_>>()
+        });
+        let expected = meshes.next().unwrap();
+        assert!(expected.iter().map(Vec::len).sum::<usize>() > 1_000_000);
+        for (written, actual) in meshes.enumerate() {
+            for (key, (actual, expected)) in columns.iter().zip(actual.iter().zip(&expected)) {
+                assert!(
+                    actual == expected,
+                    "column {key:?} of scene {} is meshed differently (smooth {smooth}, fancy {fancy})",
+                    written + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shader_packs_terrain_sees_which_block_a_liquid_is() {
+    // A pack's terrain has per-block faces, and with them each block's id.
+    let scenes = [(0, 0), (0, 2), (1, 0)].map(|(liquids, leaves)| {
+        let (mut terrain, columns) = unseen_scene(liquids, leaves);
+        terrain.lighting.greedy = false;
+        (terrain, columns)
+    });
+    let (plain, columns) = &scenes[0];
+    let (flagged, flowing) = (&scenes[1].0, &scenes[2].0);
+    let water = (block::WATER_STILL, 0);
+    assert!(!same_look(plain, water, (block::WATER_MOVING, 0)));
+    assert!(!same_look(
+        plain,
+        (block::LAVA_MOVING, 3),
+        (block::LAVA_STILL, 3)
+    ));
+    assert!(same_look(plain, (block::LEAVES, 1), (block::LEAVES, 9)));
+    for &key in columns {
+        // A leaf's flags are not the pack's to see: nothing is left out of this comparison.
+        assert!(drawn(plain, key) == drawn(flagged, key), "column {key:?}");
+        // Debug builds hand the pack each block's id, and there the liquids do differ.
+        if cfg!(debug_assertions) {
+            assert!(drawn(plain, key) != drawn(flowing, key), "column {key:?}");
+        }
+    }
+}
+
+#[test]
+fn only_what_is_drawn_the_same_is_left_alone() {
+    let rule = |before, after| same_look_with(None, None, false, before, after);
+    let leaves = block::LEAVES;
+    // The same whichever way the change goes.
+    for (a, b) in [
+        ((block::WATER_MOVING, 0), (block::WATER_STILL, 0)),
+        ((block::WATER_MOVING, 9), (block::WATER_STILL, 9)),
+        ((block::LAVA_MOVING, 4), (block::LAVA_STILL, 4)),
+        ((leaves, 0), (leaves, 8)),
+        ((leaves, 2), (leaves, 14)),
+        ((block::STONE, 0), (block::STONE, 0)),
+    ] {
+        assert!(rule(a, b) && rule(b, a), "{a:?} {b:?}");
+    }
+    for (a, b) in [
+        // A liquid's level, and one liquid for the other.
+        ((block::WATER_STILL, 0), (block::WATER_STILL, 1)),
+        ((block::WATER_MOVING, 7), (block::WATER_STILL, 0)),
+        ((block::WATER_STILL, 0), (block::LAVA_STILL, 0)),
+        ((block::WATER_STILL, 0), (block::AIR, 0)),
+        ((block::WATER_STILL, 0), (block::ICE, 0)),
+        // The kind of tree.
+        ((leaves, 0), (leaves, 1)),
+        ((leaves, 9), (leaves, 10)),
+        ((leaves, 0), (block::AIR, 0)),
+        // Blocks whose metadata is drawn.
+        ((block::WOOL, 0), (block::WOOL, 8)),
+        ((block::LOG, 0), (block::LOG, 1)),
+        ((block::STONE, 0), (block::DIRT, 0)),
+    ] {
+        assert!(!rule(a, b) && !rule(b, a), "{a:?} {b:?}");
+    }
+    // Light, which a change of block is followed by, is the same for a liquid's two blocks.
+    for (flowing, still) in [
+        (block::WATER_MOVING, block::WATER_STILL),
+        (block::LAVA_MOVING, block::LAVA_STILL),
+    ] {
+        let light = |id| {
+            let properties = crate::lighting::properties(id);
+            (
+                properties.opacity,
+                properties.emission,
+                properties.ao_transparent,
+            )
+        };
+        assert_eq!(light(flowing), light(still));
+        assert_eq!(
+            block::material::is_opaque_cube(flowing),
+            block::material::is_opaque_cube(still)
+        );
+        let kind = |id| crate::registry::block(id).map(|b| (b.opaque, b.solid));
+        assert_eq!(kind(flowing), kind(still));
+    }
+}
+
+/// A block, or one metadata of it, and the colour a mod gives its light.
+type Glow = ((u8, Option<u8>), [f32; 3]);
+
+#[test]
+fn a_mods_model_or_light_may_show_what_the_game_does_not() {
+    let leaves = block::LEAVES;
+    let (plain, flagged) = ((leaves, 1), (leaves, 9));
+    let (flowing, still) = ((block::LAVA_MOVING, 0), (block::LAVA_STILL, 0));
+    let pos = IVec3::new(5, 70, 9);
+    let terrain = fixture(&[(pos, leaves)]);
+    let modelled = |model: &BlockModel, state: u8| {
+        let mut mesh = Mesh::default();
+        mesh.modelled_block(
+            &terrain,
+            &mut ColumnClimate::default(),
+            pos,
+            leaves,
+            state,
+            model,
+        );
+        // Without what debug builds add for a shader pack.
+        mesh.vertices
+            .iter()
+            .map(|v| (v.position, v.uv, v.tint, v.shade, v.mode, v.tile))
+            .collect::<Vec<_>>()
+    };
+    // Better Leaves names one tile for every metadata: flagged leaves are drawn as the rest.
+    let bush = bushy(200);
+    let models = BlockModels::new([(leaves, bush)]);
+    assert!(same_look_with(Some(&models), None, false, plain, flagged));
+    assert!(!modelled(&bush, 1).is_empty());
+    assert_eq!(modelled(&bush, 1), modelled(&bush, 9));
+    // A model with a tile for the leaves of one metadata alone tells them apart.
+    let mut one = bush;
+    one.tiles = [None; 16];
+    one.tiles[1] = Some(200);
+    let models = BlockModels::new([(leaves, one)]);
+    assert!(!same_look_with(Some(&models), None, false, plain, flagged));
+    assert_ne!(modelled(&one, 1), modelled(&one, 9));
+    assert!(same_look_with(
+        Some(&models),
+        None,
+        false,
+        (leaves, 2),
+        (leaves, 10)
+    ));
+    assert_eq!(modelled(&one, 2), modelled(&one, 10));
+    // A liquid with a model is its own block's affair: it is meshed again.
+    assert!(same_look_with(Some(&models), None, false, flowing, still));
+    for id in [flowing.0, still.0] {
+        let models = BlockModels::new([(id, bush)]);
+        assert!(!same_look_with(Some(&models), None, false, flowing, still));
+    }
+    let both = BlockModels::new([(flowing.0, bush), (still.0, bush)]);
+    assert!(!same_look_with(Some(&both), None, false, flowing, still));
+
+    // A mod's light: the stone beside the lava takes the colour of the block that has one.
+    let floor = IVec3::new(5, 64, 5);
+    let beside = |lava: (u8, u8), colors: &[Glow]| {
+        let mut terrain = fixture(&[(floor, block::STONE)]);
+        terrain.set_remote_block(floor + IVec3::X, lava.0, lava.1);
+        lit_faces(
+            &terrain,
+            floor,
+            Some(LightColors::new(colors.iter().copied())),
+        )
+        .iter()
+        .map(|v| (v.position, v.uv, v.tint, v.shade, v.mode, v.tile))
+        .collect::<Vec<_>>()
+    };
+    let red = [1., 0.2, 0.];
+    let rule = |colors: &[Glow], before, after| {
+        let colors = LightColors::new(colors.iter().copied());
+        same_look_with(None, Some(&colors), false, before, after)
+    };
+    let one = [((flowing.0, None), red)];
+    assert!(!rule(&one, flowing, still));
+    assert_ne!(beside(flowing, &one), beside(still, &one));
+    let both = [((flowing.0, None), red), ((still.0, None), red)];
+    assert!(rule(&both, flowing, still));
+    assert_eq!(beside(flowing, &both), beside(still, &both));
+    let unlike = [((flowing.0, None), red), ((still.0, None), [0., 0., 1.])];
+    assert!(!rule(&unlike, flowing, still));
+    // A colour for one metadata of the one block: sections near that block are meshed
+    // face by face, near the other they are not, so the two are not swapped unseen.
+    let level = [((flowing.0, Some(5)), red)];
+    assert!(!rule(&level, flowing, still));
+    // A light for other blocks changes nothing, and one for flagged leaves alone does.
+    let torch = [((block::TORCH, None), red)];
+    assert!(rule(&torch, flowing, still) && rule(&torch, plain, flagged));
+    let leaf = [((leaves, Some(9)), red)];
+    assert!(!rule(&leaf, plain, flagged));
+    assert!(rule(&leaf, (leaves, 2), (leaves, 10)));
+}

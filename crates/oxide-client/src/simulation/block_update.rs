@@ -36,6 +36,12 @@ pub trait Level {
     fn chunk_mut_at(&mut self, p: IVec3) -> &mut Chunk {
         self.chunk_mut(key(p))
     }
+    /// As `chunk_mut_at`, for a write that turns the block at `p` from `before` into
+    /// `after` (each an id and its metadata), so a renderer can leave its meshes alone
+    /// when the two are drawn the same.
+    fn chunk_mut_changing(&mut self, p: IVec3, _before: (u8, u8), _after: (u8, u8)) -> &mut Chunk {
+        self.chunk_mut_at(p)
+    }
     /// Chunk.isTerrainPopulated.
     fn populated(&self, key: ChunkKey) -> bool;
     fn set_populated(&mut self, key: ChunkKey);
@@ -394,15 +400,17 @@ impl<L: Level> Blocks<'_, L> {
         if old == id && meta.is_none_or(|m| m == old_meta) {
             return false;
         }
-        let chunk = self.level.chunk_mut_at(p);
+        // Both writes are of the one change, from what was there to what is put.
+        let (before, after) = ((old, old_meta), (id, meta.unwrap_or(0)));
+        let chunk = self.level.chunk_mut_changing(p, before, after);
         let height = column_height(chunk, p);
         chunk.set_block(p, id, old_meta);
         if old != block::AIR {
             self.removed(p, old);
         }
         self.level
-            .chunk_mut_at(p)
-            .set_block(p, id, meta.unwrap_or(0));
+            .chunk_mut_changing(p, before, after)
+            .set_block(p, id, after.1);
         light_queue::block_changed(self.level, p, id, height);
         if id != block::AIR {
             self.added(p, id);
@@ -432,9 +440,10 @@ impl<L: Level> Blocks<'_, L> {
         if !in_height(p) {
             return false;
         }
-        let chunk = self.level.chunk_mut_at(p);
-        let id = chunk.get_block(p).0;
-        chunk.set_block(p, id, meta);
+        let (id, before) = self.level.chunk(key(p)).get_block(p);
+        self.level
+            .chunk_mut_changing(p, (id, before), (id, meta))
+            .set_block(p, id, meta);
         true
     }
     /// World.setBlockMetadataWithNotify.

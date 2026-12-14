@@ -4306,3 +4306,39 @@ fn unchanged_local_world_is_not_shown_again() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn a_liquid_the_server_settles_is_not_meshed_again() -> Result<()> {
+    use super::*;
+    use crate::block;
+    let (mut s, packets, _, _peer) = packet_session()?;
+    for x in -1..=1 {
+        for z in -1..=1 {
+            s.terrain.chunks.insert((x, z), crate::chunk::Chunk::new());
+        }
+    }
+    let pos = IVec3::new(8, 64, 8);
+    s.terrain.set_remote_block(pos - IVec3::Y, block::STONE, 0);
+    let flowing = (block::WATER_MOVING, 0);
+    deliver(
+        &mut s,
+        &packets,
+        Packet::Blocks(vec![(pos, flowing.0, flowing.1)]),
+    )?;
+    assert!(s.dirty.contains(&(0, 0)));
+    s.dirty.clear();
+    // BlockFlowing.func_30003_j, as the server tells of it, and the way back.
+    for id in [block::WATER_STILL, block::WATER_MOVING] {
+        deliver(&mut s, &packets, Packet::Blocks(vec![(pos, id, 0)]))?;
+        assert_eq!(s.terrain.block_state(pos), (id, 0));
+        assert!(s.dirty.is_empty(), "nothing shows of it");
+    }
+    // Its level does show.
+    deliver(
+        &mut s,
+        &packets,
+        Packet::Blocks(vec![(pos, block::WATER_MOVING, 1)]),
+    )?;
+    assert_ne!(s.dirty.sections(&(0, 0)), 0);
+    Ok(())
+}

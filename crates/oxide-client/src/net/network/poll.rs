@@ -442,7 +442,11 @@ impl Session {
                 if before.0 != id {
                     relight.push(pos);
                 }
-                dirty_block(&mut self.dirty, pos);
+                // A server sends a liquid's flowing block for its still one, and back, as
+                // it settles: nothing is meshed again for what is drawn the same.
+                if !crate::mesh::same_look(&self.terrain, before, (id, state)) {
+                    dirty_block(&mut self.dirty, pos);
+                }
             }
             if let Some(prediction) = prediction
                 && (id, state) == prediction.state

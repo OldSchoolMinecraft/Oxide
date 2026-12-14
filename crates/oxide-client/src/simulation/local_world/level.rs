@@ -30,6 +30,19 @@ impl block_update::Level for LocalWorld {
         crate::terrain::dirty_block(&mut self.edited, p);
         Arc::make_mut(self.terrain.chunks.get_mut(&key).unwrap())
     }
+    /// A change the meshes do not show (a liquid's flowing block for its still one, a
+    /// leaf's decay flag) is saved like any other, and nothing is meshed again for it.
+    fn chunk_mut_changing(&mut self, p: IVec3, before: (u8, u8), after: (u8, u8)) -> &mut Chunk {
+        let key = chunk_of(p);
+        if !self.terrain.chunks.contains_key(&key) {
+            return self.chunk_mut(key);
+        }
+        self.modified.insert(key);
+        if !crate::mesh::same_look(&self.terrain, before, after) {
+            crate::terrain::dirty_block(&mut self.edited, p);
+        }
+        Arc::make_mut(self.terrain.chunks.get_mut(&key).unwrap())
+    }
     fn populated(&self, key: ChunkKey) -> bool {
         self.extra
             .get(&key)
