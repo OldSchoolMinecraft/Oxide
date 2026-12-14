@@ -55,8 +55,8 @@ impl Renderer {
             viewport: [
                 self.size.0 as f32,
                 self.size.1 as f32,
-                self.render_distance * 0.25,
-                self.render_distance,
+                self.render_distance * self.weather_fog * 0.25,
+                self.render_distance * self.weather_fog,
             ],
             sky: [
                 self.sky_color[0],
@@ -237,7 +237,17 @@ impl Renderer {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
         }
-        if self.atmosphere.enabled && self.atmosphere.show_clouds {
+        if self.atmosphere.enabled && self.atmosphere.show_clouds && self.atmosphere.volume.shows()
+        {
+            pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
+            // BetterWeather draws its chunks out to half as far again as the fog reaches.
+            self.atmosphere
+                .volume
+                .draw(&mut pass, self.render_distance * 1.5);
+        } else if self.atmosphere.enabled
+            && self.atmosphere.show_clouds
+            && !self.atmosphere.volume.active
+        {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
             if self.atmosphere.fancy {
                 pass.set_pipeline(&self.atmosphere.cloud_depth);

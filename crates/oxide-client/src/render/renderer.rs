@@ -25,6 +25,7 @@ use crate::{
 mod atmosphere;
 mod chunk_pages;
 mod chunks;
+mod cloud_volume;
 mod dynamic;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
@@ -288,6 +289,16 @@ struct ChunkMesh {
     #[cfg(debug_assertions)]
     full: DynamicMesh,
 }
+/// The weather of a mod's making as a frame draws it (`modding::mod_weather`).
+pub struct ModWeather {
+    /// Its rain, snow and rings on water, placed from the camera.
+    pub rain: Mesh,
+    /// How much of the ground about the camera is rained or snowed on, from 0 to 1.
+    pub dim: f32,
+    /// How far inside a cloud the camera is, from 0 to 1.
+    pub cloud: f32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct AtmosphereUniform {
@@ -297,6 +308,10 @@ struct AtmosphereUniform {
     celestial: [u32; 4],
     cloud_origin: [f32; 4],
     cloud_uv: [f32; 4],
+    /// A mod's clouds: where their anchor is from the camera and how many blocks a cell
+    /// is, and the atlas tile a cell is drawn from, in tiles across and down.
+    volume_origin: [f32; 4],
+    volume_tile: [f32; 4],
 }
 
 struct SignTextGpu {
@@ -376,6 +391,10 @@ pub struct Renderer {
     fog_color: [f32; 4],
     /// Thunder strength and the render distance setting, for the sky and fog.
     storm: (f32, u8),
+    /// The weather a mod has put in the game's place, as this frame draws it.
+    mod_weather: Option<ModWeather>,
+    /// How far the fog reaches beside the render distance: less in a mod's rain and cloud.
+    weather_fog: f32,
     /// EntityRenderer.fogColor1, easing toward the light at the eye, and when it last moved.
     fog_light: (f32, web_time::Instant),
     hand_brightness: f32,
@@ -682,6 +701,12 @@ fn write_light_table(queue: &wgpu::Queue, texture: &wgpu::Texture, dimension: i8
 }
 
 impl Renderer {
+    /// The weather of a mod's making for the next `set_environment`: its rain in place of
+    /// the game's, and the sky and the fog dimmed as BetterWeather dims them. `None` gives
+    /// the game's own back.
+    pub fn set_mod_weather(&mut self, weather: Option<ModWeather>) {
+        self.mod_weather = weather;
+    }
     /// What the next `set_environment` draws besides rain: thunder and the fog's reach.
     pub fn set_storm(&mut self, thunder: f32, render_distance: u8) {
         self.storm = (thunder, render_distance.min(3));
@@ -741,6 +766,28 @@ impl Renderer {
             sky = [0.; 3];
             fog = [0.2, 0.03, 0.03];
         }
+        // mod_BetterWeather.inject_updateFogColor and mod_color3f: under rain the sky and
+        // the fog lose up to three quarters of their light and the fog closes in by as
+        // much; inside a cloud the fog takes the clouds' colour and all but shuts.
+        self.weather_fog = 1.;
+        if let Some(weather) = self
+            .mod_weather
+            .as_ref()
+            .filter(|_| lighting.dimension != -1)
+        {
+            let dim = 1. - weather.dim.clamp(0., 1.) * 0.75;
+            sky = sky.map(|c| c * dim);
+            fog = fog.map(|c| c * dim);
+            self.weather_fog = dim;
+            let cloud = weather.cloud.clamp(0., 1.);
+            if cloud > 0. {
+                let color = crate::sky::cloud_color(time, rain, thunder);
+                for i in 0..3 {
+                    fog[i] += (color[i] - fog[i]) * cloud;
+                }
+                self.weather_fog = dim + (0.02 - dim) * cloud;
+            }
+        }
         self.sky_color = [sky[0], sky[1], sky[2], 1.];
         self.fog_color = [fog[0], fog[1], fog[2], 1.];
         self.atmosphere.enabled = lighting.dimension != -1;
@@ -750,14 +797,18 @@ impl Renderer {
             crate::lighting::celestial_angle(time, lighting.dimension) * std::f32::consts::TAU;
         self.atmosphere.brightness = crate::sky::star_brightness(time, rain);
         self.atmosphere.visible = 1. - rain;
-        let rain_mesh = crate::weather::build_precipitation(
-            terrain,
-            position.as_dvec3(),
-            self.atmosphere.started.elapsed().as_secs_f64() * 20.,
-            rain,
-            lighting.fancy,
-            false,
-        );
+        let rain_mesh = match &self.mod_weather {
+            // The mod's rain falls where its clouds bring it, whatever the game's does.
+            Some(weather) => weather.rain.clone(),
+            None => crate::weather::build_precipitation(
+                terrain,
+                position.as_dvec3(),
+                self.atmosphere.started.elapsed().as_secs_f64() * 20.,
+                rain,
+                lighting.fancy,
+                false,
+            ),
+        };
         upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, &rain_mesh);
         self.hand_brightness = terrain.brightness(position.floor().as_ivec3(), 0);
     }
@@ -1139,6 +1190,8 @@ struct Atmosphere {
     clouds: DynamicMesh,
     show_clouds: bool,
     cloud_topology: Option<crate::sky::CloudTopology>,
+    /// The clouds of a mod's weather, drawn in place of the game's while one is set.
+    volume: cloud_volume::Volume,
     texture_size: [u32; 2],
     started: web_time::Instant,
     enabled: bool,

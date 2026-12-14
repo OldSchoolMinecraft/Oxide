@@ -749,3 +749,88 @@ fn sunset_screenshot_has_no_holes_where_the_stars_are() -> Result<()> {
     );
     Ok(())
 }
+
+/// BetterWeather's clouds, from the mod's own maps: the volume built by its worker and
+/// drawn in place of the game's clouds, seen from the ground and from among them. The
+/// pictures go to `.local/screenshots/better-weather/`.
+#[test]
+#[ignore = "GPU: captures the cloud volume of a mod's weather"]
+fn cloud_volume_renders() -> Result<()> {
+    use crate::modding::{
+        mod_events::TileSlot,
+        mod_weather::{CloudVolume, tests::better_weather},
+    };
+    use glam::{DVec3, Vec3};
+    let mut atlas = vanilla_test_atlas()?;
+    let spec = better_weather();
+    let cloud = image::open(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../mods/better-weather/assets/textures/cloud.png"),
+    )?
+    .into_rgba8();
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(vec![TileSlot {
+        tile: spec.cloud_tile,
+        width: cloud.width(),
+        height: cloud.height(),
+        rgba: Arc::new(cloud.into_raw()),
+        pack: None,
+    }]);
+    drawing.paint(&mut atlas, None);
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/better-weather");
+    std::fs::create_dir_all(&dir)?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (854, 480)))?;
+    renderer.render_distance = 256.;
+    let mut camera = Camera::new(&terrain);
+    for (name, eye, look, wait) in [
+        (
+            "ground",
+            DVec3::new(8., 66., 8.),
+            Vec3::new(0.3, 0.45, 1.),
+            120,
+        ),
+        (
+            "above",
+            DVec3::new(8., 190., 8.),
+            Vec3::new(0.2, -0.5, 1.),
+            120,
+        ),
+    ] {
+        camera.look_at(eye.as_vec3(), eye.as_vec3() + look);
+        renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
+        renderer.update_camera(&camera);
+        let plain = renderer.capture_image()?;
+        plain.save(dir.join(format!("{name}-game.png")))?;
+        let mut volume = CloudVolume::new(Arc::new(spec.clone()));
+        renderer.set_cloud_volume(Some(spec.cloud_tile));
+        let started = std::time::Instant::now();
+        let mut built = 0;
+        while built < wait && started.elapsed() < std::time::Duration::from_secs(60) {
+            let changes = volume.update(eye, 0., 0.);
+            built += changes.built.len();
+            renderer.update_cloud_volume(changes);
+            std::thread::yield_now();
+        }
+        renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
+        renderer.update_camera(&camera);
+        let clouds = renderer.capture_image()?;
+        clouds.save(dir.join(format!("{name}-volume.png")))?;
+        let changed = plain
+            .pixels()
+            .zip(clouds.pixels())
+            .filter(|(a, b)| a != b)
+            .count();
+        println!(
+            "{name}: {built} chunks, {} cells, {changed} pixels changed",
+            renderer.cloud_volume_cells()
+        );
+        anyhow::ensure!(built >= wait, "only {built} chunks were built");
+        anyhow::ensure!(renderer.cloud_volume_cells() > 1000 && changed > 5_000);
+        renderer.set_cloud_volume(None);
+    }
+    Ok(())
+}

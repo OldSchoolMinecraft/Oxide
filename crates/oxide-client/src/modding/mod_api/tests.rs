@@ -29,6 +29,7 @@ fn load_scripts(scripts: &[(&str, &str)], limit: Duration) -> Loaded {
             .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
             .collect(),
         images: Default::default(),
+        sounds: Default::default(),
     };
     Loaded {
         vm: Vm::load(&pack, state.clone(), view.clone(), limit),
@@ -845,6 +846,7 @@ fn running_with(
             .iter()
             .map(|(name, bytes)| ((*name).to_owned(), Arc::new(bytes.clone())))
             .collect(),
+        sounds: Default::default(),
     };
     match Vm::load(
         &pack,
@@ -1722,4 +1724,198 @@ fn display_ticks_reach_the_blocks_listened_for() {
         log_of(&state),
         ["tick 1 2 3 18 1", "tick -7 8 9 50 5", "torch -7 8 9"]
     );
+}
+
+#[test]
+fn light_colours_are_held_for_the_host() {
+    let (_vm, state, _) = running(
+        r#"
+        oxide.blocks.light(50, 0xFFD249)
+        oxide.blocks.light(76, 0xFF0000)
+        oxide.blocks.light(89, 0x00FF00, 3)
+        oxide.blocks.light(76, nil)
+        -- Stone gives no light; neither is 300 a colour's metadata.
+        print(pcall(oxide.blocks.light, 1, 0xFFFFFF))
+        print(pcall(oxide.blocks.light, 50, 0xFFFFFF, 16))
+        print(pcall(oxide.blocks.light, 50, 0x1000000))
+        "#,
+    );
+    let state = state.borrow();
+    assert!(state.lights_changed);
+    assert_eq!(
+        state.light_colors,
+        [((50, None), 0xFFD249), ((89, Some(3)), 0x00FF00)].into()
+    );
+    let log: Vec<&str> = state.log.iter().map(|(_, line)| line.as_str()).collect();
+    assert!(
+        log[0].starts_with("false") && log[0].contains("gives no light"),
+        "{log:?}"
+    );
+    assert!(
+        log[1].contains("from 0 to 15") && log[2].contains("0xRRGGBB"),
+        "{log:?}"
+    );
+}
+
+/// Loads `main` from a pack holding BetterWeather's five maps as small squares, one more
+/// image that is not square, and a sound.
+fn running_with_weather(main: &str) -> (Vm, Rc<RefCell<ModState>>, Rc<RefCell<HostView>>) {
+    let manifest = Manifest::parse(MANIFEST.as_bytes()).unwrap();
+    let state = Rc::new(RefCell::new(ModState {
+        id: manifest.id.clone(),
+        name: manifest.name.clone(),
+        version: manifest.version.to_string(),
+        ..ModState::default()
+    }));
+    let view = Rc::new(RefCell::new(HostView::default()));
+    let map = |blue: u8| Arc::new(png(4, 4, [0, 0, blue, 255]));
+    let pack = Pack {
+        manifest,
+        scripts: [("main".to_owned(), main.to_owned())].into(),
+        images: [
+            ("shape.png".to_owned(), map(255)),
+            ("details.png".to_owned(), map(51)),
+            ("variation.png".to_owned(), map(0)),
+            ("fronts.png".to_owned(), map(102)),
+            ("density.png".to_owned(), map(255)),
+            ("wide.png".to_owned(), Arc::new(png(4, 2, [0, 0, 0, 255]))),
+        ]
+        .into(),
+        sounds: [("sounds/rain.ogg".to_owned(), Arc::new(b"OggS".to_vec()))].into(),
+    };
+    match Vm::load(
+        &pack,
+        state.clone(),
+        view.clone(),
+        Duration::from_millis(250),
+    ) {
+        Ok(vm) => (vm, state, view),
+        Err(error) => panic!("the script failed to load: {}", error.message),
+    }
+}
+
+#[test]
+fn a_mods_weather_is_held_for_the_host() {
+    let (vm, state, view) = running_with_weather(
+        r#"
+        local maps = {
+            main_shape = "shape.png", large_details = "details.png",
+            variation = "assets/variation.png", fronts = "fronts.png",
+            rain_density = "density.png", cloud = 136,
+        }
+        oxide.weather.set(maps)
+        -- What is missing or wrong is said.
+        print(pcall(oxide.weather.set, { cloud = 136 }))
+        maps.fronts = "wide.png"
+        print(pcall(oxide.weather.set, maps))
+        maps.fronts = "fronts.png"
+        maps.circles = { 1, 2, 3 }
+        print(pcall(oxide.weather.set, maps))
+        maps.circles = { 137, 138, 139, 141, 142, 143 }
+        maps.clouds_speed = 0.002
+        maps.frequent_rain = true
+        oxide.weather.set(maps)
+        oxide.events.on("tick", function() print(oxide.weather.here()) end)
+        "#,
+    );
+    let log = log_of(&state);
+    assert!(log[0].contains("needs its main_shape map"), "{log:?}");
+    assert!(log[1].contains("a weather map is square"), "{log:?}");
+    assert!(log[2].contains("six tiles"), "{log:?}");
+    {
+        let mut state = state.borrow_mut();
+        assert!(std::mem::take(&mut state.weather_changed));
+        let spec = state.weather.clone().expect("the weather is set");
+        assert_eq!((spec.cloud_tile, spec.clouds_speed), (136, 0.002));
+        assert_eq!(spec.circle_tiles, Some([137, 138, 139, 141, 142, 143]));
+        assert!(spec.frequent_rain && !spec.eternal_rain && spec.vanilla_clouds.is_none());
+        // The maps are read from the images' blue: a front of 0.4 everywhere.
+        let field = crate::modding::mod_weather::WeatherField {
+            spec,
+            time: 0.,
+            storm: 0.,
+        };
+        assert_eq!(field.sample_front(7, -3, 0.1), 0.4);
+        state.log.clear();
+    }
+    // Where the camera is: nothing until the game says, and nothing outside a world.
+    let mut errors = Vec::new();
+    view.borrow_mut().in_world = true;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    view.borrow_mut().weather = Some(crate::modding::mod_events::WeatherHere {
+        rain: 0.5,
+        roof: true,
+        cloud: 0.25,
+    });
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    view.borrow_mut().in_world = false;
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log_of(&state), ["", "0.5 true 0.25", ""]);
+    // The same weather set again is no change; nil gives the game's back.
+    let (_vm, state, _) = running_with_weather(
+        r#"
+        local maps = {
+            main_shape = "shape.png", large_details = "details.png", variation = "variation.png",
+            fronts = "fronts.png", rain_density = "density.png", cloud = 136,
+        }
+        oxide.weather.set(maps)
+        oxide.weather.set(nil)
+        "#,
+    );
+    assert!(state.borrow().weather.is_none() && state.borrow().weather_changed);
+}
+
+#[test]
+fn a_looping_sound_is_started_set_and_stopped() {
+    use crate::modding::mod_events::LoopCommand;
+    let (_vm, state, _) = running_with_weather(
+        r#"
+        local rain = oxide.audio.loop("sounds/rain.ogg")
+        rain:set(0.5, 0.25)
+        rain:set(0.5, 0.25)
+        rain:set(9, 0.1)
+        local other = oxide.audio.loop("assets/sounds/rain.ogg")
+        other:stop()
+        other:set(1)
+        print(pcall(oxide.audio.loop, "sounds/wind.ogg"))
+        for _ = 1, 4 do pcall(oxide.audio.loop, "sounds/rain.ogg") end
+        print(pcall(oxide.audio.loop, "sounds/rain.ogg"))
+        "#,
+    );
+    let state = state.borrow();
+    let log: Vec<&str> = state.log.iter().map(|(_, line)| line.as_str()).collect();
+    assert!(
+        log[0].contains("no sound assets/sounds/wind.ogg"),
+        "{log:?}"
+    );
+    assert!(log[1].contains("at most 4"), "{log:?}");
+    // One stopped, four more made: the first and three of those are held.
+    assert_eq!(state.loops.len(), 4);
+    let first = state.loops[0];
+    let commands: Vec<_> = state
+        .loop_commands
+        .iter()
+        .filter(|command| {
+            matches!(command, LoopCommand::Start { id, .. } | LoopCommand::Set { id, .. } | LoopCommand::Stop { id } if *id == first)
+        })
+        .collect();
+    // Started once; of what was asked of it since, only the last is kept, within bounds.
+    assert_eq!(commands.len(), 2);
+    assert!(matches!(commands[0], LoopCommand::Start { clip, .. } if ***clip == *b"OggS"));
+    assert_eq!(
+        *commands[1],
+        LoopCommand::Set {
+            id: first,
+            volume: 4.,
+            pitch: 0.25
+        }
+    );
+    // The stopped one: started, stopped, and silent afterwards.
+    let stops = state
+        .loop_commands
+        .iter()
+        .filter(|command| matches!(command, LoopCommand::Stop { .. }))
+        .count();
+    assert_eq!(stops, 1);
 }

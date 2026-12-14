@@ -107,3 +107,27 @@ fn emitters_stop_past_sixteen_blocks() {
     );
     assert_eq!(fx.count(), 1);
 }
+
+/// A mod's weather rains under some clouds and not others: the ground is splashed only
+/// where it does. BetterWeather for Java splashed everywhere the server's rain fell.
+#[test]
+fn splashes_fall_only_where_it_is_said_to_rain() {
+    let terrain = crate::weather::test_world();
+    let viewer = DVec3::new(8.5, 66., 8.5);
+    let mut everywhere = Ambient::default();
+    let mut east = Ambient::default();
+    let mut nowhere = Ambient::default();
+    for _ in 0..40 {
+        everywhere.advance_rain(0.05, &terrain, viewer, 1., true);
+        east.advance_rain_where(0.05, &terrain, viewer, 1., true, &|x, _| x >= 9);
+        nowhere.advance_rain_where(0.05, &terrain, viewer, 1., true, &|_, _| false);
+    }
+    assert!(everywhere.particles.len() > 100);
+    assert!(nowhere.particles.is_empty());
+    assert!(!east.particles.is_empty() && east.particles.len() < everywhere.particles.len());
+    assert!(
+        east.particles
+            .iter()
+            .all(|p| p.start.x >= 9. || p.position.x >= 8.9)
+    );
+}

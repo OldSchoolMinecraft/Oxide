@@ -179,7 +179,7 @@ pub(super) fn reserve(state: &ModState, width: u32, height: u32) -> mlua::Result
     Ok(())
 }
 
-fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+pub(super) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_TEXTURE_SIDE);

@@ -11,10 +11,12 @@ drawn by the game, and, since 0.3, the world itself: reading blocks, light and w
 playing the game's sounds, particles, and how blocks are drawn. What is still to come is
 listed at the end. Native builds only: the browser build has no mods.
 
-Four mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
+Six mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
 small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
-API; `cave-sounds`, which reads blocks and light and plays a sound; and `falling-leaves`,
-which gives leaf blocks a model of its own and drops particles from them.
+API; `cave-sounds`, which reads blocks and light and plays a sound; `falling-leaves`,
+which gives leaf blocks a model of its own and drops particles from them; `better-light`,
+which colours the light of torches and lava; and `better-weather`, which puts clouds with
+depth and rain of its own in the game's place and plays a sound from its own pack.
 
 ## Installing a mod
 
@@ -264,7 +266,43 @@ end)
   called: the game shares the chunks near the player with the mods only while one of them
   reads. Write `if oxide.world.block(x, y, z) == 0` rather than `~= 0`-style tests that take
   nothing for air.
-- Sounds are the game's own, by Beta's names. A mod's own sound files are still to come.
+- `oxide.audio.play` plays the game's own sounds, by Beta's names. A mod's own sound, an
+  `.ogg` under `assets/`, can only be played over and over (`oxide.audio.loop`), as rain or
+  wind is; one-shot sounds of a mod's own are still to come.
+- `oxide.blocks.light(50, 0xFFD249)` colours a torch's light: the corners of the cube faces
+  that touch a torch are drawn in that colour, fading out a block away.
+
+### Weather
+
+`oxide.weather.set` puts weather of the mod's own in the game's place, as BetterWeather has
+it: clouds with depth, built from maps in the mod's pack, and rain that falls only under
+the clouds of a rain front. The game reads the maps, builds the clouds on another thread
+and draws them; the script names the maps and the options, and may ask what the weather is
+where the camera is.
+
+```lua
+local cloud = oxide.assets.tile("textures/cloud.png")
+oxide.weather.set({
+	main_shape = "textures/main_shape.png",
+	large_details = "textures/large_details.png",
+	variation = "textures/variation.png",
+	fronts = "textures/rain_fronts.png",
+	rain_density = "textures/rain_density.png",
+	cloud = cloud,
+})
+
+local rain = oxide.audio.loop("sounds/rain.ogg")
+oxide.events.on("tick", function()
+	local density, under_roof = oxide.weather.here()
+	rain:set((density or 0) * 0.5, if under_roof then 0.25 else 1)
+end)
+```
+
+While a mod's weather is set the game's own clouds, rain and storm-darkened sky are not
+drawn; what the world's weather does (in singleplayer, to fire and farmland) goes on. The
+world's rain is not lost, though: while it rains, a front of its strength lies over the
+whole of the mod's sky, so it rains under the thicker clouds, and the ground is splashed
+only where it does.
 
 ## The API
 
@@ -328,9 +366,13 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.world.weather() -> (number?, number?)` | `world.read` | How hard it is raining and thundering, each from 0 to 1. Beta counts it as raining above 0.2 and as thundering above 0.9. A Beta server tells its players of rain and never of thunder. |
 | `oxide.world.map(side: number?) -> Map` | `world.read` | A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4. |
 | `oxide.blocks.model(id: number, model: BlockModel?) -> ()` | `world.draw` | Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below. |
+| `oxide.blocks.light(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts. |
 | `oxide.blocks.on_display_tick(ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> ()` | `world.read` | Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options. |
 | `oxide.particles.spawn(particle: Particle) -> boolean` | `world.draw` | Adds a particle to the world: a tile of the terrain atlas that faces the camera, lit by where it is, and moves as Beta's particles do. False outside a world or when the mod has asked for 256 since the game's last turn; all the mods together have at most 1000 in the air, and none while particles are off in the options. The particle's fields are listed below. |
 | `oxide.audio.play(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean` | `audio` | Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing. |
+| `oxide.audio.loop(path: string) -> Loop` | `audio` | A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4. |
+| `oxide.weather.set(weather: Weather?) -> ()` | `world.draw` | Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything, as strong as it is, and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below. |
+| `oxide.weather.here() -> (number?, boolean?, number?)` | `world.read` | The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world. |
 | `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
 
@@ -420,6 +462,25 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `particle.color` | `number?` | A tint in `0xRRGGBB`; white if left out. |
 | `particle.flip` | `boolean?` | Drawn mirrored. Off if left out. |
 | `particle.collide` | `boolean?` | Blocks stop it, as they stop Beta's particles. On if left out. |
+
+| Weather | Type | What it does |
+| --- | --- | --- |
+| `weather.main_shape` | `string` | The map the clouds' outline is read from: a square PNG under `assets/`, as every map here. Only its blue channel is read, and it repeats in every direction. |
+| `weather.large_details` | `string` | The map that roughens the outline. |
+| `weather.variation` | `string` | The map that varies a cloud with height. |
+| `weather.fronts` | `string` | The map of rain fronts: where it is bright, clouds thicken and darken, and above a fifth it rains under them. |
+| `weather.rain_density` | `string` | A second map the fronts are multiplied by, so that most of the sky is fair. |
+| `weather.cloud` | `number` | The tile a cloud's cell is drawn from, from `oxide.assets.tile`: its alpha is the cell's shape. |
+| `weather.circles` | `{ number }?` | Six tiles, the frames of the ring a raindrop makes on still water. Without them no rings are drawn. |
+| `weather.vanilla_clouds` | `string?` | With this map the clouds are flat and shaped by it, as the game's own are, in place of the three maps above. |
+| `weather.clouds_speed` | `number?` | How fast the clouds drift south, in 32-block chunks a tick; 0.001 if left out, 0.1 at most. |
+| `weather.eternal_rain` | `boolean?` | A rain front covers the whole world. Off if left out. |
+| `weather.frequent_rain` | `boolean?` | The second map is left out, so fronts are larger and more common. Off if left out. |
+
+| Loop | Type | What it does |
+| --- | --- | --- |
+| `loop:set` | `(self: Loop, volume: number, pitch: number?) -> ()` | How loud it is beside the player's sound volume, from 0 (silent, and paused) to 4, and how fast it plays, from 0.25 to 2; 1 if left out. |
+| `loop:stop` | `(self: Loop) -> ()` | Ends the sound. The handle does nothing afterwards. |
 <!-- api:end -->
 
 ## Limits
@@ -438,6 +499,9 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 | Block models | 32 blocks a mod; whole cubes only | `blocks.model` raises an error |
 | Particles | 256 asked for between two of the game's turns; 1000 in the air for all the mods together | `particles.spawn` returns false; the rest are left out |
 | Sounds | 20 a second | `audio.play` returns false |
+| Looping sounds | 4 a mod; a file 4 MiB | `audio.loop` raises an error; a larger file is not in the pack |
+| Light colours | 64 blocks, or kinds of a block, a mod | `blocks.light` raises an error |
+| Weather | One for all the mods: the last loaded that set one | The others' are not drawn |
 | Display ticks | 256 a tick, of the blocks listened for | The rest are not told |
 | Block reads | 10 chunks from the player, a tick old at most | Nothing is returned |
 | Transforms | `d:push` 32 deep | `d:push` raises an error |
@@ -480,7 +544,9 @@ The design this follows (DocOps `docs/LUA_MODDING.md`) goes much further. Still 
 - Inventory reads; biomes, heights, raycasts and collisions; block changes and chunk loads
   as events; shapes and models of a mod's own drawn in the world; models for blocks that
   are not whole cubes; particles from a mod's own sheet rather than the atlas's free tiles.
-- A mod's own sounds; the camera; animations; a movement profile.
+- One-shot sounds of a mod's own; the camera; animations; a movement profile.
+- Light colours that spread as light does, rather than a block from their source; a say
+  for mods in smooth lighting's shading.
 - Mods sent by servers, signed and downloaded over the Hydra channel; feature blocks;
   messages between a mod and a server's plugins.
 - Mods talking to each other. `depends` only orders them for now.

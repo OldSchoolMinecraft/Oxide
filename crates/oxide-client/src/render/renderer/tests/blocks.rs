@@ -1160,3 +1160,77 @@ fn falling_leaves_mod_renders() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// The BetterLight mod from `mods/`, run by the real mod host: a floor with a torch, a lit
+/// redstone torch, glowstone and lava, as the game draws it and as the mod does, at night.
+/// The pictures go to `.local/screenshots/better-light/`. It sets the mesher's light
+/// colours, which every mesh in the process reads: run it by itself.
+#[test]
+#[ignore = "GPU: captures the BetterLight mod's coloured glow; run it by itself"]
+fn better_light_mod_renders() -> Result<()> {
+    use crate::modding::mod_host::ModHost;
+    use glam::{IVec3, Vec3};
+    let atlas = vanilla_test_atlas()?;
+    let root = std::env::temp_dir().join(format!("oxide-gpu-better-light-{}", std::process::id()));
+    let installed = root.join("mods/local/better-light");
+    std::fs::create_dir_all(installed.join("scripts"))?;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/better-light");
+    for file in ["mod.json", "scripts/main.luau"] {
+        std::fs::copy(source.join(file), installed.join(file))?;
+    }
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+    let lights = host.take_light_colors().context("the mod set no colours")?;
+
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    // Night: the sky gives four of its fifteen.
+    terrain.lighting.sky_subtracted = 11;
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 63, z), crate::block::STONE, 0);
+        }
+    }
+    for x in 10..13 {
+        for z in 9..12 {
+            terrain.set_remote_block(IVec3::new(x, 63, z), crate::block::LAVA_STILL, 0);
+        }
+    }
+    terrain.set_remote_block(IVec3::new(4, 64, 6), crate::block::TORCH, 5);
+    terrain.set_remote_block(IVec3::new(7, 64, 9), 76, 5);
+    terrain.set_remote_block(IVec3::new(4, 64, 11), crate::block::GLOWSTONE, 0);
+    terrain.set_remote_block(IVec3::new(8, 64, 5), crate::block::STONE, 0);
+    terrain.set_remote_block(IVec3::new(8, 65, 5), crate::block::STONE, 0);
+    terrain.set_remote_block(IVec3::new(8, 65, 6), crate::block::TORCH, 3);
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 70., 17.), Vec3::new(8., 63., 8.));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/better-light");
+    std::fs::create_dir_all(&dir)?;
+    let capture = |mesh: &Mesh| -> Result<image::RgbaImage> {
+        let mut renderer = pollster::block_on(Renderer::new(None, mesh, &atlas, (854, 480)))?;
+        renderer.set_environment(&terrain, 18_000, 0., Vec3::new(8., 70., 17.));
+        renderer.update_camera(&camera);
+        renderer.capture_image()
+    };
+    let plain = capture(&Mesh::build(&terrain))?;
+    plain.save(dir.join("plain.png"))?;
+    crate::mesh::set_light_colors(Some(crate::mesh::LightColors::new(
+        lights
+            .into_iter()
+            .map(|(block, color)| (block, crate::biome::rgb(color))),
+    )));
+    let coloured = Mesh::build(&terrain);
+    crate::mesh::set_light_colors(None);
+    let lit = capture(&coloured)?;
+    lit.save(dir.join("coloured.png"))?;
+    let changed = plain
+        .pixels()
+        .zip(lit.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    println!("the lights changed {changed} pixels");
+    anyhow::ensure!(changed > 2_000, "the mod changed {changed} pixels");
+    drop(host);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

@@ -149,6 +149,7 @@ impl Atmosphere {
             clouds: DynamicMesh::default(),
             show_clouds: true,
             cloud_topology: None,
+            volume: cloud_volume::Volume::new(device, &pipeline_layout, shader, format),
             started: web_time::Instant::now(),
             texture_size: [256; 2],
             enabled: false,
@@ -198,6 +199,18 @@ impl Atmosphere {
             ],
             cloud_origin: clouds.origin,
             cloud_uv: clouds.uv,
+            volume_origin: [
+                self.volume.origin[0],
+                self.volume.origin[1],
+                self.volume.origin[2],
+                2.,
+            ],
+            volume_tile: [
+                f32::from(self.volume.tile % 16),
+                f32::from(self.volume.tile / 16),
+                0.,
+                0.,
+            ],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         upload_mesh(
@@ -206,6 +219,14 @@ impl Atmosphere {
             &mut self.sunrise,
             &crate::sky::sunrise(self.angle / std::f32::consts::TAU),
         );
+        // A mod's clouds stand in for the game's, which are not built while they do.
+        if self.volume.active {
+            if self.cloud_topology.is_some() {
+                self.cloud_topology = None;
+                self.clouds = DynamicMesh::default();
+            }
+            return 0;
+        }
         if !self.show_clouds || self.cloud_topology == Some(clouds.topology) {
             return 0;
         }

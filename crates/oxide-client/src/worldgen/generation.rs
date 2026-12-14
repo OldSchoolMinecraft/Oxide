@@ -30,12 +30,12 @@ fn fade(t: f64) -> f64 {
 }
 
 /// NoiseGeneratorPerlin: improved Perlin noise with a seeded offset and permutation.
-struct Perlin {
+pub(crate) struct Perlin {
     offset: [f64; 3],
     p: [usize; 512],
 }
 impl Perlin {
-    fn new(random: &mut JavaRandom) -> Self {
+    pub(crate) fn new(random: &mut JavaRandom) -> Self {
         let offset = [
             random.double() * 256.,
             random.double() * 256.,
@@ -78,7 +78,7 @@ impl Perlin {
         (if h & 1 == 0 { u } else { -u }) + if h & 2 == 0 { v } else { -v }
     }
     /// NoiseGeneratorPerlin.generateNoise at one point.
-    fn point(&self, x: f64, y: f64, z: f64) -> f64 {
+    pub(crate) fn point(&self, x: f64, y: f64, z: f64) -> f64 {
         let p = &self.p;
         let (hx, x, u) = self.axis(x, 0);
         let (hy, y, v) = self.axis(y, 1);

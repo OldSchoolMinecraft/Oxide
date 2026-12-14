@@ -75,6 +75,38 @@ export type Particle = {
 	collide: boolean?,
 }
 
+export type Weather = {
+	-- The map the clouds' outline is read from: a square PNG under `assets/`, as every map here. Only its blue channel is read, and it repeats in every direction.
+	main_shape: string,
+	-- The map that roughens the outline.
+	large_details: string,
+	-- The map that varies a cloud with height.
+	variation: string,
+	-- The map of rain fronts: where it is bright, clouds thicken and darken, and above a fifth it rains under them.
+	fronts: string,
+	-- A second map the fronts are multiplied by, so that most of the sky is fair.
+	rain_density: string,
+	-- The tile a cloud's cell is drawn from, from `oxide.assets.tile`: its alpha is the cell's shape.
+	cloud: number,
+	-- Six tiles, the frames of the ring a raindrop makes on still water. Without them no rings are drawn.
+	circles: { number }?,
+	-- With this map the clouds are flat and shaped by it, as the game's own are, in place of the three maps above.
+	vanilla_clouds: string?,
+	-- How fast the clouds drift south, in 32-block chunks a tick; 0.001 if left out, 0.1 at most.
+	clouds_speed: number?,
+	-- A rain front covers the whole world. Off if left out.
+	eternal_rain: boolean?,
+	-- The second map is left out, so fronts are larger and more common. Off if left out.
+	frequent_rain: boolean?,
+}
+
+export type Loop = {
+	-- How loud it is beside the player's sound volume, from 0 (silent, and paused) to 4, and how fast it plays, from 0.25 to 2; 1 if left out.
+	set: (self: Loop, volume: number, pitch: number?) -> (),
+	-- Ends the sound. The handle does nothing afterwards.
+	stop: (self: Loop) -> (),
+}
+
 export type Image = {
 	-- The image's width in pixels.
 	width: number,
@@ -279,6 +311,8 @@ declare oxide: {
 	blocks: {
 		-- Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below.
 		model: (id: number, model: BlockModel?) -> (),
+		-- Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts.
+		light: (id: number, color: number?, metadata: number?) -> (),
 		-- Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options.
 		on_display_tick: (ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> (),
 	},
@@ -289,6 +323,14 @@ declare oxide: {
 	audio: {
 		-- Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing.
 		play: (sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean,
+		-- A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4.
+		loop: (path: string) -> Loop,
+	},
+	weather: {
+		-- Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything, as strong as it is, and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below.
+		set: (weather: Weather?) -> (),
+		-- The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world.
+		here: () -> (number?, boolean?, number?),
 	},
 	camera: {
 		-- Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world.

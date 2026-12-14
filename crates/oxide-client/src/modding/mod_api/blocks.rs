@@ -10,7 +10,9 @@ use super::Context;
 use crate::{
     ambient_particles::ModParticle,
     mesh::{BlockModel, Cross},
-    modding::mod_events::{MAX_BLOCK_MODELS, MAX_PARTICLE_SPAWNS, MAX_SUBSCRIPTIONS},
+    modding::mod_events::{
+        MAX_BLOCK_MODELS, MAX_LIGHT_COLORS, MAX_PARTICLE_SPAWNS, MAX_SUBSCRIPTIONS,
+    },
 };
 
 /// A block's id from a script's number: a block Beta has, not air.
@@ -186,6 +188,56 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
             Ok(())
         })?,
+    )?;
+    let lighting = context.clone();
+    blocks.raw_set(
+        "light",
+        lua.create_function(
+            move |_, (id, color, metadata): (f64, Option<f64>, Option<f64>)| {
+                let id = block_id(id)?;
+                if crate::lighting::properties(id).emission == 0 {
+                    return Err(mlua::Error::runtime(format!(
+                        "block {id} gives no light: only a block that does can have its light coloured"
+                    )));
+                }
+                let metadata = match metadata {
+                    None => None,
+                    Some(value) if value.fract() == 0. && (0. ..=15.).contains(&value) => {
+                        Some(value as u8)
+                    }
+                    Some(_) => {
+                        return Err(mlua::Error::runtime(
+                            "a block's metadata is from 0 to 15",
+                        ));
+                    }
+                };
+                let key = (id, metadata);
+                let mut state = lighting.state.borrow_mut();
+                match color {
+                    None => {
+                        state.lights_changed |= state.light_colors.remove(&key).is_some();
+                    }
+                    Some(color) if color.fract() == 0. && (0. ..=16_777_215.).contains(&color) => {
+                        if !state.light_colors.contains_key(&key)
+                            && state.light_colors.len() >= MAX_LIGHT_COLORS
+                        {
+                            return Err(mlua::Error::runtime(format!(
+                                "a mod colours the light of at most {MAX_LIGHT_COLORS} blocks"
+                            )));
+                        }
+                        if state.light_colors.insert(key, color as u32) != Some(color as u32) {
+                            state.lights_changed = true;
+                        }
+                    }
+                    Some(_) => {
+                        return Err(mlua::Error::runtime(
+                            "a light's colour is 0xRRGGBB, or nil for none",
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?,
     )?;
     let watching = context.clone();
     blocks.raw_set(

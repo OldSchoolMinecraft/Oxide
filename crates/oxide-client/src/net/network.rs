@@ -682,6 +682,10 @@ impl Session {
         self.world_time
             .wrapping_add((self.time_received.elapsed().as_secs_f64() * 20.) as i64)
     }
+    /// `visual_time` with the part of a tick, for what moves smoothly with the world's time.
+    pub fn visual_time_exact(&self) -> f64 {
+        self.world_time as f64 + self.time_received.elapsed().as_secs_f64() * 20.
+    }
     pub fn visual_rain_strength(&self) -> f32 {
         self.storm[0]
     }

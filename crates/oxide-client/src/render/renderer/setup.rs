@@ -440,6 +440,8 @@ impl Renderer {
             sky_color: [0.5, 0.65, 1., 1.],
             fog_color: [0.75, 0.85, 1., 1.],
             storm: (0., 0),
+            mod_weather: None,
+            weather_fog: 1.,
             fog_light: (1., web_time::Instant::now()),
             hand_brightness: 1.,
             hand_view: glam::Mat4::IDENTITY,

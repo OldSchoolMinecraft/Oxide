@@ -734,3 +734,190 @@ fn a_cross_keeps_its_shape_far_from_the_origin() {
         assert!((high - low - glam::Vec3::splat(1.54)).abs().max_element() < 1e-6);
     }
 }
+
+/// BetterLight's colours for a torch and a lit redstone torch.
+fn torch_light() -> LightColors {
+    LightColors::new([
+        ((block::TORCH, None), [1., 0.82, 0.29]),
+        ((76, None), [1., 0., 0.]),
+        // One kind of wool alone, to check a colour by metadata.
+        ((block::WOOL, Some(3)), [0., 0., 1.]),
+    ])
+}
+
+/// The stone at `pos` as its faces are with these lights about: each face's four corners.
+fn lit_faces(terrain: &Terrain, pos: IVec3, colors: Option<LightColors>) -> Vec<Vertex> {
+    let mut climate = ColumnClimate([None; 256], colors.map(Arc::new));
+    let mut mesh = Mesh::default();
+    mesh.block_box(
+        terrain,
+        &mut climate,
+        pos,
+        terrain.block(pos),
+        0,
+        BoundingBox {
+            min: glam::DVec3::ZERO,
+            max: glam::DVec3::ONE,
+        },
+    );
+    mesh.vertices
+}
+
+#[test]
+fn corners_that_touch_a_coloured_light_take_its_colour() {
+    let floor = IVec3::new(5, 64, 5);
+    let mut terrain = fixture(&[
+        (floor, block::STONE),
+        (floor + IVec3::X, block::STONE),
+        (floor + IVec3::X * 2, block::STONE),
+        (floor + IVec3::Y, block::TORCH),
+    ]);
+    terrain.set_remote_block(floor + IVec3::Y, block::TORCH, 5);
+    let plain = lit_faces(&terrain, floor, None);
+    let lit = lit_faces(&terrain, floor, Some(torch_light()));
+    assert_eq!(plain.len(), lit.len());
+    let top = |v: &&Vertex| v.position[1] == 65.;
+    // The block under the torch: every corner of its top is the torch's colour at full
+    // light, by the GPU, so the hour does not change it and nothing is baked.
+    for (plain, lit) in plain.iter().zip(&lit).filter(|(plain, _)| top(plain)) {
+        assert_eq!(lit.tint, [1., 0.82, 0.29]);
+        assert!(lit.shade < 0.);
+        assert_eq!(lit.lit_shade(0, 0), 1.);
+        assert_eq!(lit.lit_shade(11, 0), 1.);
+        assert_eq!(lit.atlas_tile(), plain.atlas_tile());
+        assert_eq!(
+            (lit.position, lit.uv, lit.mode),
+            (plain.position, plain.uv, plain.mode)
+        );
+    }
+    // Its bottom corners touch no light and are as they were.
+    for (plain, lit) in plain
+        .iter()
+        .zip(&lit)
+        .filter(|(plain, _)| plain.position[1] == 64.)
+    {
+        assert_eq!(
+            (lit.tint, lit.shade, lit.tile),
+            (plain.tint, plain.shade, plain.tile)
+        );
+    }
+    // The next block along: the two corners it shares with the torch's block glow, the far
+    // two do not; and the block after that is untouched.
+    let next = lit_faces(&terrain, floor + IVec3::X, Some(torch_light()));
+    for v in next.iter().filter(top) {
+        let near = v.position[0] == 6.;
+        assert_eq!(v.tint == [1., 0.82, 0.29], near, "{:?}", v.position);
+    }
+    let far = lit_faces(&terrain, floor + IVec3::X * 2, Some(torch_light()));
+    assert_eq!(
+        far.iter().map(|v| v.tint).collect::<Vec<_>>(),
+        lit_faces(&terrain, floor + IVec3::X * 2, None)
+            .iter()
+            .map(|v| v.tint)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn lights_add_up_and_follow_metadata() {
+    let at = IVec3::new(5, 64, 5);
+    let colors = torch_light();
+    // Wool of another colour has no light; wool 3 has.
+    let mut terrain = fixture(&[(at, block::STONE), (at + IVec3::Y, block::WOOL)]);
+    assert!(colors.glow(&terrain, at, glam::Vec3::ONE).is_none());
+    terrain.set_remote_block(at + IVec3::Y, block::WOOL, 3);
+    assert_eq!(
+        colors.glow(&terrain, at, glam::Vec3::ONE),
+        Some(([0., 0., 1.], 1.))
+    );
+    // A dim blue alone would give way only in part: the share is its saturation.
+    let dim = LightColors::new([((block::WOOL, None), [0.25, 0.25, 0.375])]);
+    let (glow, share) = dim.glow(&terrain, at, glam::Vec3::ONE).unwrap();
+    assert_eq!(glow, [0.25, 0.25, 0.375]);
+    assert_eq!(share, 0.5);
+    // Two torches at one corner: past one in green, the sum is brought back toward one.
+    let mut terrain = fixture(&[
+        (at, block::STONE),
+        (at + IVec3::Y, block::TORCH),
+        (at + IVec3::new(1, 1, 0), block::TORCH),
+    ]);
+    terrain.set_remote_block(at + IVec3::Y, block::TORCH, 5);
+    let (glow, share) = colors
+        .glow(&terrain, at, glam::Vec3::new(1., 1., 0.))
+        .unwrap();
+    let sum = glam::Vec3::new(2., 1.64, 0.58);
+    let length = (sum.length() - 1.) * 0.3 + 1.;
+    assert!(
+        (glam::Vec3::from_array(glow) - sum / length)
+            .abs()
+            .max_element()
+            < 1e-6
+    );
+    assert_eq!(share, 1.);
+    // A corner half way up a block looks at the blocks half a block either side of it.
+    assert!(
+        colors
+            .glow(&terrain, at, glam::Vec3::new(0., 0.5, 0.))
+            .is_some()
+    );
+    assert!(
+        colors
+            .glow(&terrain, at, glam::Vec3::new(0., 0., 0.))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_dim_light_is_baked_with_the_corners_own_light() {
+    let at = IVec3::new(5, 64, 5);
+    let mut terrain = fixture(&[(at, block::STONE), (at + IVec3::Y, block::WOOL)]);
+    terrain.set_remote_block(at + IVec3::Y, block::WOOL, 0);
+    let dim = || LightColors::new([((block::WOOL, None), [0.25, 0.25, 0.375])]);
+    let plain = lit_faces(&terrain, at, None);
+    for sky in [0, 11] {
+        terrain.lighting.sky_subtracted = sky;
+        let lit = lit_faces(&terrain, at, Some(dim()));
+        // A side face: its top corners touch the wool.
+        let (plain, lit) = plain
+            .iter()
+            .zip(&lit)
+            .find(|(plain, _)| plain.position == [6., 65., 6.] && plain.uv[1] == 0.)
+            .unwrap();
+        // Half the corner's own light at this hour and half the glow, with no more light
+        // to come from the GPU.
+        let own = plain.lit_shade(sky, 0);
+        assert_eq!(lit.shade, 1.);
+        assert_eq!(lit.tile, plain.atlas_tile());
+        for channel in 0..3 {
+            let expected = own * 0.5 + [0.25, 0.25, 0.375][channel] * 0.5;
+            assert!((lit.tint[channel] - expected).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn sections_near_a_coloured_light_are_meshed_block_by_block() {
+    let colors = torch_light();
+    let mut blocks = Vec::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks.push((IVec3::new(x, 40, z), block::STONE));
+            blocks.push((IVec3::new(x + 16, 40, z), block::STONE));
+        }
+    }
+    let mut terrain = fixture(&blocks);
+    assert!(!colors.near_section(&terrain, (0, 0), 2));
+    // A torch in the chunk beside it, against the border, and one section up.
+    terrain.set_remote_block(IVec3::new(16, 48, 3), block::TORCH, 5);
+    assert!(colors.near_section(&terrain, (1, 0), 3));
+    assert!(
+        colors.near_section(&terrain, (0, 0), 3),
+        "across the chunk's side"
+    );
+    assert!(
+        colors.near_section(&terrain, (1, 0), 2),
+        "from the section above"
+    );
+    assert!(!colors.near_section(&terrain, (1, 0), 1));
+    assert!(!colors.near_section(&terrain, (0, 0), 0));
+}

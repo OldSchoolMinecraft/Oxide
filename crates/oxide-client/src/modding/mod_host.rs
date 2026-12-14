@@ -19,8 +19,8 @@ use super::{
     mod_api::{Budget, CallError, Failure, Pointer, Vm},
     mod_console::Console,
     mod_events::{
-        Event, HostView, Level, MAX_DISPLAY_TICKS, MapRequest, ModCommand, ModState, SoundRequest,
-        TextureUpload, TileSlot,
+        Event, HostView, Level, LoopCommand, MAX_DISPLAY_TICKS, MapRequest, ModCommand, ModState,
+        SoundRequest, TextureUpload, TileSlot,
     },
     mod_pack::{self, Pack},
     mod_store::{Choices, Storage},
@@ -152,6 +152,9 @@ pub struct ModHost {
     /// The mods' atlas tiles or block models changed since the game last took them.
     tiles_dirty: bool,
     models_dirty: bool,
+    lights_dirty: bool,
+    weather_dirty: bool,
+    loop_commands: Vec<LoopCommand>,
     particles: Vec<ModParticle>,
     sounds: Vec<SoundRequest>,
 }
@@ -191,6 +194,9 @@ impl ModHost {
             world_until: 0.,
             tiles_dirty: false,
             models_dirty: false,
+            lights_dirty: false,
+            weather_dirty: false,
+            loop_commands: Vec::new(),
             particles: Vec::new(),
             sounds: Vec::new(),
         }
@@ -347,6 +353,8 @@ impl ModHost {
                 // The game takes back the atlas tiles and the block models.
                 self.tiles_dirty = true;
                 self.models_dirty = true;
+                self.lights_dirty = true;
+                self.weather_dirty = true;
                 // What the VMs hold may be half changed: they are left as they are, not
                 // dropped.
                 std::mem::forget(std::mem::take(&mut self.slots));
@@ -560,6 +568,17 @@ impl ModHost {
         // Its atlas tiles and its block models go with it.
         self.tiles_dirty |= !state.tiles.is_empty();
         self.models_dirty |= !state.models.is_empty();
+        self.lights_dirty |= !state.light_colors.is_empty();
+        self.weather_dirty |= state.weather.is_some();
+        // Its looping sounds end with it; what it had still to ask of them is not needed.
+        self.loop_commands.retain(|command| {
+            let (LoopCommand::Start { id, .. }
+            | LoopCommand::Set { id, .. }
+            | LoopCommand::Stop { id }) = command;
+            !state.loops.contains(id)
+        });
+        self.loop_commands
+            .extend(state.loops.iter().map(|id| LoopCommand::Stop { id: *id }));
         // Its textures go with it; pixels it had still to hand over are not needed.
         self.dropped
             .extend(state.textures.iter().map(|texture| texture.id));
@@ -605,6 +624,9 @@ impl ModHost {
             }
             self.tiles_dirty |= std::mem::take(&mut state.tiles_changed);
             self.models_dirty |= std::mem::take(&mut state.models_changed);
+            self.lights_dirty |= std::mem::take(&mut state.lights_changed);
+            self.weather_dirty |= std::mem::take(&mut state.weather_changed);
+            self.loop_commands.append(&mut state.loop_commands);
             let room = PARTICLES_WAITING.saturating_sub(self.particles.len());
             self.particles.extend(state.particles.drain(..).take(room));
             state.particles.clear();
@@ -862,6 +884,39 @@ impl ModHost {
                 .flat_map(|slot| slot.state.borrow().models.clone())
                 .collect()
         })
+    }
+
+    /// The colours the running mods give the light of blocks, as `0xRRGGBB`, if they
+    /// changed since this was last asked. Where two mods colour a light, the one loaded
+    /// later wins.
+    pub fn take_light_colors(&mut self) -> Option<BTreeMap<(u8, Option<u8>), u32>> {
+        std::mem::take(&mut self.lights_dirty).then(|| {
+            self.slots
+                .iter()
+                .filter(|slot| slot.vm.is_some())
+                .flat_map(|slot| slot.state.borrow().light_colors.clone())
+                .collect()
+        })
+    }
+
+    /// The weather a running mod puts in the game's place, if that changed since this was
+    /// last asked: `Some(None)` when none does any more. Where two mods set one, the one
+    /// loaded later wins.
+    pub fn take_weather(
+        &mut self,
+    ) -> Option<Option<std::sync::Arc<super::mod_weather::WeatherSpec>>> {
+        std::mem::take(&mut self.weather_dirty).then(|| {
+            self.slots
+                .iter()
+                .filter(|slot| slot.vm.is_some())
+                .filter_map(|slot| slot.state.borrow().weather.clone())
+                .last()
+        })
+    }
+
+    /// What the mods asked of their looping sounds, in the order they asked.
+    pub fn take_loop_commands(&mut self) -> Vec<LoopCommand> {
+        std::mem::take(&mut self.loop_commands)
     }
 
     /// The particles and the sounds the mods asked for.

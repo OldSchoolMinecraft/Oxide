@@ -9,3 +9,4 @@ pub mod mod_map;
 pub mod mod_pack;
 pub mod mod_store;
 pub mod mod_ui;
+pub mod mod_weather;

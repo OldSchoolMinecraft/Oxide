@@ -629,6 +629,8 @@ struct Atmosphere {
     celestial: vec4<u32>,
     cloud_origin: vec4<f32>,
     cloud_uv: vec4<f32>,
+    volume_origin: vec4<f32>,
+    volume_tile: vec4<f32>,
 }
 @group(1) @binding(1) var<uniform> atmosphere: Atmosphere;
 struct SkyVertex {
@@ -724,6 +726,36 @@ fn fs_clouds(in: SkyVertex) -> @location(0) vec4<f32> {
     return vec4(mix(texel.rgb*tint,camera.fog.rgb,fog),alpha);
 }
 
+// A mod's clouds: every cell is the same six quads, placed by its instance and coloured by
+// it, cut out by the alpha of one terrain atlas tile and tinted with the game's cloud colour.
+struct VolumeVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) distance: f32,
+}
+@vertex
+fn vs_cloud_volume(@location(0) corner: vec3<f32>, @location(1) uv: vec2<f32>,
+    @location(2) cell: vec3<f32>, @location(3) color: vec4<f32>) -> VolumeVertex {
+    let relative = atmosphere.volume_origin.xyz + (cell + corner) * atmosphere.volume_origin.w;
+    var out: VolumeVertex;
+    out.position = camera.relative_view_projection * vec4(relative, 1.0);
+    out.uv = uv;
+    out.color = color.rgb;
+    out.distance = length(relative);
+    return out;
+}
+@fragment
+fn fs_cloud_volume(in: VolumeVertex) -> @location(0) vec4<f32> {
+    let side = vec2<f32>(textureDimensions(atlas)) / 16.0;
+    let at = (atmosphere.volume_tile.xy + clamp(in.uv, vec2(0.0), vec2(0.9999))) * side;
+    let texel = textureLoad(atlas, vec2<i32>(at), 0);
+    if texel.a < 0.1 {discard;}
+    let tint = floor(clamp(atmosphere.cloud.rgb * in.color, vec3(0.0), vec3(1.0)) * 255.0) / 255.0;
+    let fog = fog_amount(in.distance);
+    return vec4(mix(tint, camera.fog.rgb, fog), 1.0);
+}
+
 // Weather geometry is already relative to the view position, independently of
 // the entity batch origin. Texture V wraps to animate the falling rain sheets.
 struct RainVertex {
@@ -736,15 +768,27 @@ struct RainVertex {
 }
 @vertex
 fn vs_weather(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
-    @location(2) tint: vec3<f32>, @location(3) alpha: f32,@location(4) mode:f32) -> RainVertex {
+    @location(2) tint: vec3<f32>, @location(3) alpha: f32,@location(4) mode:f32,
+    @location(5) tile: u32) -> RainVertex {
     var out: RainVertex;
     out.position=camera.relative_view_projection*vec4(position,1.0);
     out.uv=uv;out.alpha=alpha;out.distance=abs(out.position.w);out.light=tint.x;out.layer=select(12,16,mode>0.5);
+    // A mod's weather draws rings on water from a tile of the terrain atlas: mode 2.
+    if mode>1.5 {out.layer=-1-i32(tile);}
     return out;
+}
+fn weather_texel(in: RainVertex) -> vec4<f32> {
+    if in.layer<0 {
+        let tile=u32(-1-in.layer);
+        let side=vec2<f32>(textureDimensions(atlas))/16.0;
+        let at=(vec2(f32(tile%16u),f32(tile/16u))+clamp(in.uv,vec2(0.0),vec2(0.9999)))*side;
+        return textureLoad(atlas,vec2<i32>(at),0);
+    }
+    return textureLoad(ui_textures,vec2<i32>(fract(in.uv)*f32(textureDimensions(ui_textures).x)),in.layer,0);
 }
 @fragment
 fn fs_weather(in: RainVertex) -> @location(0) vec4<f32> {
-    let texel=textureLoad(ui_textures,vec2<i32>(fract(in.uv)*f32(textureDimensions(ui_textures).x)),in.layer,0);
+    let texel=weather_texel(in);
     let alpha=texel.a*in.alpha;
     if alpha<=0.01 {discard;}
     let fog=fog_amount(in.distance);

@@ -1710,3 +1710,114 @@ fn the_cave_sounds_port_plays_in_the_dark_on_servers() {
     drop(host);
     cleanup(&root);
 }
+
+#[test]
+fn the_better_light_port_colours_the_lights() {
+    let (root, mut host) = bundled("host-better-light", "better-light");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("BetterLight", "0.11.0", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    // DeMixined.inject$Minecraft$1: fire, torch, glowstone and both lavas warm, the lit
+    // redstone torch red.
+    let lights = host.take_light_colors().expect("the mod set colours");
+    let expected: BTreeMap<(u8, Option<u8>), u32> = [10, 11, 50, 51, 89]
+        .into_iter()
+        .map(|id| ((id, None), 0xFFD249))
+        .chain([((76, None), 0xFF0000)])
+        .collect();
+    assert_eq!(lights, expected);
+    assert!(host.take_light_colors().is_none(), "taken once");
+    // Switched off, the game is given its own light back.
+    assert!(host.set_enabled("better-light", false).is_ok());
+    assert_eq!(host.take_light_colors(), Some(BTreeMap::new()));
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
+fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
+    use crate::modding::mod_events::{FREE_TILES, LoopCommand, WeatherHere};
+    let (root, mut host) = bundled("host-better-weather", "better-weather");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("BetterWeather", "0.1.0", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    // The cloud's picture and the six frames of the rings, in the atlas's free tiles.
+    let tiles = host.take_tiles().expect("the mod filled tiles");
+    assert_eq!(
+        tiles.iter().map(|slot| slot.tile).collect::<Vec<_>>(),
+        FREE_TILES[..7]
+    );
+    assert_eq!((tiles[0].width, tiles[0].height), (32, 32));
+    assert!(
+        tiles[1..]
+            .iter()
+            .all(|slot| (slot.width, slot.height) == (16, 16))
+    );
+    // Its weather: the original's maps and its config's defaults.
+    let weather = host
+        .take_weather()
+        .expect("the weather changed")
+        .expect("the mod set one");
+    assert_eq!(weather.cloud_tile, FREE_TILES[0]);
+    assert_eq!(
+        weather.circle_tiles,
+        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame]))
+    );
+    assert_eq!(*weather, {
+        let mut expected = crate::modding::mod_weather::tests::better_weather();
+        expected.cloud_tile = weather.cloud_tile;
+        expected.circle_tiles = weather.circle_tiles;
+        expected
+    });
+    assert!(host.take_weather().is_none(), "taken once");
+    // The rain's sound is made ready, silent.
+    let commands = host.take_loop_commands();
+    let [LoopCommand::Start { id, clip }] = &commands[..] else {
+        panic!("{commands:?}");
+    };
+    assert!(clip.starts_with(b"OggS") && clip.len() > 100_000);
+    // WeatherSounds.updateSound: half the rain about, low under a roof, nothing in the dry.
+    let heard = |host: &mut ModHost, weather: Option<WeatherHere>| {
+        let view = HostView {
+            weather,
+            ..in_world()
+        };
+        step(host, &view, 0.05);
+        host.take_loop_commands()
+    };
+    let here = |rain: f32, roof: bool| {
+        Some(WeatherHere {
+            rain,
+            roof,
+            cloud: 0.,
+        })
+    };
+    let set = |volume: f32, pitch: f32| {
+        vec![LoopCommand::Set {
+            id: *id,
+            volume,
+            pitch,
+        }]
+    };
+    assert_eq!(heard(&mut host, here(0., false)), set(0., 1.));
+    assert_eq!(heard(&mut host, here(0.5, false)), set(0.25, 1.));
+    assert_eq!(heard(&mut host, here(0.5, false)), [], "no change");
+    assert_eq!(heard(&mut host, here(1., true)), set(0.5, 0.25));
+    assert_eq!(heard(&mut host, None), set(0., 1.));
+    healthy_mod(&mut host, "better-weather");
+    // Switched off: the game's weather back, the sound ended, the tiles given up.
+    assert!(host.set_enabled("better-weather", false).is_ok());
+    assert_eq!(host.take_weather(), Some(None));
+    assert_eq!(host.take_loop_commands(), [LoopCommand::Stop { id: *id }]);
+    assert_eq!(host.take_tiles(), Some(Vec::new()));
+    drop(host);
+    cleanup(&root);
+}

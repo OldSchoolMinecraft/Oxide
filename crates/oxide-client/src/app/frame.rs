@@ -299,11 +299,14 @@ impl App {
             self.hud.look = self.appearances.look(&self.options.username);
             renderer.set_local_look(self.hud.look);
         }
+        // A mod's weather stands in for the game's rain and storm.
+        let mod_weather = self.mod_weather_on();
         if let Some(renderer) = &mut self.renderer {
             if let Some(terrain) = terrain {
                 renderer.set_storm(
                     self.remote
                         .as_ref()
+                        .filter(|_| !mod_weather)
                         .map_or(0., |s| s.visual_thunder_strength()),
                     self.gui.options.render_distance,
                 );
@@ -314,6 +317,7 @@ impl App {
                         .map_or(self.options.time, |s| s.visual_time()),
                     self.remote
                         .as_ref()
+                        .filter(|_| !mod_weather)
                         .map_or(0., |s| s.visual_rain_strength()),
                     view.position,
                 );
@@ -581,6 +585,9 @@ impl App {
             .map(|s| &s.terrain)
             .or(self.offline.as_ref());
         let particles_started = Instant::now();
+        // Under a mod's weather rain splashes only where that weather has it fall, which is
+        // not everywhere at once: under some clouds and not others.
+        let mod_rain = self.mod_rain();
         if let (Some(terrain), Some(renderer)) = (terrain, &mut self.renderer) {
             let origin = view.precise_position();
             // Reduced spawns half as many particles and ticks them at full speed.
@@ -590,15 +597,25 @@ impl App {
                 if let Some(session) = &self.remote {
                     self.ambient.tnt_smoke(f64::from(dt), &session.entities);
                 }
-                self.ambient.advance_rain(
-                    f64::from(dt),
-                    terrain,
-                    origin,
-                    self.remote
-                        .as_ref()
-                        .map_or(0., |s| s.visual_rain_strength()),
-                    self.gui.options.fancy,
-                );
+                match &mod_rain {
+                    Some(wet) => self.ambient.advance_rain_where(
+                        f64::from(dt),
+                        terrain,
+                        origin,
+                        1.,
+                        self.gui.options.fancy,
+                        wet,
+                    ),
+                    None => self.ambient.advance_rain(
+                        f64::from(dt),
+                        terrain,
+                        origin,
+                        self.remote
+                            .as_ref()
+                            .map_or(0., |s| s.visual_rain_strength()),
+                        self.gui.options.fancy,
+                    ),
+                }
             } else {
                 self.ambient.clear();
             }

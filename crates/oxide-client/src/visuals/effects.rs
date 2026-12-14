@@ -32,6 +32,11 @@ pub struct Effects {
     /// `pet::sounds::generation` when the pets' own sounds were last read.
     pet_sounds: u64,
     sinks: Vec<ActiveSound>,
+    /// The mods' sounds that play over and over, by the host's name for each: the sink,
+    /// and how loud the mod has it beside the sound volume.
+    loops: BTreeMap<u32, (Sink, f32)>,
+    /// Those still being decoded, and what was asked of them meanwhile.
+    loading: Vec<(u32, std::sync::mpsc::Receiver<LoopClip>, f32, f32)>,
     sound_volume: f32,
     music_volume: f32,
     music: Vec<PathBuf>,
@@ -109,6 +114,8 @@ impl Effects {
             world_audio: Default::default(),
             last_world_audio: web_time::Instant::now(),
             sinks: Vec::new(),
+            loops: BTreeMap::new(),
+            loading: Vec::new(),
             sound_volume: 1.,
             music_volume: 1.,
             music,
@@ -158,6 +165,9 @@ impl Effects {
         self.music_volume = f32::from(music) / 100.;
         for active in &self.sinks {
             active.sink.set_volume(active.volume * self.sound_volume);
+        }
+        for (sink, volume) in self.loops.values() {
+            sink.set_volume(volume * self.sound_volume);
         }
         if let Some(sink) = &self.music_sink {
             sink.set_volume(self.music_volume);
@@ -240,8 +250,80 @@ impl Effects {
             }
         }
     }
+    /// A mod's sound that is to play over and over: decoded on a thread of its own, and
+    /// silent until its volume is set.
+    pub fn loop_start(&mut self, id: u32, clip: std::sync::Arc<Vec<u8>>) {
+        if self.audio.is_none() {
+            return;
+        }
+        let (send, ready) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("mod-sound".into())
+            .spawn(move || {
+                if let Some(source) = decode_clip(clip.to_vec()) {
+                    let _ = send.send(rodio::buffer::SamplesBuffer::new(
+                        source.channels(),
+                        source.sample_rate(),
+                        source.collect::<Vec<_>>(),
+                    ));
+                }
+            });
+        if spawned.is_ok() {
+            self.loading.push((id, ready, 0., 1.));
+        }
+    }
+
+    /// How loud a mod's looping sound is beside the sound volume, and how fast it plays.
+    /// At no volume it is paused.
+    pub fn loop_set(&mut self, id: u32, volume: f32, pitch: f32) {
+        if let Some((sink, held)) = self.loops.get_mut(&id) {
+            *held = volume;
+            sink.set_volume(volume * self.sound_volume);
+            sink.set_speed(pitch);
+            if volume > 0. {
+                sink.play();
+            } else {
+                sink.pause();
+            }
+        } else if let Some(loading) = self.loading.iter_mut().find(|loading| loading.0 == id) {
+            (loading.2, loading.3) = (volume, pitch);
+        }
+    }
+
+    pub fn loop_stop(&mut self, id: u32) {
+        self.loops.remove(&id);
+        self.loading.retain(|loading| loading.0 != id);
+    }
+
+    /// Starts the mods' looping sounds that have finished decoding.
+    fn poll_loops(&mut self) {
+        let mut started = Vec::new();
+        self.loading.retain(|(id, ready, volume, pitch)| {
+            match ready.try_recv() {
+                Ok(clip) => {
+                    started.push((*id, clip, *volume, *pitch));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                // It could not be decoded.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            }
+        });
+        for (id, clip, volume, pitch) in started {
+            let Some(audio) = &self.audio else {
+                continue;
+            };
+            let sink = Sink::connect_new(audio.mixer());
+            sink.pause();
+            sink.append(clip.repeat_infinite());
+            self.loops.insert(id, (sink, 0.));
+            self.loop_set(id, volume, pitch);
+        }
+    }
+
     pub fn advance(&mut self, _dt: f32) {
         self.poll_download();
+        self.poll_loops();
         self.sinks.retain(|active| !active.sink.empty());
     }
     pub fn world(
@@ -501,6 +583,9 @@ impl Effects {
         m
     }
 }
+
+/// A mod's looping sound, decoded.
+type LoopClip = rodio::buffer::SamplesBuffer;
 
 fn decode_clip(bytes: Vec<u8>) -> Option<Box<dyn Source<Item = f32> + Send>> {
     if bytes.starts_with(b"OggS") {

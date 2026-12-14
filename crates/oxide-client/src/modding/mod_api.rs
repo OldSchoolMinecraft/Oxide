@@ -19,6 +19,7 @@ mod player;
 pub mod registry;
 mod storage;
 mod ui;
+mod weather;
 mod world;
 
 use std::{
@@ -152,6 +153,8 @@ struct Context {
     callbacks: Rc<RefCell<Callbacks>>,
     /// The pack's images, still encoded.
     images: Rc<BTreeMap<String, Arc<Vec<u8>>>>,
+    /// And its sounds.
+    sounds: Rc<BTreeMap<String, Arc<Vec<u8>>>>,
     target: Rc<Cell<Target>>,
 }
 
@@ -249,6 +252,7 @@ impl Vm {
             view,
             callbacks: Rc::default(),
             images: Rc::new(pack.images.clone()),
+            sounds: Rc::new(pack.sounds.clone()),
             target: Rc::new(Cell::new(Target::Hud)),
         };
         let globals = lua.globals();
@@ -290,6 +294,7 @@ impl Vm {
         world::install(&lua, &oxide, &context)?;
         blocks::install(&lua, &oxide, &context)?;
         audio::install(&lua, &oxide, &context)?;
+        weather::install(&lua, &oxide, &context)?;
         camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {

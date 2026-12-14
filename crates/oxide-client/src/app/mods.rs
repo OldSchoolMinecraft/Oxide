@@ -57,6 +57,13 @@ pub(crate) struct Drawing {
     /// The atlas tiles the mods have filled, and what the atlas held there before.
     tiles: Vec<mod_events::TileSlot>,
     saved_tiles: Vec<(u8, image::RgbaImage)>,
+    /// The clouds of the weather a mod has put in the game's place, while one has.
+    weather: Option<crate::modding::mod_weather::CloudVolume>,
+    /// That weather where the camera is, when it was last worked out, and how much it
+    /// dims the sky (rain and snow together).
+    weather_here: Option<(mod_events::WeatherHere, Instant, f32)>,
+    /// That weather as the last frame had it, for where its rain splashes.
+    weather_field: Option<crate::modding::mod_weather::WeatherField>,
 }
 
 /// How far from the player's chunk the mods can read blocks, in chunks, and how old what
@@ -220,6 +227,7 @@ impl App {
                 .world
                 .as_ref()
                 .map(|(world, ..)| world.clone()),
+            weather: self.mod_draw.weather_here.map(|(here, ..)| here),
             taken: Vec::new(),
             mod_keys: Vec::new(),
             player: mod_events::PlayerView {
@@ -330,8 +338,18 @@ impl App {
     fn sync_mod_terrain(&mut self) {
         let tiles = self.mods.take_tiles();
         let models = self.mods.take_models();
-        if tiles.is_none() && models.is_none() {
+        let lights = self.mods.take_light_colors();
+        if tiles.is_none() && models.is_none() && lights.is_none() {
             return;
+        }
+        if let Some(lights) = lights {
+            mesh::set_light_colors((!lights.is_empty()).then(|| {
+                mesh::LightColors::new(
+                    lights
+                        .into_iter()
+                        .map(|(block, color)| (block, crate::biome::rgb(color))),
+                )
+            }));
         }
         if let Some(models) = models {
             mesh::set_block_models((!models.is_empty()).then(|| mesh::BlockModels::new(models)));
@@ -362,6 +380,86 @@ impl App {
                 renderer.rebuild_column(terrain, key);
             }
         }
+    }
+
+    /// Whether a mod's weather stands in for the game's: its own rain and storm are then
+    /// not drawn.
+    pub(super) fn mod_weather_on(&self) -> bool {
+        self.mod_draw.weather.is_some()
+    }
+
+    /// Where a mod's weather rains, column by column, if one is set: the game splashes
+    /// only there.
+    pub(super) fn mod_rain(&self) -> Option<impl Fn(i32, i32) -> bool + use<>> {
+        let field = self.mod_draw.weather_field.clone()?;
+        Some(move |x, z| field.raining_over(x, z))
+    }
+
+    /// The weather a mod has put in the game's place, for the frame drawn from `camera`:
+    /// its clouds as their builder has them, its rain where it falls, and the sky and the
+    /// fog dimmed under it.
+    fn update_mod_weather(&mut self, camera: &Camera) {
+        use crate::modding::mod_weather::{CloudVolume, WeatherField, precipitation};
+        if let Some(spec) = self.mods.take_weather() {
+            self.mod_draw.weather = spec.map(CloudVolume::new);
+            self.mod_draw.weather_here = None;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_cloud_volume(
+                    self.mod_draw
+                        .weather
+                        .as_ref()
+                        .map(|volume| volume.spec().cloud_tile),
+                );
+                renderer.set_mod_weather(None);
+            }
+        }
+        let (Some(volume), Some(session)) = (&mut self.mod_draw.weather, &self.remote) else {
+            self.mod_draw.weather_here = None;
+            self.mod_draw.weather_field = None;
+            return;
+        };
+        let eye = camera.precise_position();
+        let time = session.visual_time_exact();
+        // The world's own rain brings a front over everything: the mod's weather shows
+        // when the game's says it rains, and where is the clouds' doing.
+        let storm = session.visual_rain_strength();
+        let changes = volume.update(eye, time, storm);
+        let field = WeatherField {
+            spec: volume.spec().clone(),
+            time,
+            storm,
+        };
+        self.mod_draw.weather_field = Some(field.clone());
+        let terrain = &session.terrain;
+        // What a mod reads of it, and the fog: twenty times a second is often enough.
+        if self
+            .mod_draw
+            .weather_here
+            .is_none_or(|(_, checked, _)| checked.elapsed() >= MOD_WORLD_AGE)
+        {
+            let block = eye.floor().as_ivec3();
+            let here = mod_events::WeatherHere {
+                rain: field.rain_density(terrain, eye, false),
+                roof: WeatherField::rain_height(terrain, block.x, block.z)
+                    .is_some_and(|height| eye.y < f64::from(height)),
+                cloud: field.in_cloud(terrain, eye),
+            };
+            let dim = field.rain_density(terrain, eye, true);
+            self.mod_draw.weather_here = Some((here, Instant::now(), dim));
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        renderer.update_cloud_volume(changes);
+        let (dim, cloud) = self
+            .mod_draw
+            .weather_here
+            .map_or((0., 0.), |(here, _, dim)| (dim, here.cloud));
+        renderer.set_mod_weather(Some(crate::renderer::ModWeather {
+            rain: precipitation(&field, terrain, eye, self.gui.options.fancy),
+            dim,
+            cloud,
+        }));
     }
 
     /// The mods' tiles painted into a texture pack's atlas as it is loaded.
@@ -431,6 +529,7 @@ impl App {
         // A mod that stopped leaves tiles and models to take back and textures to forget,
         // even if it was the last one.
         self.sync_mod_terrain();
+        self.update_mod_weather(camera);
         // New textures come before the maps' pictures: a map starts out clear.
         let (uploads, dropped) = self.mods.take_textures();
         if let Some(renderer) = &mut self.renderer {
@@ -682,6 +781,15 @@ impl App {
                 }
             }
         }
+        for command in self.mods.take_loop_commands() {
+            match command {
+                mod_events::LoopCommand::Start { id, clip } => self.effects.loop_start(id, clip),
+                mod_events::LoopCommand::Set { id, volume, pitch } => {
+                    self.effects.loop_set(id, volume, pitch);
+                }
+                mod_events::LoopCommand::Stop { id } => self.effects.loop_stop(id),
+            }
+        }
         // Particles and sounds are for the world the player is in, and are not kept for
         // the next one.
         let particles = self.mods.take_particles();
@@ -724,6 +832,12 @@ impl App {
     pub(super) fn draw_mods(&mut self, _split: u32) {}
     pub(super) fn native_minimap(&self) -> bool {
         true
+    }
+    pub(super) fn mod_weather_on(&self) -> bool {
+        false
+    }
+    pub(super) fn mod_rain(&self) -> Option<fn(i32, i32) -> bool> {
+        None
     }
     pub(super) fn paint_mod_tiles(
         &mut self,

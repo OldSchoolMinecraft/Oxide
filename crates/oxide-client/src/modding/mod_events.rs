@@ -99,6 +99,37 @@ impl std::fmt::Debug for WorldView {
     }
 }
 
+/// The weather of a mod's own making (`oxide.weather.set`) where the camera is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WeatherHere {
+    /// How much of the ground within six blocks is rained on, from 0 to 1; snow is not
+    /// rain.
+    pub rain: f32,
+    /// Something is overhead: the rain does not reach the camera.
+    pub roof: bool,
+    /// How far inside a cloud the camera is, from 0 to 1.
+    pub cloud: f32,
+}
+
+/// What a mod asks of a sound of its own that plays over and over (`oxide.audio.loop`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoopCommand {
+    /// The sound is to be made ready, silent until its volume is set.
+    Start {
+        id: u32,
+        clip: Arc<Vec<u8>>,
+    },
+    /// How loud it is beside the player's sound volume, and how fast it plays.
+    Set {
+        id: u32,
+        volume: f32,
+        pitch: f32,
+    },
+    Stop {
+        id: u32,
+    },
+}
+
 /// What a mod may read of the game. The game fills it in before each batch of callbacks.
 #[derive(Clone, Debug)]
 pub struct HostView {
@@ -131,6 +162,8 @@ pub struct HostView {
     /// The blocks near the player. Filled only while a mod reads them; a view without
     /// them keeps the last one's.
     pub blocks: Option<Arc<WorldView>>,
+    /// The weather at the camera, while a mod's weather is set.
+    pub weather: Option<WeatherHere>,
     /// `CONTROLS`, as the game reads them before any mod's override: a screen lets them go.
     pub controls: [bool; CONTROLS.len()],
     /// The keys held while the player has control.
@@ -162,6 +195,7 @@ impl Default for HostView {
             camera: None,
             entities: Vec::new(),
             blocks: None,
+            weather: None,
             controls: [false; CONTROLS.len()],
             keys: Vec::new(),
             taken: Vec::new(),
@@ -393,6 +427,10 @@ pub const MAX_MAPS: usize = 4;
 pub const MAX_TILES: usize = 32;
 pub const MAX_TILE_SIDE: u32 = 256;
 pub const MAX_BLOCK_MODELS: usize = 32;
+/// The blocks, or kinds of a block, whose light a mod may colour.
+pub const MAX_LIGHT_COLORS: usize = 64;
+/// Sounds of its own a mod may have playing over and over.
+pub const MAX_LOOPS: usize = 4;
 /// Particles a mod may ask for between two of the game's turns, sounds a second, and the
 /// blocks' display ticks it is told of in one tick.
 pub const MAX_PARTICLE_SPAWNS: usize = 256;
@@ -466,6 +504,17 @@ pub struct ModState {
     /// The blocks the mod draws its own way, by id.
     pub models: BTreeMap<u8, BlockModel>,
     pub models_changed: bool,
+    /// The colours the mod gives the light of blocks, as `0xRRGGBB`, by id and, for one
+    /// kind of a block alone, metadata.
+    pub light_colors: BTreeMap<(u8, Option<u8>), u32>,
+    pub lights_changed: bool,
+    /// The weather the mod puts in the game's place, if it does.
+    pub weather: Option<Arc<super::mod_weather::WeatherSpec>>,
+    pub weather_changed: bool,
+    /// The looping sounds the mod holds, by the host's name for each, and what it has
+    /// asked of them since the host last took it.
+    pub loops: Vec<u32>,
+    pub loop_commands: Vec<LoopCommand>,
     /// The blocks whose display ticks the mod listens for, by id.
     pub display_blocks: Vec<u8>,
     /// Particles and sounds asked for and not yet handed to the game.

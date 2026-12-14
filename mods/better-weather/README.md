@@ -1,0 +1,87 @@
+# BetterWeather
+
+Clouds with depth that drift across the sky, and weather that has a place: it rains only
+under the clouds of a rain front, you can see a front coming, walk out from under it, and
+stand in the dry watching it rain a hundred blocks away.
+
+This is a port to Oxide's Lua mod API of **BetterWeather 0.1.0-mlport-1 for Minecraft Beta
+1.7.3**, the ModLoader port of **paulevs' BetterWeather** for StationAPI. Its maps, its
+cloud picture, its water rings and its rain sound are the original's files, under
+`assets/`. Its code is not here. The weather is read from the maps by the original's
+arithmetic, checked against the original's own numbers, but that reading and all of the
+drawing are done by the game (`oxide.weather.set`): a script could not fill thousands of
+cloud cells a frame. The script is the original's config and its rain sound.
+
+## Install
+
+Copy this folder into `mods/local/` in Oxide's data folder (`%LOCALAPPDATA%\OxideClient` on
+Windows, `~/.local/share/oxide-client` on Linux, `~/Library/Application Support/OxideClient`
+on macOS), so that `mods/local/better-weather/mod.json` exists, and start the client. Or
+try it without installing: `oxide-client --mod-dev mods/better-weather`.
+
+## What it does
+
+- **Clouds.** The game's flat clouds give way to clouds up to 64 blocks thick, from
+  height 108 up, in cells of two blocks, out to nine 32-block chunks from you. They are
+  lighter on top, darker underneath and where a rain front thickens them, and take the
+  colour of the hour. They drift south at a block every second and a half.
+- **Rain and snow where the clouds bring it.** When the game's weather turns to rain (a
+  server's, or your singleplayer world's), the sky clouds over and it rains under the
+  thicker clouds: about three quarters of the land at the height of a storm, in patches
+  that drift with the clouds, and snow in snowy biomes. When the game's rain stops, the
+  sky clears again. A map of the mod's own rain fronts drifts with the clouds as well, so
+  now and then a shower passes in fair weather too.
+- **Splashes only where it rains.** The drops that splash on the ground fall only where
+  rain is falling, not everywhere the game's weather says it is raining.
+- **Rings on water**, where rain falls on still water near you.
+- **Fog and sky.** In the rain the sky and the fog darken and the fog closes in, to a
+  quarter of its reach in the thick of it. Fly into a cloud and you are in fog.
+- **The sound of rain**, as loud as there is rain about you, dull and low under a roof.
+
+The clouds follow **Options > Video Settings > Clouds**: with clouds off there are none,
+though the rain still falls from where they would be.
+
+## Config
+
+The original's four options are at the top of `scripts/main.luau`:
+
+| Option | Default | |
+| --- | --- | --- |
+| `useVanillaClouds` | `false` | Flat clouds shaped by the game's own cloud map |
+| `cloudsSpeed` | `0.001` | How fast the clouds drift, in 32-block chunks a tick |
+| `eternalRain` | `false` | Rain over the whole world |
+| `frequentRain` | `false` | Larger and more common rain fronts |
+
+## Differences from the original
+
+- **The game's rain brings the mod's rain.** The original paid no heed to a server's
+  weather: its rain fell by its own maps alone, which rain on a twenty-fifth of the world
+  at a time, so on a server that was raining there was usually none to see. Here the
+  game's rain lays a front over everything, as strong as that rain is.
+- **Splashes.** The original left Minecraft's own splashes on the ground wherever the
+  server's rain fell, also where the mod showed none. Here they follow the mod's rain.
+- **Snow is drawn.** The original has the code for snow; here it is checked to fall, as
+  sheets of the game's own snow, wherever the biome is cold and a front is overhead.
+
+- **The game's own weather goes on underneath.** The original switched Minecraft's weather
+  off in singleplayer and made its own rain the world's: only where the mod rained did
+  fire go out, farmland get wet and lightning strike. Here the mod is what you see and
+  hear. In singleplayer the world's own rain still comes and goes unseen and does those
+  things everywhere at once; on a server the server's weather is the server's. While the
+  mod is on, the game's own sheets of rain, its darker sky and its thunder's flash on the
+  clouds are not drawn. Lightning bolts still are.
+- The original drew its rain only with Fancy graphics. Here it is drawn with Fast too,
+  out to half as far, as the original's code would have.
+- A cloud cell that is at once in the thick of a front and in full light is not drawn, as
+  in the original, where that was an accident of how it stored the two numbers. It shows
+  only with `eternalRain`.
+- The clouds are built on another thread, one chunk at a time, nearest first: after
+  joining a world the sky fills in over a second or two.
+- The maps cannot be replaced by a texture pack, and the config is in the script, not in
+  `config/better_weather.cfg`.
+
+## Credit and licence
+
+BetterWeather is paulevs', and so are its maps, pictures and sound here. This port shares
+no code with it, but if you publish it, credit paulevs and check with them about the
+files first.

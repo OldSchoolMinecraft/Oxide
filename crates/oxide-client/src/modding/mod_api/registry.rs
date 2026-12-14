@@ -351,6 +351,12 @@ pub const API: &[Entry] = &[
         "Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below.",
     ),
     entry(
+        "blocks.light",
+        "(id: number, color: number?, metadata: number?) -> ()",
+        "world.draw",
+        "Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts.",
+    ),
+    entry(
         "blocks.on_display_tick",
         "(ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> ()",
         "world.read",
@@ -367,6 +373,24 @@ pub const API: &[Entry] = &[
         "(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean",
         "audio",
         "Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing.",
+    ),
+    entry(
+        "audio.loop",
+        "(path: string) -> Loop",
+        "audio",
+        "A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4.",
+    ),
+    entry(
+        "weather.set",
+        "(weather: Weather?) -> ()",
+        "world.draw",
+        "Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything, as strong as it is, and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below.",
+    ),
+    entry(
+        "weather.here",
+        "() -> (number?, boolean?, number?)",
+        "world.read",
+        "The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world.",
     ),
     entry(
         "camera.project",
@@ -691,6 +715,81 @@ pub const PARTICLE: [(&str, &str, &str); 15] = [
     ),
 ];
 
+/// A mod's weather (`oxide.weather.set`).
+#[cfg(test)]
+pub const WEATHER: [(&str, &str, &str); 11] = [
+    (
+        "main_shape",
+        "string",
+        "The map the clouds' outline is read from: a square PNG under `assets/`, as every map here. Only its blue channel is read, and it repeats in every direction.",
+    ),
+    (
+        "large_details",
+        "string",
+        "The map that roughens the outline.",
+    ),
+    (
+        "variation",
+        "string",
+        "The map that varies a cloud with height.",
+    ),
+    (
+        "fronts",
+        "string",
+        "The map of rain fronts: where it is bright, clouds thicken and darken, and above a fifth it rains under them.",
+    ),
+    (
+        "rain_density",
+        "string",
+        "A second map the fronts are multiplied by, so that most of the sky is fair.",
+    ),
+    (
+        "cloud",
+        "number",
+        "The tile a cloud's cell is drawn from, from `oxide.assets.tile`: its alpha is the cell's shape.",
+    ),
+    (
+        "circles",
+        "{ number }?",
+        "Six tiles, the frames of the ring a raindrop makes on still water. Without them no rings are drawn.",
+    ),
+    (
+        "vanilla_clouds",
+        "string?",
+        "With this map the clouds are flat and shaped by it, as the game's own are, in place of the three maps above.",
+    ),
+    (
+        "clouds_speed",
+        "number?",
+        "How fast the clouds drift south, in 32-block chunks a tick; 0.001 if left out, 0.1 at most.",
+    ),
+    (
+        "eternal_rain",
+        "boolean?",
+        "A rain front covers the whole world. Off if left out.",
+    ),
+    (
+        "frequent_rain",
+        "boolean?",
+        "The second map is left out, so fronts are larger and more common. Off if left out.",
+    ),
+];
+
+/// A looping sound (`oxide.audio.loop`).
+#[cfg(test)]
+pub const LOOP: [(&str, &str, &str); 2] = [
+    (
+        "set",
+        "(self: Loop, volume: number, pitch: number?) -> ()",
+        "How loud it is beside the player's sound volume, from 0 (silent, and paused) to 4, and how fast it plays, from 0.25 to 2; 1 if left out.",
+    ),
+    (
+        "stop",
+        "(self: Loop) -> ()",
+        "Ends the sound. The handle does nothing afterwards.",
+    ),
+];
+
 /// Whether this client has a feature or a function by this name.
 pub fn has(name: &str) -> bool {
     API.iter()
@@ -719,6 +818,8 @@ pub fn definitions() -> String {
     table("MapOptions", &MAP_OPTIONS);
     table("BlockModel", &BLOCK_MODEL);
     table("Particle", &PARTICLE);
+    table("Weather", &WEATHER);
+    table("Loop", &LOOP);
     table("Image", &IMAGE[..3]);
     table("Map", &IMAGE);
     table("Canvas", &CANVAS);
@@ -798,5 +899,7 @@ pub fn reference() -> String {
     table("Map options", "options", &MAP_OPTIONS);
     table("Block model", "model", &BLOCK_MODEL);
     table("Particle", "particle", &PARTICLE);
+    table("Weather", "weather", &WEATHER);
+    table("Loop", "loop", &LOOP);
     text
 }

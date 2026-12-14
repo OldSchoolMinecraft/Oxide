@@ -1150,6 +1150,20 @@ impl Ambient {
         strength: f32,
         fancy: bool,
     ) {
+        self.advance_rain_where(dt, terrain, viewer, strength, fancy, &|_, _| true);
+    }
+
+    /// `advance_rain` where rain does not fall everywhere: only the columns `wet` says it
+    /// falls on are splashed. A mod's weather has rain under some clouds and not others.
+    pub fn advance_rain_where(
+        &mut self,
+        dt: f64,
+        terrain: &Terrain,
+        viewer: DVec3,
+        strength: f32,
+        fancy: bool,
+        wet: &dyn Fn(i32, i32) -> bool,
+    ) {
         if strength <= 0. || terrain.lighting.dimension != 0 {
             self.rain_accumulator = 0.;
             return;
@@ -1171,6 +1185,7 @@ impl Ambient {
                 if (top - center.y).abs() > 10
                     || top <= 0
                     || !crate::weather::rainy_column(terrain, x, z)
+                    || !wet(x, z)
                 {
                     continue;
                 }

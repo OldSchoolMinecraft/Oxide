@@ -200,6 +200,134 @@ fn block_models() -> Option<Arc<BlockModels>> {
         .clone()
 }
 
+/// The colours mods gave the light of blocks (`oxide.blocks.light`), as BetterLight has
+/// them: the corners of faces that touch such a block take its colour.
+pub struct LightColors {
+    /// By block id and metadata.
+    colors: Box<[Option<[f32; 3]>; 4096]>,
+    /// The ids with a colour for any metadata.
+    lit: [bool; 256],
+}
+impl LightColors {
+    /// `colors` by block id and, for one kind of a block alone, its metadata.
+    pub fn new(colors: impl IntoIterator<Item = ((u8, Option<u8>), [f32; 3])>) -> Self {
+        let mut table = Self {
+            colors: Box::new([None; 4096]),
+            lit: [false; 256],
+        };
+        let mut colors: Vec<_> = colors.into_iter().collect();
+        // A colour for one metadata goes over the block's colour for all of them.
+        colors.sort_by_key(|((_, metadata), _)| metadata.is_some());
+        for ((id, metadata), color) in colors {
+            table.lit[usize::from(id)] = true;
+            for state in 0..16 {
+                if metadata.is_none_or(|metadata| metadata & 15 == state) {
+                    table.colors[usize::from(id) * 16 + usize::from(state)] = Some(color);
+                }
+            }
+        }
+        table
+    }
+
+    fn get(&self, id: u8, metadata: u8) -> Option<[f32; 3]> {
+        if !self.lit[usize::from(id)] {
+            return None;
+        }
+        self.colors[usize::from(id) * 16 + usize::from(metadata & 15)]
+    }
+
+    /// RenderBlocks.light_getColor of BetterLight, for the corner `corner` of the block at
+    /// `pos` (0 to 1 along each axis): the colours of the lit blocks among the eight that
+    /// meet at the corner, and how far the corner's own colour gives way to them, from 0
+    /// to 1. `None` where none of the eight is lit.
+    fn glow(&self, terrain: &Terrain, pos: IVec3, corner: glam::Vec3) -> Option<([f32; 3], f32)> {
+        let mut sum = [0_f32; 3];
+        let mut any = false;
+        for dx in 0..2 {
+            for dy in 0..2 {
+                for dz in 0..2 {
+                    let cell = pos
+                        + (corner - 0.5 + glam::Vec3::new(dx as f32, dy as f32, dz as f32))
+                            .floor()
+                            .as_ivec3();
+                    let (id, metadata) = terrain.block_state(cell);
+                    if let Some(color) = self.get(id, metadata) {
+                        any = true;
+                        for channel in 0..3 {
+                            sum[channel] += color[channel];
+                        }
+                    }
+                }
+            }
+        }
+        if !any {
+            return None;
+        }
+        // The original's test, as written: only where the green of several lights adds up
+        // past one are the colours brought back toward a length of one.
+        if sum[0] > 0. && sum[1] > 1. && sum[2] > 0. {
+            let mut length = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+            if length > 1. {
+                length = (length - 1.) * 0.3 + 1.;
+            }
+            sum = sum.map(|channel| channel / length);
+        }
+        let saturation = (sum[0] - sum[1])
+            .abs()
+            .max((sum[0] - sum[2]).abs())
+            .max((sum[1] - sum[2]).abs());
+        Some((sum, saturation.max((sum[0] * 2.).min(1.))))
+    }
+
+    /// Whether a lit block is in the section or against it, so that its faces may take a
+    /// colour.
+    fn near_section(&self, terrain: &Terrain, (cx, cz): ChunkPos, section: usize) -> bool {
+        let Some(chunk) = terrain.chunks.get(&(cx, cz)) else {
+            return false;
+        };
+        let low = (section * 16).saturating_sub(1);
+        let high = (section * 16 + 17).min(CHUNK_HEIGHT);
+        for column in 0..256 {
+            let ids = &chunk.block[column * CHUNK_HEIGHT..][low..high];
+            if ids.iter().any(|id| self.lit[usize::from(*id)]) {
+                return true;
+            }
+        }
+        // The columns of the four chunks beside it, and of the four at its corners.
+        for x in -1..17 {
+            for z in -1..17 {
+                if (0..16).contains(&x) && (0..16).contains(&z) {
+                    continue;
+                }
+                for y in low..high {
+                    let id = terrain.block(IVec3::new(cx * 16 + x, y as i32, cz * 16 + z));
+                    if self.lit[usize::from(id)] {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+static LIGHT_COLORS: RwLock<Option<Arc<LightColors>>> = RwLock::new(None);
+
+/// Sets the colours mods give the light of blocks; `None` when there are none. Callers
+/// remesh afterwards.
+pub fn set_light_colors(colors: Option<LightColors>) {
+    *LIGHT_COLORS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = colors.map(Arc::new);
+}
+
+fn light_colors() -> Option<Arc<LightColors>> {
+    LIGHT_COLORS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 /// RenderBlocks' position hash, as Better Leaves and tall grass take their variety from it.
 fn position_hash(pos: IVec3) -> i64 {
     let hash = i64::from(pos.x.wrapping_mul(3129871))
@@ -442,10 +570,14 @@ pub(crate) fn face_uv(normal: IVec3, p: glam::Vec3) -> [f32; 2] {
 
 /// Climate noise for the columns of the chunk being meshed. Leaf and grass
 /// faces in one column share the same tint, and the noise dominates their cost.
-struct ColumnClimate([Option<(f64, f64)>; 256]);
+struct ColumnClimate(
+    [Option<(f64, f64)>; 256],
+    /// The colours of the lights near the blocks being meshed, when there are any.
+    Option<Arc<LightColors>>,
+);
 impl Default for ColumnClimate {
     fn default() -> Self {
-        Self([None; 256])
+        Self([None; 256], None)
     }
 }
 impl ColumnClimate {
@@ -773,7 +905,13 @@ impl Mesh {
         let Some(chunk) = terrain.chunks.get(&(cx, cz)) else {
             return stats;
         };
-        let greedy = terrain.lighting.greedy;
+        // Faces beside a coloured light take its colour corner by corner, so they are not
+        // merged: where one is near, the sections are meshed block by block.
+        climate.1 = light_colors().filter(|colors| {
+            (ys.start / 16..ys.end.div_ceil(16))
+                .any(|section| colors.near_section(terrain, (cx, cz), section))
+        });
+        let greedy = terrain.lighting.greedy && climate.1.is_none();
         let models = block_models();
         let modelled = |id: u8| models.as_deref().and_then(|models| models.get(id));
         let mut rects = Vec::new();
@@ -1207,7 +1345,33 @@ impl Mesh {
                 for _ in 0..turns & 3 {
                     uv = [uv[1], 1. - uv[0]];
                 }
-                let (shade, tile) = Vertex::gpu_lit(face.shade, samples, u32::from(tile));
+                let (mut shade, mut packed) = Vertex::gpu_lit(face.shade, samples, u32::from(tile));
+                let mut tint = tint;
+                // BetterLight: the corner's colour gives way to the lights that touch it.
+                // The grass block's tinted sides are left as they are.
+                if mode == 0.
+                    && let Some(colors) = &climate.1
+                    && let Some((glow, share)) = colors.glow(terrain, pos, p)
+                {
+                    if share >= 1. {
+                        // The light's own colour whatever the hour: full light, by the GPU.
+                        tint = glow.map(|channel| channel.min(1.));
+                        (shade, packed) = Vertex::gpu_lit(1., [0xF0; 4], u32::from(tile));
+                    } else {
+                        // Part of it still follows the sky: baked now, and again when the
+                        // sky's light changes.
+                        let lit = face.shade
+                            * crate::lighting::sample_brightness(
+                                samples,
+                                terrain.lighting.sky_subtracted,
+                                terrain.lighting.dimension,
+                            );
+                        tint = std::array::from_fn(|channel| {
+                            (tint[channel] * lit * (1. - share) + glow[channel] * share).min(1.)
+                        });
+                        (shade, packed) = (1., u32::from(tile));
+                    }
+                }
                 self.vertices.push(Vertex {
                     #[cfg(debug_assertions)]
                     prism: Default::default(),
@@ -1217,7 +1381,7 @@ impl Mesh {
                     tint,
                     shade,
                     mode,
-                    tile,
+                    tile: packed,
                 });
             }
             self.indices

@@ -349,11 +349,21 @@ fn image_name(name: &str) -> Option<String> {
     (path.len() > 4 && path.to_ascii_lowercase().ends_with(".png")).then(|| path.to_owned())
 }
 
+/// The path under `assets/` a sound is known by, if `name` is one a mod may play.
+fn sound_name(name: &str) -> Option<String> {
+    let path = name.strip_prefix("assets/")?;
+    (path.len() > 4 && path.to_ascii_lowercase().ends_with(".ogg")).then(|| path.to_owned())
+}
+
+/// A sound file of a pack is at most this large.
+const MAX_SOUND: u64 = 4 * 1024 * 1024;
+
 /// A pack's files as they were read, before the manifest is understood.
 pub struct Files {
     pub manifest: Vec<u8>,
     pub scripts: BTreeMap<String, String>,
     pub images: BTreeMap<String, Arc<Vec<u8>>>,
+    pub sounds: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
 /// A pack that passed every check, with its scripts in memory.
@@ -365,6 +375,8 @@ pub struct Pack {
     /// The PNG files under `assets/`, by their path from there, still encoded: a mod asks
     /// for the ones it draws.
     pub images: BTreeMap<String, Arc<Vec<u8>>>,
+    /// The Ogg Vorbis files under `assets/`, by their path from there, still encoded.
+    pub sounds: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
 impl Pack {
@@ -374,6 +386,7 @@ impl Pack {
             manifest,
             scripts,
             images,
+            sounds,
         } = if path.is_dir() {
             read_folder(path)?
         } else {
@@ -389,6 +402,7 @@ impl Pack {
             manifest,
             scripts,
             images,
+            sounds,
         })
     }
 }
@@ -405,6 +419,7 @@ fn read_folder(root: &Path) -> Result<Files> {
         .with_context(|| format!("{} has no readable mod.json", root.display()))?;
     let mut scripts = BTreeMap::new();
     let mut images = BTreeMap::new();
+    let mut sounds = BTreeMap::new();
     let mut total = manifest.len() as u64;
     let mut entries = 0;
     let mut pending = vec![
@@ -458,6 +473,15 @@ fn read_folder(root: &Path) -> Result<Files> {
                     "the pack is larger than {MAX_TOTAL} bytes"
                 );
                 images.insert(image, Arc::new(bytes));
+            } else if let Some(sound) = sound_name(&name) {
+                let bytes = read_capped(&entry.path(), MAX_SOUND)
+                    .with_context(|| format!("reading {name}"))?;
+                total += bytes.len() as u64;
+                ensure!(
+                    total <= MAX_TOTAL,
+                    "the pack is larger than {MAX_TOTAL} bytes"
+                );
+                sounds.insert(sound, Arc::new(bytes));
             }
         }
     }
@@ -465,6 +489,7 @@ fn read_folder(root: &Path) -> Result<Files> {
         manifest,
         scripts,
         images,
+        sounds,
     })
 }
 
@@ -519,6 +544,8 @@ pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
             MAX_SCRIPT
         } else if image_name(&name).is_some() {
             MAX_IMAGE
+        } else if sound_name(&name).is_some() {
+            MAX_SOUND
         } else {
             MAX_FILE
         };
@@ -540,6 +567,7 @@ pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
     let mut manifest = None;
     let mut scripts = BTreeMap::new();
     let mut images = BTreeMap::new();
+    let mut sounds = BTreeMap::new();
     for (index, name, limit) in wanted {
         let entry = archive
             .by_index(index)
@@ -554,6 +582,8 @@ pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
             scripts.insert(module, script_text(&name, bytes)?);
         } else if let Some(image) = image_name(&name) {
             images.insert(image, Arc::new(bytes));
+        } else if let Some(sound) = sound_name(&name) {
+            sounds.insert(sound, Arc::new(bytes));
         } else {
             manifest = Some(bytes);
         }
@@ -562,6 +592,7 @@ pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
         manifest: manifest.context("the pack has no mod.json")?,
         scripts,
         images,
+        sounds,
     })
 }
 
