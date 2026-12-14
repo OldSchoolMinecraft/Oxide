@@ -40,7 +40,6 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, IVec3};
 use web_time::{Duration, Instant};
 
-use super::mod_map::{FAR_GRASS, FAR_WATER, far_color};
 use crate::{
     biome::{ColorMaps, rgb},
     block_update::{ChunkKey, Level, Ticks},
@@ -201,45 +200,104 @@ pub fn select(spec: LodSpec, x: f64, z: f64) -> Vec<TileKey> {
     tiles
 }
 
-/// A column of the land. `height` is one above its highest block that shows from afar (0
-/// where there is nothing) and `rgb` that block's colour. Where there is air under what
-/// stands highest, `bottom` is where that begins (its lowest block) and `under` and
-/// `under_rgb` are the land below the air, as `height` and `rgb` are; else both are 0 and
-/// the column is whole from `height` down.
+/// A column of the land, as the faces it shows from afar. `height` is one above its highest
+/// block (0 where there is nothing) and `top` the terrain atlas tile of that block's top.
+/// Its sides are `bands` from the top down, each a tile and how many blocks of it, and
+/// `deep` below them: a grass block's side, three of dirt, then stone. `tint` is the
+/// biome's colour for those of its tiles that take one (grass, leaves).
+///
+/// Where there is air under what stands highest (a tree's crown, an overhang), `bottom` is
+/// where that begins (its lowest block) and `under`, `under_top`, `under_side` and
+/// `under_tint` are the land below the air, as `height`, `top`, the sides and `tint` are;
+/// else `bottom` and `under` are 0 and the column is whole from `height` down.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct Cell {
     pub height: u8,
-    pub rgb: [u8; 3],
+    pub top: u8,
+    pub tint: [u8; 3],
+    pub bands: [[u8; 2]; 3],
+    pub deep: u8,
     pub bottom: u8,
     pub under: u8,
-    pub under_rgb: [u8; 3],
-    /// The colour of its sides: what is under its top where that is only a cover (grass,
-    /// snow), and else the top's own.
-    pub side_rgb: [u8; 3],
-    /// 1 if its sides are soil, which a few blocks down is stone.
-    pub soil: u8,
+    pub under_top: u8,
+    pub under_tint: [u8; 3],
+    pub under_side: u8,
+    /// `WATER` if its top is water's, which lies an eighth of a block low. `under` and
+    /// `under_top` are then the bed seen through it, no deeper than `DEPTHS` blocks.
+    pub flags: u8,
 }
+
+pub const WATER: u8 = 1;
+/// Water this deep lets no more of its bed through than water deeper still: Beta's light
+/// is gone three levels a block.
+const DEPTHS: u8 = 5;
+
+/// A column of water `height` high, over a bed of the tile `bed` that is `floor` high.
+fn sea(height: i32, floor: i32, bed: u8) -> Cell {
+    let height = height.clamp(1, 128) as u8;
+    let depth = (i32::from(height) - floor).clamp(1, i32::from(DEPTHS)) as u8;
+    let water = [(tiles::WATER, 255)];
+    Cell {
+        flags: WATER,
+        under: height - depth,
+        // Too deep to tell what the bed is: one tile for all of it, so the sea is one face.
+        under_top: if depth == DEPTHS { tiles::DIRT } else { bed },
+        ..Cell::stacked(i32::from(height), tiles::WATER, WHITE, &water, tiles::WATER)
+    }
+}
+
+/// The terrain atlas tiles the land is made of where it is estimated, and those that are
+/// drawn in a way of their own.
+pub mod tiles {
+    pub const GRASS: u8 = 0;
+    pub const STONE: u8 = 1;
+    pub const DIRT: u8 = 2;
+    pub const GRASS_SIDE: u8 = 3;
+    pub const SAND: u8 = 18;
+    pub const LOG: u8 = 20;
+    pub const LEAVES: u8 = 52;
+    pub const SNOW: u8 = 66;
+    pub const ICE: u8 = 67;
+    pub const SNOWY_SIDE: u8 = 68;
+    pub const PINE_LOG: u8 = 116;
+    pub const PINE_LEAVES: u8 = 132;
+    pub const SANDSTONE_SIDE: u8 = 192;
+    pub const WATER: u8 = 205;
+
+    /// Whether the tile is drawn in its biome's colour: grass, a grass block's side (whose
+    /// overlay is) and leaves, Fancy's and Fast's.
+    pub fn tinted(tile: u8) -> bool {
+        matches!(tile, GRASS | GRASS_SIDE | 52 | 53 | 132 | 133)
+    }
+}
+
+/// No tint.
+const WHITE: [u8; 3] = [255; 3];
+/// ColorizerFoliage's pine and birch.
+const PINE: u32 = 0x619961;
+const BIRCH: u32 = 0x80A755;
 
 fn bytes(color: [f32; 3]) -> [u8; 3] {
     color.map(|c| (c.clamp(0., 1.) * 255.) as u8)
 }
 
 impl Cell {
-    fn new(height: i32, color: [f32; 3]) -> Self {
+    /// A whole column `height` high: its top's tile, its tint, and its sides from the top
+    /// down, each a tile and how many blocks of it, with `deep` below them.
+    fn stacked(height: i32, top: u8, tint: [u8; 3], sides: &[(u8, u8)], deep: u8) -> Self {
+        let mut bands = [[0; 2]; 3];
+        for (band, &(tile, tall)) in bands.iter_mut().zip(sides) {
+            *band = [tile, tall];
+        }
         Self {
             height: height.clamp(1, 128) as u8,
-            rgb: bytes(color),
-            side_rgb: bytes(color),
+            top,
+            tint,
+            bands,
+            deep,
+            under_tint: WHITE,
             ..Self::default()
-        }
-    }
-    /// Ground with a cover of `color` on soil.
-    fn covered(height: i32, color: [f32; 3]) -> Self {
-        Self {
-            side_rgb: bytes(rgb(DIRT)),
-            soil: 1,
-            ..Self::new(height, color)
         }
     }
     /// How high it is whole from the ground up: all of it, or what is under the air.
@@ -250,17 +308,103 @@ impl Cell {
             self.height
         }
     }
+    /// The tile of its sides `depth` blocks under its top.
+    fn side(self, mut depth: i32) -> u8 {
+        for [tile, tall] in self.bands {
+            if tall == 0 {
+                break;
+            }
+            if depth < i32::from(tall) {
+                return tile;
+            }
+            depth -= i32::from(tall);
+        }
+        self.deep
+    }
+    /// The tile of the underside of what it holds over air.
+    fn underside(self) -> u8 {
+        self.side(i32::from(self.height) - i32::from(self.bottom) - 1)
+    }
+    /// Whether the two show alike from above and below, whatever their sides are: their
+    /// tops can then be one face.
+    fn level_with(self, other: Self) -> bool {
+        (self.height, self.top, self.tint, self.flags)
+            == (other.height, other.top, other.tint, other.flags)
+            && (self.bottom, self.under) == (other.bottom, other.under)
+            && (self.under_top, self.under_tint) == (other.under_top, other.under_tint)
+            && (self.bottom == 0 || self.underside() == other.underside())
+    }
 }
 
-/// Dirt and stone as the map has them, and how far down a hillside the soil goes before
-/// the stone shows.
-const DIRT: u32 = 0x79553A;
-const STONE: [u8; 3] = [0x68, 0x68, 0x68];
-const SOIL: i32 = 4;
+/// What a block is to the land seen from afar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// Looked through: air, glass, plants, torches, fences and the like.
+    Hidden,
+    /// A cube, or near enough to one.
+    Solid,
+    Leaves,
+    Water,
+    /// A layer of snow: a cover on the block under it, not a block of its own.
+    Snow,
+}
+
+/// A block's kind, and the tiles of its top and of its sides.
+#[derive(Clone, Copy)]
+struct Look {
+    kind: Kind,
+    top: u8,
+    side: u8,
+}
+
+/// Every block's look, by its id and metadata: the tiles are the mesher's own
+/// (`mesh::material`), so the far land is textured as the chunks are.
+fn looks() -> &'static [Look] {
+    static LOOKS: std::sync::OnceLock<Vec<Look>> = std::sync::OnceLock::new();
+    LOOKS.get_or_init(|| {
+        use crate::{block, mesh};
+        let face = |normal: IVec3| {
+            mesh::FACES
+                .iter()
+                .find(|face| face.normal == normal)
+                .expect("a cube has a face each way")
+        };
+        let (up, across) = (face(IVec3::Y), face(IVec3::NEG_Z));
+        (0..=255_u8)
+            .flat_map(|id| (0..16_u8).map(move |state| (id, state)))
+            .map(|(id, state)| {
+                let kind = match id {
+                    block::SNOW => Kind::Snow,
+                    block::LEAVES => Kind::Leaves,
+                    block::WATER_MOVING | block::WATER_STILL => Kind::Water,
+                    block::ICE
+                    | block::LAVA_MOVING
+                    | block::LAVA_STILL
+                    | block::SLAB
+                    | block::WOOD_STAIR
+                    | block::COBBLESTONE_STAIR
+                    | block::CACTUS
+                    | 60 => Kind::Solid,
+                    id if block::material::is_opaque_cube(id) => Kind::Solid,
+                    _ => Kind::Hidden,
+                };
+                let tile = |face: &mesh::Face| mesh::material(id, state, face).0;
+                let (top, side) = match kind {
+                    // Still water's tile all round: its flowing tile is two tiles wide.
+                    Kind::Water => (tiles::WATER, tiles::WATER),
+                    _ => (tile(up), tile(across)),
+                };
+                Look { kind, top, side }
+            })
+            .collect()
+    })
+}
 
 /// What stands over air is told from the land under it only when it is no thicker than
-/// this: a crown or a ledge, not a hill with a cave in it.
+/// this: a crown or a ledge, not a hill with a cave in it. And how far down a column's
+/// sides are read: past it they are as the last read.
 const THICKEST: usize = 16;
+const DEEPEST: usize = 24;
 
 /// Where each level of a chunk's cells begins: 16 by 16 of one block, then 8 by 8 of two,
 /// down to the one cell that is the whole chunk.
@@ -282,6 +426,8 @@ impl ChunkLod {
 
     /// Reads the chunk at (`cx`, `cz`) of `land`'s world.
     pub fn read(chunk: &Chunk, cx: i32, cz: i32, land: &Land) -> Self {
+        let looks = looks();
+        let hidden = looks[0];
         let mut cells = Box::new([Cell::default(); CELLS]);
         // The climate changes slowly: one reading serves four blocks by four.
         let mut climate = [([0.; 3], [0.; 3]); 16];
@@ -293,45 +439,103 @@ impl ChunkLod {
             for z in 0..16 {
                 let (grass, foliage) = climate[(x / 4) * 4 + z / 4];
                 let column = (x * 16 + z) * 128;
-                let shown = |y: usize| {
-                    let id = chunk.block[column + y];
-                    far_color(id, chunk.metadata.get(column + y), grass, foliage)
+                let id = |y: usize| chunk.block[column + y];
+                let look = |y: usize| match id(y) {
+                    0 => hidden,
+                    id => looks[usize::from(id) << 4 | usize::from(chunk.metadata.get(column + y))],
                 };
-                let Some((top, color)) = (0..128)
-                    .rev()
-                    .find_map(|y| shown(y).map(|color| (y, color)))
-                else {
+                // The biome's colour for a block that takes one.
+                let tint = |y: usize| match id(y) {
+                    crate::block::GRASS => Some(bytes(grass)),
+                    crate::block::LEAVES => Some(bytes(match chunk.metadata.get(column + y) & 3 {
+                        1 => rgb(PINE),
+                        2 => rgb(BIRCH),
+                        _ => foliage,
+                    })),
+                    _ => None,
+                };
+                // The highest block that shows at or under `from`, and whether a layer of
+                // snow lies on it.
+                let highest = |from: usize| {
+                    (0..=from).rev().find_map(|y| match look(y).kind {
+                        Kind::Hidden => None,
+                        Kind::Snow => (y > 0
+                            && matches!(look(y - 1).kind, Kind::Solid | Kind::Leaves))
+                        .then(|| (y - 1, true)),
+                        _ => Some((y, false)),
+                    })
+                };
+                let snowy = |y: usize, snowed: bool| snowed && id(y) == crate::block::GRASS;
+                let Some((top, snowed)) = highest(127) else {
                     continue;
                 };
-                let mut cell = Cell::new(top as i32 + 1, color);
-                // Its sides are what its cover lies on: under snow and a grass block's top,
-                // the soil or the leaves.
-                let cover = |y: usize| {
-                    matches!(
-                        chunk.block[column + y],
-                        crate::block::SNOW | crate::block::GRASS
-                    )
+                let first = look(top);
+                let mut cell = Cell {
+                    height: top as u8 + 1,
+                    top: if snowed { tiles::SNOW } else { first.top },
+                    tint: WHITE,
+                    under_tint: WHITE,
+                    ..Cell::default()
                 };
-                if cover(top)
-                    && let Some(below) = (0..top).rev().find(|&y| !cover(y))
-                    && let Some(color) = shown(below)
-                {
-                    cell.side_rgb = bytes(color);
-                    cell.soil = u8::from(chunk.block[column + below] == crate::block::DIRT);
-                } else if cover(top) {
-                    cell.side_rgb = bytes(rgb(DIRT));
-                    cell.soil = 1;
+                if first.kind == Kind::Water {
+                    // The sea is alike all the way down; what shows of it is its bed.
+                    let bed = (0..top).rev().find(|&y| look(y).kind != Kind::Water);
+                    let floor = bed.map_or(0, |y| y as i32 + 1);
+                    let tile = bed
+                        .map(look)
+                        .filter(|bed| bed.kind != Kind::Hidden)
+                        .map_or(tiles::DIRT, |bed| bed.top);
+                    cells[x * 16 + z] = sea(top as i32 + 1, floor, tile);
+                    continue;
                 }
-                // Down through what it stands on, to the first air under it.
-                let air = (0..top).rev().find(|&y| chunk.block[column + y] == 0);
-                if let Some(air) = air.filter(|air| top - air <= THICKEST)
-                    && let Some((ground, color)) = (0..air)
-                        .rev()
-                        .find_map(|y| shown(y).map(|color| (y, color)))
-                {
+                // Down through what it stands on, to the first air under it: its sides,
+                // run by run.
+                let (mut tinted, mut runs, mut deep, mut air) = (false, 0, None, None);
+                for y in (0..=top).rev() {
+                    let below = look(y);
+                    if matches!(below.kind, Kind::Hidden | Kind::Snow) {
+                        air = Some(y);
+                        break;
+                    }
+                    if !tinted && let Some(color) = tint(y) {
+                        cell.tint = color;
+                        tinted = true;
+                    }
+                    let side = if y == top && snowy(y, snowed) {
+                        tiles::SNOWY_SIDE
+                    } else {
+                        below.side
+                    };
+                    if deep.is_some() || top - y > DEEPEST {
+                        if top - y > THICKEST {
+                            break;
+                        }
+                    } else if runs > 0
+                        && cell.bands[runs - 1] == [side, cell.bands[runs - 1][1]]
+                        && cell.bands[runs - 1][1] < 255
+                    {
+                        cell.bands[runs - 1][1] += 1;
+                    } else if runs < 3 {
+                        cell.bands[runs] = [side, 1];
+                        runs += 1;
+                    } else {
+                        deep = Some(side);
+                    }
+                }
+                cell.deep = deep.unwrap_or(cell.bands[runs.saturating_sub(1)][0]);
+                if let Some(air) = air.filter(|air| top - air <= THICKEST) {
                     cell.bottom = air as u8 + 1;
-                    cell.under = ground as u8 + 1;
-                    cell.under_rgb = bytes(color);
+                    if let Some((ground, snowed)) = highest(air) {
+                        let under = look(ground);
+                        cell.under = ground as u8 + 1;
+                        cell.under_top = if snowed { tiles::SNOW } else { under.top };
+                        cell.under_side = if snowy(ground, snowed) {
+                            tiles::SNOWY_SIDE
+                        } else {
+                            under.side
+                        };
+                        cell.under_tint = tint(ground).unwrap_or(WHITE);
+                    }
                 }
                 cells[x * 16 + z] = cell;
             }
@@ -381,7 +585,7 @@ pub struct Store {
     stamp: u64,
 }
 
-const MAGIC: &[u8; 8] = b"OXLOD\x02\0\0";
+const MAGIC: &[u8; 8] = b"OXLOD\x04\0\0";
 /// A region file's chunk is not there, was generated, or was loaded by the game.
 const ABSENT: u8 = 0;
 const GENERATED_CHUNK: u8 = 1;
@@ -586,10 +790,6 @@ pub struct Land {
     pub colors: Arc<ColorMaps>,
 }
 
-/// BiomeGenBase's snow and ice, and sand as the map has it.
-const SNOW: u32 = 0xEBEFEF;
-const ICE: u32 = 0x7CACFD;
-const SAND: u32 = 0xDDD7A0;
 /// World's sea level: water fills the land below it.
 const SEA: i32 = 64;
 
@@ -628,55 +828,50 @@ impl Land {
         };
         let height = height.round() as i32;
         let (temperature, humidity) = self.generator.climate.at(mid_x, mid_z);
+        let cold = temperature < 0.5;
         if height < SEA {
-            let color = if temperature < 0.5 {
-                rgb(ICE)
+            return if cold {
+                Cell::stacked(SEA, tiles::ICE, WHITE, &[(tiles::ICE, 1)], tiles::WATER)
             } else {
-                FAR_WATER
+                sea(SEA, height, tiles::SAND)
             };
-            return Cell::new(SEA, color);
         }
         let biome = Biome::at(temperature, humidity);
         if biome == Biome::Desert || height <= SEA + 2 && self.generator.sandy(mid_x, mid_z) {
-            return Cell::new(height, rgb(SAND));
+            let sides = [(tiles::SAND, 3), (tiles::SANDSTONE_SIDE, 2)];
+            return Cell::stacked(height, tiles::SAND, WHITE, &sides, tiles::STONE);
         }
-        let ground = if temperature < 0.5 {
-            rgb(SNOW)
-        } else {
-            self.colors
-                .color(false, temperature, humidity)
-                .map(|c| c * FAR_GRASS)
-        };
-        // BiomeGenBase's trees, as the share of the ground their leaves cover.
+        // BiomeGenBase's trees, as the share of the ground their leaves cover: a cell is a
+        // tree's crown or the ground, as chance has it for the crown's place. Crowns are
+        // some four blocks across.
         let cover = match biome {
             Biome::Forest | Biome::Rainforest | Biome::Taiga => 0.5,
             Biome::SeasonalForest => 0.25,
             Biome::Swampland | Biome::Savanna | Biome::Shrubland => 0.06,
             Biome::Plains | Biome::Tundra | Biome::Desert => 0.,
         };
-        if cover == 0. {
-            return Cell::covered(height, ground);
-        }
-        let leaves = if biome == Biome::Taiga {
-            rgb(0x619961)
-        } else {
-            self.colors.color(true, temperature, humidity)
-        }
-        .map(|c| c * 0.5);
-        if level >= 3 {
-            // A cell this wide holds trees and ground between them: something of both.
-            let mixed = std::array::from_fn(|i| ground[i] + (leaves[i] - ground[i]) * cover);
-            return Cell::new(height + (cover * 5.).round() as i32, mixed);
-        }
-        // Finer cells are a tree's crown or the ground, as chance has it for the crown's
-        // place: crowns are some four blocks across.
-        let crown = 4 >> level;
+        let crown = (4 >> level).max(1);
         let chance = hash(x.div_euclid(size * crown), z.div_euclid(size * crown));
-        if f64::from(chance & 0xFFFF) / 65536. < f64::from(cover) {
-            Cell::new(height + 4 + (chance >> 16 & 1) as i32, leaves)
-        } else {
-            Cell::covered(height, ground)
+        let snow = |tile: u8| if cold { tiles::SNOW } else { tile };
+        if f64::from(chance & 0xFFFF) / 65536. < cover {
+            let (leaves, log, tint) = if biome == Biome::Taiga {
+                (tiles::PINE_LEAVES, tiles::PINE_LOG, rgb(PINE))
+            } else {
+                let foliage = self.colors.color(true, temperature, humidity);
+                (tiles::LEAVES, tiles::LOG, foliage)
+            };
+            let sides = [(leaves, 3), (log, 2), (tiles::GRASS_SIDE, 1)];
+            let height = height + 4 + (chance >> 16 & 1) as i32;
+            return Cell::stacked(height, snow(leaves), bytes(tint), &sides, tiles::DIRT);
         }
+        let grass = bytes(self.colors.color(false, temperature, humidity));
+        let side = if cold {
+            tiles::SNOWY_SIDE
+        } else {
+            tiles::GRASS_SIDE
+        };
+        let sides = [(side, 1), (tiles::DIRT, 3)];
+        Cell::stacked(height, snow(tiles::GRASS), grass, &sides, tiles::STONE)
     }
 }
 
@@ -787,13 +982,22 @@ pub fn generate(batch: (i32, i32), store: &Store, land: &Land) -> Vec<(i32, i32)
 }
 
 /// A corner of a tile's mesh: where it is from the tile's corner of least x and z at
-/// height 0, in blocks, and its colour with its face's shade in it.
+/// height 0, in blocks; its tint; and its face's atlas tile, its shade out of 255 and
+/// which way the face lies (`FLAT`, `ACROSS_X` or `ACROSS_Z`), which says how the tile is
+/// laid on it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LodVertex {
     pub position: [f32; 3],
-    pub color: [u8; 4],
+    pub tint: [u8; 4],
+    /// The tile, the shade, how the face lies, and for water how many blocks deep it is:
+    /// `tint`'s first byte is then the tile of its bed.
+    pub info: [u8; 4],
 }
+
+pub const FLAT: u8 = 0;
+pub const ACROSS_X: u8 = 1;
+pub const ACROSS_Z: u8 = 2;
 
 /// A tile ready to draw: four corners a face.
 pub struct TileMesh {
@@ -804,8 +1008,8 @@ pub struct TileMesh {
 }
 
 /// The most faces a tile can have. A cell has a top, and with air under it an underside
-/// and the ground's top; each of its four sides is six pieces at most.
-pub const MAX_FACES: usize = (TILE * TILE * 27) as usize;
+/// and the ground's top; each of its four sides is ten pieces at most.
+pub const MAX_FACES: usize = (TILE * TILE * 43) as usize;
 
 /// A tile's cells with a ring of its neighbours' around them, 34 by 34.
 const RING: usize = TILE as usize + 2;
@@ -859,23 +1063,34 @@ const NORTH_SOUTH: f32 = 0.8;
 const SHADED: f32 = 0.7;
 
 /// The mesh of a tile from its cells and the ring around them (`tile_cells`): a top for
-/// each run of like cells, and a side wherever a cell stands clear of its neighbour. At
-/// the tile's edge the sides go further down, to close what a coarser neighbour leaves open.
-pub fn tile_mesh(key: TileKey, cells: &[Cell]) -> TileMesh {
+/// each run of like cells, and a side wherever a cell stands clear of its neighbour, cut
+/// where its texture changes. At the tile's edge the sides go further down, to close what
+/// a coarser neighbour leaves open. Leaves are Fancy's or Fast's, as `fancy` says.
+pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
     let size = key.cell() as f32;
     let at = |x: i32, z: i32| cells[(x + 1) as usize * RING + (z + 1) as usize];
     let mut vertices = Vec::new();
     let mut heights = (f32::MAX, f32::MIN);
-    let mut face = |corners: [[f32; 3]; 4], rgb: [u8; 3], shade: f32| {
-        let color = rgb.map(|c| (f32::from(c) * shade) as u8);
-        for [x, y, z] in corners {
-            heights = (heights.0.min(y), heights.1.max(y));
-            vertices.push(LodVertex {
-                position: [x * size, y, z * size],
-                color: [color[0], color[1], color[2], 255],
-            });
-        }
-    };
+    // `depth` is how deep the water of a face of it is, and `tint` then its bed's tile.
+    let mut face =
+        |corners: [[f32; 3]; 4], tile: u8, tint: [u8; 3], shade: f32, lie: u8, depth: u8| {
+            // Fast graphics' leaves are the tile after Fancy's, as the mesher has them.
+            let leaves = matches!(tile, tiles::LEAVES | tiles::PINE_LEAVES);
+            let tile = if leaves && !fancy { tile + 1 } else { tile };
+            let tint = if tiles::tinted(tile) || depth > 0 {
+                tint
+            } else {
+                WHITE
+            };
+            for [x, y, z] in corners {
+                heights = (heights.0.min(y), heights.1.max(y));
+                vertices.push(LodVertex {
+                    position: [x * size, y, z * size],
+                    tint: [tint[0], tint[1], tint[2], 255],
+                    info: [tile, (shade * 255.) as u8, lie, depth],
+                });
+            }
+        };
     let mut done = [false; (TILE * TILE) as usize];
     let mark = |x: i32, z: i32| (x * TILE + z) as usize;
     for x in 0..TILE {
@@ -885,14 +1100,13 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell]) -> TileMesh {
                 continue;
             }
             // As far along z as the cells are alike, then as far along x as whole rows are.
+            let alike = |x: i32, z: i32| !done[mark(x, z)] && at(x, z).level_with(cell);
             let mut deep = 1;
-            while z + deep < TILE && !done[mark(x, z + deep)] && at(x, z + deep) == cell {
+            while z + deep < TILE && alike(x, z + deep) {
                 deep += 1;
             }
             let mut wide = 1;
-            while x + wide < TILE
-                && (z..z + deep).all(|z| !done[mark(x + wide, z)] && at(x + wide, z) == cell)
-            {
+            while x + wide < TILE && (z..z + deep).all(|z| alike(x + wide, z)) {
                 wide += 1;
             }
             for x in x..x + wide {
@@ -901,15 +1115,45 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell]) -> TileMesh {
                 }
             }
             let (x0, z0, x1, z1) = (x as f32, z as f32, (x + wide) as f32, (z + deep) as f32);
-            let level = |y: u8| {
-                let y = f32::from(y);
-                [[x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0]]
-            };
-            face(level(cell.height), cell.rgb, TOP);
+            let level = |y: f32| [[x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0]];
+            if cell.flags & WATER != 0 {
+                // BlockFluid's surface is an eighth of a block under the block's top.
+                face(
+                    level(f32::from(cell.height) - 0.125),
+                    cell.top,
+                    [cell.under_top, 0, 0],
+                    TOP,
+                    FLAT,
+                    cell.height - cell.under,
+                );
+                continue;
+            }
+            face(
+                level(f32::from(cell.height)),
+                cell.top,
+                cell.tint,
+                TOP,
+                FLAT,
+                0,
+            );
             if cell.bottom > 0 {
-                face(level(cell.bottom), cell.rgb, UNDERSIDE);
+                face(
+                    level(f32::from(cell.bottom)),
+                    cell.underside(),
+                    cell.tint,
+                    UNDERSIDE,
+                    FLAT,
+                    0,
+                );
                 if cell.under > 0 {
-                    face(level(cell.under), cell.under_rgb, SHADED);
+                    face(
+                        level(f32::from(cell.under)),
+                        cell.under_top,
+                        cell.under_tint,
+                        SHADED,
+                        FLAT,
+                        0,
+                    );
                 }
             }
         }
@@ -931,27 +1175,9 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell]) -> TileMesh {
                 let ground = i32::from(beside.ground());
                 let held = (beside.bottom > 0)
                     .then(|| (i32::from(beside.bottom), i32::from(beside.height)));
-                // The pieces of this side that show, each from a height up to another.
-                let mut pieces: [(i32, i32, [u8; 3], bool); 6] = [(0, 0, [0; 3], false); 6];
-                let mut count = 0;
-                // Soil is stone from a few blocks under the column's top down.
-                let stone = if cell.soil != 0 && cell.bottom == 0 {
-                    i32::from(cell.height) - SOIL
-                } else {
-                    0
-                };
-                let mut piece = |bottom: i32, top: i32, rgb: [u8; 3], shaded: bool| {
-                    let mut show = |bottom: i32, top: i32| {
-                        for (bottom, top, rgb) in [
-                            (bottom, top.min(stone), STONE),
-                            (bottom.max(stone), top, rgb),
-                        ] {
-                            if bottom < top {
-                                pieces[count] = (bottom, top, rgb, shaded);
-                                count += 1;
-                            }
-                        }
-                    };
+                // What shows of a part of this side, from a height up to another: two
+                // stretches at most, one under what the neighbour holds up and one over it.
+                let showing = |bottom: i32, top: i32| {
                     if edge {
                         // Down past the neighbour's ground, which a coarser tile may have lower.
                         let low = if bottom == 0 {
@@ -959,49 +1185,50 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell]) -> TileMesh {
                         } else {
                             bottom
                         };
-                        return show(low, top);
+                        return [(low, top), (0, 0)];
                     }
                     let bottom = bottom.max(ground);
                     match held {
-                        Some((low, high)) => {
-                            show(bottom, top.min(low));
-                            show(bottom.max(high), top);
-                        }
-                        None => show(bottom, top),
+                        Some((low, high)) => [(bottom, top.min(low)), (bottom.max(high), top)],
+                        None => [(bottom, top), (0, 0)],
                     }
                 };
-                if cell.bottom > 0 {
-                    piece(
-                        i32::from(cell.bottom),
-                        i32::from(cell.height),
-                        cell.side_rgb,
-                        false,
-                    );
-                    piece(0, i32::from(cell.under), cell.under_rgb, true);
+                let (lie, shade) = if dx != 0 {
+                    (ACROSS_X, EAST_WEST)
                 } else {
-                    piece(0, i32::from(cell.height), cell.side_rgb, false);
-                }
-                for &(bottom, top, rgb, shaded) in &pieces[..count] {
+                    (ACROSS_Z, NORTH_SOUTH)
+                };
+                let mut side = |bottom: i32, top: i32, tile: u8, tint: [u8; 3], shade: f32| {
+                    if bottom >= top {
+                        return;
+                    }
                     let (b, t) = (bottom as f32, top as f32);
-                    let (corners, shade) = match (dx, dz) {
-                        (-1, 0) => (
-                            [[x0, b, z0], [x0, b, z1], [x0, t, z1], [x0, t, z0]],
-                            EAST_WEST,
-                        ),
-                        (1, 0) => (
-                            [[x1, b, z1], [x1, b, z0], [x1, t, z0], [x1, t, z1]],
-                            EAST_WEST,
-                        ),
-                        (0, -1) => (
-                            [[x1, b, z0], [x0, b, z0], [x0, t, z0], [x1, t, z0]],
-                            NORTH_SOUTH,
-                        ),
-                        _ => (
-                            [[x0, b, z1], [x1, b, z1], [x1, t, z1], [x0, t, z1]],
-                            NORTH_SOUTH,
-                        ),
+                    let corners = match (dx, dz) {
+                        (-1, 0) => [[x0, b, z0], [x0, b, z1], [x0, t, z1], [x0, t, z0]],
+                        (1, 0) => [[x1, b, z1], [x1, b, z0], [x1, t, z0], [x1, t, z1]],
+                        (0, -1) => [[x1, b, z0], [x0, b, z0], [x0, t, z0], [x1, t, z0]],
+                        _ => [[x0, b, z1], [x1, b, z1], [x1, t, z1], [x0, t, z1]],
                     };
-                    face(corners, rgb, if shaded { shade * SHADED } else { shade });
+                    face(corners, tile, tint, shade, lie, 0);
+                };
+                let height = i32::from(cell.height);
+                for (low, high) in showing(i32::from(cell.bottom), height) {
+                    // Band by band from the top down, and what is deeper under them.
+                    let mut top = height;
+                    for [tile, tall] in cell.bands {
+                        if tall == 0 {
+                            break;
+                        }
+                        let bottom = top - i32::from(tall);
+                        side(low.max(bottom), high.min(top), tile, cell.tint, shade);
+                        top = bottom;
+                    }
+                    side(low, high.min(top), cell.deep, cell.tint, shade);
+                }
+                if cell.bottom > 0 && cell.under > 0 {
+                    for (low, high) in showing(0, i32::from(cell.under)) {
+                        side(low, high, cell.under_side, cell.under_tint, shade * SHADED);
+                    }
                 }
             }
         }
@@ -1022,6 +1249,7 @@ enum Job {
         world: u32,
         store: Arc<Store>,
         land: Arc<Land>,
+        fancy: bool,
     },
     Chunk {
         key: (i32, i32),
@@ -1097,9 +1325,10 @@ fn work(queue: &Queue, done: &mpsc::Sender<Done>) {
                 world,
                 store,
                 land,
+                fancy,
             } => {
                 let cells = tile_cells(key, &store, Some(&land));
-                Done::Tile(world, tile_mesh(key, &cells))
+                Done::Tile(world, tile_mesh(key, &cells, fancy))
             }
             Job::Chunk {
                 key,
@@ -1145,6 +1374,8 @@ pub struct World {
     pub colors: Arc<ColorMaps>,
     /// The folder its chunks are saved in as they show from afar, if they are to be.
     pub folder: Option<PathBuf>,
+    /// Fancy graphics: leaves have holes in them.
+    pub fancy: bool,
 }
 
 /// What the renderer is to do with its tiles after an update.
@@ -1180,6 +1411,7 @@ pub struct Lod {
     /// Counts the worlds, so that what a worker made for the last one is told apart.
     world: u32,
     folder: Option<PathBuf>,
+    fancy: bool,
     store: Arc<Store>,
     land: Option<Arc<Land>>,
     wanted: Vec<TileKey>,
@@ -1234,6 +1466,7 @@ impl Lod {
             workers,
             world: 0,
             folder: None,
+            fancy: true,
             store: Arc::default(),
             land: None,
             wanted: Vec::new(),
@@ -1307,6 +1540,13 @@ impl Lod {
         };
         let mut changed = changes.reset;
         let now = Instant::now();
+        if self.fancy != world.fancy {
+            // The leaves are other tiles: every tile is built again, at once.
+            self.fancy = world.fancy;
+            let due = now.checked_sub(SETTLE).unwrap_or(now);
+            self.stale
+                .extend(self.built.iter().map(|&tile| (tile, due)));
+        }
         while let Ok(done) = self.done.try_recv() {
             match done {
                 Done::Tile(world, mesh) if world == self.world => {
@@ -1467,6 +1707,7 @@ impl Lod {
                 world: self.world,
                 store: Arc::clone(&self.store),
                 land: Arc::clone(land),
+                fancy: self.fancy,
             });
         }
     }

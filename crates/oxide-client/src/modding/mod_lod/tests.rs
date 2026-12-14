@@ -152,32 +152,73 @@ fn a_chunk_is_read_as_its_highest_blocks_that_show_from_afar() {
     for y in 20..24 {
         blocks.set_block(IVec3::new(12, y, 3), 0, 0);
     }
-    let lod = ChunkLod::read(&chunk, 0, 0, &land());
+    let land = land();
+    let lod = ChunkLod::read(&chunk, 0, 0, &land);
+    let (grass_tint, leaf_tint) = land.tints(6, 6);
+    // Grass on stone: its top, a grass block's side, and stone under it.
     let grass = lod.cell(0, 7, 7);
     assert_eq!((grass.height, grass.bottom, grass.under), (64, 0, 0));
-    // Grass on stone has the stone's sides; on dirt, soil's.
-    assert_eq!((grass.side_rgb, grass.soil), ([0x68; 3], 0));
+    assert_eq!((grass.top, grass.tint), (tiles::GRASS, bytes(grass_tint)));
+    assert_eq!(grass.bands[0], [tiles::GRASS_SIDE, 1]);
+    assert_eq!(
+        (grass.side(0), grass.side(1)),
+        (tiles::GRASS_SIDE, tiles::STONE)
+    );
+    assert_eq!(
+        (grass.side(40), grass.deep, grass.flags),
+        (tiles::STONE, tiles::STONE, 0)
+    );
     assert_eq!(lod.cell(0, 0, 0), grass);
     assert_eq!(lod.cell(0, 1, 0), grass);
+    // Water, with the grass it lies on showing through it.
     let water = lod.cell(0, 2, 0);
-    assert_eq!(water.height, 65);
-    assert!(water.rgb[2] > water.rgb[0] * 2);
+    assert_eq!(
+        (water.height, water.top, water.flags),
+        (65, tiles::WATER, WATER)
+    );
+    assert_eq!(
+        (water.under, water.under_top, water.bottom),
+        (64, tiles::GRASS, 0)
+    );
+    // A layer of snow is a cover on the block under it: no higher, with a snowy side,
+    // and the dirt and the stone under that.
     let snow = lod.cell(0, 4, 0);
-    assert_eq!((snow.height, snow.rgb), (65, [0xEB, 0xEF, 0xEF]));
-    assert_eq!((snow.side_rgb, snow.soil), ([0x79, 0x55, 0x3A], 1));
-    // The trunk's column is whole; the one beside it has air under its leaves, and the
-    // grass under that.
+    assert_eq!((snow.height, snow.top), (64, tiles::SNOW));
+    assert_eq!(
+        snow.bands,
+        [[tiles::SNOWY_SIDE, 1], [tiles::DIRT, 1], [tiles::STONE, 23]]
+    );
+    // The trunk's column is whole: leaves, then the log, then the grass it stands on.
     let trunk = lod.cell(0, 5, 5);
-    assert_eq!((trunk.height, trunk.bottom), (69, 0));
+    assert_eq!(
+        (trunk.height, trunk.bottom, trunk.top),
+        (69, 0, tiles::LEAVES)
+    );
+    assert_eq!(
+        trunk.bands,
+        [[tiles::LEAVES, 1], [tiles::LOG, 4], [tiles::GRASS_SIDE, 1]]
+    );
+    assert_eq!((trunk.deep, trunk.tint), (tiles::STONE, bytes(leaf_tint)));
+    // The column beside it has air under its leaves, and the grass under that.
     let crown = lod.cell(0, 5, 6);
     assert_eq!((crown.height, crown.bottom, crown.under), (70, 67, 64));
-    assert_eq!(crown.rgb, trunk.rgb);
-    assert_eq!(crown.under_rgb, grass.rgb);
-    assert_eq!(crown.ground(), 64);
+    assert_eq!(
+        (crown.top, crown.bands[0], crown.deep),
+        (tiles::LEAVES, [tiles::LEAVES, 3], tiles::LEAVES)
+    );
+    assert_eq!(
+        (crown.under_top, crown.under_side),
+        (tiles::GRASS, tiles::GRASS_SIDE)
+    );
+    assert_eq!(
+        (crown.tint, crown.under_tint),
+        (bytes(leaf_tint), bytes(grass_tint))
+    );
+    assert_eq!((crown.ground(), crown.underside()), (64, tiles::LEAVES));
     let hill = lod.cell(0, 12, 3);
     assert_eq!((hill.height, hill.bottom, hill.ground()), (70, 0, 70));
     // Coarser cells take after most of their blocks, not the one that stands out.
-    assert_eq!(lod.cell(1, 4, 0), grass);
+    assert_eq!(lod.cell(1, 6, 6), grass);
     assert_eq!(lod.cell(4, 0, 0).height, 70);
     assert_eq!(lod.cell(3, 0, 0).height, 64);
     assert_eq!(lod.cell(3, 8, 0).height, 70);
@@ -208,95 +249,144 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
         x: 0,
         z: 0,
     };
-    let flat = Cell {
-        height: 64,
-        rgb: [100, 200, 50],
-        side_rgb: [100, 200, 50],
-        ..Cell::default()
-    };
+    let tint = [100, 200, 50];
+    let soil = [(tiles::GRASS_SIDE, 1), (tiles::DIRT, 3)];
+    let flat = Cell::stacked(64, tiles::GRASS, tint, &soil, tiles::STONE);
     let cells = vec![flat; RING * RING];
-    let mesh = tile_mesh(key, &cells);
-    // One top for the whole tile, and a skirt under each of its 4 * 32 edge cells.
-    assert_eq!(mesh.vertices.len(), (1 + 4 * 32) * 4);
+    let mesh = tile_mesh(key, &cells, true);
+    // One top for the whole tile, and a skirt under each of its 4 * 32 edge cells: a grass
+    // block's side and the dirt under it.
+    assert_eq!(mesh.vertices.len(), (1 + 4 * 32 * 2) * 4);
     assert_eq!(mesh.heights, (60., 64.));
     let top = &mesh.vertices[..4];
-    assert!(
-        top.iter()
-            .all(|v| v.position[1] == 64. && v.color == [100, 200, 50, 255])
-    );
+    assert!(top.iter().all(|v| v.position[1] == 64.
+        && v.tint == [100, 200, 50, 255]
+        && v.info == [tiles::GRASS, 255, FLAT, 0]));
     let reach = top
         .iter()
         .map(|v| v.position[0].max(v.position[2]))
         .fold(0., f32::max);
     assert_eq!(reach, 64.);
+    // The faces that reach from one height to another: each one's first corner.
     let between = |mesh: &TileMesh, low: f32, high: f32| {
         mesh.vertices
             .chunks(4)
             .filter(|face| {
-                face.iter().any(|v| v.position[1] == high)
-                    && face.iter().any(|v| v.position[1] == low)
+                let ys = face.iter().map(|v| v.position[1]);
+                (
+                    ys.clone().fold(f32::MAX, f32::min),
+                    ys.fold(f32::MIN, f32::max),
+                ) == (low, high)
             })
-            .map(|face| face[0].color[0])
-            .collect::<Vec<u8>>()
+            .map(|face| face[0])
+            .collect::<Vec<LodVertex>>()
     };
-    // One cell stands 6 higher: its own top, four sides, and the rest in a few runs.
+    let level = |mesh: &TileMesh, y: f32| between(mesh, y, y);
+    // Cells that differ only in their sides are still one top.
     let mut cells = vec![flat; RING * RING];
-    cells[11 * RING + 11].height = 70;
-    let mesh = tile_mesh(key, &cells);
-    let sides = between(&mesh, 64., 70.);
-    assert_eq!(sides.len(), 4);
+    cells[11 * RING + 11].bands[1] = [tiles::DIRT, 5];
+    assert_eq!(level(&tile_mesh(key, &cells, true), 64.).len(), 1);
+    // One cell stands 6 higher: its own top, and on each of its four sides a grass
+    // block's side, three of dirt and two of stone.
+    cells[11 * RING + 11] = Cell { height: 70, ..flat };
+    let mesh = tile_mesh(key, &cells, true);
+    let grass = between(&mesh, 69., 70.);
+    assert_eq!(grass.len(), 4);
+    assert!(
+        grass
+            .iter()
+            .all(|v| v.info[0] == tiles::GRASS_SIDE && v.tint == [100, 200, 50, 255])
+    );
     // East and west are darker than north and south, as a block's are.
-    assert_eq!(sides.iter().filter(|c| **c == 60).count(), 2);
-    assert_eq!(sides.iter().filter(|c| **c == 80).count(), 2);
-    assert!(mesh.vertices.len() / 4 < 1 + 4 * 32 + 4 + 8);
+    let lit = |lie: u8| {
+        grass
+            .iter()
+            .filter(|v| v.info[2] == lie)
+            .map(|v| v.info[1])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (lit(ACROSS_X), lit(ACROSS_Z)),
+        (vec![153, 153], vec![204, 204])
+    );
+    let dirt = between(&mesh, 66., 69.);
+    assert_eq!(dirt.len(), 4);
+    assert!(
+        dirt.iter()
+            .all(|v| v.info[0] == tiles::DIRT && v.tint == [255; 4])
+    );
+    let stone = between(&mesh, 64., 66.);
+    assert!(stone.len() == 4 && stone.iter().all(|v| v.info[0] == tiles::STONE));
+    assert_eq!(level(&mesh, 70.).len(), 1);
     // A crown over the ground: its top, its underside, the ground under it, and its four
     // sides from where the air ends up. The ground under it has no sides of its own.
     let mut cells = vec![flat; RING * RING];
-    cells[11 * RING + 11] = Cell {
-        height: 70,
-        rgb: [20, 90, 20],
+    let crown = Cell {
         bottom: 67,
         under: 64,
-        under_rgb: flat.rgb,
-        side_rgb: [20, 90, 20],
-        soil: 0,
+        under_top: tiles::GRASS,
+        under_tint: tint,
+        under_side: tiles::GRASS_SIDE,
+        ..Cell::stacked(
+            70,
+            tiles::LEAVES,
+            [20, 90, 20],
+            &[(tiles::LEAVES, 3)],
+            tiles::LEAVES,
+        )
     };
-    let mesh = tile_mesh(key, &cells);
-    assert_eq!(between(&mesh, 67., 70.).len(), 4);
+    cells[11 * RING + 11] = crown;
+    let mesh = tile_mesh(key, &cells, true);
+    let sides = between(&mesh, 67., 70.);
+    assert_eq!(sides.len(), 4);
+    assert!(
+        sides
+            .iter()
+            .all(|v| v.info[0] == tiles::LEAVES && v.tint == [20, 90, 20, 255])
+    );
     assert!(between(&mesh, 64., 67.).is_empty() && between(&mesh, 64., 70.).is_empty());
-    let level = |y: f32| {
-        mesh.vertices
-            .chunks(4)
-            .filter(|face| face.iter().all(|v| v.position[1] == y))
-            .map(|face| face[0].color)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(level(70.), [[20, 90, 20, 255]]);
-    assert_eq!(level(67.), [[10, 45, 10, 255]]);
-    assert!(level(64.).contains(&[70, 140, 35, 255]));
+    assert_eq!(level(&mesh, 70.)[0].info, [tiles::LEAVES, 255, FLAT, 0]);
+    assert_eq!(level(&mesh, 67.)[0].info, [tiles::LEAVES, 127, FLAT, 0]);
+    let shaded = level(&mesh, 64.);
+    assert!(
+        shaded
+            .iter()
+            .any(|v| v.info == [tiles::GRASS, 178, FLAT, 0] && v.tint == [100, 200, 50, 255])
+    );
+    // Under Fast graphics the leaves are the tile after.
+    let fast = tile_mesh(key, &cells, false);
+    assert!(
+        between(&fast, 67., 70.)
+            .iter()
+            .all(|v| v.info[0] == tiles::LEAVES + 1)
+    );
+    assert_eq!(fast.vertices.len(), mesh.vertices.len());
     // Two crowns side by side are one: no leaves between them.
-    cells[11 * RING + 12] = cells[11 * RING + 11];
-    let mesh = tile_mesh(key, &cells);
+    cells[11 * RING + 12] = crown;
+    let mesh = tile_mesh(key, &cells, true);
     assert_eq!(between(&mesh, 67., 70.).len(), 6);
+    assert_eq!(level(&mesh, 70.).len(), 1);
     // A crown beside a cliff that reaches halfway up it shows only above the cliff.
     cells[11 * RING + 12] = Cell { height: 68, ..flat };
-    let mesh = tile_mesh(key, &cells);
+    let mesh = tile_mesh(key, &cells, true);
     assert_eq!(between(&mesh, 67., 70.).len(), 3);
     assert_eq!(between(&mesh, 68., 70.).len(), 1);
     assert!(mesh.vertices.len() / 4 <= MAX_FACES);
-    // A hillside of soil: its own colour for four blocks down, and stone under that.
-    let mut cells = vec![flat; RING * RING];
-    cells[11 * RING + 11] = Cell {
-        height: 80,
-        side_rgb: [120, 80, 60],
-        soil: 1,
-        ..flat
-    };
-    let mesh = tile_mesh(key, &cells);
-    assert_eq!(between(&mesh, 76., 80.), [72, 72, 96, 96]);
-    assert_eq!(between(&mesh, 64., 76.), [62, 62, 83, 83]);
+    // Water lies an eighth of a block under its block's top. Its bed shows through it by
+    // its depth: the face has the bed's tile and the depth.
+    let shallow = sea(64, 62, tiles::SAND);
+    assert_eq!((shallow.under, shallow.under_top), (62, tiles::SAND));
+    let mesh = tile_mesh(key, &vec![shallow; RING * RING], true);
+    let surface = level(&mesh, 63.875);
+    assert_eq!(surface.len(), 1);
+    assert_eq!(surface[0].info, [tiles::WATER, 255, FLAT, 2]);
+    assert_eq!(surface[0].tint, [tiles::SAND, 0, 0, 255]);
+    assert_eq!(mesh.vertices.len(), (1 + 4 * 32) * 4);
+    // Deep water is alike whatever is under it, and however deep.
+    assert_eq!(sea(64, 20, tiles::SAND), sea(64, 50, tiles::STONE));
+    assert_eq!(sea(64, 20, tiles::SAND).under, 59);
     // Nothing where there is nothing.
-    let mesh = tile_mesh(key, &vec![Cell::default(); RING * RING]);
+    let mesh = tile_mesh(key, &vec![Cell::default(); RING * RING], true);
     assert!(mesh.vertices.is_empty());
 }
 
@@ -472,6 +562,7 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
         folder: None,
+        fancy: true,
     };
     let mut lod = Lod::new(LodSpec {
         distance: 160.,

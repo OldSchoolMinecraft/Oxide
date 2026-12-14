@@ -513,6 +513,7 @@ impl App {
                     .join("lod")
                     .join(&self.playing_world),
             ),
+            fancy: self.gui.options.fancy,
         };
         let changes = lod.update(camera.precise_position(), &world, terrain);
         // The far plane is past the land's edge as seen from high above it.

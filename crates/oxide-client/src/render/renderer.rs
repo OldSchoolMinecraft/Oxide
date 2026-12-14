@@ -960,6 +960,8 @@ impl Renderer {
             asset_bindings(&self.device, &layout, &self.stereo_uniforms[i], textures)
         });
         self.atlas_texture = terrain;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.lod.set_atlas(&self.queue, atlas);
         #[cfg(debug_assertions)]
         self.rebuild_prism_terrain();
         self.ui_texture = ui;

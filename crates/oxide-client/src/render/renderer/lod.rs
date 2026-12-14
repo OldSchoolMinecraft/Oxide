@@ -1,7 +1,9 @@
 //! The land beyond the chunks, for a mod (`modding::mod_lod`): square tiles of plain
 //! coloured faces, drawn after the chunks and before the sky. A tile is not drawn where
 //! the renderer has a chunk of its own to draw: a small texture, one texel a chunk, says
-//! where that is, and the shader leaves those fragments out.
+//! where that is, and the shader leaves those fragments out. Faces are textured from the
+//! terrain atlas as a chunk's are; too far off for its texels to be told apart, a face
+//! takes its tile's average colour instead, from a second small texture.
 
 use std::collections::HashMap;
 
@@ -37,6 +39,8 @@ pub(super) struct Tiles {
     bindings: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     mask: wgpu::Texture,
+    /// Each atlas tile's average colour, and its average alpha.
+    averages: wgpu::Texture,
     /// Two triangles for each face a tile can have.
     indices: wgpu::Buffer,
     tiles: HashMap<TileKey, Tile>,
@@ -50,9 +54,11 @@ pub(super) struct Tiles {
 impl Tiles {
     pub(super) fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         scene: &wgpu::BindGroupLayout,
         shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
+        atlas: &Atlas,
     ) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Far land"),
@@ -74,6 +80,30 @@ impl Tiles {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let averages = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Far land's tile colours"),
+            size: wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Far land"),
             entries: &[
@@ -87,16 +117,8 @@ impl Tiles {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                texture(3),
+                texture(4),
             ],
         });
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -111,6 +133,12 @@ impl Tiles {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(
                         &mask.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(
+                        &averages.create_view(&Default::default()),
                     ),
                 },
             ],
@@ -130,12 +158,12 @@ impl Tiles {
                     Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<LodVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Uint8x4],
                     }),
                     Some(wgpu::VertexBufferLayout {
                         array_stride: 16,
                         step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![2 => Float32x4],
+                        attributes: &wgpu::vertex_attr_array![3 => Float32x4],
                     }),
                 ],
                 compilation_options: Default::default(),
@@ -174,17 +202,64 @@ impl Tiles {
             contents: bytemuck::cast_slice(&order),
             usage: wgpu::BufferUsages::INDEX,
         });
-        Self {
+        let tiles = Self {
             pipeline,
             bindings,
             uniform,
             mask,
+            averages,
             indices,
             tiles: HashMap::new(),
             shown: Vec::new(),
             visible: Vec::new(),
             distance: None,
+        };
+        tiles.set_atlas(queue, atlas);
+        tiles
+    }
+
+    /// Works out each tile's average colour from the atlas, as it is loaded or changed:
+    /// its texels' colour and alpha, the colour weighed by the alpha.
+    pub(super) fn set_atlas(&self, queue: &wgpu::Queue, atlas: &Atlas) {
+        let side = (atlas.pixels.width() / 16).max(1);
+        let mut colors = vec![0_u8; 16 * 16 * 4];
+        for (tile, color) in colors.chunks_exact_mut(4).enumerate() {
+            let (left, top) = ((tile as u32 % 16) * side, (tile as u32 / 16) * side);
+            let (mut sum, mut solid) = ([0_u64; 3], 0_u64);
+            for y in top..(top + side).min(atlas.pixels.height()) {
+                for x in left..(left + side).min(atlas.pixels.width()) {
+                    // Weighed by how much of each texel is there: water is all half there.
+                    let texel = atlas.pixels.get_pixel(x, y).0;
+                    let alpha = u64::from(texel[3]);
+                    solid += alpha;
+                    for (sum, value) in sum.iter_mut().zip(texel) {
+                        *sum += u64::from(value) * alpha;
+                    }
+                }
+            }
+            let average = sum.map(|sum| (sum / solid.max(1)) as u8);
+            let share = (solid / u64::from(side * side)).min(255) as u8;
+            color.copy_from_slice(&[average[0], average[1], average[2], share]);
         }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.averages,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &colors,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(64),
+                rows_per_image: Some(16),
+            },
+            wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Draws the tiles in view. The scene's bind group is already set.
@@ -240,7 +315,8 @@ impl Renderer {
             let corners: &[LodVertex] = if mesh.vertices.is_empty() {
                 &[LodVertex {
                     position: [0.; 3],
-                    color: [0; 4],
+                    tint: [0; 4],
+                    info: [0; 4],
                 }]
             } else {
                 &mesh.vertices

@@ -36,6 +36,7 @@ fn far_land_renders() -> Result<()> {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
         folder: None,
+        fancy: true,
     };
     let spec = LodSpec {
         distance: 1024.,

@@ -29,7 +29,8 @@ As Distant Horizons does, in three steps:
 2. **Then the real thing, nearest first.** In the background the game generates and
    decorates the far chunks exactly as it will when you walk there, and the estimate is
    replaced by them: every hill, lake, cliff and tree where it will really be. Tree crowns
-   and overhangs have the air under them; hillsides show their dirt and stone. A kilometre
+   and overhangs have the air under them; hillsides show their dirt and stone; water
+   shows its bed. A kilometre
    around you takes about half a minute on a recent computer.
 3. **Where you have been**, the land as it was when its chunks were last loaded, with
    whatever is built on it.
@@ -41,6 +42,11 @@ time to make it again.
 Detail falls only with distance. A cell of the far land is one block out to 512 blocks, two
 blocks out to 1024, four out to 2048 and eight beyond, which on a 1080p screen is about as
 fine as the eye can tell. The far land is never drawn over a chunk the game draws itself.
+
+It is textured as the chunks are: from the same terrain atlas, so with your texture pack,
+your Fancy or Fast leaves and each biome's grass and leaf colours. Only where a block is
+smaller than a pixel or so does a face fade to its texture's average colour, which is what
+the eye makes of it anyway and does not shimmer.
 
 ## Settings
 
@@ -61,7 +67,9 @@ Two numbers at the top of `scripts/main.luau`:
 - A column of the far land has one gap at most: a crown over the ground, a ledge over a
   beach. What is more intricate than that (a bridge over a bridge) is simplified.
 - The far land is lit by the sky alone: it darkens at night, but torches and lava far off
-  do not glow. Water far off is not see-through.
+  do not glow, and it has no smooth lighting.
+- Only whole blocks are drawn far off (slabs and stairs as whole blocks): fences, glass,
+  plants, torches and the like are left out. Ice is not see-through.
 - With a shader pack on (debug builds), the far land is not drawn through the pack.
 - With `no-fog` on as well, the far land has no fog either and ends at a hard edge.
-- It uses memory and a few background threads: about 40 MB for a kilometre around you.
+- It uses memory and a few background threads: about 100 MB for a kilometre around you.
