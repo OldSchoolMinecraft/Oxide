@@ -33,7 +33,8 @@ As Distant Horizons does, in three steps:
    shows its bed. A kilometre
    around you takes about half a minute on a recent computer.
 3. **Where you have been**, the land as it was when its chunks were last loaded, with
-   whatever is built on it.
+   whatever is built on it. That includes what you built before the mod was installed:
+   chunks the world has saved are read from its save, not generated.
 
 What is generated and seen is kept in `lod/<world>/` in Oxide's data folder, so the next
 time you play the world it is there at once. Deleting that folder loses nothing but the
@@ -47,6 +48,23 @@ It is textured as the chunks are: from the same terrain atlas, so with your text
 your Fancy or Fast leaves and each biome's grass and leaf colours. Only where a block is
 smaller than a pixel or so does a face fade to its texture's average colour, which is what
 the eye makes of it anyway and does not shimmer.
+
+## Render distance and fog
+
+With the mod on, the game's Render Distance setting (the **F** key) moves only the fog:
+
+| Setting | The fog is whole at |
+| --- | --- |
+| Far | the far land's edge (1024 blocks by default) |
+| Normal | half of that |
+| Short | a quarter |
+| Tiny | an eighth |
+
+It changes nothing else: the chunks around you are loaded and drawn as at Far, and the far
+land keeps all its detail. As in Beta, Short and Tiny have no sky, only the fog's colour.
+
+While the land is being drawn and generated, a line in the top right corner says how far
+along it is. Set `SHOW_PROGRESS` to `false` in `scripts/main.luau` to leave it out.
 
 ## Settings
 
@@ -62,8 +80,8 @@ Two numbers at the top of `scripts/main.luau`:
 - Singleplayer and the Overworld only. On a server, and in the Nether, it does nothing.
 - Past 2048 blocks (times `DETAIL`) the land stays the estimate: chunks that far off are
   not generated.
-- A chunk that was changed in a session played before this mod was installed, and has not
-  been loaded since, shows as the seed makes it until you go near it again.
+- It costs frame time: at the default settings, about a millisecond and a half a frame on
+  a fast graphics card (Radeon RX 6900 XT). On a slower one, lower `DETAIL` or `DISTANCE`.
 - A column of the far land has one gap at most: a crown over the ground, a ledge over a
   beach. What is more intricate than that (a bridge over a bridge) is simplified.
 - The far land is lit by the sky alone: it darkens at night, but torches and lava far off

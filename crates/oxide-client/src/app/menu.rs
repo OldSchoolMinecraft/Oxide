@@ -73,6 +73,14 @@ impl App {
         ));
         let name = self.options.username.clone();
         self.playing_world = world.name.clone();
+        // Where a mod's far land is read from and kept: the level's own save, and a folder
+        // of the game's data named as the world's folder is.
+        let level = singleplayer::level_dir(&world);
+        self.playing_lod = world
+            .path
+            .file_name()
+            .map(|folder| settings::root().join("lod").join(folder));
+        self.playing_level = Some(level);
         // A world just made in Creative mode: its level says so from its first save.
         let creative = std::mem::take(&mut self.new_world_creative);
         let native = jar.is_none();

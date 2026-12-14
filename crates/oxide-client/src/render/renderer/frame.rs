@@ -115,7 +115,7 @@ impl Renderer {
         View {
             frustum: self.frustum.as_ref().filter(|_| self.frustum_culling),
             camera: self.camera_position,
-            render_distance: self.render_distance,
+            render_distance: self.chunk_distance(),
         }
     }
 

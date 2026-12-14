@@ -564,6 +564,8 @@ fn main() -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         presence_since: (String::new(), 0),
         playing_world: String::new(),
+        playing_level: None,
+        playing_lod: None,
         new_world_creative: false,
         creative: Default::default(),
         language_job: None,
@@ -739,6 +741,9 @@ struct App {
     presence_since: (String, u64),
     /// The name of the singleplayer world being played.
     playing_world: String,
+    /// The singleplayer world's level folder, and where its far land is kept for a mod.
+    playing_level: Option<PathBuf>,
+    playing_lod: Option<PathBuf>,
     /// The world about to open was just created in Creative mode.
     new_world_creative: bool,
     /// The Creative inventory, which a Creative world opens in place of the player's own.

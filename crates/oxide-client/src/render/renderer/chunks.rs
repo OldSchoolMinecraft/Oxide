@@ -335,7 +335,7 @@ impl Renderer {
             return false;
         }
         let origin = self.camera_position;
-        let radius = (self.render_distance / 16.).ceil() as i32 + 1;
+        let radius = (self.chunk_distance() / 16.).ceil() as i32 + 1;
         self.section_walk.borrow_mut().run(
             origin,
             radius.min(64),

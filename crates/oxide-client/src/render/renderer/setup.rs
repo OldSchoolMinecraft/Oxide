@@ -403,7 +403,7 @@ impl Renderer {
         let rain_pipeline = create_pipeline(12);
         let atmosphere = Atmosphere::new(&device, &queue, &layout, &shader, &buffers, format);
         #[cfg(not(target_arch = "wasm32"))]
-        let lod = lod::Tiles::new(&device, &queue, &layout, &shader, format, atlas);
+        let lod = lod::Tiles::new(&adapter, &device, &queue, &layout, &shader, format, atlas);
         let hand_pipeline = create_pipeline(2);
         let hud_pipeline = create_pipeline(3);
         let crosshair_pipeline = create_pipeline(4);

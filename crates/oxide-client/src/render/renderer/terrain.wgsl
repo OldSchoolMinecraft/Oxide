@@ -951,10 +951,14 @@ struct LodVertex {
     @location(5) @interpolate(flat) tile: vec3<u32>,
 }
 @vertex
-fn vs_lod(@location(0) local: vec3<f32>, @location(1) tint: vec4<f32>,
+fn vs_lod(@location(0) place: vec4<u32>, @location(1) tint: vec4<f32>,
     @location(2) info: vec4<u32>, @location(3) origin: vec4<f32>) -> LodVertex {
     var out: LodVertex;
-    let relative = terrain_relative(origin.xyz, local);
+    // A corner is so many of its tile's cells along x and z, and so many eighths of a
+    // block high; the origin is the tile's corner, and how wide its cells are.
+    let local = vec3(f32(place.x) * origin.w, f32(place.z + place.w * 256u) / 8.0,
+        f32(place.y) * origin.w);
+    let relative = terrain_relative(vec3(origin.x, 0.0, origin.z), local);
     out.position = camera.relative_view_projection * vec4(relative, 1.0);
     // A little behind a chunk's own faces where the two meet (depth is reversed).
     out.position.z *= 0.9995;
@@ -1013,5 +1017,8 @@ fn fs_lod(in: LodVertex) -> @location(0) vec4<f32> {
     }
     let color = mix(near, flat_color, far) * in.shade;
     let fog = fog_amount(length(in.relative));
+    // Where the fog is whole the game's far plane would have cut the land off: the sky
+    // shows there, not a shape of the fog's colour.
+    if fog >= 1.0 {discard;}
     return vec4(mix(color, camera.fog.rgb, fog), 1.0);
 }

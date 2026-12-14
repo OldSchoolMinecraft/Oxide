@@ -10,6 +10,7 @@ fn land() -> Land {
     Land {
         generator: Generator::new(173),
         colors: Arc::default(),
+        level: None,
     }
 }
 
@@ -123,11 +124,11 @@ fn a_tile_overlaps_itself_its_parents_and_its_children_only() {
         x: -4,
         z: 10
     }));
-    assert_eq!(tile.origin(), (-384, 640));
+    assert_eq!(tile.origin(), (-768, 1280));
     // The chunks it reads are its own and the ring of cells about it.
-    assert_eq!(tile.chunks(), [(-25, -16), (39, 48)]);
-    assert!(tile.reads((-24, 40)) && tile.reads((-25, 40)) && tile.reads((-17, 47)));
-    assert!(tile.reads((-16, 48)) && !tile.reads((-26, 40)) && !tile.reads((-15, 40)));
+    assert_eq!(tile.chunks(), [(-49, -32), (79, 96)]);
+    assert!(tile.reads((-48, 80)) && tile.reads((-49, 80)) && tile.reads((-33, 95)));
+    assert!(tile.reads((-32, 96)) && !tile.reads((-50, 80)) && !tile.reads((-31, 80)));
 }
 
 #[test]
@@ -254,25 +255,22 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
     let flat = Cell::stacked(64, tiles::GRASS, tint, &soil, tiles::STONE);
     let cells = vec![flat; RING * RING];
     let mesh = tile_mesh(key, &cells, true);
-    // One top for the whole tile, and a skirt under each of its 4 * 32 edge cells: a grass
-    // block's side and the dirt under it.
-    assert_eq!(mesh.vertices.len(), (1 + 4 * 32 * 2) * 4);
+    // One top for the whole tile, and a skirt along each of its four edges: a grass block's
+    // side and the dirt under it, each one face from end to end.
+    assert_eq!(mesh.vertices.len(), (1 + 4 * 2) * 4);
     assert_eq!(mesh.heights, (60., 64.));
     let top = &mesh.vertices[..4];
-    assert!(top.iter().all(|v| v.position[1] == 64.
+    assert!(top.iter().all(|v| v.height() == 64.
         && v.tint == [100, 200, 50, 255]
         && v.info == [tiles::GRASS, 255, FLAT, 0]));
-    let reach = top
-        .iter()
-        .map(|v| v.position[0].max(v.position[2]))
-        .fold(0., f32::max);
-    assert_eq!(reach, 64.);
+    let reach = top.iter().map(|v| v.position[0].max(v.position[1])).max();
+    assert_eq!(reach, Some(TILE as u8));
     // The faces that reach from one height to another: each one's first corner.
     let between = |mesh: &TileMesh, low: f32, high: f32| {
         mesh.vertices
             .chunks(4)
             .filter(|face| {
-                let ys = face.iter().map(|v| v.position[1]);
+                let ys = face.iter().map(|v| v.height());
                 (
                     ys.clone().fold(f32::MAX, f32::min),
                     ys.fold(f32::MIN, f32::max),
@@ -361,10 +359,11 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
             .all(|v| v.info[0] == tiles::LEAVES + 1)
     );
     assert_eq!(fast.vertices.len(), mesh.vertices.len());
-    // Two crowns side by side are one: no leaves between them.
+    // Two crowns side by side are one: no leaves between them, and the sides they have in
+    // one plane are one face.
     cells[11 * RING + 12] = crown;
     let mesh = tile_mesh(key, &cells, true);
-    assert_eq!(between(&mesh, 67., 70.).len(), 6);
+    assert_eq!(between(&mesh, 67., 70.).len(), 4);
     assert_eq!(level(&mesh, 70.).len(), 1);
     // A crown beside a cliff that reaches halfway up it shows only above the cliff.
     cells[11 * RING + 12] = Cell { height: 68, ..flat };
@@ -381,7 +380,7 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
     assert_eq!(surface.len(), 1);
     assert_eq!(surface[0].info, [tiles::WATER, 255, FLAT, 2]);
     assert_eq!(surface[0].tint, [tiles::SAND, 0, 0, 255]);
-    assert_eq!(mesh.vertices.len(), (1 + 4 * 32) * 4);
+    assert_eq!(mesh.vertices.len(), (1 + 4) * 4);
     // Deep water is alike whatever is under it, and however deep.
     assert_eq!(sea(64, 20, tiles::SAND), sea(64, 50, tiles::STONE));
     assert_eq!(sea(64, 20, tiles::SAND).under, 59);
@@ -497,6 +496,60 @@ fn chunks_are_generated_as_the_game_generates_and_decorates_them() {
 }
 
 #[test]
+fn a_chunk_the_world_has_saved_is_read_from_its_save_not_generated() {
+    use crate::nbt::Tag;
+    let level = std::env::temp_dir().join(format!("oxide-lod-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&level);
+    // A level with two chunks saved: a tower the player built, populated, and a chunk
+    // saved at the edge of what was loaded, which populate had not been through.
+    let tower = chunk(|x, z| if (x, z) == (8, 8) { 120 } else { 64 });
+    let save = |key: (i32, i32), chunk: &Chunk, populated: i8| {
+        let tag = Tag::Compound(vec![(
+            "Level".into(),
+            Tag::Compound(vec![
+                ("Blocks".into(), Tag::ByteArray(chunk.block.clone())),
+                ("Data".into(), Tag::ByteArray(chunk.metadata.inner.clone())),
+                ("TerrainPopulated".into(), Tag::Byte(populated)),
+            ]),
+        )]);
+        let mut bytes = Vec::new();
+        crate::nbt::write(&mut bytes, &tag).unwrap();
+        let mut region =
+            crate::region_file::RegionFile::open(&crate::region_file::path(&level, key)).unwrap();
+        region.write(key, &bytes, 0).unwrap();
+        region.flush().unwrap();
+    };
+    save((2, 3), &tower, 1);
+    save((4, 4), &tower, 0);
+    with_stack(|| {
+        let land = Land {
+            level: Some(level.clone()),
+            ..land()
+        };
+        let store = Store::default();
+        let changed = generate((0, 0), &store, &land);
+        assert_eq!(changed.len(), 64);
+        let chunks = store.lock();
+        // The saved chunk is as it was left, and counts as one the game had; the one not
+        // yet populated was generated, as were the rest.
+        assert!(chunks.kept[&(2, 3)].seen);
+        assert_eq!(chunks.kept[&(2, 3)].lod.cell(0, 8, 8).height, 120);
+        assert_eq!(chunks.kept[&(2, 3)].lod.cell(0, 0, 0).height, 64);
+        assert!(!chunks.kept[&(4, 4)].seen && !chunks.kept[&(2, 2)].seen);
+        assert_ne!(chunks.kept[&(4, 4)].lod.cell(0, 8, 8).height, 120);
+    });
+    // A region file that is not one reads as nothing saved.
+    std::fs::write(crate::region_file::path(&level, (40, 40)), b"not a region").unwrap();
+    let mut saved = Saved {
+        level: &level,
+        regions: HashMap::new(),
+    };
+    assert!(saved.chunk((40, 40)).is_none() && saved.chunk((99, 99)).is_none());
+    assert!(saved.chunk((2, 3)).is_some() && saved.chunk((4, 4)).is_none());
+    let _ = std::fs::remove_dir_all(&level);
+}
+
+#[test]
 fn chunks_kept_are_saved_and_read_back_for_the_same_world_only() {
     let folder = std::env::temp_dir().join(format!("oxide-lod-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -526,8 +579,8 @@ fn chunks_kept_are_saved_and_read_back_for_the_same_world_only() {
     let cells = tile_cells(
         TileKey {
             level: 0,
-            x: 2,
-            z: 2,
+            x: 1,
+            z: 1,
         },
         &store,
         None,
@@ -562,6 +615,7 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
         folder: None,
+        level: None,
         fancy: true,
     };
     let mut lod = Lod::new(LodSpec {

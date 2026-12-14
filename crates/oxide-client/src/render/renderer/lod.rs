@@ -4,6 +4,10 @@
 //! where that is, and the shader leaves those fragments out. Faces are textured from the
 //! terrain atlas as a chunk's are; too far off for its texels to be told apart, a face
 //! takes its tile's average colour instead, from a second small texture.
+//!
+//! The tiles' corners are kept in a few large buffers that many tiles share (`Page`), and
+//! their origins in one table, as the chunks' sections are (`chunk_pages`): a tile with
+//! buffers of its own costs the frame far more to bind than its triangles cost to draw.
 
 use std::collections::HashMap;
 
@@ -25,10 +29,55 @@ struct LodUniform {
     light: [f32; 4],
 }
 
-struct Tile {
+/// Corners a shared page holds: some fifteen tiles' worth, 6 MiB.
+const PAGE: u32 = 1 << 19;
+const CORNER: u64 = size_of::<LodVertex>() as u64;
+/// A tile's origin in the table: its corner of least x and z, and its cells' width.
+const ORIGIN: u64 = 16;
+
+/// A buffer of corners that tiles share, and which stretches of it are free: each one's
+/// first corner and how many, in order.
+struct Page {
     vertices: wgpu::Buffer,
-    /// The tile's corner of least x and z, for the instance step.
-    origin: wgpu::Buffer,
+    capacity: u32,
+    free: Vec<(u32, u32)>,
+}
+
+impl Page {
+    /// A stretch of `count` corners, if the page has one: where it starts.
+    fn take(&mut self, count: u32) -> Option<u32> {
+        let at = self.free.iter().position(|&(_, room)| room >= count)?;
+        let (start, room) = self.free[at];
+        if room == count {
+            self.free.remove(at);
+        } else {
+            self.free[at] = (start + count, room - count);
+        }
+        Some(start)
+    }
+    /// Gives a stretch back, joining it to the free ones beside it.
+    fn give(&mut self, start: u32, count: u32) {
+        let at = self.free.partition_point(|&(other, _)| other < start);
+        self.free.insert(at, (start, count));
+        if at + 1 < self.free.len() && start + count == self.free[at + 1].0 {
+            self.free[at].1 += self.free.remove(at + 1).1;
+        }
+        if at > 0 && self.free[at - 1].0 + self.free[at - 1].1 == start {
+            self.free[at - 1].1 += self.free.remove(at).1;
+        }
+    }
+    fn empty(&self) -> bool {
+        self.free == [(0, self.capacity)]
+    }
+}
+
+struct Tile {
+    /// The page its corners are in, and the first of them; no page if it has none.
+    page: usize,
+    first: u32,
+    corners: u32,
+    /// Its place in the table of origins.
+    slot: u32,
     indices: u32,
     /// The lowest and the highest its faces reach.
     heights: (f32, f32),
@@ -43,6 +92,16 @@ pub(super) struct Tiles {
     averages: wgpu::Texture,
     /// Two triangles for each face a tile can have.
     indices: wgpu::Buffer,
+    /// Base-vertex draws are available, so tiles share pages.
+    shared: bool,
+    /// Each tile's origin is bound for its draw: choosing it by instance would have wgpu's
+    /// OpenGL backend bind the vertex attributes again for each draw.
+    origin_per_draw: bool,
+    pages: Vec<Option<Page>>,
+    /// The table of the tiles' origins, what it holds, and its free places.
+    origins: wgpu::Buffer,
+    origin_values: Vec<[f32; 4]>,
+    origin_free: Vec<u32>,
     tiles: HashMap<TileKey, Tile>,
     shown: Vec<TileKey>,
     /// Of `shown`, the tiles in view this frame.
@@ -53,6 +112,7 @@ pub(super) struct Tiles {
 
 impl Tiles {
     pub(super) fn new(
+        adapter: &wgpu::Adapter,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene: &wgpu::BindGroupLayout,
@@ -158,10 +218,10 @@ impl Tiles {
                     Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<LodVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Uint8x4],
+                        attributes: &wgpu::vertex_attr_array![0 => Uint8x4, 1 => Unorm8x4, 2 => Uint8x4],
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 16,
+                        array_stride: ORIGIN,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &wgpu::vertex_attr_array![3 => Float32x4],
                     }),
@@ -209,6 +269,15 @@ impl Tiles {
             mask,
             averages,
             indices,
+            shared: adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::BASE_VERTEX),
+            origin_per_draw: adapter.get_info().backend == wgpu::Backend::Gl,
+            pages: Vec::new(),
+            origins: origin_table(device, 256),
+            origin_values: Vec::new(),
+            origin_free: Vec::new(),
             tiles: HashMap::new(),
             shown: Vec::new(),
             visible: Vec::new(),
@@ -270,13 +339,111 @@ impl Tiles {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(1, &self.bindings, &[]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        if !self.origin_per_draw {
+            pass.set_vertex_buffer(1, self.origins.slice(..));
+        }
+        // The tiles in view are in the order of their pages, so each page is bound once.
+        let mut bound = usize::MAX;
         for key in &self.visible {
             let tile = &self.tiles[key];
-            pass.set_vertex_buffer(0, tile.vertices.slice(..));
-            pass.set_vertex_buffer(1, tile.origin.slice(..));
-            pass.draw_indexed(0..tile.indices, 0, 0..1);
+            let Some(page) = self.pages.get(tile.page).and_then(Option::as_ref) else {
+                continue;
+            };
+            if tile.page != bound {
+                pass.set_vertex_buffer(0, page.vertices.slice(..));
+                bound = tile.page;
+            }
+            if self.origin_per_draw {
+                let at = u64::from(tile.slot) * ORIGIN;
+                pass.set_vertex_buffer(1, self.origins.slice(at..at + ORIGIN));
+                pass.draw_indexed(0..tile.indices, tile.first as i32, 0..1);
+            } else {
+                pass.draw_indexed(0..tile.indices, tile.first as i32, tile.slot..tile.slot + 1);
+            }
         }
     }
+
+    /// Forgets every tile, and gives their pages up.
+    fn clear(&mut self) {
+        self.tiles.clear();
+        self.pages.clear();
+        self.origin_values.clear();
+        self.origin_free.clear();
+        self.shown.clear();
+        self.visible.clear();
+    }
+
+    /// Lets a tile's corners and its place among the origins go.
+    fn release(&mut self, tile: Tile) {
+        if tile.slot != u32::MAX {
+            self.origin_free.push(tile.slot);
+        }
+        if let Some(Some(page)) = self.pages.get_mut(tile.page) {
+            page.give(tile.first, tile.corners);
+            if page.empty() {
+                self.pages[tile.page] = None;
+            }
+        }
+    }
+
+    /// Finds room for `count` corners: in a page that has it, or in a new one. Without
+    /// base-vertex draws every tile has a page to itself.
+    fn room(&mut self, device: &wgpu::Device, count: u32) -> (usize, u32) {
+        if self.shared {
+            for (index, page) in self.pages.iter_mut().enumerate() {
+                if let Some(first) = page.as_mut().and_then(|page| page.take(count)) {
+                    return (index, first);
+                }
+            }
+        }
+        let capacity = if self.shared { count.max(PAGE) } else { count };
+        let mut page = Page {
+            vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Far land tiles"),
+                size: u64::from(capacity) * CORNER,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            capacity,
+            free: vec![(0, capacity)],
+        };
+        let first = page.take(count).expect("a new page has room");
+        let index = match self.pages.iter().position(Option::is_none) {
+            Some(index) => index,
+            None => {
+                self.pages.push(None);
+                self.pages.len() - 1
+            }
+        };
+        self.pages[index] = Some(page);
+        (index, first)
+    }
+
+    /// Puts an origin in the table, which grows when it is full.
+    fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, origin: [f32; 4]) -> u32 {
+        let slot = self.origin_free.pop().unwrap_or_else(|| {
+            self.origin_values.push([0.; 4]);
+            self.origin_values.len() as u32 - 1
+        });
+        self.origin_values[slot as usize] = origin;
+        if u64::from(slot + 1) * ORIGIN > self.origins.size() {
+            self.origins = origin_table(device, self.origin_values.len() as u64 * 2);
+            queue.write_buffer(&self.origins, 0, bytemuck::cast_slice(&self.origin_values));
+        } else {
+            let at = u64::from(slot) * ORIGIN;
+            queue.write_buffer(&self.origins, at, bytemuck::bytes_of(&origin));
+        }
+        slot
+    }
+}
+
+fn origin_table(device: &wgpu::Device, origins: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Far land tile origins"),
+        size: origins * ORIGIN,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 impl Renderer {
@@ -285,9 +452,7 @@ impl Renderer {
     pub fn set_lod(&mut self, distance: Option<f32>) {
         self.lod.distance = distance;
         if distance.is_none() {
-            self.lod.tiles.clear();
-            self.lod.shown.clear();
-            self.lod.visible.clear();
+            self.lod.clear();
         }
     }
 
@@ -295,46 +460,40 @@ impl Renderer {
     pub fn update_lod(&mut self, changes: LodChanges) {
         let lod = &mut self.lod;
         if changes.reset {
-            lod.tiles.clear();
-            lod.shown.clear();
+            lod.clear();
         }
         for key in changes.dropped {
-            lod.tiles.remove(&key);
+            if let Some(tile) = lod.tiles.remove(&key) {
+                lod.release(tile);
+            }
         }
         for mesh in changes.built {
-            let (x, z) = mesh.key.origin();
-            let buffer = |label, contents, usage| {
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents,
-                        usage,
-                    })
-            };
+            if let Some(old) = lod.tiles.remove(&mesh.key) {
+                lod.release(old);
+            }
             // A tile with nothing in it (the void) still counts as built.
-            let corners: &[LodVertex] = if mesh.vertices.is_empty() {
-                &[LodVertex {
-                    position: [0.; 3],
-                    tint: [0; 4],
-                    info: [0; 4],
-                }]
-            } else {
-                &mesh.vertices
-            };
+            let corners = mesh.vertices.len() as u32;
+            let (mut page, mut first, mut slot) = (usize::MAX, 0, u32::MAX);
+            if corners > 0 {
+                (page, first) = lod.room(&self.device, corners);
+                let held = lod.pages[page].as_ref().expect("the page was just found");
+                self.queue.write_buffer(
+                    &held.vertices,
+                    u64::from(first) * CORNER,
+                    bytemuck::cast_slice(&mesh.vertices),
+                );
+                let (x, z) = mesh.key.origin();
+                let origin = [x as f32, 0., z as f32, mesh.key.cell() as f32];
+                slot = lod.place(&self.device, &self.queue, origin);
+            }
             lod.tiles.insert(
                 mesh.key,
                 Tile {
-                    vertices: buffer(
-                        "Far land tile",
-                        bytemuck::cast_slice(corners),
-                        wgpu::BufferUsages::VERTEX,
-                    ),
-                    origin: buffer(
-                        "Far land tile origin",
-                        bytemuck::cast_slice(&[x as f32, 0., z as f32, 0.]),
-                        wgpu::BufferUsages::VERTEX,
-                    ),
-                    indices: (mesh.vertices.len() / 4 * 6) as u32,
+                    page,
+                    first,
+                    corners,
+                    slot,
+                    indices: corners / 4 * 6,
                     heights: mesh.heights,
                 },
             );
@@ -351,12 +510,39 @@ impl Renderer {
         (self.lod.tiles.len(), self.lod.visible.len())
     }
 
+    /// How many pages the tiles' corners are in.
+    #[cfg(test)]
+    pub fn lod_pages(&self) -> usize {
+        self.lod.pages.iter().flatten().count()
+    }
+
+    /// Whether the tiles held are drawn, without forgetting them: for timing a frame with
+    /// and without them.
+    #[cfg(test)]
+    pub fn set_lod_distance_for_test(&mut self, distance: Option<f32>) {
+        self.lod.distance = distance;
+    }
+
+    /// How many corners the tiles in view have between them, by the triangles drawn.
+    #[cfg(test)]
+    pub fn lod_indices(&self) -> u64 {
+        let lod = &self.lod;
+        lod.visible
+            .iter()
+            .map(|key| u64::from(lod.tiles[key].indices))
+            .sum()
+    }
+
     /// How far the fog reaches while a mod has the land drawn further than the game does.
+    /// The player's render distance then moves only the fog, by the shares Beta's four
+    /// settings have of each other: Far is all of the land, Normal half, Short a quarter
+    /// and Tiny an eighth. The chunks are drawn as at Far (`chunk_distance`), and the far
+    /// land is as detailed as ever.
     pub(super) fn lod_reach(&self) -> Option<f32> {
         self.lod
             .distance
             .filter(|_| !self.nether)
-            .map(|distance| distance.max(self.render_distance))
+            .map(|distance| distance.max(256.) * self.render_distance / 256.)
     }
 
     /// Before a frame: which chunks the renderer draws itself, which tiles are in view,
@@ -370,7 +556,13 @@ impl Renderer {
         let center = ((eye.x / 16.).floor() as i32, (eye.z / 16.).floor() as i32);
         // A chunk is the renderer's own to draw when it has a mesh for it and all of it is
         // within the render distance; nearer the edge the octree may leave it out.
-        let reach = f64::from(self.render_distance);
+        let reach = f64::from(self.chunk_distance());
+        // Past where the fog is whole nothing shows.
+        let fogged = f64::from(
+            self.lod_reach().unwrap_or(f32::MAX)
+                * self.weather_fog
+                * self.mod_fog.map_or(1., |(_, far)| far),
+        );
         let mut mask = vec![0_u8; (MASK * MASK) as usize];
         let mut last = None;
         for &((cx, cz), _) in self.chunks.keys() {
@@ -415,6 +607,10 @@ impl Renderer {
             if frustum.is_some_and(|frustum| !frustum.contains(bounds)) {
                 continue;
             }
+            let beside = |min: f64, max: f64| min.max(-max).max(0.);
+            if beside(min.x, max.x).hypot(beside(min.z, max.z)) > fogged {
+                continue;
+            }
             // A small tile wholly under the renderer's own chunks has nothing to show.
             if key.level <= 2
                 && (x >> 4..(x + side) >> 4)
@@ -424,6 +620,9 @@ impl Renderer {
             }
             self.lod.visible.push(key);
         }
+        let mut visible = std::mem::take(&mut self.lod.visible);
+        visible.sort_unstable_by_key(|key| self.lod.tiles[key].page);
+        self.lod.visible = visible;
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.lod.mask,
@@ -443,9 +642,9 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        // Beta's light of the sky on open ground: its table at 15 less what the hour takes.
-        let dark = f32::from(self.sky_subtracted.min(15)) / 15.;
-        let light = (1. - dark) / (dark * 3. + 1.) * 0.95 + 0.05;
+        // The light of the sky on open ground, as the chunks have it: Beta's table at 15
+        // less what the hour takes, lifted by the Brightness setting.
+        let light = crate::lighting::display_brightness(15 - self.sky_subtracted.min(15), 0);
         // The shader's `camera.position` is the camera's place rounded to a float.
         let rounded = camera.position.as_dvec3();
         let value = LodUniform {

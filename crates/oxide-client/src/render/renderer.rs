@@ -1040,6 +1040,16 @@ impl Renderer {
         self.scaled_scene.as_ref()
     }
 
+    /// How far the chunks themselves are drawn: the render distance, or Far's while a mod
+    /// has the land drawn beyond them (`oxide.lod.set`), when the setting moves only the fog.
+    pub(crate) fn chunk_distance(&self) -> f32 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.lod_reach().is_some() {
+            return 256.;
+        }
+        self.render_distance
+    }
+
     pub fn configure_options(&mut self, options: &crate::settings::Settings) {
         self.visibility_current = false;
         self.atmosphere.height = f32::from(options.cloud_height);

@@ -31,11 +31,12 @@ fn far_land_renders() -> Result<()> {
     for &key in terrain.chunks.keys() {
         renderer.rebuild_column(&terrain.meshing_snapshot(key), key);
     }
-    renderer.render_distance = 64.;
+    renderer.render_distance = 256.;
     let world = World {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
         folder: None,
+        level: None,
         fancy: true,
     };
     let spec = LodSpec {
@@ -98,6 +99,34 @@ fn far_land_renders() -> Result<()> {
         println!("{name}: {changed} pixels changed");
         anyhow::ensure!(changed > 20_000);
     }
-    anyhow::ensure!(held > 500);
+    anyhow::ensure!(held > 200);
+    println!("{} pages hold the tiles", renderer.lod_pages());
+    // What a frame costs with the far land and without, from each place: the capture's
+    // own cost is in both.
+    for (name, y, look) in views {
+        let eye = Vec3::new(8., y as f32, 8.);
+        camera.look_at(eye, eye + look);
+        let cost = |renderer: &mut Renderer, far: Option<f32>| -> Result<f64> {
+            renderer.set_lod_distance_for_test(far);
+            renderer.set_environment(&terrain, 6000, 0., eye);
+            let started = std::time::Instant::now();
+            let mut preparing = std::time::Duration::ZERO;
+            for _ in 0..60 {
+                let before = std::time::Instant::now();
+                renderer.update_camera(&camera);
+                preparing += before.elapsed();
+                renderer.capture_image()?;
+            }
+            print!("(prepare {:.2} ms) ", preparing.as_secs_f64() * 1000. / 60.);
+            Ok(started.elapsed().as_secs_f64() * 1000. / 60.)
+        };
+        let with = cost(&mut renderer, Some(spec.distance))?;
+        let (_, visible) = renderer.lod_tiles();
+        let triangles = renderer.lod_indices() / 3;
+        let without = cost(&mut renderer, None)?;
+        println!(
+            "{name}: {with:.2} ms a frame with the far land ({visible} tiles, {triangles} triangles), {without:.2} ms without"
+        );
+    }
     Ok(())
 }

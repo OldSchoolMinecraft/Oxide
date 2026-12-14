@@ -483,6 +483,11 @@ impl App {
         }));
     }
 
+    /// Whether a mod has the land drawn beyond the chunks.
+    pub(super) fn far_land_drawn(&self) -> bool {
+        self.mod_draw.lod.is_some()
+    }
+
     /// The land a mod has drawn beyond the chunks, for the frame drawn from `camera`: in a
     /// singleplayer world's Overworld only, where the seed says what the land is.
     fn update_mod_lod(&mut self, camera: &Camera) {
@@ -508,11 +513,8 @@ impl App {
         let world = World {
             seed,
             colors: terrain.lighting.colors.clone(),
-            folder: Some(
-                crate::settings::root()
-                    .join("lod")
-                    .join(&self.playing_world),
-            ),
+            folder: self.playing_lod.clone(),
+            level: self.playing_level.clone(),
             fancy: self.gui.options.fancy,
         };
         let changes = lod.update(camera.precise_position(), &world, terrain);
@@ -919,6 +921,9 @@ impl App {
 impl App {
     pub(super) fn update_mods(&mut self, _paused: bool) {}
     pub(super) fn mods_frame(&mut self, _camera: &Camera, _seconds: f64) {}
+    pub(super) fn far_land_drawn(&self) -> bool {
+        false
+    }
     pub(super) fn draw_mods(&mut self, _split: u32) {}
     pub(super) fn native_minimap(&self) -> bool {
         true

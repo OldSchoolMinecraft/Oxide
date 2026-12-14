@@ -1764,7 +1764,7 @@ fn the_distant_lands_mod_asks_for_the_far_land() {
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("Distant Lands", "1.0.0", &Status::Enabled),
+        ("Distant Lands", "1.1.0", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );

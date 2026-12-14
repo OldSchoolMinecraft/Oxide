@@ -1,8 +1,8 @@
 //! The land beyond the chunks, for a mod (`oxide.lod.set`): drawn out to a distance of
 //! the mod's choosing, at less detail only where it is too far off to tell.
 //!
-//! The land is cut into square tiles of 32 by 32 cells. A tile of level 0 has cells one
-//! block across, and each level above doubles them, so a tile of level 5 is a kilometre
+//! The land is cut into square tiles of 64 by 64 cells. A tile of level 0 has cells one
+//! block across, and each level above doubles them, so a tile of level 4 is a kilometre
 //! wide. Around the camera the tiles form a quadtree: one is split into its four children
 //! while the camera is nearer to it than a few of its own widths.
 //!
@@ -11,7 +11,8 @@
 //! that air begins and the ground under it. Cells come from chunks, kept as they show
 //! from afar (`Store`), and the chunks come from three places, as Distant Horizons has it:
 //!
-//! - those the game has had loaded, read as they were (`Job::Chunk`);
+//! - those the game has had loaded, read as they were (`Job::Chunk`), and those in the
+//!   world's own save that it has not had loaded since (`Saved`);
 //! - those it never had, made by the world's own generator and decorated by its own
 //!   populate on a worker (`generate`), so that hills, lakes and every tree are where the
 //!   game will put them: within `GENERATED` blocks, nearest first;
@@ -52,9 +53,9 @@ use crate::{
 };
 
 /// Cells along a tile's side.
-pub const TILE: i32 = 32;
-/// The coarsest tiles: 64 blocks a cell, 2048 a tile.
-pub const MAX_LEVEL: u8 = 6;
+pub const TILE: i32 = 64;
+/// The coarsest tiles: 32 blocks a cell, 2048 a tile.
+pub const MAX_LEVEL: u8 = 5;
 /// The nearest and the farthest a mod may have the land drawn to, in blocks.
 pub const MIN_DISTANCE: f32 = 128.;
 pub const MAX_DISTANCE: f32 = 4096.;
@@ -63,7 +64,7 @@ pub const MIN_DETAIL: f32 = 0.25;
 pub const MAX_DETAIL: f32 = 2.;
 /// A tile is split while the camera is nearer than this many of its widths, at detail 1:
 /// cells of one block reach 512 blocks, of two 1024, of four 2048.
-const SPLIT: f64 = 8.;
+const SPLIT: f64 = 4.;
 /// How far off the chunks are generated for real, at detail 1: as far as cells of four
 /// blocks reach. Past it the land is the estimate.
 const GENERATED: f32 = 2048.;
@@ -784,10 +785,89 @@ fn stamp(seed: i64, colors: &ColorMaps) -> u64 {
     hash
 }
 
-/// The world's generator and its biome colours: the land as the seed makes it.
+/// The world's generator and its biome colours: the land as the seed makes it. And where
+/// its save is, if it has one: a chunk saved there is as it was left, not as generated.
 pub struct Land {
     pub generator: Generator,
     pub colors: Arc<ColorMaps>,
+    /// The level's folder, which holds `region`.
+    pub level: Option<PathBuf>,
+}
+
+/// The world's saved chunks, read without the game's knowing: its region files are opened
+/// to read only, beside whatever the game has them open for. A chunk the game is writing
+/// at that moment reads as damaged, and so as not there: it is generated instead, and
+/// read as it is once the game has it loaded.
+/// A region file of the save, open to read, and its table of where its chunks are.
+type SavedRegion = (std::fs::File, Vec<u32>);
+
+struct Saved<'a> {
+    level: &'a std::path::Path,
+    /// The region files looked at: each one's file and its table of chunks, if it is there.
+    regions: HashMap<(i32, i32), Option<SavedRegion>>,
+}
+
+impl Saved<'_> {
+    /// The chunk as it was saved, if it was, and populate had been through it: one saved
+    /// at the edge of what was loaded has no trees yet, and is better generated.
+    fn chunk(&mut self, key: (i32, i32)) -> Option<Arc<Chunk>> {
+        use std::io::{Seek, SeekFrom};
+        const SECTOR: u64 = 4096;
+        let level = self.level;
+        let (file, table) = self
+            .regions
+            .entry(region_of(key))
+            .or_insert_with(|| {
+                let mut file = std::fs::File::open(crate::region_file::path(level, key)).ok()?;
+                let mut header = vec![0; SECTOR as usize];
+                file.read_exact(&mut header).ok()?;
+                let table = header
+                    .chunks_exact(4)
+                    .map(|entry| u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]))
+                    .collect();
+                Some((file, table))
+            })
+            .as_mut()?;
+        let entry = table[(key.0 & 31) as usize + (key.1 & 31) as usize * 32];
+        let (start, sectors) = (u64::from(entry >> 8), u64::from(entry & 255));
+        if start < 2 || sectors == 0 {
+            return None;
+        }
+        file.seek(SeekFrom::Start(start * SECTOR)).ok()?;
+        let mut head = [0; 5];
+        file.read_exact(&mut head).ok()?;
+        let length = u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]]));
+        if length < 2 || length > sectors * SECTOR {
+            return None;
+        }
+        let mut packed = vec![0; length as usize - 1];
+        file.read_exact(&mut packed).ok()?;
+        let mut data = Vec::new();
+        // A chunk's NBT is some 90 KiB: what claims to be far more is damage.
+        let most = 1 << 22;
+        match head[4] {
+            1 => flate2::read::GzDecoder::new(&packed[..])
+                .take(most)
+                .read_to_end(&mut data)
+                .ok()?,
+            2 => flate2::read::ZlibDecoder::new(&packed[..])
+                .take(most)
+                .read_to_end(&mut data)
+                .ok()?,
+            _ => return None,
+        };
+        let root = crate::nbt::read(&mut &data[..]).ok()?;
+        let level = root.compound("Level")?;
+        let (blocks, states) = (level.bytes("Blocks"), level.bytes("Data"));
+        if blocks.len() != 32768 || states.len() != 16384 || level.byte("TerrainPopulated") == 0 {
+            return None;
+        }
+        let mut chunk = Chunk::new();
+        let held = Arc::make_mut(&mut chunk);
+        held.block.copy_from_slice(blocks);
+        held.metadata.inner.copy_from_slice(states);
+        Some(chunk)
+    }
 }
 
 /// World's sea level: water fills the land below it.
@@ -939,7 +1019,8 @@ impl Level for Area<'_> {
 /// Generates the square of `BATCH` by `BATCH` chunks whose least are `batch` times
 /// `BATCH`, as the game would: ChunkProviderGenerate's terrain and caves, then its
 /// populate, for each chunk and for the three that decorate into it. Those the store
-/// lacks are kept. Gives the chunks that now show otherwise than they did.
+/// lacks are kept; one the world has saved is read from its save instead. Gives the chunks
+/// that now show otherwise than they did.
 pub fn generate(batch: (i32, i32), store: &Store, land: &Land) -> Vec<(i32, i32)> {
     let (x0, z0) = (batch.0 * BATCH, batch.1 * BATCH);
     store.read_around((x0, z0), (x0 + BATCH - 1, z0 + BATCH - 1));
@@ -950,8 +1031,26 @@ pub fn generate(batch: (i32, i32), store: &Store, land: &Land) -> Vec<(i32, i32)
             .filter(|key| !chunks.kept.contains_key(key))
             .collect()
     };
+    // Those the world has saved are as they were left, whatever the seed says.
+    let mut changed = Vec::new();
+    let mut wanted = wanted;
+    if let Some(level) = &land.level {
+        let mut saved = Saved {
+            level,
+            regions: HashMap::new(),
+        };
+        wanted.retain(|&key| {
+            let Some(chunk) = saved.chunk(key) else {
+                return true;
+            };
+            if store.put(key, ChunkLod::read(&chunk, key.0, key.1, land), true) {
+                changed.push(key);
+            }
+            false
+        });
+    }
     if wanted.is_empty() {
-        return wanted;
+        return changed;
     }
     let mut area = Area {
         generator: &land.generator,
@@ -972,27 +1071,33 @@ pub fn generate(batch: (i32, i32), store: &Store, land: &Land) -> Vec<(i32, i32)
             area.lights = light_queue::Queue::default();
         }
     }
-    wanted
-        .into_iter()
-        .filter(|&key| {
-            let lod = ChunkLod::read(&area.chunks[&key], key.0, key.1, land);
-            store.put(key, lod, false)
-        })
-        .collect()
+    changed.extend(wanted.into_iter().filter(|&key| {
+        let lod = ChunkLod::read(&area.chunks[&key], key.0, key.1, land);
+        store.put(key, lod, false)
+    }));
+    changed
 }
 
-/// A corner of a tile's mesh: where it is from the tile's corner of least x and z at
-/// height 0, in blocks; its tint; and its face's atlas tile, its shade out of 255 and
-/// which way the face lies (`FLAT`, `ACROSS_X` or `ACROSS_Z`), which says how the tile is
-/// laid on it.
+/// A corner of a tile's mesh, in 12 bytes. `position` is where it is from the tile's corner
+/// of least x and z: how many cells along x, how many along z, and its height in eighths
+/// of a block, low byte first. `tint` is its colour. `info` is its face's atlas tile, its
+/// shade out of 255, which way the face lies (`FLAT`, `ACROSS_X` or `ACROSS_Z`), which
+/// says how the tile is laid on it, and for water how many blocks deep it is: `tint`'s
+/// first byte is then the tile of its bed.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LodVertex {
-    pub position: [f32; 3],
+    pub position: [u8; 4],
     pub tint: [u8; 4],
-    /// The tile, the shade, how the face lies, and for water how many blocks deep it is:
-    /// `tint`'s first byte is then the tile of its bed.
     pub info: [u8; 4],
+}
+
+impl LodVertex {
+    /// Its height, in blocks.
+    #[cfg(test)]
+    pub fn height(self) -> f32 {
+        f32::from(u16::from_le_bytes([self.position[2], self.position[3]])) / 8.
+    }
 }
 
 pub const FLAT: u8 = 0;
@@ -1056,24 +1161,29 @@ pub fn tile_cells(key: TileKey, store: &Store, land: Option<&Land>) -> Vec<Cell>
 
 /// Notch's shade for a block's faces: the top's whole light, half of it underneath, 0.8 of
 /// it north and south, 0.6 east and west. And the light on ground that has a crown over it.
-const TOP: f32 = 1.;
-const UNDERSIDE: f32 = 0.5;
+const TOP: u8 = 255;
+const UNDERSIDE: u8 = 127;
 const EAST_WEST: f32 = 0.6;
 const NORTH_SOUTH: f32 = 0.8;
 const SHADED: f32 = 0.7;
+/// The light of the top of ground that has a crown over it.
+const SHADED_TOP: u8 = 178;
+
+/// A piece of a cell's side that shows: which way it faces, the plane it lies in, from what
+/// height up to what, its tile, tint and shade, and how far along the plane it is.
+type SidePiece = (u8, i32, i32, i32, u8, [u8; 3], u8, i32);
 
 /// The mesh of a tile from its cells and the ring around them (`tile_cells`): a top for
 /// each run of like cells, and a side wherever a cell stands clear of its neighbour, cut
 /// where its texture changes. At the tile's edge the sides go further down, to close what
 /// a coarser neighbour leaves open. Leaves are Fancy's or Fast's, as `fancy` says.
 pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
-    let size = key.cell() as f32;
     let at = |x: i32, z: i32| cells[(x + 1) as usize * RING + (z + 1) as usize];
     let mut vertices = Vec::new();
     let mut heights = (f32::MAX, f32::MIN);
     // `depth` is how deep the water of a face of it is, and `tint` then its bed's tile.
     let mut face =
-        |corners: [[f32; 3]; 4], tile: u8, tint: [u8; 3], shade: f32, lie: u8, depth: u8| {
+        |corners: [[f32; 3]; 4], tile: u8, tint: [u8; 3], shade: u8, lie: u8, depth: u8| {
             // Fast graphics' leaves are the tile after Fancy's, as the mesher has them.
             let leaves = matches!(tile, tiles::LEAVES | tiles::PINE_LEAVES);
             let tile = if leaves && !fancy { tile + 1 } else { tile };
@@ -1084,10 +1194,11 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
             };
             for [x, y, z] in corners {
                 heights = (heights.0.min(y), heights.1.max(y));
+                let [low, high] = ((y * 8.) as u16).to_le_bytes();
                 vertices.push(LodVertex {
-                    position: [x * size, y, z * size],
+                    position: [x as u8, z as u8, low, high],
                     tint: [tint[0], tint[1], tint[2], 255],
-                    info: [tile, (shade * 255.) as u8, lie, depth],
+                    info: [tile, shade, lie, depth],
                 });
             }
         };
@@ -1150,7 +1261,7 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
                         level(f32::from(cell.under)),
                         cell.under_top,
                         cell.under_tint,
-                        SHADED,
+                        SHADED_TOP,
                         FLAT,
                         0,
                     );
@@ -1159,6 +1270,8 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
         }
     }
     let skirt = (2 << key.level).min(32);
+
+    let mut sides: Vec<SidePiece> = Vec::new();
     for x in 0..TILE {
         for z in 0..TILE {
             let cell = at(x, z);
@@ -1169,8 +1282,7 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
                 let (nx, nz) = (x + dx, z + dz);
                 let beside = at(nx, nz);
                 let edge = !(0..TILE).contains(&nx) || !(0..TILE).contains(&nz);
-                let (x0, z0) = (x as f32, z as f32);
-                let (x1, z1) = (x0 + 1., z0 + 1.);
+
                 // What of the neighbour hides this side: its ground, and what it holds up.
                 let ground = i32::from(beside.ground());
                 let held = (beside.bottom > 0)
@@ -1193,23 +1305,20 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
                         None => [(bottom, top), (0, 0)],
                     }
                 };
-                let (lie, shade) = if dx != 0 {
-                    (ACROSS_X, EAST_WEST)
-                } else {
-                    (ACROSS_Z, NORTH_SOUTH)
-                };
+                let shade = if dx != 0 { EAST_WEST } else { NORTH_SOUTH };
                 let mut side = |bottom: i32, top: i32, tile: u8, tint: [u8; 3], shade: f32| {
                     if bottom >= top {
                         return;
                     }
-                    let (b, t) = (bottom as f32, top as f32);
-                    let corners = match (dx, dz) {
-                        (-1, 0) => [[x0, b, z0], [x0, b, z1], [x0, t, z1], [x0, t, z0]],
-                        (1, 0) => [[x1, b, z1], [x1, b, z0], [x1, t, z0], [x1, t, z1]],
-                        (0, -1) => [[x1, b, z0], [x0, b, z0], [x0, t, z0], [x1, t, z0]],
-                        _ => [[x0, b, z1], [x1, b, z1], [x1, t, z1], [x0, t, z1]],
+                    let tint = if tiles::tinted(tile) { tint } else { WHITE };
+                    let (way, plane, along) = match (dx, dz) {
+                        (-1, 0) => (0, x, z),
+                        (1, 0) => (1, x + 1, z),
+                        (0, -1) => (2, z, x),
+                        _ => (3, z + 1, x),
                     };
-                    face(corners, tile, tint, shade, lie, 0);
+                    let shade = (shade * 255.) as u8;
+                    sides.push((way, plane, bottom, top, tile, tint, shade, along));
                 };
                 let height = i32::from(cell.height);
                 for (low, high) in showing(i32::from(cell.bottom), height) {
@@ -1232,6 +1341,29 @@ pub fn tile_mesh(key: TileKey, cells: &[Cell], fancy: bool) -> TileMesh {
                 }
             }
         }
+    }
+    // Pieces alike that follow one another along a plane are one face: a terrace's edge,
+    // a shore, a wall.
+    sides.sort_unstable();
+    let mut next = 0;
+    while next < sides.len() {
+        let (way, plane, bottom, top, tile, tint, shade, start) = sides[next];
+        let mut end = start + 1;
+        next += 1;
+        while next < sides.len() && sides[next] == (way, plane, bottom, top, tile, tint, shade, end)
+        {
+            end += 1;
+            next += 1;
+        }
+        let (p, b, t) = (plane as f32, bottom as f32, top as f32);
+        let (a0, a1) = (start as f32, end as f32);
+        let (corners, lie) = match way {
+            0 => ([[p, b, a0], [p, b, a1], [p, t, a1], [p, t, a0]], ACROSS_X),
+            1 => ([[p, b, a1], [p, b, a0], [p, t, a0], [p, t, a1]], ACROSS_X),
+            2 => ([[a1, b, p], [a0, b, p], [a0, t, p], [a1, t, p]], ACROSS_Z),
+            _ => ([[a0, b, p], [a1, b, p], [a1, t, p], [a0, t, p]], ACROSS_Z),
+        };
+        face(corners, tile, tint, shade, lie, 0);
     }
     if vertices.is_empty() {
         heights = (0., 0.);
@@ -1374,6 +1506,9 @@ pub struct World {
     pub colors: Arc<ColorMaps>,
     /// The folder its chunks are saved in as they show from afar, if they are to be.
     pub folder: Option<PathBuf>,
+    /// The level's own folder, whose saved chunks are read where the game has not had
+    /// them loaded.
+    pub level: Option<PathBuf>,
     /// Fancy graphics: leaves have holes in them.
     pub fancy: bool,
 }
@@ -1452,10 +1587,11 @@ impl Lod {
         for _ in 0..wanted.clamp(1, 4) {
             let (queue, send) = (Arc::clone(&queue), send.clone());
             // Without a worker no land is built, and nothing else is the worse. The stack
-            // is for populate's springs, whose water flows as deep as Java's calls do.
+            // is for populate's springs, whose water flows as deep as Java's calls do:
+            // twice what the game's own thread has for them.
             let spawned = std::thread::Builder::new()
                 .name("mod-lod".into())
-                .stack_size(256 << 20)
+                .stack_size(16 << 20)
                 .spawn(move || work(&queue, &send));
             workers += usize::from(spawned.is_ok());
         }
@@ -1506,6 +1642,7 @@ impl Lod {
         self.land = Some(Arc::new(Land {
             generator: Generator::new(world.seed),
             colors: Arc::clone(&world.colors),
+            level: world.level.clone(),
         }));
         self.wanted.clear();
         self.chosen_at = None;
