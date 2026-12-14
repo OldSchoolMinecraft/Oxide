@@ -402,6 +402,8 @@ impl Renderer {
         let sky_pipeline = create_pipeline(1);
         let rain_pipeline = create_pipeline(12);
         let atmosphere = Atmosphere::new(&device, &queue, &layout, &shader, &buffers, format);
+        #[cfg(not(target_arch = "wasm32"))]
+        let lod = lod::Tiles::new(&device, &layout, &shader, format);
         let hand_pipeline = create_pipeline(2);
         let hud_pipeline = create_pipeline(3);
         let crosshair_pipeline = create_pipeline(4);
@@ -517,6 +519,8 @@ impl Renderer {
             atlas_texture,
             sky_pipeline,
             atmosphere,
+            #[cfg(not(target_arch = "wasm32"))]
+            lod,
             rain_pipeline,
             rain_mesh: DynamicMesh::default(),
             hand_pipeline,

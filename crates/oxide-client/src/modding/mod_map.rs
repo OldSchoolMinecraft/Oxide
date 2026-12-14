@@ -285,6 +285,37 @@ fn block_color(id: u8, metadata: u8) -> BlockColor {
         .expect("air has a colour")
 }
 
+/// What a block shows of itself from above and from far off, for the land drawn beyond the
+/// chunks (`mod_lod`): this table's colour, tinted as the map tints it. Nothing for what is
+/// looked through there: air, glass, plants, torches and the like.
+pub(crate) fn far_color(
+    id: u8,
+    metadata: u8,
+    grass: [f32; 3],
+    foliage: [f32; 3],
+) -> Option<[f32; 3]> {
+    if id == 0 {
+        return None;
+    }
+    let color = block_color(id, metadata);
+    match color.tint {
+        Tint::Grass if color.alpha >= 0.99 => Some(grass.map(|c| c * FAR_GRASS)),
+        Tint::Foliage => Some(foliage.map(|c| c * 0.5)),
+        Tint::Pine => Some(rgb(0x619961).map(|c| c * 0.5)),
+        Tint::Birch => Some(rgb(0x80A755).map(|c| c * 0.5)),
+        Tint::Water if id != crate::block::ICE => Some(FAR_WATER),
+        Tint::Water => Some(color.rgb),
+        _ if color.alpha >= 0.99 => Some(color.rgb),
+        _ => None,
+    }
+}
+
+/// How bright grass is from far off beside its biome's colour: its texture's own grey.
+pub(crate) const FAR_GRASS: f32 = 0.68;
+
+/// Water from far off: the table's blue over a dim bed.
+pub(crate) const FAR_WATER: [f32; 3] = [0.2, 0.33, 0.8];
+
 /// `PixelColor`: a texel as the blocks of its column are laid over each other, lowest first.
 #[derive(Clone, Copy, Default)]
 struct Pixel {

@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "distant-lands",
+  "name": "Distant Lands",
+  "version": "1.0.0",
+  "authors": ["Oxide"],
+  "description": "Draws the land far beyond the render distance, at less detail the farther off it is. Singleplayer only.",
+  "api": "0.6",
+  "entry": "scripts/main.luau",
+  "uses": ["world.draw"]
+}

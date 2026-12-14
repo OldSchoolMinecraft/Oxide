@@ -66,6 +66,8 @@ pub(crate) struct Drawing {
     weather_field: Option<crate::modding::mod_weather::WeatherField>,
     /// How much of its light a mod's sky takes from the land under it: an eclipse.
     sky_darkness: f32,
+    /// The land a mod has drawn beyond the chunks, while one has.
+    lod: Option<crate::modding::mod_lod::Lod>,
 }
 
 /// How far from the player's chunk the mods can read blocks, in chunks, and how old what
@@ -230,6 +232,11 @@ impl App {
                 .as_ref()
                 .map(|(world, ..)| world.clone()),
             weather: self.mod_draw.weather_here.map(|(here, ..)| here),
+            lod: self
+                .mod_draw
+                .lod
+                .as_ref()
+                .map_or((0, 0), |lod| lod.progress()),
             time: self.remote.as_ref().map(|s| s.visual_time_exact()),
             taken: Vec::new(),
             mod_keys: Vec::new(),
@@ -475,6 +482,44 @@ impl App {
         }));
     }
 
+    /// The land a mod has drawn beyond the chunks, for the frame drawn from `camera`: in a
+    /// singleplayer world's Overworld only, where the seed says what the land is.
+    fn update_mod_lod(&mut self, camera: &Camera) {
+        use crate::modding::mod_lod::{Lod, World};
+        let world = self.remote.as_ref().and_then(|session| {
+            let seed = session
+                .seed
+                .filter(|_| session.is_local() && session.dimension == 0)?;
+            Some((seed, &session.terrain))
+        });
+        let (Some(spec), Some((seed, terrain))) = (self.mods.lod(), world) else {
+            if self.mod_draw.lod.take().is_some() {
+                self.camera.set_far(0.);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_lod(None);
+                }
+            }
+            return;
+        };
+        let fresh = self.mod_draw.lod.is_none();
+        let lod = self.mod_draw.lod.get_or_insert_with(|| Lod::new(spec));
+        lod.set_spec(spec);
+        let world = World {
+            seed,
+            colors: terrain.lighting.colors.clone(),
+        };
+        let changes = lod.update(camera.precise_position(), &world, terrain);
+        // The far plane is past the land's edge as seen from high above it.
+        self.camera.set_far(spec.distance * 1.5 + 512.);
+        if let Some(renderer) = &mut self.renderer {
+            if fresh {
+                renderer.set_lod(None);
+            }
+            renderer.set_lod(Some(spec.distance));
+            renderer.update_lod(changes);
+        }
+    }
+
     /// How dark a mod's sky makes the land under it, as Beta counts the sky's darkening:
     /// from 0 to 11.
     pub(super) fn mod_sky_darkness(&self) -> u8 {
@@ -566,6 +611,7 @@ impl App {
         // even if it was the last one.
         self.sync_mod_terrain();
         self.update_mod_weather(camera);
+        self.update_mod_lod(camera);
         self.update_mod_sky();
         // New textures come before the maps' pictures: a map starts out clear.
         let (uploads, dropped) = self.mods.take_textures();

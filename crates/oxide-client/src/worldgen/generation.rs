@@ -416,6 +416,89 @@ impl Generator {
         self.trees.at(f64::from(x) * 0.5, f64::from(z) * 0.5)
     }
 
+    /// How high the land stands at one point of the density grid, which is every fourth
+    /// block: (`gx` * 4, `gz` * 4). It is the grid's own column of 17 densities, as
+    /// `density` works them out for a chunk, and the height at which they turn from stone to
+    /// air; caves, the surface's blocks and everything populate adds are left out. For
+    /// drawing the land far off (`lod`), where a whole chunk would cost too much.
+    pub fn grid_height(&self, gx: i32, gz: i32) -> f32 {
+        let (t, h) = self.climate.at(gx * 4, gz * 4);
+        let (x, z) = (f64::from(gx), f64::from(gz));
+        let size = [1, 17, 1];
+        let (horizontal, vertical) = (684.412, 684.412);
+        let scale = self
+            .scale
+            .generate([x, 10., z], [1, 1, 1], [1.121, 1., 1.121])[0];
+        let depth = self
+            .depth
+            .generate([x, 10., z], [1, 1, 1], [200., 1., 200.])[0];
+        let selector = self.selector.generate(
+            [x, 0., z],
+            size,
+            [horizontal / 80., vertical / 160., horizontal / 80.],
+        );
+        let low = self
+            .low
+            .generate([x, 0., z], size, [horizontal, vertical, horizontal]);
+        let high = self
+            .high
+            .generate([x, 0., z], size, [horizontal, vertical, horizontal]);
+        let mut dryness = 1. - h * t;
+        dryness *= dryness;
+        dryness *= dryness;
+        dryness = 1. - dryness;
+        let mut s = ((scale + 256.) / 512. * dryness).min(1.);
+        let mut d = depth / 8000.;
+        if d < 0. {
+            d = -d * 0.3;
+        }
+        d = d * 3. - 2.;
+        if d < 0. {
+            d = (d / 2.).max(-1.) / 1.4 / 2.;
+            s = 0.;
+        } else {
+            d = d.min(1.) / 8.;
+        }
+        s = s.max(0.) + 0.5;
+        d = d * 17. / 16.;
+        let centre = 17. / 2. + d * 4.;
+        let value = |j: usize| {
+            let mut falloff = (j as f64 - centre) * 12. / s;
+            if falloff < 0. {
+                falloff *= 4.;
+            }
+            let (a, b) = (low[j] / 512., high[j] / 512.);
+            let mix = (selector[j] / 10. + 1.) / 2.;
+            let mut value = a + (b - a) * mix.clamp(0., 1.) - falloff;
+            if j > 13 {
+                let top = f64::from((j - 13) as f32 / 3.);
+                value = value * (1. - top) + -10. * top;
+            }
+            value
+        };
+        // The highest place the density turns positive, between two of the grid's levels,
+        // which are 8 blocks apart.
+        let mut above = value(16);
+        if above > 0. {
+            return 128.;
+        }
+        for j in (0..16).rev() {
+            let here = value(j);
+            if here > 0. {
+                return ((j as f64 + here / (here - above)) * 8.) as f32;
+            }
+            above = here;
+        }
+        0.
+    }
+
+    /// Whether replaceBlocksForBiome lays sand at a shore here: its sand noise, without the
+    /// little it adds at random.
+    pub fn sandy(&self, x: i32, z: i32) -> bool {
+        let s = 1. / 32.;
+        self.sand_gravel.at(f64::from(x) * s, f64::from(z) * s) > 0.
+    }
+
     /// ChunkProviderGenerate.initializeNoiseField: a 5x17x5 density grid for the chunk.
     fn density(
         &self,

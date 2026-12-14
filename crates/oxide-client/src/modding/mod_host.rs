@@ -956,6 +956,19 @@ impl ModHost {
             .last()
     }
 
+    /// How far a running mod has the land drawn beyond the chunks, and how finely: the last
+    /// loaded that says.
+    pub fn lod(&self) -> Option<super::mod_lod::LodSpec> {
+        if !self.active {
+            return None;
+        }
+        self.slots
+            .iter()
+            .filter(|slot| slot.vm.is_some())
+            .filter_map(|slot| slot.state.borrow().lod)
+            .last()
+    }
+
     /// What the mods asked of their looping sounds, in the order they asked.
     pub fn take_loop_commands(&mut self) -> Vec<LoopCommand> {
         std::mem::take(&mut self.loop_commands)

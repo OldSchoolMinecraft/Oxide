@@ -924,3 +924,44 @@ fn sample_sheet(layer: u32, uv: vec2<f32>) -> vec4<f32> {
     let pixel=clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
     return textureLoad(skins,pixel,i32(layer),0);
 }
+
+// The land a mod has drawn beyond the chunks (`renderer/lod.rs`): plain coloured faces in
+// square tiles, each placed by its instance. Not drawn where the mask has a chunk of the
+// renderer's own.
+struct Lod {
+    // The camera's chunk: its corner from the camera's rounded place, and its texel in the mask.
+    chunk: vec4<f32>,
+    light: vec4<f32>,
+}
+@group(1) @binding(2) var<uniform> lod: Lod;
+@group(1) @binding(3) var lod_mask: texture_2d<f32>;
+struct LodVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec3<f32>,
+    @location(1) relative: vec3<f32>,
+    // Where it is from the corner of the camera's chunk, in blocks.
+    @location(2) from_chunk: vec2<f32>,
+}
+@vertex
+fn vs_lod(@location(0) local: vec3<f32>, @location(1) color: vec4<f32>,
+    @location(2) origin: vec4<f32>) -> LodVertex {
+    var out: LodVertex;
+    let relative = terrain_relative(origin.xyz, local);
+    out.position = camera.relative_view_projection * vec4(relative, 1.0);
+    // A little behind a chunk's own faces where the two meet (depth is reversed).
+    out.position.z *= 0.9995;
+    out.color = color.rgb * lod.light.x;
+    out.relative = relative;
+    out.from_chunk = (origin.xz - camera.position.xz) - lod.chunk.xy + local.xz;
+    return out;
+}
+@fragment
+fn fs_lod(in: LodVertex) -> @location(0) vec4<f32> {
+    let chunk = floor(in.from_chunk / 16.0);
+    if all(abs(chunk) <= vec2(30.0)) {
+        let texel = (vec2<i32>(chunk) + vec2<i32>(lod.chunk.zw)) & vec2(63);
+        if textureLoad(lod_mask, texel, 0).r > 0.5 {discard;}
+    }
+    let fog = fog_amount(length(in.relative));
+    return vec4(mix(in.color, camera.fog.rgb, fog), 1.0);
+}

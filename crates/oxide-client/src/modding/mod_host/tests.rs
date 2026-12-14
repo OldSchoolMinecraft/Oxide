@@ -1758,6 +1758,31 @@ fn the_no_fog_port_moves_the_fog_out_of_sight() {
 }
 
 #[test]
+fn the_distant_lands_mod_asks_for_the_far_land() {
+    use crate::modding::mod_lod::LodSpec;
+    let (root, mut host) = bundled("host-distant-lands", "distant-lands");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("Distant Lands", "1.0.0", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    assert_eq!(
+        host.lod(),
+        Some(LodSpec {
+            distance: 1024.,
+            detail: 1.
+        })
+    );
+    // Switched off, the land ends where the game's does.
+    assert!(host.set_enabled("distant-lands", false).is_ok());
+    assert_eq!(host.lod(), None);
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
 fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     use crate::modding::mod_events::{FREE_TILES, LoopCommand, WeatherHere};
     let (root, mut host) = bundled("host-better-weather", "better-weather");

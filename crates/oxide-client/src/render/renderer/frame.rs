@@ -14,6 +14,8 @@ impl Renderer {
         self.camera_position = camera.precise_position();
         let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
         self.frustum = Some(Frustum::new(relative));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prepare_lod(camera);
         let visibility_started = web_time::Instant::now();
         let mut visible = std::mem::take(&mut self.visible_chunks);
         let indices;
@@ -45,10 +47,19 @@ impl Renderer {
         // the eye in the Nether; for the sky, from the eye to four fifths (0 for no sky).
         // A mod may move the land's fog (NoFog: from the eye to a thousand far planes);
         // the sky's stays, as it does in NoFog's setupFog.
+        // A mod's far land (`oxide.lod.set`) takes the fog out with it; the sky's stays.
+        #[cfg(not(target_arch = "wasm32"))]
+        let land = self.lod_reach().unwrap_or(self.render_distance);
+        #[cfg(target_arch = "wasm32")]
+        let land = self.render_distance;
         let reach = self.render_distance * self.weather_fog;
         let (near, far) = self.mod_fog.unwrap_or((0.25, 1.));
-        let fog_end = reach * far;
-        let fog_start = if self.nether { 0. } else { reach * near };
+        let fog_end = land * self.weather_fog * far;
+        let fog_start = if self.nether {
+            0.
+        } else {
+            land * self.weather_fog * near
+        };
         let sky_fog_end = if self.sky_drawn() { reach * 0.8 } else { 0. };
         let value = CameraUniform {
             inverse_matrix: camera
@@ -172,6 +183,9 @@ impl Renderer {
                 self.chunk_pages.draw(&mut pass, &mut bound, storage, range);
             }
         }
+        // The land a mod has drawn beyond the chunks, where there is none of them.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.lod.draw(&mut pass);
         // Sky draws just past all terrain depth, so opaque terrain rejects its fragments.
         pass.set_pipeline(&self.sky_pipeline);
         pass.draw(0..3, 0..1);

@@ -29,6 +29,8 @@ mod cloud_volume;
 mod dynamic;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
+mod lod;
+#[cfg(not(target_arch = "wasm32"))]
 mod mod_draw;
 mod scene_scale;
 mod setup;
@@ -502,6 +504,9 @@ pub struct Renderer {
     atlas_texture: wgpu::Texture,
     sky_pipeline: wgpu::RenderPipeline,
     atmosphere: Atmosphere,
+    /// The land a mod has drawn beyond the chunks (`oxide.lod.set`).
+    #[cfg(not(target_arch = "wasm32"))]
+    lod: lod::Tiles,
     rain_pipeline: wgpu::RenderPipeline,
     rain_mesh: DynamicMesh,
     hand_pipeline: wgpu::RenderPipeline,

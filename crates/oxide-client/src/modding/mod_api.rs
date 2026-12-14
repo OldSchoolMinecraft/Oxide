@@ -16,6 +16,7 @@ mod convert;
 mod core;
 mod fog;
 mod input;
+mod lod;
 mod player;
 pub mod registry;
 mod sky;
@@ -299,6 +300,7 @@ impl Vm {
         weather::install(&lua, &oxide, &context)?;
         sky::install(&lua, &oxide, &context)?;
         fog::install(&lua, &oxide, &context)?;
+        lod::install(&lua, &oxide, &context)?;
         camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {

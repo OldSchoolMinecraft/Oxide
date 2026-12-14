@@ -691,7 +691,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true false false", "nil 0 5 0.5"]);
+    assert_eq!(log_of(&state), ["true true false false", "nil 0 6 0.6"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -1922,4 +1922,5 @@ fn a_looping_sound_is_started_set_and_stopped() {
 }
 
 mod fog;
+mod lod;
 mod sky;

@@ -4,6 +4,7 @@ use super::*;
 mod blocks;
 mod device;
 mod entities;
+mod lod;
 mod night_sky;
 mod sky;
 mod terrain;

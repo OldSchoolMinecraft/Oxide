@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.5. Written by the client from its API list
+-- The Oxide mod API, version 0.6. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type MapOptions = {
@@ -106,6 +106,13 @@ export type Weather = {
 	rain_fog: number?,
 	-- How much of their light the sky and the fog lose in the thick of the rain, from 0 to 1; 0.75 if left out, which is BetterWeather's.
 	rain_darkness: number?,
+}
+
+export type Lod = {
+	-- How far the land is drawn, in blocks: from 128 to 4096, and 1024 if left out. The game's own Far is 256.
+	distance: number?,
+	-- How far each level of detail reaches, beside the default: from 0.5 to 2, and 1 if left out. At 1 the land is drawn block by block out to some 128 blocks, in cells of 2 out to 256, of 4 out to 512, and so on; at 2 each reaches twice as far, for four times the work.
+	detail: number?,
 }
 
 export type Sky = {
@@ -423,6 +430,12 @@ declare oxide: {
 	fog: {
 		-- Where the fog over the land begins and where it is whole, as shares of the render distance: the game's own are 0.25 and 1, and `oxide.fog.set(0, 1000)` leaves none in sight, as NoFog does. One left out is the game's; with neither, the fog is the game's again. Each is 0 or more, 1000 at most, and `far` is past `near`. It is the fog on the land, the clouds and what moves among them: the sky's fade into the horizon, the fog under water and in lava, and the Nether's beginning at the eye stay the game's. Where two mods set it, the one loaded last wins.
 		set: (near: number?, far: number?) -> (),
+	},
+	lod: {
+		-- Has the land drawn beyond the chunks, out to a distance of the mod's choosing and at less detail the farther off it is: what the game has had loaded as it was, and the rest as the world's seed makes it, without caves, ores or anything built there. The fog over the land moves out with it. nil draws no further than the game does. Singleplayer only, and only in the Overworld: on a server and in the Nether it does nothing. Where two mods set it, the one loaded last wins. The table's fields are listed below.
+		set: (options: Lod?) -> (),
+		-- How many of the far land's tiles are built, and how many are wanted for where the camera is: equal once all of it is drawn. Two zeros while none is asked for.
+		progress: () -> (number, number),
 	},
 	camera: {
 		-- Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world.

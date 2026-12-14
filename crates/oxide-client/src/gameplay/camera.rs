@@ -66,6 +66,8 @@ pub struct Camera {
     zoom: u8,
     zoom_level: u8,
     sneak_offset: f32,
+    /// The far plane: `WORLD_FAR`, or further while a mod has far land drawn.
+    far: f32,
 }
 
 impl Camera {
@@ -90,6 +92,7 @@ impl Camera {
             zoom: 1,
             zoom_level: MAX_ZOOM,
             sneak_offset: 0.,
+            far: WORLD_FAR,
         }
     }
 
@@ -100,6 +103,11 @@ impl Camera {
     pub fn set_position(&mut self, position: glam::DVec3) {
         self.position = position.as_vec3();
         self.position_low = (position - self.position.as_dvec3()).as_vec3();
+    }
+
+    /// How far the camera sees, in blocks: no nearer than `WORLD_FAR`.
+    pub fn set_far(&mut self, far: f32) {
+        self.far = far.max(WORLD_FAR);
     }
 
     pub fn position_low(&self) -> Vec3 {
@@ -358,7 +366,7 @@ impl Camera {
         self.zoom_projection(Mat4::perspective_rh(
             self.fov.to_radians(),
             aspect,
-            WORLD_FAR,
+            self.far,
             WORLD_NEAR,
         )) * self.damage_effect
             * self.view_effect
@@ -386,7 +394,7 @@ impl Camera {
         self.zoom_projection(Mat4::perspective_rh(
             self.fov.to_radians(),
             aspect,
-            WORLD_FAR,
+            self.far,
             WORLD_NEAR,
         )) * self.damage_effect
             * effect

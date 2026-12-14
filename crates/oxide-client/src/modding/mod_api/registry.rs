@@ -417,6 +417,18 @@ pub const API: &[Entry] = &[
         "Where the fog over the land begins and where it is whole, as shares of the render distance: the game's own are 0.25 and 1, and `oxide.fog.set(0, 1000)` leaves none in sight, as NoFog does. One left out is the game's; with neither, the fog is the game's again. Each is 0 or more, 1000 at most, and `far` is past `near`. It is the fog on the land, the clouds and what moves among them: the sky's fade into the horizon, the fog under water and in lava, and the Nether's beginning at the eye stay the game's. Where two mods set it, the one loaded last wins.",
     ),
     entry(
+        "lod.set",
+        "(options: Lod?) -> ()",
+        "world.draw",
+        "Has the land drawn beyond the chunks, out to a distance of the mod's choosing and at less detail the farther off it is: what the game has had loaded as it was, and the rest as the world's seed makes it, without caves, ores or anything built there. The fog over the land moves out with it. nil draws no further than the game does. Singleplayer only, and only in the Overworld: on a server and in the Nether it does nothing. Where two mods set it, the one loaded last wins. The table's fields are listed below.",
+    ),
+    entry(
+        "lod.progress",
+        "() -> (number, number)",
+        "world.draw",
+        "How many of the far land's tiles are built, and how many are wanted for where the camera is: equal once all of it is drawn. Two zeros while none is asked for.",
+    ),
+    entry(
         "camera.project",
         "(x: number, y: number, z: number) -> (number?, number?, number?)",
         "player.read",
@@ -819,6 +831,21 @@ pub const WEATHER: [(&str, &str, &str); 15] = [
     ),
 ];
 
+/// The land a mod has drawn beyond the chunks (`oxide.lod.set`).
+#[cfg(test)]
+pub const LOD: [(&str, &str, &str); 2] = [
+    (
+        "distance",
+        "number?",
+        "How far the land is drawn, in blocks: from 128 to 4096, and 1024 if left out. The game's own Far is 256.",
+    ),
+    (
+        "detail",
+        "number?",
+        "How far each level of detail reaches, beside the default: from 0.5 to 2, and 1 if left out. At 1 the land is drawn block by block out to some 128 blocks, in cells of 2 out to 256, of 4 out to 512, and so on; at 2 each reaches twice as far, for four times the work.",
+    ),
+];
+
 /// What a mod fixes in the sky (`oxide.sky.set`).
 #[cfg(test)]
 pub const SKY: [(&str, &str, &str); 3] = [
@@ -1015,6 +1042,7 @@ pub fn definitions() -> String {
     table("BlockModel", &BLOCK_MODEL);
     table("Particle", &PARTICLE);
     table("Weather", &WEATHER);
+    table("Lod", &LOD);
     table("Sky", &SKY);
     table("Sprite", &SPRITE);
     table("SkyFrame", &SKY_FRAME);
@@ -1099,6 +1127,7 @@ pub fn reference() -> String {
     table("Block model", "model", &BLOCK_MODEL);
     table("Particle", "particle", &PARTICLE);
     table("Weather", "weather", &WEATHER);
+    table("Lod", "lod", &LOD);
     table("Sky", "sky", &SKY);
     table("Sky frame", "frame", &SKY_FRAME);
     table("Sprite", "sprite", &SPRITE);
