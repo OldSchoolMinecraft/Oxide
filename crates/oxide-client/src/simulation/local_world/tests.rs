@@ -3343,3 +3343,51 @@ fn crowd_timings() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn writes_that_do_not_show_are_saved_and_not_meshed() -> Result<()> {
+    let (mut world, base, dir) = sky_floor("unseen", 4, 1)?;
+    // Lava in a stone basin, so it has nowhere to run, and a leaf on a log beside it.
+    let lava = base + IVec3::Y;
+    for side in block_update::SIDES {
+        world.set_block(lava + side, block::STONE, 0);
+    }
+    world.set_block(lava, block::LAVA_MOVING, 0);
+    let log = base + IVec3::new(-3, 1, 0);
+    let leaf = log + IVec3::Y;
+    world.set_block(log, block::LOG, 0);
+    world.set_block(leaf, block::LEAVES, 9);
+    let (key, leaf_key) = (chunk_of(lava), chunk_of(leaf));
+    let settle = |world: &mut LocalWorld| {
+        light_queue::drain(world);
+        world.modified.clear();
+        std::mem::take(&mut world.edited)
+    };
+    assert!(settle(&mut world).contains(&key));
+
+    // BlockFlowing.updateTick: a source at rest becomes the still block.
+    world.blocks(|b| b.flow(lava, block::LAVA_MOVING, true));
+    assert_eq!(world.terrain.block_state(lava), (block::LAVA_STILL, 0));
+    assert!(world.modified.contains(&key), "the chunk is saved with it");
+    let edited = settle(&mut world);
+    assert!(edited.is_empty(), "no section is meshed again");
+
+    // BlockLeaves.updateTick clears the flag that asked for a decay check.
+    world.blocks(|b| b.set_meta(leaf, 1));
+    assert_eq!(world.terrain.block_state(leaf), (block::LEAVES, 1));
+    assert!(world.modified.contains(&leaf_key));
+    assert!(settle(&mut world).is_empty());
+
+    // What does show is meshed as before: another kind of leaf, and the lava's level.
+    world.blocks(|b| b.set_meta(leaf, 2));
+    let sections = settle(&mut world).sections(&leaf_key);
+    assert_ne!(sections, 0);
+    assert_ne!(sections, crate::terrain::ALL_SECTIONS);
+    world.blocks(|b| b.set_meta(lava, 2));
+    assert_ne!(settle(&mut world).sections(&key), 0);
+    world.blocks(|b| b.set_with_meta(lava, block::LAVA_MOVING, 0));
+    assert_ne!(settle(&mut world).sections(&key), 0);
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

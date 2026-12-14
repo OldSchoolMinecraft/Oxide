@@ -595,6 +595,80 @@ fn is_lava(id: u8) -> bool {
     matches!(id, block::LAVA_MOVING | block::LAVA_STILL)
 }
 
+/// What the mesher reads of a block's id and metadata where no mod draws it its own way.
+/// BlockFluid draws by its material and metadata, whichever of its two blocks is there, and
+/// leaves by the kind of tree in their metadata's two low bits.
+fn plain_look((id, metadata): (u8, u8)) -> (u8, u8) {
+    match id {
+        block::WATER_MOVING | block::WATER_STILL => (block::WATER_STILL, metadata),
+        block::LAVA_MOVING | block::LAVA_STILL => (block::LAVA_STILL, metadata),
+        block::LEAVES => (id, metadata & 3),
+        _ => (id, metadata),
+    }
+}
+
+/// Whether a block that changes from `before` to `after` (each an id and its metadata) is
+/// drawn as it was, so that no mesh needs building again for it. Beta writes such changes
+/// all the time: a liquid that has come to rest turns from its flowing block into its still
+/// one (BlockFlowing.func_30003_j) and back when a neighbour changes, and leaves drop the
+/// flag that asks for a decay check (BlockLeaves.updateTick). New terrain makes thousands
+/// of them a second.
+///
+/// `terrain` says how the meshes are drawn: a shader pack's terrain is handed each block's
+/// id, and so can tell a liquid's two blocks apart.
+pub fn same_look(terrain: &Terrain, before: (u8, u8), after: (u8, u8)) -> bool {
+    if before == after {
+        return true;
+    }
+    // Nearly every change is one that shows: it is turned away before the mods' tables
+    // are asked for.
+    plain_look(before) == plain_look(after)
+        && same_look_with(
+            block_models().as_deref(),
+            light_colors().as_deref(),
+            // Debug builds draw per-block faces only for a shader pack's terrain.
+            !terrain.lighting.greedy,
+            before,
+            after,
+        )
+}
+
+/// `same_look` for the given block models and light colours of the mods. `ids_drawn` is
+/// set where a shader pack's terrain draws the meshes.
+fn same_look_with(
+    models: Option<&BlockModels>,
+    colors: Option<&LightColors>,
+    ids_drawn: bool,
+    before: (u8, u8),
+    after: (u8, u8),
+) -> bool {
+    if before == after {
+        return true;
+    }
+    if plain_look(before) != plain_look(after) {
+        return false;
+    }
+    let ((a, a_state), (b, b_state)) = (before, after);
+    let model = |id: u8| models.and_then(|models| models.get(id));
+    if a != b {
+        // A liquid's other block. A mod's model is its own block's alone, and it hides a
+        // block shut in by blocks of the same id; a mod's light makes every section near
+        // a block it names be meshed face by face. With neither, the two are one to draw.
+        if ids_drawn
+            || model(a).is_some()
+            || model(b).is_some()
+            || colors.is_some_and(|colors| colors.lit[usize::from(a)] != colors.lit[usize::from(b)])
+        {
+            return false;
+        }
+    }
+    // A mod's model may name a tile for one metadata and not another, and its light a
+    // colour.
+    let tile = |id: u8, state: u8| model(id).map(|model| model.tiles[usize::from(state & 15)]);
+    tile(a, a_state) == tile(b, b_state)
+        && colors.is_none_or(|colors| colors.get(a, a_state) == colors.get(b, b_state))
+}
+
 fn face_visible(id: u8, neighbor: u8) -> bool {
     if neighbor == block::AIR {
         true
