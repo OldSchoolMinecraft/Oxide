@@ -398,7 +398,6 @@ pub fn nice_name(item: ItemStack, ids: bool) -> String {
         "" => match item.id {
             31 => "tile.tallgrass",
             32 => "tile.deadbush",
-            43 => "tile.stoneSlab",
             93 | 94 => "tile.diode",
             _ => "null",
         },
@@ -1537,6 +1536,8 @@ impl ItemBrowser {
         let (None, Some(item)) = (held, item) else {
             return None;
         };
+        // Measure and redraw the same localized name as the container underneath.
+        let _translating = crate::lang::translating();
         let name = translated(item);
         if crate::tooltip::style() == crate::tooltip::Style::Modern {
             // Release 1.6.4's box is drawn whole over the overlay, the ID on a line under the

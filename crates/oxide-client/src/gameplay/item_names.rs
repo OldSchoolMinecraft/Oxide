@@ -31,6 +31,10 @@ fn items() -> &'static BTreeMap<u16, Item> {
     })
 }
 pub fn name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
+    // Beta leaves the double slab unnamed. Unlike item 44 it has no item subtypes.
+    if stack.id == 43 {
+        return Some("Double Step");
+    }
     let item = items().get(&stack.id)?;
     item.names
         .get(if item.subtypes {

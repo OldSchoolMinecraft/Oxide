@@ -32,8 +32,44 @@ fn item_list_matches_hmi() {
     );
     assert!(items.contains(&stack(2256, 0)) && items.contains(&stack(2257, 0)));
     assert_eq!(nice_name(stack(31, 0), false), "tile.tallgrass");
+    assert_eq!(nice_name(stack(43, 0), false), "Double Step");
+    assert_eq!(nice_name(stack(43, 0), true), "Double Step 43");
     assert_eq!(nice_name(stack(35, 14), true), "Red Wool 35:14");
     assert_eq!(nice_name(stack(276, 0), true), "Diamond Sword 276");
+}
+
+#[test]
+#[ignore = "changes the process-wide language, run separately"]
+fn slot_tooltip_uses_the_container_language() {
+    use crate::lang;
+
+    let config = Config::default();
+    let browser = ItemBrowser::new(&config);
+    let layout = Layout::new(&config, &context(None), 176);
+    // Only the longer name reaches the browser from this slot.
+    let draw = |id| {
+        let mut ctx = context(None);
+        ctx.mouse = [layout.left - 54, 100];
+        ctx.slot_item = Some(stack(id, 0));
+        let mut b = Builder {
+            mesh: Default::default(),
+            scale: 1.,
+            glyph_widths: &[6; 256],
+        };
+        browser.tooltip(&config, &ctx, &layout, &mut b, None);
+        b.mesh.vertices.len()
+    };
+    // Use a second item's name as a stand-in translation for a direct comparison.
+    lang::set_active(Some(lang::Table::new(
+        lang::Language::english(),
+        "tile.stone.name=Cobblestone",
+    )));
+    for modern in [false, true] {
+        crate::tooltip::set_modern(modern);
+        assert!(draw(4) > 0);
+        assert_eq!(draw(1), draw(4));
+    }
+    lang::set_active(None);
 }
 
 #[test]

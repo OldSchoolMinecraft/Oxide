@@ -132,7 +132,10 @@ fn every_indexed_string_names_a_key() {
                 count: 1,
                 damage,
             };
-            if let Some(name) = crate::item_names::name(stack) {
+            if id == 43 {
+                // Oxide supplies this name. There is no double slab key in 1.6.4.
+                assert_eq!(crate::item_names::name(stack), Some("Double Step"));
+            } else if let Some(name) = crate::item_names::name(stack) {
                 assert!(index.contains_key(name), "{id}:{damage} {name}");
             }
         }
