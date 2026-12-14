@@ -14,6 +14,7 @@ mod chat;
 mod client;
 mod convert;
 mod core;
+mod fog;
 mod input;
 mod player;
 pub mod registry;
@@ -297,6 +298,7 @@ impl Vm {
         audio::install(&lua, &oxide, &context)?;
         weather::install(&lua, &oxide, &context)?;
         sky::install(&lua, &oxide, &context)?;
+        fog::install(&lua, &oxide, &context)?;
         camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {

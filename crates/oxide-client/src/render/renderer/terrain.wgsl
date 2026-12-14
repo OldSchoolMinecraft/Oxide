@@ -613,12 +613,17 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyRay {
 
 @fragment
 fn fs_sky(in: SkyRay) -> @location(0) vec4<f32> {
+    // EntityRenderer.renderWorld draws no sky at Short and Tiny, and RenderGlobal.renderSky
+    // none in the Nether: what shows is the clear colour, the fog's.
+    if camera.position_low.w<=0.0 {return vec4(camera.fog.rgb,1.0);}
     let far=camera.inverse_view_projection*vec4(in.ndc,1.0,1.0);
     let ray=normalize(far.xyz/far.w);
-    // RenderGlobal's upper sky plane sits 16 blocks above the camera and uses
-    // the same linear fog as terrain, so its colour approaches fog at the horizon.
-    let plane_distance=16.0/max(ray.y,0.00001);
-    let fog=fog_amount(plane_distance);
+    // RenderGlobal's sky is two planes of the sky's colour, 16 blocks above the eye and
+    // 16 below. setupFog(-1) fogs them from the eye to 80% of the far plane, nearer than
+    // it fogs terrain, or with the liquid's own fog when the eye is in one.
+    let plane_distance=16.0/max(abs(ray.y),0.00001);
+    var fog=clamp(plane_distance/camera.position_low.w,0.0,1.0);
+    if camera.fog.w>0.0 && camera.fog.w!=1.0 {fog=fog_amount(plane_distance);}
     return vec4(mix(camera.sky.rgb,camera.fog.rgb,fog),1.0);
 }
 
@@ -879,7 +884,7 @@ fn vs_weather(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(5) tile: u32) -> RainVertex {
     var out: RainVertex;
     out.position=camera.relative_view_projection*vec4(position,1.0);
-    out.uv=uv;out.alpha=alpha;out.distance=abs(out.position.w);out.light=tint.x;out.layer=select(12,16,mode>0.5);
+    out.uv=uv;out.alpha=alpha;out.distance=length(position);out.light=tint.x;out.layer=select(12,16,mode>0.5);
     // A mod's weather draws rings on water from a tile of the terrain atlas: mode 2.
     if mode>1.5 {out.layer=-1-i32(tile);}
     return out;

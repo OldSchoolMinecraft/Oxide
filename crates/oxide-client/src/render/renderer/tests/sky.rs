@@ -750,6 +750,74 @@ fn sunset_screenshot_has_no_holes_where_the_stars_are() -> Result<()> {
     Ok(())
 }
 
+/// The sky's fog is EntityRenderer.setupFog(-1) on RenderGlobal's two sky planes: linear
+/// from the eye to 80% of the far plane, above the horizon and below it; no sky at all at
+/// Short and Tiny or in the Nether, where the fog is also mixed with the black sky.
+#[test]
+#[ignore = "GPU: the sky's fog band, the sky below the horizon and the distances without a sky"]
+fn sky_fog_matches_java() -> Result<()> {
+    use glam::Vec3;
+    let atlas = Atlas::load(None, false)?;
+    let mut terrain = crate::terrain::Terrain::generate(173, (0, 0), 0);
+    let mut camera = Camera::new(&terrain);
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 480)))?;
+    renderer.set_clouds(false);
+    let eye = Vec3::new(8., 80., 8.);
+    let mut center = |renderer: &mut Renderer, terrain: &crate::terrain::Terrain, rise: f32| {
+        let turn = rise.to_radians();
+        camera.look_at(eye, eye + Vec3::new(turn.cos(), turn.sin(), 0.) * 100.);
+        renderer.set_environment(terrain, 6000, 0., camera.position);
+        renderer.update_camera(&camera);
+        renderer.capture_image().map(|image| image.get_pixel(320, 240).0)
+    };
+    let near = |pixel: [u8; 4], color: [f32; 3], what: &str| {
+        for i in 0..3 {
+            let want = color[i] * 255.;
+            assert!(
+                (f32::from(pixel[i]) - want).abs() <= 2.5,
+                "{what}: {pixel:?} for {color:?}"
+            );
+        }
+    };
+    let mixed = |renderer: &Renderer, fog: f32| {
+        [0, 1, 2].map(|i| {
+            renderer.sky_color[i] + (renderer.fog_color[i] - renderer.sky_color[i]) * fog
+        })
+    };
+    // Far: 16 blocks up at 30 degrees is 32 blocks away, of 204.8.
+    for rise in [30., -30.] {
+        let pixel = center(&mut renderer, &terrain, rise)?;
+        near(pixel, mixed(&renderer, 32. / 204.8), "far");
+    }
+    // At 9 degrees the plane is 102.3 blocks away: half fog, where terrain's fog from
+    // 64 to 256 would give a fifth.
+    let pixel = center(&mut renderer, &terrain, 9.)?;
+    near(pixel, mixed(&renderer, 16. / 9_f32.to_radians().sin() / 204.8), "band");
+    let pixel = center(&mut renderer, &terrain, 2.)?;
+    near(pixel, mixed(&renderer, 1.), "horizon");
+    // Short: the fog's colour everywhere, and no sun overhead.
+    renderer.render_distance = 64.;
+    renderer.set_storm(0., 2);
+    for rise in [30., 89.] {
+        let pixel = center(&mut renderer, &terrain, rise)?;
+        near(pixel, mixed(&renderer, 1.), "short");
+    }
+    // The Nether at Far: its fog less the share of a black sky, from the eye on.
+    renderer.render_distance = 256.;
+    renderer.set_storm(0., 0);
+    terrain.lighting.dimension = -1;
+    let pixel = center(&mut renderer, &terrain, 30.)?;
+    let share = 1. - 0.25_f32.powf(0.25);
+    let fog = [0.2, 0.03, 0.03].map(|c| c * (1. - share));
+    for i in 0..3 {
+        assert!((renderer.fog_color[i] - fog[i]).abs() < 1e-6);
+    }
+    near(pixel, fog, "nether");
+    assert!(renderer.nether);
+    Ok(())
+}
+
 /// BetterWeather's clouds, from the mod's own maps: the volume built by its worker and
 /// drawn in place of the game's clouds, seen from the ground and from among them. The
 /// pictures go to `.local/screenshots/better-weather/`.

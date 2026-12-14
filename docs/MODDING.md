@@ -4,21 +4,22 @@ Oxide runs mods written in [Luau](https://luau.org), each in its own sandboxed V
 a folder (or a zip of one) with a `mod.json` and scripts; it is not compiled into the
 client, and the client runs the same with or without it.
 
-This is the mod API as it stands: **version 0.4, not frozen**. It covers events, timers, key
+This is the mod API as it stands: **version 0.5, not frozen**. It covers events, timers, key
 bindings, storage, the player and client, chat, the other entities, drawing on the HUD with
 text, shapes and the mod's own images, screens of the mod's own, maps of the terrain
 drawn by the game, and, since 0.3, the world itself: reading blocks, light and weather,
-playing the game's sounds, particles, and how blocks are drawn; and, since 0.4, the sky. What
+playing the game's sounds, particles, and how blocks are drawn; since 0.4, the sky; and,
+since 0.5, how far the fog reaches. What
 is still to come is listed at the end. Native builds only: the browser build has no mods.
 
-Seven mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
+Eight mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
 small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
 API; `cave-sounds`, which reads blocks and light and plays a sound; `falling-leaves`,
 which gives leaf blocks a model of its own and drops particles from them; `better-light`,
 which colours the light of torches and lava; `better-weather`, which puts clouds with
-depth and rain of its own in the game's place and plays a sound from its own pack; and
+depth and rain of its own in the game's place and plays a sound from its own pack;
 `better-night-sky`, which puts the real stars in the sky and moves a sun, a moon and
-planets among them.
+planets among them; and `no-fog`, one line that takes the fog off the land.
 
 ## Installing a mod
 
@@ -360,9 +361,16 @@ end)
 - Rain hides a mod's sky as it hides the game's sun and stars, and nothing is drawn below
   the horizon or in the Nether.
 
+### Fog
+
+`oxide.fog.set(near, far)` says where the fog over the land begins and where it is whole,
+as shares of the render distance. The game's own are 0.25 and 1; `oxide.fog.set(0, 1000)`
+is NoFog's, which leaves none in sight, and `oxide.fog.set()` gives the game's back. The
+sky's fade into the horizon and the fog under water and in lava are not a mod's to move.
+
 ## The API
 
-Version 0.4. A function's feature is the name a server will be able to block it by; today
+Version 0.5. A function's feature is the name a server will be able to block it by; today
 nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `version`) and
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
@@ -432,6 +440,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.weather.here() -> (number?, boolean?, number?)` | `world.read` | The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world. |
 | `oxide.sky.set(sky: Sky?) -> ()` | `world.draw` | Fixes stars of the mod's own in the sky, in the game's place, and lines among them: the game builds them once and turns them with the sky, by its own celestial angle or as `sky.draw` says. nil gives the game's stars back. Where two mods fix a sky, the one loaded last wins. The table's fields are listed below. |
 | `oxide.sky.draw(frame: SkyFrame?) -> ()` | `world.draw` | What the mod has in the sky from now until it says otherwise: how the stars are turned and how bright they are, sprites placed among the stars or by the world's axes (a sun, a moon with its phase, planets, meteors), and whether the game's own sun and moon are drawn. Call it each frame for what moves. Everything is drawn behind the land and the clouds, nothing below the horizon, and rain hides it as it hides the game's sun. nil draws nothing. The table's fields are listed below. |
+| `oxide.fog.set(near: number?, far: number?) -> ()` | `world.draw` | Where the fog over the land begins and where it is whole, as shares of the render distance: the game's own are 0.25 and 1, and `oxide.fog.set(0, 1000)` leaves none in sight, as NoFog does. One left out is the game's; with neither, the fog is the game's again. Each is 0 or more, 1000 at most, and `far` is past `near`. It is the fog on the land, the clouds and what moves among them: the sky's fade into the horizon, the fog under water and in lava, and the Nether's beginning at the eye stay the game's. Where two mods set it, the one loaded last wins. |
 | `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
 
@@ -634,7 +643,7 @@ terrain the client has loaded, caves included. It can change how whole cubes loo
 player, as a texture pack can (their tiles, and for leaves, glass and ice their shape;
 never what is there, and an opaque block always keeps its faces), add particles, and play
 the game's sounds. It can draw a sky of its own behind the land, and with it dim the sky
-and the land as an eclipse would. None of that is sent to a server or seen by anyone else. A server that minds
+and the land as an eclipse would, and move the fog on the land nearer or out of sight. None of that is sent to a server or seen by anyone else. A server that minds
 any of these has to check on its own side: nothing in the client restricts a local mod yet.
 The Rei's Minimap mod keeps to the rule its original kept: on a server it shows the cave
 map and each kind of entity only if the server's welcome line allows it. That is the mod's

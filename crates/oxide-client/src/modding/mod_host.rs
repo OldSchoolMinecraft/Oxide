@@ -943,6 +943,19 @@ impl ModHost {
             .last()
     }
 
+    /// Where a running mod has the fog over the land begin and be whole, as shares of the
+    /// render distance: the last loaded that says.
+    pub fn fog(&self) -> Option<(f32, f32)> {
+        if !self.active {
+            return None;
+        }
+        self.slots
+            .iter()
+            .filter(|slot| slot.vm.is_some())
+            .filter_map(|slot| slot.state.borrow().fog)
+            .last()
+    }
+
     /// What the mods asked of their looping sounds, in the order they asked.
     pub fn take_loop_commands(&mut self) -> Vec<LoopCommand> {
         std::mem::take(&mut self.loop_commands)

@@ -495,6 +495,7 @@ impl App {
             renderer.set_mod_stars(&mesh, sky.is_some_and(|sky| sky.stars.is_some()));
         }
         renderer.set_mod_sky(frame.map(|frame| frame.for_renderer()));
+        renderer.set_mod_fog(self.mods.fog());
     }
 
     /// The mods' tiles painted into a texture pack's atlas as it is loaded.

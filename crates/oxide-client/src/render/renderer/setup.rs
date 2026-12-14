@@ -442,6 +442,8 @@ impl Renderer {
             storm: (0., 0),
             mod_weather: None,
             weather_fog: 1.,
+            mod_fog: None,
+            nether: false,
             fog_light: (1., web_time::Instant::now()),
             hand_brightness: 1.,
             hand_view: glam::Mat4::IDENTITY,

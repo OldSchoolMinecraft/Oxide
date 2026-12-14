@@ -1739,6 +1739,25 @@ fn the_better_light_port_colours_the_lights() {
 }
 
 #[test]
+fn the_no_fog_port_moves_the_fog_out_of_sight() {
+    let (root, mut host) = bundled("host-no-fog", "no-fog");
+    let row = host.rows().remove(0);
+    assert_eq!(
+        (row.name.as_str(), row.version.as_str(), &row.status),
+        ("NoFog", "1.0.0", &Status::Enabled),
+        "{:#?}",
+        host.log(20)
+    );
+    // NoFog's EntityRenderer.setupFog: the far plane times 0 and times 1000.
+    assert_eq!(host.fog(), Some((0., 1000.)));
+    // Switched off, the game's own fog is back.
+    assert!(host.set_enabled("no-fog", false).is_ok());
+    assert_eq!(host.fog(), None);
+    drop(host);
+    cleanup(&root);
+}
+
+#[test]
 fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     use crate::modding::mod_events::{FREE_TILES, LoopCommand, WeatherHere};
     let (root, mut host) = bundled("host-better-weather", "better-weather");

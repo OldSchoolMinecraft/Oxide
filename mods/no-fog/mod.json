@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "no-fog",
+  "name": "NoFog",
+  "version": "1.0.0",
+  "authors": ["The author of NoFog for Beta 1.7.3, whom its file does not name", "Oxide (this port)"],
+  "description": "Takes the fog off the land: everything in the render distance is seen clearly, out to its edge.",
+  "api": "0.5",
+  "entry": "scripts/main.luau",
+  "uses": ["world.draw"]
+}

@@ -423,6 +423,11 @@ pub struct Renderer {
     mod_weather: Option<ModWeather>,
     /// How far the fog reaches beside the render distance: less in a mod's rain and cloud.
     weather_fog: f32,
+    /// Where a mod has the fog over the land begin and be whole, as shares of the far
+    /// plane (`oxide.fog.set`); EntityRenderer.setupFog's own are 0.25 and 1.
+    mod_fog: Option<(f32, f32)>,
+    /// The Nether, where setupFog starts the fog at the eye and no sky is drawn.
+    nether: bool,
     /// EntityRenderer.fogColor1, easing toward the light at the eye, and when it last moved.
     fog_light: (f32, web_time::Instant),
     hand_brightness: f32,
@@ -752,6 +757,11 @@ impl Renderer {
     pub fn set_mod_sky(&mut self, sky: Option<ModSky>) {
         self.atmosphere.mod_sky = sky;
     }
+    /// Where a mod has the fog over the land begin and be whole from the next frame on, as
+    /// shares of the far plane. `None` for the game's own.
+    pub fn set_mod_fog(&mut self, fog: Option<(f32, f32)>) {
+        self.mod_fog = fog;
+    }
     /// What the next `set_environment` draws besides rain: thunder and the fog's reach.
     pub fn set_storm(&mut self, thunder: f32, render_distance: u8) {
         self.storm = (thunder, render_distance.min(3));
@@ -798,18 +808,26 @@ impl Renderer {
             let gray = (sky[0] * 0.3 + sky[1] * 0.59 + sky[2] * 0.11) * 0.2;
             sky = sky.map(|c| c * (1. - thunder * 0.75) + gray * thunder * 0.75);
         }
-        // EntityRenderer.updateFogColor: the nearer the fog, the less sky in it.
+        // EntityRenderer.updateFogColor: the nearer the fog, the less sky in it. The
+        // Nether's fog (WorldProviderHell.func_4096_a) takes the same share of its sky,
+        // which is black, so it is darker the farther it reaches; no weather falls there.
+        self.nether = lighting.dimension == -1;
         let blend = 1. - (1. / f32::from(4 - distance)).powf(0.25);
         let mut fog = [192. / 255., 216. / 255., 1.];
         for i in 0..3 {
             fog[i] *= day * if i == 2 { 0.91 } else { 0.94 } + if i == 2 { 0.09 } else { 0.06 };
-            fog[i] += (sky[i] - fog[i]) * blend;
-            fog[i] *= 1. - rain * if i == 2 { 0.4 } else { 0.5 };
-            fog[i] *= 1. - thunder * 0.5;
         }
-        if lighting.dimension == -1 {
+        let (fog_rain, fog_thunder) = if self.nether {
             sky = [0.; 3];
             fog = [0.2, 0.03, 0.03];
+            (0., 0.)
+        } else {
+            (rain, thunder)
+        };
+        for i in 0..3 {
+            fog[i] += (sky[i] - fog[i]) * blend;
+            fog[i] *= 1. - fog_rain * if i == 2 { 0.4 } else { 0.5 };
+            fog[i] *= 1. - fog_thunder * 0.5;
         }
         // mod_BetterWeather.inject_updateFogColor and mod_color3f: under rain the sky and
         // the fog lose some of their light and the fog closes in (three quarters of each

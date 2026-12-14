@@ -41,6 +41,15 @@ impl Renderer {
                 origin - camera.precise_position()
             })
             .as_vec3();
+        // EntityRenderer.setupFog: linear from a quarter of the far plane to all of it, from
+        // the eye in the Nether; for the sky, from the eye to four fifths (0 for no sky).
+        // A mod may move the land's fog (NoFog: from the eye to a thousand far planes);
+        // the sky's stays, as it does in NoFog's setupFog.
+        let reach = self.render_distance * self.weather_fog;
+        let (near, far) = self.mod_fog.unwrap_or((0.25, 1.));
+        let fog_end = reach * far;
+        let fog_start = if self.nether { 0. } else { reach * near };
+        let sky_fog_end = if self.sky_drawn() { reach * 0.8 } else { 0. };
         let value = CameraUniform {
             inverse_matrix: camera
                 .sky_matrix(self.size.0 as f32 / self.size.1 as f32)
@@ -51,13 +60,8 @@ impl Renderer {
                 .matrix(self.size.0 as f32 / self.size.1 as f32)
                 .to_cols_array_2d(),
             position: [camera.position.x, camera.position.y, camera.position.z, 1.],
-            position_low: camera.position_low().extend(0.).to_array(),
-            viewport: [
-                self.size.0 as f32,
-                self.size.1 as f32,
-                self.render_distance * self.weather_fog * 0.25,
-                self.render_distance * self.weather_fog,
-            ],
+            position_low: camera.position_low().extend(sky_fog_end).to_array(),
+            viewport: [self.size.0 as f32, self.size.1 as f32, fog_start, fog_end],
             sky: [
                 self.sky_color[0],
                 self.sky_color[1],
@@ -172,7 +176,7 @@ impl Renderer {
         pass.set_pipeline(&self.sky_pipeline);
         pass.draw(0..3, 0..1);
         // RenderGlobal.renderSky order: sunrise fan, sun and moon, then stars.
-        if self.atmosphere.enabled {
+        if self.sky_drawn() {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
             pass.set_pipeline(&self.atmosphere.sunrise_pipeline);
             draw_dynamic(&mut pass, &self.atmosphere.sunrise);
@@ -343,6 +347,11 @@ impl Renderer {
         }
     }
 
+    /// EntityRenderer.renderWorld calls renderSky only at Far and Normal, and renderSky
+    /// draws nothing in the Nether: no sky planes, sunrise, sun, moon or stars.
+    fn sky_drawn(&self) -> bool {
+        self.atmosphere.enabled && self.storm.1 < 2
+    }
     fn draw_effects(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.breaking_count > 0 {
             pass.set_pipeline(&self.breaking_pipeline);

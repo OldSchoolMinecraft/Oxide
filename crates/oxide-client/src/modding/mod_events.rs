@@ -519,6 +519,9 @@ pub struct ModState {
     pub sky: Option<Arc<super::mod_sky::SkySpec>>,
     pub sky_changed: bool,
     pub sky_frame: Option<Arc<super::mod_sky::SkyFrame>>,
+    /// Where the mod has the fog over the land begin and be whole, as shares of the render
+    /// distance, if it says (`oxide.fog.set`).
+    pub fog: Option<(f32, f32)>,
     /// The looping sounds the mod holds, by the host's name for each, and what it has
     /// asked of them since the host last took it.
     pub loops: Vec<u32>,
