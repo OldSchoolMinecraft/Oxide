@@ -254,13 +254,13 @@ impl DebugOverlay {
         if let Some((process, main)) = cpu_times() {
             if let Some((then, last_process, last_main)) = self.cpu_sample {
                 let wall = (now - then).as_secs_f64().max(1e-3);
-                let pct =
-                    |a: Duration, b: Duration| a.saturating_sub(b).as_secs_f64() / wall * 100.;
+                // Threads' worth of work: CPU time used per second of wall time.
+                let busy = |a: Duration, b: Duration| a.saturating_sub(b).as_secs_f64() / wall;
                 let threads = std::thread::available_parallelism().map_or(1, usize::from);
-                usage.push(format!(
-                    "CPU: {:.0}% process / {threads} threads, main thread {:.0}%",
-                    pct(process, last_process),
-                    pct(main, last_main)
+                usage.push(cpu_line(
+                    busy(process, last_process),
+                    busy(main, last_main),
+                    threads,
                 ));
             }
             self.cpu_sample = Some((now, process, main));
@@ -412,7 +412,9 @@ impl DebugOverlay {
                 if frame_limit > 0 {
                     format!("Frame limiter: idle {other:.1} of {frame_avg:.1}ms")
                 } else {
-                    format!("Unmeasured: {other:.1} of {frame_avg:.1}ms (event loop/OS)")
+                    // Outside the update and the redraw the loop sleeps until the window
+                    // system asks for the next frame.
+                    format!("Display: idle {other:.1} of {frame_avg:.1}ms (awaiting redraw)")
                 },
                 TEXT,
             )
@@ -559,6 +561,19 @@ impl DebugOverlay {
         }
         b.scale = scale;
     }
+}
+
+/// The panel's CPU line. `process` and `main` are threads' worth of work (1.0 is one
+/// hardware thread kept busy). The process is shown as its share of the whole machine, as
+/// a task manager shows it: one busy thread of twelve is 8%, not 100%.
+fn cpu_line(process: f64, main: f64, threads: usize) -> String {
+    let threads = threads.max(1);
+    format!(
+        "CPU: {:.0}% ({:.1} of {threads} threads), main thread {:.0}%",
+        (process / threads as f64 * 100.).min(100.),
+        process.min(threads as f64),
+        (main * 100.).min(100.)
+    )
 }
 
 /// Process CPU time and the calling (main) thread's CPU time.

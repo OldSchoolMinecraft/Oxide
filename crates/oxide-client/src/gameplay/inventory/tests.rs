@@ -703,3 +703,207 @@ fn alpha_clicks_and_durability() {
     inv.version = Default::default();
     assert_eq!(inv.max_damage(278), 1561);
 }
+
+fn stack(id: u16, count: u8) -> Option<ItemStack> {
+    Some(ItemStack {
+        id,
+        count,
+        damage: 0,
+    })
+}
+/// Sends everything queued, accepting each click; the slots and shift flags sent.
+fn sent(inv: &mut Inventory) -> Vec<(i16, bool)> {
+    let mut clicks = Vec::new();
+    while let Some(packet) = inv.next_click() {
+        clicks.push((i16::from_be_bytes([packet[2], packet[3]]), packet[7] != 0));
+        let id = inv.window.as_ref().unwrap().id;
+        inv.transaction(id, i16::from_be_bytes([packet[5], packet[6]]), true);
+    }
+    clicks
+}
+
+#[test]
+fn oversized_stacks_move_whole() {
+    // A server's 64 cookies, which stack to 8: Container.func_28125_a puts what is left
+    // whole into the first empty slot, and the server accepts the click without sending
+    // the slots again, so a prediction that split it stayed wrong until the window closed.
+    assert_eq!(crate::registry::max_stack(357), 8);
+    let mut inv = Inventory::default();
+    inv.open(3, 0, "Chest".into(), 27);
+    inv.set_slot(3, 0, stack(357, 64));
+    inv.pointer_down(0, 0, true);
+    assert_eq!(sent(&mut inv), [(0, true)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(w.slots[62], stack(357, 64));
+    assert_eq!(w.slots.iter().flatten().count(), 1);
+    assert_eq!(inv.slots[44], stack(357, 64));
+    // A stack of its kind with room is topped up to 8 first; the rest is one stack.
+    inv.set_slot(3, 1, stack(357, 5));
+    inv.set_slot(3, 2, stack(357, 30));
+    inv.set_slot(3, 62, None);
+    inv.pointer_down(2, 0, true);
+    assert_eq!(sent(&mut inv), [(2, true)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(w.slots[2], None);
+    assert_eq!(w.slots[62], stack(357, 30));
+    inv.set_slot(3, 61, stack(357, 5));
+    inv.pointer_down(62, 0, true);
+    assert_eq!(sent(&mut inv), [(62, true)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(w.slots[1], stack(357, 8));
+    assert_eq!(w.slots[0], stack(357, 27));
+    assert_eq!(w.slots[62], None);
+
+    // Container.slotClick: an empty slot takes all of it, up to the slot's 64.
+    let mut inv = Inventory::default();
+    inv.open_player();
+    inv.set_slot(0, 9, stack(357, 64));
+    inv.click(9, 0, false).unwrap();
+    assert_eq!(inv.cursor, stack(357, 64));
+    inv.click(10, 0, false).unwrap();
+    assert_eq!((inv.cursor, inv.slots[10]), (None, stack(357, 64)));
+    // A different item swaps with it.
+    inv.set_slot(0, 11, stack(1, 3));
+    inv.click(11, 0, false).unwrap();
+    inv.click(10, 0, false).unwrap();
+    assert_eq!((inv.cursor, inv.slots[10]), (stack(357, 64), stack(1, 3)));
+    inv.click(11, 0, false).unwrap();
+    // Cookies put on it: the room under the item's limit is negative, and the server
+    // moves the excess the other way.
+    inv.set_slot(0, 12, stack(357, 3));
+    inv.click(12, 0, false).unwrap();
+    inv.click(11, 0, false).unwrap();
+    assert_eq!((inv.cursor, inv.slots[11]), (stack(357, 59), stack(357, 8)));
+    // And an ordinary stack fills to the item's limit.
+    inv.set_slot(0, 13, stack(357, 6));
+    inv.click(13, 1, false).unwrap();
+    assert_eq!((inv.cursor, inv.slots[13]), (stack(357, 58), stack(357, 7)));
+    inv.click(13, 0, false).unwrap();
+    assert_eq!((inv.cursor, inv.slots[13]), (stack(357, 57), stack(357, 8)));
+}
+
+#[test]
+fn shift_click_crafts_all() {
+    let mut inv = Inventory::default();
+    inv.open(5, 1, "Crafting".into(), 10);
+    // Planks over planks are sticks: three crafts, then two planks are left in one slot.
+    inv.set_slot(5, 1, stack(5, 5));
+    inv.set_slot(5, 4, stack(5, 3));
+    assert_eq!(inv.window.as_ref().unwrap().slots[0], stack(280, 4));
+    inv.pointer_down(0, 0, true);
+    assert_eq!(sent(&mut inv), [(0, true); 3]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(
+        (w.slots[0], w.slots[1], w.slots[4]),
+        (None, stack(5, 2), None)
+    );
+    assert_eq!(w.slots[45], stack(280, 12));
+    assert_eq!(inv.confirmed_crafts.len(), 3);
+
+    // The recipe that the leftovers make is not crafted: one plank and two pairs over
+    // sticks are a pickaxe once, and then a hoe that stays in the result slot.
+    let mut inv = Inventory::default();
+    inv.open(5, 1, "Crafting".into(), 10);
+    for (slot, item) in [
+        (1, (5, 1)),
+        (2, (5, 2)),
+        (3, (5, 2)),
+        (5, (280, 3)),
+        (8, (280, 3)),
+    ] {
+        inv.set_slot(5, slot, stack(item.0, item.1));
+    }
+    assert_eq!(inv.window.as_ref().unwrap().slots[0], stack(270, 1));
+    inv.pointer_down(0, 0, true);
+    assert_eq!(sent(&mut inv), [(0, true)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(w.slots[45], stack(270, 1));
+    assert_eq!(w.slots[0], stack(290, 1));
+    assert_eq!((w.slots[2], w.slots[5]), (stack(5, 1), stack(280, 2)));
+
+    // Crafting stops while the whole result still fits: a Beta server throws away the
+    // part of a result that does not.
+    let mut inv = Inventory::default();
+    inv.open(5, 1, "Crafting".into(), 10);
+    inv.set_slot(5, 1, stack(5, 9));
+    inv.set_slot(5, 4, stack(5, 9));
+    for slot in 10..46 {
+        inv.set_slot(5, slot, stack(1, 64));
+    }
+    inv.set_slot(5, 45, stack(280, 54));
+    inv.pointer_down(0, 1, true);
+    assert_eq!(sent(&mut inv), [(0, true); 2]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(w.slots[45], stack(280, 62));
+    assert_eq!((w.slots[0], w.slots[1]), (stack(280, 4), stack(5, 7)));
+
+    // The player's own grid: a log is four planks each time.
+    let mut inv = Inventory::default();
+    inv.slots[1] = stack(17, 3);
+    inv.open_player();
+    inv.pointer_down(0, 0, true);
+    assert_eq!(sent(&mut inv), [(0, true); 3]);
+    assert_eq!((inv.slots[1], inv.slots[44]), (None, stack(5, 12)));
+}
+
+#[test]
+fn shift_click_fills_furnace() {
+    let mut inv = Inventory::default();
+    inv.open(12, 2, "Furnace".into(), 3);
+    // What smelts goes to the input, by ordinary clicks a Beta server knows.
+    inv.set_slot(12, 3, stack(15, 10));
+    inv.pointer_down(3, 0, true);
+    assert_eq!(sent(&mut inv), [(3, false), (0, false)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(
+        (w.slots[0], w.slots[3], inv.cursor),
+        (stack(15, 10), None, None)
+    );
+    // Fuel goes to the fuel slot, and what it has no room for goes back.
+    inv.set_slot(12, 1, stack(263, 62));
+    inv.set_slot(12, 30, stack(263, 5));
+    inv.pointer_down(30, 0, true);
+    assert_eq!(sent(&mut inv), [(30, false), (1, false), (30, false)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(
+        (w.slots[1], w.slots[30], inv.cursor),
+        (stack(263, 64), stack(263, 3), None)
+    );
+    // A full slot, or one holding something else, takes nothing and nothing is sent.
+    inv.pointer_down(30, 0, true);
+    inv.set_slot(12, 4, stack(4, 7));
+    inv.pointer_down(4, 0, true);
+    assert_eq!(sent(&mut inv), []);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(
+        (w.slots[0], w.slots[4], w.slots[30]),
+        (stack(15, 10), stack(4, 7), stack(263, 3))
+    );
+    // A log smelts, so it is input before it is fuel; more of the input joins it.
+    inv.set_slot(12, 0, stack(17, 60));
+    inv.set_slot(12, 31, stack(17, 8));
+    inv.pointer_down(31, 0, true);
+    assert_eq!(sent(&mut inv), [(31, false), (0, false), (31, false)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!((w.slots[0], w.slots[31]), (stack(17, 64), stack(17, 4)));
+    // Anything else moves between the storage and the hotbar, as Beta's shift-click does,
+    // and the furnace's own slots empty into the player's.
+    inv.set_slot(12, 5, stack(264, 2));
+    inv.pointer_down(5, 0, true);
+    inv.pointer_down(1, 0, true);
+    assert_eq!(sent(&mut inv), [(5, true), (1, true)]);
+    let w = inv.window.as_ref().unwrap();
+    assert_eq!(
+        (w.slots[5], w.slots[32], w.slots[1]),
+        (None, stack(264, 2), None)
+    );
+    assert_eq!(w.slots[30], stack(263, 64));
+    assert_eq!(w.slots[3], stack(263, 3));
+    // With a stack on the cursor there is no hand free to carry it: Beta's shift-click.
+    inv.set_slot(12, 0, None);
+    inv.set_slot(12, 6, stack(15, 4));
+    inv.click(32, 0, false).unwrap();
+    inv.pointer_down(6, 0, true);
+    assert_eq!(sent(&mut inv), [(6, true)]);
+    assert_eq!(inv.window.as_ref().unwrap().slots[0], None);
+}

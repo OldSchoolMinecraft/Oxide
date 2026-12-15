@@ -16,6 +16,10 @@ impl ApplicationHandler for App {
         if self.window.is_none() {
             return;
         }
+        // The redraw asked for has come, whether or not it is drawn: the next is asked anew.
+        if matches!(event, WindowEvent::RedrawRequested) {
+            self.redraw_requested = None;
+        }
         if self.benchmark.is_some() && self.benchmark_window_event(&event, event_loop) {
             return;
         }
@@ -377,12 +381,14 @@ impl ApplicationHandler for App {
             self.last_frame,
             now,
         ) {
-            due = due.min(frame_due);
-            if now >= frame_due
-                && let Some(window) = &self.window
-            {
+            let (request, wake) = redraw_step(frame_due, self.redraw_requested, now);
+            due = due.min(wake);
+            if request && let Some(window) = &self.window {
                 window.request_redraw();
+                self.redraw_requested = Some(now);
             }
+        } else {
+            self.redraw_requested = None;
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(due));
     }

@@ -587,6 +587,7 @@ fn main() -> Result<()> {
         occluded: false,
         surface_sized: true,
         last_frame: Instant::now(),
+        redraw_requested: None,
         error: None,
         benchmark_root: benchmark.as_ref().map(|b| b.root().to_owned()),
         benchmark,
@@ -768,6 +769,8 @@ struct App {
     occluded: bool,
     surface_sized: bool,
     last_frame: Instant,
+    /// When the frame now due was asked of the window, until its `RedrawRequested` comes.
+    redraw_requested: Option<Instant>,
     error: Option<anyhow::Error>,
     benchmark: Option<benchmark::Benchmark>,
     benchmark_root: Option<PathBuf>,
@@ -802,6 +805,22 @@ fn frame_deadline(
             last_frame + Duration::from_secs_f64(1. / f64::from(limit))
         }
     })
+}
+
+/// How long a requested redraw may stay unanswered before it is asked for again.
+const REDRAW_PATIENCE: Duration = Duration::from_millis(250);
+
+/// What the event loop does about the frame due at `frame_due`: whether to ask the window
+/// for a redraw now, and when to wake for it. A redraw already asked for is waited for, not
+/// asked for again: the window system delivers it when it is ready for a frame (Wayland
+/// holds it back until the compositor has shown the last one), and asking again in a loop
+/// only keeps the main thread busy until then.
+fn redraw_step(frame_due: Instant, requested: Option<Instant>, now: Instant) -> (bool, Instant) {
+    match requested {
+        Some(at) if now < at + REDRAW_PATIENCE => (false, at + REDRAW_PATIENCE),
+        _ if now >= frame_due => (true, now + REDRAW_PATIENCE),
+        _ => (false, frame_due),
+    }
 }
 
 #[cfg(test)]
