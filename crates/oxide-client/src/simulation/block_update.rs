@@ -341,7 +341,7 @@ impl<L: Level> Blocks<'_, L> {
         if !in_height(p) {
             return 0;
         }
-        self.level.chunk(key(p)).get_block(p).0
+        self.level.chunk(key(p)).block_id(p)
     }
     pub(crate) fn meta(&mut self, p: IVec3) -> u8 {
         if !in_height(p) {

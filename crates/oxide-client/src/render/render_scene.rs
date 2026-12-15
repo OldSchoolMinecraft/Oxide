@@ -337,6 +337,10 @@ pub struct WaterBatch {
     sort_scratch: Vec<u64>,
     triangles: Vec<[u32; 3]>,
     pub indices: Vec<u32>,
+    /// Whether the colour draw keeps only the nearest surface at each pixel, as it does after
+    /// Fancy's depth prepass (`set_nearest_only`). Then the order of the triangles does not
+    /// change the picture, and they are not sorted.
+    nearest_only: bool,
 }
 
 /// Sorts `keys` by their high 32 bits, keeping equal ones in their current
@@ -462,6 +466,17 @@ impl WaterBatch {
             }));
     }
 
+    /// Sorting farthest first is needed only where several water surfaces blend at a pixel.
+    /// Fancy's depth prepass leaves the colour draw only the nearest, so with it the
+    /// triangles are drawn in section order and rebuilt only when the visible sections change:
+    /// a re-sort cost about 1 ms on one frame in seven while the view turned.
+    pub fn set_nearest_only(&mut self, nearest_only: bool) {
+        if self.nearest_only != nearest_only {
+            self.nearest_only = nearest_only;
+            self.dirty = true;
+        }
+    }
+
     pub fn prepare(&mut self, position: Vec3, frustum: &Frustum, distance: f32) -> bool {
         let view = (position, *frustum, distance);
         if !self.dirty && self.last_view == Some(view) {
@@ -472,15 +487,16 @@ impl WaterBatch {
         self.select_sections(position, frustum, distance, false);
         if !self.dirty
             && self.visible == self.visible_scratch
-            && self
-                .sort_position
-                .is_some_and(|last| last.distance_squared(position) < 0.0625)
+            && (self.nearest_only
+                || self
+                    .sort_position
+                    .is_some_and(|last| last.distance_squared(position) < 0.0625))
         {
             return false;
         }
         if !self.dirty
             && same_distance
-            && self.sort_position == Some(position)
+            && (self.nearest_only || self.sort_position == Some(position))
             && !self.visible_scratch.is_empty()
         {
             // Turning in place does not change triangle depth order. Keep a
@@ -503,6 +519,20 @@ impl WaterBatch {
         std::mem::swap(&mut self.visible, &mut self.visible_scratch);
         self.sort_position = Some(position);
         self.dirty = false;
+        if self.nearest_only {
+            self.indices.clear();
+            for key in &self.visible {
+                let entry = &self.entries[key];
+                self.indices.extend(
+                    entry
+                        .source
+                        .triangles
+                        .iter()
+                        .flat_map(|triangle| triangle.indices.map(|i| i + entry.base)),
+                );
+            }
+            return true;
+        }
         self.sort_keys.clear();
         self.triangles.clear();
         for key in &self.visible {

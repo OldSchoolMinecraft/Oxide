@@ -769,8 +769,8 @@ impl App {
         if let Some(s) = &mut self.remote
             && let Some(w) = &s.inventory.window
         {
-            let size = self.window.as_ref().map(|w| w.inner_size()).unwrap();
-            let slot = hud::window_slot(w, self.cursor, (size.width, size.height));
+            let size = self.window_size;
+            let slot = hud::window_slot(w, self.cursor, size);
             s.inventory
                 .pointer_down(slot, button, self.gui.options.sneaking(&self.keys));
             if let Err(e) = s.send_inventory_clicks() {

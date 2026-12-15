@@ -63,9 +63,11 @@ impl recipe_viewer::Clicker for Clicks<'_> {
 }
 
 impl App {
+    /// The window's inner size in physical pixels, kept from its `Resized` events. Asking the
+    /// window instead is a round trip to the X server on X11 (`XGetGeometry`), which held
+    /// frames up by 1 to 4 ms whenever the server was busy.
     pub(super) fn window_size(&self) -> (u32, u32) {
-        let size = self.window.as_ref().unwrap().inner_size();
-        (size.width, size.height)
+        self.window_size
     }
 
     /// A container or the recipe viewer is open over the game.

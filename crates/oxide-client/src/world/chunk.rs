@@ -50,6 +50,11 @@ impl Chunk {
         let i = index(p);
         (self.block[i], self.metadata.get(i))
     }
+    /// The block's id alone. `get_block(p).0` also loads its metadata, from another array:
+    /// a second cache miss for each of the world tick's scattered reads.
+    pub fn block_id(&self, p: IVec3) -> u8 {
+        self.block[index(p)]
+    }
     pub fn set_block(&mut self, p: IVec3, id: u8, meta: u8) {
         let i = index(p);
         let before = self.block[i];

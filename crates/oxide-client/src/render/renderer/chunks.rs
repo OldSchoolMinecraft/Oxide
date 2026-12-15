@@ -263,6 +263,12 @@ impl Renderer {
         self.stats.texture_animation_ms = animation_started.elapsed().as_secs_f64() * 1000.;
         let started = web_time::Instant::now();
         let frustum = Frustum::new(camera.matrix(self.size.0 as f32 / self.size.1 as f32));
+        // A shader pack's terrain draws the water once, with no depth prepass.
+        #[cfg(debug_assertions)]
+        let prepass = self.atmosphere.fancy && self.prism_terrain.is_none();
+        #[cfg(not(debug_assertions))]
+        let prepass = self.atmosphere.fancy;
+        self.water.set_nearest_only(prepass);
         if self
             .water
             .prepare(camera.position, &frustum, self.chunk_distance())

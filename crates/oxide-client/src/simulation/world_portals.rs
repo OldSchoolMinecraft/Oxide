@@ -95,7 +95,7 @@ impl<L: Level> Blocks<'_, L> {
                     let p = local + IVec3::new(cx * 16, 0, cz * 16);
                     if !(fx - 128..=fx + 128).contains(&p.x)
                         || !(fz - 128..=fz + 128).contains(&p.z)
-                        || p.y > 0 && chunk.get_block(local - IVec3::Y).0 == block::PORTAL
+                        || p.y > 0 && chunk.block_id(local - IVec3::Y) == block::PORTAL
                     {
                         continue;
                     }

@@ -207,7 +207,7 @@ fn recompute(level: &mut impl Level, mut u: Update) {
                 let chunk = level.chunk(key(at(0)));
                 for y in low..=high {
                     own[y as usize] = read(chunk, at(y));
-                    ids[y as usize] = chunk.get_block(at(y)).0;
+                    ids[y as usize] = chunk.block_id(at(y));
                 }
                 if u.kind == Kind::Sky {
                     column_height(chunk, at(0))
@@ -283,7 +283,7 @@ fn neighbour(level: &mut impl Level, kind: Kind, p: IVec3, mut light: u8) {
     match kind {
         Kind::Sky if sees_sky(level, p) => light = 15,
         Kind::Sky => {}
-        Kind::Block => light = light.max(emission(level.chunk(key(p)).get_block(p).0)),
+        Kind::Block => light = light.max(emission(level.chunk(key(p)).block_id(p))),
     }
     if saved(level, kind, p) != light {
         schedule(level, kind, p, p);
@@ -301,7 +301,7 @@ pub fn relight(level: &mut impl Level, p: IVec3, old: i32) {
     let mut height = old.max(p.y);
     {
         let chunk = level.chunk(key(p));
-        while height > 0 && opacity(chunk.get_block(column(height - 1)).0) == 0 {
+        while height > 0 && opacity(chunk.block_id(column(height - 1))) == 0 {
             height -= 1;
         }
     }
@@ -320,10 +320,10 @@ pub fn relight(level: &mut impl Level, p: IVec3, old: i32) {
     while height > 0 && light > 0 {
         height -= 1;
         let chunk = level.chunk_mut_at(column(height));
-        light = (light - opacity(chunk.get_block(column(height)).0).max(1)).max(0);
+        light = (light - opacity(chunk.block_id(column(height))).max(1)).max(0);
         chunk.set_sky_light(column(height), light as u8);
     }
-    while height > 0 && opacity(level.chunk(key(column(0))).get_block(column(height - 1)).0) == 0 {
+    while height > 0 && opacity(level.chunk(key(column(0))).block_id(column(height - 1))) == 0 {
         height -= 1;
     }
     if height != top {

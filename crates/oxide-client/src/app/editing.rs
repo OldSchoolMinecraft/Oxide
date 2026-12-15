@@ -151,8 +151,9 @@ impl App {
 
     /// The GUI's scale and size, and the pointer in its pixels.
     fn editor_screen(&self) -> Option<((f32, f32), [f32; 2])> {
-        let size = self.window.as_ref()?.inner_size();
-        let (scale, gui) = hud::gui_size((size.width, size.height));
+        self.window.as_ref()?;
+        let size = self.window_size;
+        let (scale, gui) = hud::gui_size(size);
         Some((gui, self.cursor.map(|v| v / scale)))
     }
 

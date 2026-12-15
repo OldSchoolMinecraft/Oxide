@@ -13,15 +13,12 @@ impl App {
             return;
         }
         if self.gui.screen != gui::Screen::Game {
-            let size = self.window.as_ref().unwrap().inner_size();
+            let size = self.window_size;
             // GuiControlsHMI.mouseClicked: a click off the waiting key's button lets it go.
             if self.gui.screen == gui::Screen::ItemsControls {
                 self.gui.item_binding = None;
             }
-            match self
-                .gui
-                .click_chat_link(self.cursor, (size.width, size.height))
-            {
+            match self.gui.click_chat_link(self.cursor, size) {
                 Some(gui::ChatLink::Web) => {
                     if !self.gui.options.chat_link_prompt {
                         self.menu_action(gui::Action::OpenChatLink, event_loop);
@@ -36,7 +33,7 @@ impl App {
                 }
                 None => {}
             }
-            if let Some(a) = self.gui.click(self.cursor, (size.width, size.height)) {
+            if let Some(a) = self.gui.click(self.cursor, size) {
                 self.effects.ui_click();
                 self.menu_action(a, event_loop);
             }
@@ -107,12 +104,11 @@ impl App {
         if self.gui.screen == gui::Screen::Mod {
             return;
         }
-        let size = self.window.as_ref().unwrap().inner_size();
-        self.gui
-            .drag_server_list(self.cursor, (size.width, size.height));
-        self.gui.drag(self.cursor, (size.width, size.height));
+        let size = self.window_size;
+        self.gui.drag_server_list(self.cursor, size);
+        self.gui.drag(self.cursor, size);
         let lighting = (self.gui.options.fancy, self.gui.options.smooth_lighting);
-        if self.gui.drag_slider(self.cursor, (size.width, size.height)) {
+        if self.gui.drag_slider(self.cursor, size) {
             self.apply_options(
                 lighting != (self.gui.options.fancy, self.gui.options.smooth_lighting),
             );
@@ -127,7 +123,7 @@ impl App {
             && let Some(w) = &s.inventory.window
             && self.items.viewer.is_none()
         {
-            let slot = hud::window_slot(w, self.cursor, (size.width, size.height));
+            let slot = hud::window_slot(w, self.cursor, size);
             s.inventory.pointer_move(slot);
             if let Err(e) = s.send_inventory_clicks() {
                 eprintln!("Container click failed: {e:#}");
@@ -184,9 +180,8 @@ impl App {
     pub(super) fn turn_view(&mut self, dx: f64, dy: f64) {
         // The open emote wheel takes the mouse: it steers the pointer, not the view.
         if self.emote_wheel.open {
-            if let Some(window) = &self.window {
-                let size = window.inner_size();
-                let scale = hud::gui_size((size.width, size.height)).0;
+            if self.window.is_some() {
+                let scale = hud::gui_size(self.window_size).0;
                 self.emote_wheel.moved(dx, dy, scale);
             }
             return;
@@ -230,28 +225,24 @@ impl App {
 
     fn scroll_server_list(&mut self, delta: MouseScrollDelta) {
         let amount = wheel_notches(delta);
-        let size = self.window.as_ref().unwrap().inner_size();
-        if self.gui.scroll_server_players(
-            self.cursor,
-            (size.width, size.height),
-            amount,
-            &self.atlas.ui.glyph_widths,
-        ) {
+        let size = self.window_size;
+        if self
+            .gui
+            .scroll_server_players(self.cursor, size, amount, &self.atlas.ui.glyph_widths)
+        {
             return;
         }
         let steps = amount.abs().round().max(1.) as isize;
         if amount != 0. {
-            self.gui.scroll_servers(
-                if amount > 0. { -steps } else { steps },
-                (size.width, size.height),
-            );
+            self.gui
+                .scroll_servers(if amount > 0. { -steps } else { steps }, size);
         }
     }
 
     fn scroll_list(&mut self, delta: MouseScrollDelta) {
         let amount = wheel_notches(delta);
-        let size = self.window.as_ref().unwrap().inner_size();
-        self.gui.wheel(amount, (size.width, size.height));
+        let size = self.window_size;
+        self.gui.wheel(amount, size);
     }
 
     fn scroll_chat(&mut self, delta: MouseScrollDelta) {

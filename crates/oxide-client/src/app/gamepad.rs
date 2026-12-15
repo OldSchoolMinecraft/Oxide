@@ -189,7 +189,7 @@ impl App {
         if self.benchmark.is_some() {
             return;
         }
-        let (focused, size) = (window.has_focus(), window.inner_size());
+        let (focused, size) = (window.has_focus(), self.window_size);
         let now = Instant::now();
         if self.pad.source.poll(&mut self.pad.state) {
             self.pad.state = State::default();
@@ -220,7 +220,7 @@ impl App {
         }
         if !captured && self.pad.used && (switched || !self.pad.placed) {
             self.pad.placed = true;
-            self.move_pointer([size.width as f32 / 2., size.height as f32 / 2.]);
+            self.move_pointer([size.0 as f32 / 2., size.1 as f32 / 2.]);
         }
         self.pad.jump &= held & A != 0;
         if self.pad.zoom && held & RIGHT == 0 {
@@ -415,10 +415,10 @@ impl App {
         let Some(window) = &self.window else {
             return;
         };
-        let size = window.inner_size();
+        let size = self.window_size;
         let position = winit::dpi::PhysicalPosition::new(
-            f64::from(to[0].clamp(0., size.width.max(1) as f32 - 1.)),
-            f64::from(to[1].clamp(0., size.height.max(1) as f32 - 1.)),
+            f64::from(to[0].clamp(0., size.0.max(1) as f32 - 1.)),
+            f64::from(to[1].clamp(0., size.1.max(1) as f32 - 1.)),
         );
         // Wayland keeps its cursor where it is; the buttons still light up under the pointer.
         let _ = window.set_cursor_position(position);

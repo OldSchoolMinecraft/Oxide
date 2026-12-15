@@ -213,7 +213,7 @@ impl Terrain {
         let center_chunk = &chunks[&center];
         let top = (0..CHUNK_HEIGHT as i32)
             .rev()
-            .find(|&y| center_chunk.get_block(IVec3::new(8, y, 8)).0 != block::AIR)
+            .find(|&y| center_chunk.block_id(IVec3::new(8, y, 8)) != block::AIR)
             .unwrap_or(64);
         Self {
             pistons: BTreeMap::new(),
@@ -403,7 +403,7 @@ impl Terrain {
                     signs.retain(|&(x, y, z), _| {
                         chunk.is_some_and(|chunk| {
                             matches!(
-                                chunk.get_block(IVec3::new(x, y, z)).0,
+                                chunk.block_id(IVec3::new(x, y, z)),
                                 block::SIGN | block::WALL_SIGN
                             )
                         })

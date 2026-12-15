@@ -358,7 +358,7 @@ impl<L: Level> Blocks<'_, L> {
                 left -= 1;
                 let v = next(lcg);
                 let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
-                let id = blocks.get_block(p).0;
+                let id = blocks.block_id(p);
                 if ticks_randomly(id) {
                     ticking = Some((p, id));
                     break;

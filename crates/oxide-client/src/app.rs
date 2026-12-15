@@ -282,6 +282,7 @@ impl App {
         };
         let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
+        self.window_size = (size.width, size.height);
         self.surface_sized = size.width > 0 && size.height > 0;
         let open = |backend| {
             pollster::block_on(Renderer::new_for_window(
@@ -348,6 +349,7 @@ impl App {
             .with_prevent_default(true);
         let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
+        self.window_size = (size.width, size.height);
         self.surface_sized = size.width > 0 && size.height > 0;
         let opened = self.opening_renderer.clone();
         let wake = self.wake.clone();
@@ -380,6 +382,7 @@ impl App {
         match result {
             Ok(renderer) => {
                 let size = self.window.as_ref().unwrap().inner_size();
+                self.window_size = (size.width, size.height);
                 self.renderer_opened(renderer);
                 // The canvas may have been resized while the GPU was opening.
                 if let Some(renderer) = &mut self.renderer {

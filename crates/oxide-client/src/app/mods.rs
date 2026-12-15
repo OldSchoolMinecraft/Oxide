@@ -190,10 +190,11 @@ impl App {
     }
 
     fn mod_view(&self, camera: Option<&Camera>) -> mod_events::HostView {
-        let window = self.window.as_ref().map_or((0, 0), |window| {
-            let size = window.inner_size();
-            (size.width, size.height)
-        });
+        let window = if self.window.is_some() {
+            self.window_size
+        } else {
+            (0, 0)
+        };
         let pose = self.camera.network_pose();
         let held = self.gui.options.movement_keys(&self.keys);
         let control = |key| self.captured && held.contains(&key);
@@ -708,10 +709,11 @@ impl App {
 
     /// The pointer, in the GUI units a mod's screen is told of it in.
     fn mod_pointer(&self) -> (f32, f32) {
-        let size = self.window.as_ref().map_or((0, 0), |window| {
-            let size = window.inner_size();
-            (size.width, size.height)
-        });
+        let size = if self.window.is_some() {
+            self.window_size
+        } else {
+            (0, 0)
+        };
         let scale = hud::gui_size(size).0;
         (self.cursor[0] / scale, self.cursor[1] / scale)
     }

@@ -108,17 +108,12 @@ fn inside(at: [f32; 2], [x, y, w, h]: [f32; 4]) -> bool {
 
 impl App {
     fn touch_layout(&self) -> Layout {
-        let window = self.window.as_ref().unwrap();
-        let size = window.inner_size();
+        let size = self.window_size;
         let container = self
             .remote
             .as_ref()
             .is_some_and(|s| s.inventory.window.is_some());
-        Layout::new(
-            (size.width, size.height),
-            crate::web::canvas_pixels_per_css(),
-            container,
-        )
+        Layout::new(size, crate::web::canvas_pixels_per_css(), container)
     }
 
     /// In the game itself, not a menu, a container or the recipe viewer.

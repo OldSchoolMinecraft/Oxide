@@ -1065,13 +1065,12 @@ impl App {
                         }
                     });
                     self.gui.server_selected = Some(i);
-                    let size = self.window.as_ref().unwrap().inner_size();
-                    self.gui.reveal_server(i, (size.width, size.height));
+                    let size = self.window_size;
+                    self.gui.reveal_server(i, size);
                     return;
                 }
                 KeyCode::PageUp | KeyCode::PageDown => {
-                    let size = self.window.as_ref().unwrap().inner_size();
-                    let size = (size.width, size.height);
+                    let size = self.window_size;
                     let rows = self.gui.server_visible_rows(size) as isize;
                     self.gui
                         .scroll_servers(if key == KeyCode::PageUp { -rows } else { rows }, size);

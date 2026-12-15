@@ -178,6 +178,27 @@ fn water_keeps_global_order() {
     assert!(batch.indices.is_empty());
 }
 #[test]
+fn water_behind_a_depth_prepass_is_not_sorted() {
+    let mut batch = WaterBatch::default();
+    batch.insert(Some(((0, 0), 0)), triangle(-3.));
+    batch.insert(Some(((1, 0), 0)), triangle(-8.));
+    batch.set_nearest_only(true);
+    assert!(batch.prepare(Vec3::ZERO, &view(), 256.));
+    // Section order, not farthest first.
+    assert_eq!(batch.indices, [0, 1, 2, 64, 65, 66]);
+    // Moving does not rebuild it while the same sections are seen.
+    assert!(!batch.prepare(Vec3::Z * 2., &view(), 256.));
+    assert!(!batch.prepare(Vec3::Z * 0.5, &view(), 256.));
+    // An edit still does.
+    batch.insert(Some(((2, 0), 0)), triangle(-6.));
+    assert!(batch.prepare(Vec3::Z * 0.5, &view(), 256.));
+    assert_eq!(batch.indices, [0, 1, 2, 64, 65, 66, 128, 129, 130]);
+    // Without the prepass the same water is sorted again, farthest first.
+    batch.set_nearest_only(false);
+    assert!(batch.prepare(Vec3::Z * 0.5, &view(), 256.));
+    assert_eq!(batch.indices, [64, 65, 66, 128, 129, 130, 0, 1, 2]);
+}
+#[test]
 fn radix_water_sort_matches_unstable_sort() {
     let mut seed = 1_u64;
     let mut next = || {

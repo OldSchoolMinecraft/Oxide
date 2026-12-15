@@ -616,6 +616,7 @@ fn main() -> Result<()> {
         captured: false,
         occluded: false,
         surface_sized: true,
+        window_size: (0, 0),
         last_frame: Instant::now(),
         error: None,
         benchmark_root: benchmark.as_ref().map(|b| b.root().to_owned()),
@@ -809,6 +810,9 @@ struct App {
     captured: bool,
     occluded: bool,
     surface_sized: bool,
+    /// The window's inner size in physical pixels, as its creation and last `Resized` gave it
+    /// (`App::window_size`).
+    window_size: (u32, u32),
     last_frame: Instant,
     error: Option<anyhow::Error>,
     benchmark: Option<benchmark::Benchmark>,

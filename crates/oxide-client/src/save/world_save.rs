@@ -398,7 +398,7 @@ impl SaveFiles {
             .filter(|t| {
                 let p = IVec3::new(t.int("x") & 15, t.int("y"), t.int("z") & 15);
                 let block = if (0..128).contains(&p.y) {
-                    chunk.get_block(p).0
+                    chunk.block_id(p)
                 } else {
                     0
                 };

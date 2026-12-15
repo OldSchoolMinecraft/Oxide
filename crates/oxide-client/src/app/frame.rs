@@ -380,7 +380,7 @@ impl App {
         if let Some(renderer) = &mut self.renderer {
             let origin = view.precise_position();
             let entity_started = Instant::now();
-            let size = self.window.as_ref().unwrap().inner_size();
+            let size = self.window_size;
             let (mut entities_mesh, visible_entities) = entities.map_or_else(
                 || (Mesh::default(), 0),
                 |entities| {
@@ -390,7 +390,7 @@ impl App {
                         self.animation_start.elapsed().as_secs_f32(),
                         terrain,
                         view,
-                        (size.width, size.height),
+                        size,
                         Some(&self.appearances),
                     )
                 },
@@ -697,18 +697,20 @@ impl App {
     /// The menu or HUD, the minimap, chat and the container cursor.
     fn build_ui(&mut self, view: &Camera, now: Instant) {
         #[cfg(target_arch = "wasm32")]
-        let touch_ui = self.window.as_ref().map(|window| {
-            let size = window.inner_size();
-            self.touch_mesh((size.width, size.height))
-        });
-        let wheel_ui = self.window.as_ref().and_then(|window| {
-            let size = window.inner_size();
-            self.emote_wheel_mesh((size.width, size.height))
-        });
-        let editor_ui = self.window.as_ref().and_then(|window| {
-            let size = window.inner_size();
-            self.emote_editor_mesh(view, (size.width, size.height))
-        });
+        let touch_ui = self
+            .window
+            .is_some()
+            .then(|| self.touch_mesh(self.window_size()));
+        let wheel_ui = self
+            .window
+            .is_some()
+            .then(|| self.emote_wheel_mesh(self.window_size()))
+            .flatten();
+        let editor_ui = self
+            .window
+            .is_some()
+            .then(|| self.emote_editor_mesh(view, self.window_size()))
+            .flatten();
         let inventory = self
             .remote
             .as_ref()
@@ -722,8 +724,7 @@ impl App {
         let mut mods_split = u32::MAX;
         if let Some(renderer) = &mut self.renderer {
             let ui_started = Instant::now();
-            let size = self.window.as_ref().unwrap().inner_size();
-            let size = (size.width, size.height);
+            let size = self.window_size;
             self.gui.sample_sensitivity_drag(self.cursor, size);
             if self.gui.screen == gui::Screen::Multiplayer {
                 self.gui.clamp_server_scroll(size);
