@@ -274,19 +274,8 @@ impl ApplicationHandler for App {
             session.paused = paused;
             session.set_difficulty(self.gui.options.difficulty);
             session.set_fancy(self.gui.options.fancy);
-            // RenderGlobal.loadRenderers: 64 << (3 - renderDistance) blocks across.
-            // While a mod has the land drawn beyond the chunks the setting moves only the
-            // fog, and the chunks are Far's.
-            let options = &self.gui.options;
-            let distance = if far_land {
-                0
-            } else {
-                options.render_distance.min(3)
-            };
-            session.set_view(
-                [16, 8, 4, 2][usize::from(distance)],
-                options.local_chunk_limit(),
-            );
+            let (view, retention) = self.gui.options.local_view(far_land);
+            session.set_view(view, retention);
         }
         self.effects.update_music(paused);
         if self.remote.is_some() && !paused {

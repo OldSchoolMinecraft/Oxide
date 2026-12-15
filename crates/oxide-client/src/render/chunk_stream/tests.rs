@@ -154,6 +154,28 @@ fn edits_precede_streaming() -> Result<()> {
 }
 
 #[test]
+fn mesh_priority_tracks_movement_and_unloads() -> Result<()> {
+    let mut terrain = terrain();
+    let chunk = Arc::clone(&terrain.chunks[&(0, 0)]);
+    let mut stream = ChunkStream::with_workers(1)?;
+    for x in -32..=32 {
+        terrain.chunks.insert((x, 0), chunk.clone());
+        stream.invalidate(&terrain, (x, 0));
+        stream.invalidate(&terrain, (x, 0));
+    }
+    assert_eq!(stream.nearest.len(), 65);
+    stream.dispatch(&terrain, (-32, 0))?;
+    assert!(stream.running.contains_key(&(-32, 0)));
+    wait_idle(&mut stream)?;
+    terrain.chunks.remove(&(32, 0));
+    stream.invalidate(&terrain, (32, 0));
+    assert_eq!(stream.nearest.len(), 63);
+    stream.dispatch(&terrain, (32, 0))?;
+    assert!(stream.running.contains_key(&(31, 0)));
+    Ok(())
+}
+
+#[test]
 fn bursts_prioritize_nearest_chunks() -> Result<()> {
     let mut terrain = terrain();
     let chunk = Arc::clone(&terrain.chunks[&(0, 0)]);

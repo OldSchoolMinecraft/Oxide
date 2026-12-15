@@ -144,6 +144,13 @@ pub(super) enum Prefetched {
 }
 
 impl Prefetched {
+    pub fn wait(self) -> ChunkRead {
+        match self {
+            Self::Reading(reply) => reply.recv()?,
+            Self::Ready(saved) => saved,
+        }
+    }
+
     pub fn poll(&mut self) -> Option<&ChunkRead> {
         if let Self::Reading(reply) = self {
             let result = match reply.try_recv() {

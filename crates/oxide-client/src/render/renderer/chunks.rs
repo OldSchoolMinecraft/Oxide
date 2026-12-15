@@ -32,7 +32,7 @@ impl Renderer {
         }
     }
     fn replace_section(&mut self, key: SectionPos, prepared: PreparedChunk, walked: bool) {
-        self.visibility_current = false;
+        self.visibility_settings = None;
         if prepared.opaque.indices.is_empty() && prepared.water.mesh.indices.is_empty() {
             self.remove_section(key);
             return;
@@ -110,7 +110,7 @@ impl Renderer {
         for section in sections {
             self.remove_section(section);
         }
-        self.visibility_current = false;
+        self.visibility_settings = None;
     }
 
     /// Pages holding the sections above and below `key`, then the same
@@ -141,7 +141,7 @@ impl Renderer {
         self.octree.remove(key);
         self.unbounded.remove(&key);
         self.sky_baked_chunks.remove(&key);
-        self.visibility_current = false;
+        self.visibility_settings = None;
         self.water.remove(Some(key));
         #[cfg(debug_assertions)]
         if let Some(pipeline) = &mut self.prism_terrain {
@@ -263,7 +263,10 @@ impl Renderer {
         self.stats.texture_animation_ms = animation_started.elapsed().as_secs_f64() * 1000.;
         let started = web_time::Instant::now();
         let frustum = Frustum::new(camera.matrix(self.size.0 as f32 / self.size.1 as f32));
-        if self.water.prepare(camera.position, &frustum) {
+        if self
+            .water
+            .prepare(camera.position, &frustum, self.chunk_distance())
+        {
             let bytes = bytemuck::cast_slice(&self.water.indices);
             upload_dynamic(
                 &self.device,
@@ -355,45 +358,96 @@ impl Renderer {
         )
     }
 
-    /// Sections to draw, near to far, and their index count. The octree rejects
+    pub(super) fn visibility_options(&self) -> VisibilityOptions {
+        let fog = self.frustum_culling && self.fog_color[3] == 1. && self.mod_fog.is_none();
+        #[cfg(not(target_arch = "wasm32"))]
+        let fog = fog && self.lod_reach().is_none();
+        #[cfg(debug_assertions)]
+        let fog = fog && !self.debug_shaders_active();
+        VisibilityOptions {
+            distance: self.chunk_distance(),
+            frustum_culling: self.frustum_culling,
+            linear_fog: fog,
+            sky_drawn: self.sky_drawn(),
+        }
+    }
+
+    /// Sections to draw, culling statistics, index count and draw count. The octree rejects
     /// whole branches out of range or view; the section walk then drops
     /// sections hidden behind closed ones.
     pub(super) fn collect_visible_chunks(
         &self,
-        visible: &mut Vec<(u64, SectionPos)>,
-    ) -> (CullStats, usize) {
+        visible: &mut Vec<VisibleChunk>,
+    ) -> (CullStats, usize, usize) {
         visible.clear();
+        if self.chunks.is_empty() {
+            return (CullStats::default(), 0, 0);
+        }
         let walked = self.walk_sections();
         let walk = self.section_walk.borrow();
         let mut indices = 0;
+        let mut draws = 0;
+        let settings = self.visibility_options();
+        let eye = self.camera_position;
+        let far = f64::from(self.render_distance) + 1.;
         let mut keep = |key: SectionPos| {
             let gpu = &self.chunks[&key];
             if !walked || !gpu.walked || walk.reached(key) {
-                let distance = gpu.bounds.map_or(0, |bounds| {
+                // The lower sky plane is 16 blocks down and fully fogged at
+                // 0.8 times the terrain distance. Beyond that distance, rays
+                // dropping less than 16 / 0.8 blocks see the same fog colour.
+                if settings.linear_fog
+                    && let Some(bounds) = gpu.bounds
+                {
+                    let hi = bounds.max.as_dvec3();
+                    if hi.y < eye.y - 1.
+                        && (!settings.sky_drawn || f64::from(bounds.min.y) >= eye.y - 19.)
+                        && eye.distance_squared(eye.clamp(bounds.min.as_dvec3(), hi)) > far * far
+                    {
+                        return;
+                    }
+                }
+                let squared = gpu.bounds.map_or(0., |bounds| {
                     bounds
                         .center()
                         .as_dvec3()
                         .distance_squared(self.camera_position)
-                        .to_bits()
                 });
-                visible.push((distance, key));
+                visible.push(VisibleChunk {
+                    band: (squared.sqrt() / 32.) as u32,
+                    distance: squared.to_bits(),
+                    key,
+                    storage: gpu.storage.expect("drawable section has an allocation"),
+                    cutout_start: gpu.cutout_start,
+                    count: gpu.count,
+                });
                 indices += gpu.count as usize;
+                draws +=
+                    usize::from(gpu.cutout_start > 0) + usize::from(gpu.cutout_start < gpu.count);
             }
         };
         let stats = self.octree.visit(&self.view(), &mut keep);
         for &key in &self.unbounded {
             keep(key);
         }
-        // Fill the depth buffer near to far, including dense sign/block scenes.
-        // Equal distances keep section order, so the draw order is stable.
-        visible.sort_unstable();
-        (stats, indices)
+        // Fill depth near to far in two-column bands. Within a band, draw
+        // sections on the same GPU page together to avoid rebinding three
+        // buffers for each section. Both terrain passes write depth.
+        let group_pages = self.chunk_pages.shared();
+        #[cfg(debug_assertions)]
+        let group_pages = group_pages && self.prism_terrain.is_none();
+        if group_pages {
+            visible.sort_unstable_by_key(|chunk| {
+                (chunk.band, chunk.storage.page(), chunk.distance, chunk.key)
+            });
+        } else {
+            visible.sort_unstable_by_key(|chunk| (chunk.distance, chunk.key));
+        }
+        (stats, indices, draws)
     }
 
-    pub(super) fn visible_chunks_in_depth_order(
-        &self,
-    ) -> std::borrow::Cow<'_, [(u64, SectionPos)]> {
-        if self.visibility_current {
+    pub(super) fn visible_chunks_in_depth_order(&self) -> std::borrow::Cow<'_, [VisibleChunk]> {
+        if self.visibility_settings == Some(self.visibility_options()) {
             std::borrow::Cow::Borrowed(&self.visible_chunks)
         } else {
             let mut visible = Vec::new();

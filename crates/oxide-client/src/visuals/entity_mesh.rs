@@ -914,6 +914,10 @@ fn build_filtered_into<'a>(
         });
         tint = tint.map(|c| c * brightness);
         let start = mesh.vertices.len();
+        let look = match &entity.kind {
+            Kind::Player(name) => appearances.and_then(|a| a.look(name)),
+            _ => None,
+        };
         let mut b = Builder {
             classic: entity.classic_walk && matches!(entity.kind, Kind::Player(_)),
             mesh: &mut mesh,
@@ -921,17 +925,11 @@ fn build_filtered_into<'a>(
             rotation,
             scale: 1. / 16.,
             stretch: Vec3::ONE,
-            material: if let Kind::Player(name) = &entity.kind {
-                appearances
-                    .and_then(|a| a.look(name))
-                    .map_or(Material::Skin(skin), |look| Material::Player {
-                        layer: look.layer,
-                        modern: look.modern,
-                        slim: look.slim,
-                    })
-            } else {
-                Material::Skin(skin)
-            },
+            material: look.map_or(Material::Skin(skin), |look| Material::Player {
+                layer: look.layer,
+                modern: look.modern,
+                slim: look.slim,
+            }),
             tint,
             angles,
             root: None,
@@ -946,7 +944,7 @@ fn build_filtered_into<'a>(
                     continue;
                 }
                 biped(&mut b, entity, swing, false, false, now);
-                if let Some(look) = appearances.and_then(|a| a.look(name))
+                if let Some(look) = look
                     && look.cape
                 {
                     b.material = Material::Player {

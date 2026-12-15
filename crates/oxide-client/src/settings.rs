@@ -9,6 +9,11 @@ use winit::keyboard::KeyCode;
 
 static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The first four IDs are the saved Far, Normal, Short and Tiny options.
+pub(crate) const MAX_VIEW_CHUNKS: i32 = 32;
+const VIEW_CHUNKS: [i32; 9] = [16, 8, 4, 2, 12, 20, 24, 28, MAX_VIEW_CHUNKS];
+pub(crate) const KEEP_EXTRA_CHUNKS: i32 = 2;
+
 /// Offline mode (`--offline`): nothing is downloaded, neither textures nor sounds.
 pub fn set_offline(offline: bool) {
     OFFLINE.store(offline, std::sync::atomic::Ordering::Relaxed);
@@ -111,7 +116,6 @@ pub enum Setting {
     GpuPreference,
     Clouds,
     EntityShadows,
-    RenderScale,
     GraphicsQuality,
     CloudHeight,
     Fov,
@@ -286,12 +290,11 @@ impl Setting {
         Self::Fullscreen,
         Self::VSync,
     ];
-    pub const PERFORMANCE: [Self; 14] = [
-        Self::RenderScale,
+    pub const PERFORMANCE: [Self; 13] = [
+        Self::RenderDistance,
         Self::MeshThreads,
         Self::ChunkBudget,
         Self::GpuPreference,
-        Self::RenderDistance,
         Self::FrameLimit,
         Self::LowLatency,
         Self::ChunkUploads,
@@ -651,7 +654,7 @@ impl Default for Settings {
             chat_width: 320,
             smooth_zoom: true,
             fullscreen: false,
-            vsync: true,
+            vsync: false,
             low_latency: true,
             frame_limit: 0,
             particles: 0,
@@ -835,12 +838,28 @@ impl Settings {
             _ => {}
         }
     }
-    pub fn distance(&self) -> f32 {
-        [256., 128., 64., 32.][self.render_distance.min(3) as usize]
+    pub fn view_chunks(&self) -> i32 {
+        VIEW_CHUNKS
+            .get(usize::from(self.render_distance))
+            .copied()
+            .unwrap_or(16)
     }
 
-    pub fn local_chunk_limit(&self) -> i32 {
-        [15, 9, 11, 13][usize::from(self.chunk_budget.min(3))]
+    pub fn distance(&self) -> f32 {
+        (self.view_chunks() * 16) as f32
+    }
+
+    /// Distant Lands owns terrain past Far. Its fog setting must not shrink
+    /// the full-resolution chunks or their retention window.
+    pub fn local_view(&self, far_land: bool) -> (i32, i32) {
+        let view = if far_land { 16 } else { self.view_chunks() };
+        let retention = match self.chunk_budget {
+            1 => 9,
+            2 => 11,
+            3 => 13,
+            _ => (view + KEEP_EXTRA_CHUNKS).max(9),
+        };
+        (view, retention)
     }
     pub fn mouse_factor(&self) -> f64 {
         // EntityRenderer.updateCameraAndRender: evaluate the cubic gain in float precision.
@@ -1015,10 +1034,7 @@ impl Settings {
                 }
             ),
             Graphics => format!("Graphics: {}", if self.fancy { "Fancy" } else { "Fast" }),
-            RenderDistance => format!(
-                "Render Distance: {}",
-                ["Far", "Normal", "Short", "Tiny"][self.render_distance as usize]
-            ),
+            RenderDistance => format!("Render Distance: {} chunks", self.view_chunks()),
             SmoothLighting => format!("Smooth Lighting: {}", on(self.smooth_lighting)),
             Anaglyph => format!("3D Anaglyph: {}", on(self.anaglyph)),
             ViewBobbing => format!("View Bobbing: {}", on(self.view_bobbing)),
@@ -1078,7 +1094,6 @@ impl Settings {
             ),
             Clouds => format!("Clouds: {}", on(self.clouds)),
             EntityShadows => format!("Entity Shadows: {}", on(self.entity_shadows)),
-            RenderScale => format!("World Resolution: {}%", self.render_scale),
             GraphicsQuality => format!(
                 "Graphics Quality: {}",
                 self.graphics_level()
@@ -1158,7 +1173,15 @@ impl Settings {
             Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
-            RenderDistance => self.render_distance = (self.render_distance + 1) % 4,
+            RenderDistance => {
+                let current = self.view_chunks();
+                self.render_distance = VIEW_CHUNKS
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|&(_, &radius)| (radius <= current, radius))
+                    .unwrap()
+                    .0 as u8;
+            }
             SmoothLighting => self.smooth_lighting = !self.smooth_lighting,
             Anaglyph => self.anaglyph = !self.anaglyph,
             ViewBobbing => self.view_bobbing = !self.view_bobbing,
@@ -1196,14 +1219,6 @@ impl Settings {
             GpuPreference => self.prefer_integrated_gpu = !self.prefer_integrated_gpu,
             Clouds => self.clouds = !self.clouds,
             EntityShadows => self.entity_shadows = !self.entity_shadows,
-            RenderScale => {
-                self.render_scale = match self.render_scale {
-                    100 => 85,
-                    85 => 70,
-                    70 => 55,
-                    _ => 100,
-                };
-            }
             GraphicsQuality => {}
             CloudHeight => {
                 self.cloud_height = if self.cloud_height >= 256 {
@@ -1346,7 +1361,13 @@ impl Settings {
             s.sensitivity = f32::from(percent.min(200)) / 200.;
         }
         number!(difficulty, 3);
-        number!(render_distance, 3);
+        if let Some(id) = values
+            .get("render_distance")
+            .and_then(|v| v.parse::<u8>().ok())
+            && usize::from(id) < VIEW_CHUNKS.len()
+        {
+            s.render_distance = id;
+        }
         number!(gui_scale, 4);
         number!(chat_scale, 150);
         s.chat_scale = s.chat_scale.max(50);

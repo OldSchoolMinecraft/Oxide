@@ -542,7 +542,7 @@ impl Renderer {
         self.lod
             .distance
             .filter(|_| !self.nether)
-            .map(|distance| distance.max(256.) * self.render_distance / 256.)
+            .map(|distance| distance.max(256.) * self.render_distance.min(256.) / 256.)
     }
 
     /// Before a frame: which chunks the renderer draws itself, which tiles are in view,

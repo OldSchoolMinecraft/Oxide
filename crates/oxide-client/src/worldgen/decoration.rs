@@ -483,6 +483,10 @@ impl<L: Level> Blocks<'_, L> {
     }
     /// WorldGenMinable: replaces stone along a line of spheres.
     fn vein(&mut self, p: IVec3, ore: u8, size: i32) {
+        // All vein materials have the same opacity and emission as stone.
+        // No column height or light can change, and stone has no removal hook.
+        let light = crate::lighting::properties(ore);
+        debug_assert!(light.opacity == 255 && light.emission == 0);
         let (a, b) = self.line(p, size);
         for i in 0..=size {
             let (c, rh, rv) = self.blob(a, b, i, size);
@@ -502,7 +506,8 @@ impl<L: Level> Blocks<'_, L> {
                         let nz = (f64::from(z) + 0.5 - c[2]) / (rh / 2.);
                         let q = IVec3::new(x, y, z);
                         if nx * nx + ny * ny + nz * nz < 1. && self.id(q) == block::STONE {
-                            self.set(q, ore);
+                            self.level.chunk_mut_at(q).set_block(q, ore, 0);
+                            self.added(q, ore); // Gravel still schedules its falling tick.
                         }
                     }
                 }

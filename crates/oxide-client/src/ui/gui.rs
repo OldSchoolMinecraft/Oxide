@@ -1334,25 +1334,21 @@ pub(crate) fn key_name(key: winit::keyboard::KeyCode) -> String {
 fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
     use crate::settings::Setting::*;
     Some(match setting {
-        RenderScale => {
-            "Draws the world with fewer pixels, then stretches it to the window. \
-             Lower is faster on a slow graphics card but blurrier. Menus and HUD stay sharp."
-        }
         MeshThreads => {
             "CPU threads that build chunks. More load terrain sooner; too many can cut \
              FPS on small CPUs. Auto uses half your cores, up to 4. Rejoin to apply."
         }
         ChunkBudget => {
-            "Chunks a singleplayer world keeps loaded. Lower saves memory and CPU time. \
-             Multiplayer is unaffected."
+            "Auto follows Render Distance in singleplayer. Low, Medium and High cap \
+             loading at 9, 11 and 13 chunks to save memory."
         }
         GpuPreference => {
             "Which graphics card to use when there are two. Discrete is usually much \
              faster; Integrated saves power. Restart to apply."
         }
         RenderDistance => {
-            "How far terrain is drawn. Shorter is one of the biggest FPS gains: fewer \
-             chunks to build and draw."
+            "How far terrain is drawn. Longer distances use more memory and can lower \
+             FPS. Set Local Chunks to Auto for the full distance in singleplayer."
         }
         FrameLimit => {
             "Caps the frame rate. It cannot raise FPS, but a cap keeps the machine \
@@ -1456,8 +1452,8 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
             video_hint(Setting::SmoothLighting)
         }
         (Screen::VideoSettings, Action::Performance) => Some(
-            "Options that trade looks for speed: world resolution, chunk loading, \
-             particles and more, with a note on each.",
+            "Adjust the frame limit, chunk loading, particles and more. Hover over \
+             each option to see how it affects performance.",
         ),
         _ => None,
     }

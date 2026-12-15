@@ -2,11 +2,38 @@
 //! installing them, streaming them to the renderer, autosaving and unloading.
 
 use super::*;
+use crate::settings::{KEEP_EXTRA_CHUNKS, MAX_VIEW_CHUNKS};
+
+/// Keep the traditional square nearby. At extended distances skip the corners
+/// beyond radial fog. Count from the closest edges so walking across the
+/// player's chunk never exposes a gap at the edge of the view.
+fn within(key: ChunkKey, centre: ChunkKey, radius: i32, rounded: bool) -> bool {
+    let x = (key.0 - centre.0).abs();
+    let z = (key.1 - centre.1).abs();
+    if x.max(z) > radius {
+        return false;
+    }
+    !rounded || (x - 1).max(0).pow(2) + (z - 1).max(0).pow(2) <= radius * radius
+}
 
 impl LocalWorld {
+    pub(super) fn prefetch_build(
+        &mut self,
+        next: usize,
+        key: impl Fn(usize) -> ChunkKey,
+    ) -> Result<()> {
+        self.generating.collect();
+        for k in (next..(next + saving::PREFETCH).min(BUILT)).map(key) {
+            if !self.terrain.chunks.contains_key(&k) {
+                self.ask_for_chunk(k)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_view(&mut self, view: i32, retention: i32) {
-        self.view = view;
-        let limit = retention.clamp(TICKED, WINDOW);
+        self.view = view.clamp(TICKED, MAX_VIEW_CHUNKS);
+        let limit = retention.clamp(TICKED, MAX_VIEW_CHUNKS + KEEP_EXTRA_CHUNKS);
         if limit != self.chunk_limit {
             self.chunk_limit = limit;
             self.stream_origin = None;
@@ -31,7 +58,7 @@ impl LocalWorld {
         Ok(())
     }
 
-    fn install_chunk(&mut self, key: ChunkKey, saved: Result<Option<LoadedChunk>>) {
+    pub(super) fn install_chunk(&mut self, key: ChunkKey, saved: Result<Option<LoadedChunk>>) {
         match saved {
             Ok(Some(mut loaded)) => {
                 self.terrain.chunks.insert(key, loaded.chunk);
@@ -102,6 +129,15 @@ impl LocalWorld {
             && let Some(reply) = self.saving.prefetch(key)?
         {
             entry.insert(saving::Prefetched::Reading(reply));
+        }
+        // Start every completed miss, including ones behind a pending install.
+        if matches!(
+            self.prefetch
+                .get_mut(&key)
+                .and_then(saving::Prefetched::poll),
+            Some(Ok(None))
+        ) {
+            self.generating.ask(&self.generator, key);
         }
         Ok(())
     }
@@ -295,43 +331,49 @@ impl LocalWorld {
         failure.map_or(Ok(()), Err)
     }
 
-    /// The chunks the renderer and the random ticks ask for: unload what left the window,
-    /// saving it, then load the nearest missing chunks within the view until `budget` is spent.
-    pub(crate) fn stream(&mut self, budget: Duration) -> Result<()> {
-        self.collect_autosave();
-        self.collect_unloads()?;
-        let started = Instant::now();
-        self.centre = current_chunk(self.player.feet);
-        let radius = self.view.clamp(TICKED, self.chunk_limit);
+    /// Replan only after movement or a settings change. In particular, a full
+    /// save queue must not cause another scan of thousands of chunks each frame.
+    fn plan_stream(&mut self) {
+        let radius = self.view.min(self.chunk_limit);
         let window = (self.centre, radius);
-        let mut gone = Vec::new();
-        if self.stream_origin != Some(window) {
-            gone.extend(
-                self.terrain
-                    .chunks
-                    .keys()
-                    .copied()
-                    .filter(|&key| !self.in_window(key)),
-            );
-            let (cx, cz) = self.centre;
-            self.stream_wanted.clear();
-            for x in -radius..=radius {
-                for z in -radius..=radius {
-                    let key = (cx + x, cz + z);
-                    if !self.terrain.chunks.contains_key(&key) {
-                        self.stream_wanted.insert((x * x + z * z, key));
-                    }
+        if self.stream_origin == Some(window) {
+            return;
+        }
+        self.stream_origin = Some(window);
+        let rounded = radius > 16;
+        let centre @ (cx, cz) = self.centre;
+        let limit = self.chunk_limit;
+        self.stream_departures.clear();
+        self.stream_departures.extend(
+            self.terrain
+                .chunks
+                .keys()
+                .copied()
+                .filter(|&key| !within(key, centre, limit, rounded)),
+        );
+        self.stream_wanted.clear();
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let key = (cx + x, cz + z);
+                if within(key, centre, radius, rounded) && !self.terrain.chunks.contains_key(&key) {
+                    self.stream_wanted.insert((x * x + z * z, key));
                 }
             }
-            let inside = |&(x, z): &ChunkKey| (x - cx).abs() <= radius && (z - cz).abs() <= radius;
-            // Pending arrivals may use a different part of the render window.
-            if self.building.is_empty() {
-                self.prefetch.retain(|key, _| inside(key));
-            }
         }
-        for key in gone {
+        if self.building.is_empty() {
+            self.prefetch
+                .retain(|&key, _| within(key, centre, radius, rounded));
+        }
+    }
+
+    /// Spread both save snapshots and renderer invalidations over frames.
+    fn unload_some(&mut self, started: Instant, budget: Duration) -> Result<()> {
+        for _ in 0..saving::PREFETCH {
+            let Some(&key) = self.stream_departures.last() else {
+                break;
+            };
             if started.elapsed() >= budget {
-                return Ok(());
+                break;
             }
             let autosaving = self
                 .autosave
@@ -343,7 +385,7 @@ impl LocalWorld {
                 let Some(reply) = self.saving.write_chunk(snapshot.clone())? else {
                     // The outgoing chunk is still live. Resume after the worker
                     // has freed queue space.
-                    return Ok(());
+                    break;
                 };
                 self.unloading
                     .insert(key, saving::PendingUnload { snapshot, reply });
@@ -380,8 +422,17 @@ impl LocalWorld {
             self.terrain.unload_signs(key);
             self.extra.remove(&key);
             self.changed.insert(key);
+            self.stream_departures.pop();
         }
-        self.stream_origin = Some(window);
+        Ok(())
+    }
+
+    pub(crate) fn stream(&mut self, budget: Duration) -> Result<()> {
+        let started = Instant::now();
+        self.collect_autosave();
+        self.collect_unloads()?;
+        self.centre = current_chunk(self.player.feet);
+        self.plan_stream();
         self.generating.collect();
         let wanted: Vec<_> = self
             .stream_wanted
@@ -394,12 +445,17 @@ impl LocalWorld {
                 self.ask_for_chunk(key)?;
             }
         }
+        // Make progress on nearby arrivals even when outgoing saves are backed up.
+        self.unload_some(started, budget / 2)?;
         for entry @ (_, key) in wanted {
             if started.elapsed() >= budget || self.lights.len() > LIGHT_STALL {
                 break;
             }
             if self.install_prefetched(key) {
                 self.stream_wanted.remove(&entry);
+            } else {
+                // Parallel generation must not randomize decoration order.
+                break;
             }
         }
         // Keeps what's near the player and what a loading screen still has to build.

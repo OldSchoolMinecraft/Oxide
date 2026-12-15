@@ -108,7 +108,8 @@ impl Session {
                 world.selected = session.inventory.selected;
                 world.riding_input = session.riding_motion;
                 let stream_started = Instant::now();
-                world.stream(Duration::from_millis(8))?;
+                // Keep room in the frame for lighting, meshing and uploads.
+                world.stream(Duration::from_millis(2))?;
                 let now = Instant::now();
                 let mut timing = crate::frame_metrics::LocalTiming {
                     stream_ms: (now - stream_started).as_secs_f64() * 1000.,

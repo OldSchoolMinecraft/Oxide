@@ -308,7 +308,13 @@ impl App {
                         .as_ref()
                         .filter(|_| !mod_weather)
                         .map_or(0., |s| s.visual_thunder_strength()),
-                    self.gui.options.render_distance,
+                    // Beta's sky colour uses the old Far through Tiny scale.
+                    match self.gui.options.view_chunks() {
+                        2 => 3,
+                        4 => 2,
+                        8 => 1,
+                        _ => 0,
+                    },
                 );
                 renderer.set_environment(
                     terrain,

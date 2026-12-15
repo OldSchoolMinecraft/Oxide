@@ -1,4 +1,56 @@
 use super::*;
+
+#[test]
+fn unchanged_roster_retries_full_queue_and_reuses_slots() {
+    let mut app = Appearances::fixture(&[]);
+    let (jobs, rx) = mpsc::sync_channel(1);
+    app.jobs = jobs;
+    let sync = |app: &mut Appearances| app.sync_roster(["Zulu", "alpha", "bad name"].into_iter());
+    sync(&mut app);
+    let first = rx.try_recv().unwrap();
+    assert_eq!(first.username, "alpha");
+    assert_eq!(app.pending.len(), 1);
+    sync(&mut app);
+    let second = rx.try_recv().unwrap();
+    assert_eq!(second.username, "Zulu");
+    assert!(app.pending.is_empty());
+    sync(&mut app);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.entries.len(), 2);
+    // A case-only disguise replaces the old entry and stale results cannot match.
+    app.sync_roster(["Zulu", "alpha", "Alpha"].into_iter());
+    let replacement = rx.try_recv().unwrap();
+    assert_eq!(replacement.username, "Alpha");
+    assert_ne!(first.generation, replacement.generation);
+    assert_eq!(first.generation >> 32, replacement.generation >> 32);
+    assert_eq!(app.entries["zulu"].generation, second.generation);
+    app.sync_roster(["Zulu"].into_iter());
+    assert_eq!(app.entries.len(), 1);
+    app.set_osm_disabled(true);
+    app.sync_roster(["Zulu"].into_iter());
+    let new = rx.try_recv().unwrap();
+    assert!(new.osm_disabled);
+    assert_ne!(new.generation, second.generation);
+    app.sync_roster(std::iter::empty());
+    assert!(app.entries.is_empty());
+}
+
+#[test]
+fn full_roster_admits_the_next_player_when_a_slot_opens() {
+    let mut app = Appearances::fixture(&[]);
+    let (jobs, rx) = mpsc::sync_channel(MAX_PLAYERS);
+    app.jobs = jobs;
+    let names: Vec<_> = (0..=MAX_PLAYERS).map(|i| format!("Guest{i:03}")).collect();
+    app.sync_roster(names.iter().map(String::as_str));
+    assert_eq!(rx.try_iter().count(), MAX_PLAYERS);
+    assert!(!app.entries.contains_key("guest064"));
+    app.sync_roster(names.iter().skip(1).map(String::as_str));
+    let next = rx.try_recv().unwrap();
+    assert_eq!(next.username, "Guest064");
+    assert_eq!(next.generation >> 32, 0);
+    assert_eq!(app.entries.len(), MAX_PLAYERS);
+}
+
 fn png(pixels: &RgbaImage) -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
     pixels

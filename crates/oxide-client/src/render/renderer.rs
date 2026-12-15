@@ -291,6 +291,7 @@ struct ChunkMesh {
     #[cfg(debug_assertions)]
     full: DynamicMesh,
 }
+
 /// The sky of a mod's making as a frame draws it (`modding::mod_sky`, where each field is
 /// told of).
 #[derive(Clone)]
@@ -323,6 +324,26 @@ pub struct ModWeather {
     pub darkness: f32,
     /// How much of the low sun's colour its clouds take at sunrise and sunset, from 0 to 1.
     pub glow: f32,
+}
+
+/// Everything the native passes need after culling. A section upload or removal
+/// invalidates the list before its allocation can be reused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VisibleChunk {
+    band: u32,
+    distance: u64,
+    key: SectionPos,
+    storage: chunk_pages::Allocation,
+    cutout_start: u32,
+    count: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct VisibilityOptions {
+    distance: f32,
+    frustum_culling: bool,
+    linear_fog: bool,
+    sky_drawn: bool,
 }
 
 #[repr(C)]
@@ -539,8 +560,10 @@ pub struct Renderer {
     /// Face connectivity of every meshed section, by column.
     section_graphs: BTreeMap<ChunkPos, [Visibility; crate::terrain::SECTIONS]>,
     section_walk: std::cell::RefCell<SectionWalk>,
-    visible_chunks: Vec<(u64, SectionPos)>,
-    visibility_current: bool,
+    visible_chunks: Vec<VisibleChunk>,
+    /// Distance, frustum culling and fog culling at `camera_position` and `frustum`.
+    /// None after any change to the meshes or their connectivity.
+    visibility_settings: Option<VisibilityOptions>,
     entities: DynamicMesh,
     lightning_mesh: DynamicMesh,
     hand: DynamicMesh,
@@ -1058,7 +1081,6 @@ impl Renderer {
     }
 
     pub fn configure_options(&mut self, options: &crate::settings::Settings) {
-        self.visibility_current = false;
         self.atmosphere.height = f32::from(options.cloud_height);
         self.render_distance = options.distance();
         self.frustum_culling = options.frustum_culling;
@@ -1112,7 +1134,7 @@ impl Renderer {
         self.section_graphs.clear();
         self.sky_baked_chunks.clear();
         self.visible_chunks.clear();
-        self.visibility_current = false;
+        self.visibility_settings = None;
         self.entities = DynamicMesh::default();
         self.effects = DynamicMesh::default();
         self.particles = DynamicMesh::default();
@@ -1176,6 +1198,8 @@ impl Renderer {
             self.debug_pipeline = Some(pipeline);
             self.prism_terrain = None;
         }
+        // Shader packs use strict depth order instead of shared-page groups.
+        self.visibility_settings = None;
         self.prism_final = None;
         Ok(())
     }
@@ -1183,6 +1207,7 @@ impl Renderer {
     #[cfg(debug_assertions)]
     fn rebuild_prism_terrain(&mut self) {
         if let Some(pipeline) = self.prism_terrain.take() {
+            self.visibility_settings = None;
             self.prism_terrain =
                 match prism_terrain::Pipeline::new(self, pipeline.pack.clone(), pipeline.dimension)
                 {
@@ -1199,6 +1224,7 @@ impl Renderer {
 
     #[cfg(debug_assertions)]
     pub fn disable_debug_shaders(&mut self) {
+        self.visibility_settings = None;
         self.debug_pipeline = None;
         self.prism_terrain = None;
         self.prism_final = None;

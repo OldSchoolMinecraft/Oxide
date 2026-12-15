@@ -1,6 +1,6 @@
 //! Bounded background meshing. Only immutable, nine-chunk snapshots cross threads.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,6 +19,12 @@ use crate::{
 
 /// Rebuilt sections of one column.
 pub type ColumnSections = (ChunkPos, Vec<MeshedSection>);
+
+fn priority(center: ChunkPos, key: ChunkPos) -> (i64, ChunkPos) {
+    let dx = i64::from(key.0) - i64::from(center.0);
+    let dz = i64::from(key.1) - i64::from(center.1);
+    (dx * dx + dz * dz, key)
+}
 
 /// Most columns uploaded in one frame. Workers mesh up to this many columns
 /// ahead of the uploads, so meshing isn't limited to one column per worker per frame.
@@ -69,6 +75,9 @@ pub struct ChunkStream {
     // One coalesced revision and section mask per dirty column, including jobs
     // currently running. A job meshes the mask pending when it started.
     pending: BTreeMap<ChunkPos, (u64, u8)>,
+    // Distance index over pending columns. Only movement changes their order.
+    center: ChunkPos,
+    nearest: BTreeSet<(i64, ChunkPos)>,
     // The revision of each column being meshed or waiting in `ready`.
     running: BTreeMap<ChunkPos, u64>,
     revision: u64,
@@ -107,6 +116,8 @@ impl ChunkStream {
             ready: Vec::with_capacity(count + MAX_UPLOADS),
             interactive: Default::default(),
             pending: BTreeMap::new(),
+            center: (0, 0),
+            nearest: BTreeSet::new(),
             running: BTreeMap::new(),
             revision: 0,
             dirty_since: BTreeMap::new(),
@@ -166,11 +177,15 @@ impl ChunkStream {
             cancelled.store(true, Ordering::Relaxed);
         }
         if terrain.chunks.contains_key(&key) {
-            let entry = self.pending.entry(key).or_insert((0, 0));
+            let entry = self.pending.entry(key).or_insert_with(|| {
+                self.nearest.insert(priority(self.center, key));
+                (0, 0)
+            });
             *entry = (self.revision, entry.1 | sections);
             self.dirty_since.entry(key).or_insert_with(Instant::now);
         } else {
             self.pending.remove(&key);
+            self.nearest.remove(&priority(self.center, key));
             self.dirty_since.remove(&key);
             self.interactive.remove(&key);
         }
@@ -197,34 +212,52 @@ impl ChunkStream {
         }
     }
 
+    /// Skip the bounded set of in-flight jobs instead of scanning the whole
+    /// backlog per worker. Interactive edits still come before ordinary work.
+    fn next_pending(&self) -> Option<(ChunkPos, u64, u8)> {
+        let key = self
+            .interactive
+            .keys()
+            .copied()
+            .filter(|key| !self.running.contains_key(key))
+            .min_by_key(|&key| priority(self.center, key))
+            .or_else(|| {
+                self.nearest
+                    .iter()
+                    .map(|&(_, key)| key)
+                    .find(|key| !self.running.contains_key(key))
+            })?;
+        let (revision, sections) = self.pending[&key];
+        Some((key, revision, sections))
+    }
+
     /// Never waits for a worker. Only idle workers get a job, and only while
     /// fewer than the worker count plus `MAX_UPLOADS` columns are meshing or
     /// waiting for upload, so snapshots and meshes stay bounded during a burst.
     pub fn dispatch(&mut self, terrain: &Terrain, center: ChunkPos) -> Result<()> {
         self.receive();
+        if self.center != center {
+            self.center = center;
+            self.nearest = self
+                .pending
+                .keys()
+                .map(|&key| priority(center, key))
+                .collect();
+        }
         #[cfg(target_arch = "wasm32")]
-        self.mesh_here(terrain, center);
+        self.mesh_here(terrain);
         let limit = self.workers.len() + MAX_UPLOADS;
-        for worker in &mut self.workers {
+        for i in 0..self.workers.len() {
             if self.running.len() >= limit {
                 break;
             }
-            if worker.busy {
+            if self.workers[i].busy {
                 continue;
             }
-            let next = self
-                .pending
-                .iter()
-                .filter(|(key, _)| !self.running.contains_key(key))
-                .min_by_key(|(key, _)| {
-                    let dx = i64::from(key.0) - i64::from(center.0);
-                    let dz = i64::from(key.1) - i64::from(center.1);
-                    (!self.interactive.contains(key), dx * dx + dz * dz)
-                })
-                .map(|(&key, &(revision, sections))| (key, revision, sections));
-            let Some((key, revision, sections)) = next else {
+            let Some((key, revision, sections)) = self.next_pending() else {
                 break;
             };
+            let worker = &mut self.workers[i];
             let cancelled = Arc::new(AtomicBool::new(false));
             worker
                 .sender
@@ -248,22 +281,12 @@ impl ChunkStream {
     /// The web build's meshing, without workers: the nearest pending columns, edited ones
     /// first, for a few milliseconds of each frame and at least one column.
     #[cfg(target_arch = "wasm32")]
-    fn mesh_here(&mut self, terrain: &Terrain, center: ChunkPos) {
+    fn mesh_here(&mut self, terrain: &Terrain) {
         let started = Instant::now();
         while self.ready.len() < MAX_UPLOADS
             && (self.ready.is_empty() || started.elapsed() < Duration::from_millis(6))
         {
-            let next = self
-                .pending
-                .iter()
-                .filter(|(key, _)| !self.running.contains_key(key))
-                .min_by_key(|(key, _)| {
-                    let dx = i64::from(key.0) - i64::from(center.0);
-                    let dz = i64::from(key.1) - i64::from(center.1);
-                    (!self.interactive.contains(key), dx * dx + dz * dz)
-                })
-                .map(|(&key, &(revision, sections))| (key, revision, sections));
-            let Some((key, revision, sections)) = next else {
+            let Some((key, revision, sections)) = self.next_pending() else {
                 break;
             };
             let column = Instant::now();
@@ -317,6 +340,7 @@ impl ChunkStream {
                     continue;
                 };
                 self.pending.remove(&done.key);
+                self.nearest.remove(&priority(self.center, done.key));
                 self.interactive.remove(&done.key);
                 self.stats.latency_ms = self
                     .dirty_since

@@ -35,7 +35,7 @@ use std::{
 };
 use web_time::{Duration, Instant};
 
-/// ChunkProviderLoadOrGenerate.canChunkExist: only chunks within 15 of the player's exist.
+/// Keep Beta's active area for entities and tile entities, even at long view distances.
 const WINDOW: i32 = 15;
 /// Minecraft.func_6255_d's chunks: 17 by 17 around the player.
 const BUILT: usize = 17 * 17;
@@ -61,10 +61,11 @@ pub struct LocalWorld {
     prefetch: BTreeMap<ChunkKey, saving::Prefetched>,
     stream_origin: Option<(ChunkKey, i32)>,
     stream_wanted: BTreeSet<(i32, ChunkKey)>,
+    stream_departures: Vec<ChunkKey>,
     /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
     extra: BTreeMap<ChunkKey, Tag>,
     generator: Arc<Generator>,
-    /// The worker making chunks ahead of the loading.
+    /// Workers generating terrain ahead of installation.
     generating: generating::Generating,
     /// Chunks generated on the game thread, and the time they took.
     generated_here: (u64, Duration),
@@ -323,6 +324,11 @@ struct Building {
     arrive: bool,
 }
 
+fn build_key(at: DVec3) -> impl Fn(usize) -> ChunkKey {
+    let (cx, cz) = current_chunk(at);
+    move |n| (cx - 8 + (n / 17) as i32, cz - 8 + (n % 17) as i32)
+}
+
 /// Entity.applyEntityCollision between a mob at `a` and something at `b`: the push `a` gets
 /// (and `b` the opposite), stronger the closer they are.
 fn collision_push(a: DVec3, b: DVec3) -> DVec3 {
@@ -464,6 +470,10 @@ fn chunk_of(p: IVec3) -> ChunkKey {
     (p.x.div_euclid(16), p.z.div_euclid(16))
 }
 
+fn simulated(centre: ChunkKey, key: ChunkKey) -> bool {
+    (centre.0 - key.0).abs().max((centre.1 - key.1).abs()) <= WINDOW
+}
+
 /// `MathHelper.floor_float((int)posX) >> 4`: Minecraft truncates the player's position toward
 /// zero before choosing the current chunk.
 fn current_chunk(feet: DVec3) -> ChunkKey {
@@ -507,7 +517,8 @@ impl LocalWorld {
             world_save::create(dir, name, world_save::java_seed(seed))?;
         }
         let (save, files) = Save::open(dir)?.into_parts();
-        let dimension = save.load_player().ok().flatten().map_or(0, |p| p.dimension);
+        let player = save.load_player()?;
+        let dimension = player.as_ref().map_or(0, |p| p.dimension);
         let mut world = Self {
             time: save.time(),
             terrain: Terrain::empty(),
@@ -525,6 +536,7 @@ impl LocalWorld {
             prefetch: BTreeMap::new(),
             stream_origin: None,
             stream_wanted: BTreeSet::new(),
+            stream_departures: Vec::new(),
             modified: BTreeSet::new(),
             occupied: BTreeSet::new(),
             saved_at: BTreeMap::new(),
@@ -625,14 +637,15 @@ impl LocalWorld {
         // The World constructor's first soundCounter.
         world.cave = world.random.int(12000) as i32;
         world.spawn = world.save.spawn();
-        // Minecraft.changeWorld builds the terrain around the spawn point while there is no
-        // player yet; a saved player is read afterwards (World.spawnPlayerWithLoadedChunks).
+        // A returning player may be thousands of chunks away from spawn.
+        // Build where they'll actually arrive, before joining them to the world.
         let spawn = world.spawn;
-        world.centre = (spawn.x >> 4, spawn.z >> 4);
-        world.build_terrain(spawn.as_dvec3(), cancel)?;
+        let arrival = player.as_ref().map_or(spawn.as_dvec3(), |p| p.feet);
+        world.centre = current_chunk(arrival);
+        world.build_terrain(arrival, cancel)?;
         // The EntityPlayer constructor: feet one block above the spawn point.
         let feet = spawn.as_dvec3() + DVec3::new(0.5, 1., 0.5);
-        world.player = match world.save.load_player()? {
+        world.player = match player {
             Some(player) => player,
             None => world.new_player(feet),
         };
@@ -660,13 +673,26 @@ impl LocalWorld {
     /// Minecraft.func_6255_d, "Building terrain": the chunk under every 16th block within 128
     /// of `at`, draining the light after each.
     fn build_terrain(&mut self, at: DVec3, cancel: &AtomicBool) -> Result<()> {
-        let (x, z) = (at.x as i32, at.z as i32);
-        for dx in (-128..=128).step_by(16) {
-            for dz in (-128..=128).step_by(16) {
-                anyhow::ensure!(!cancel.load(Ordering::Relaxed), "World loading cancelled");
-                self.load(chunk_of(IVec3::new(x + dx, 64, z + dz)))?;
-                light_queue::drain(self);
+        // Pipeline region reads and generation ahead of ordered decoration.
+        // Keep both queues bounded even for a completely unexplored world.
+        let key = build_key(at);
+        for next in 0..BUILT {
+            anyhow::ensure!(!cancel.load(Ordering::Relaxed), "World loading cancelled");
+            let k = key(next);
+            if !self.terrain.chunks.contains_key(&k) {
+                self.prefetch_build(next, &key)?;
+                if let Some(read) = self.prefetch.remove(&k) {
+                    let saved = read.wait();
+                    if matches!(saved, Ok(None)) {
+                        self.generating.ask(&self.generator, k);
+                        self.generating.wait_for(k);
+                    }
+                    self.install_chunk(k, saved);
+                } else {
+                    self.load(k)?;
+                }
             }
+            light_queue::drain(self);
         }
         Ok(())
     }
@@ -748,14 +774,20 @@ impl LocalWorld {
         self.terrain.block_state(p) != before
     }
 
-    /// World.updatingLighting, once a frame: at most 499 queued boxes. Chunks arrive here far
-    /// faster than Beta loaded them, so while a backlog waits the frame gives it `LIGHT_CATCH_UP`
-    /// more, a batch at a time.
+    /// Work in small batches so a run of expensive border strips also observes
+    /// the time budget. Allow more than Beta's 499 boxes only during a backlog.
     pub(crate) fn light(&mut self) {
         let started = Instant::now();
-        let mut more = light_queue::step(self, 500);
-        while more && self.lights.len() > LIGHT_BACKLOG && started.elapsed() < LIGHT_CATCH_UP {
-            more = light_queue::step(self, 65);
+        let mut remaining = 499usize;
+        loop {
+            let batch = if remaining > 0 { remaining.min(32) } else { 32 };
+            if !light_queue::step(self, batch + 1) || started.elapsed() >= LIGHT_CATCH_UP {
+                break;
+            }
+            remaining = remaining.saturating_sub(batch);
+            if remaining == 0 && self.lights.len() <= LIGHT_BACKLOG {
+                break;
+            }
         }
     }
 
@@ -859,26 +891,8 @@ impl LocalWorld {
             return Ok(());
         };
         let start = Instant::now();
-        let (x, z) = (centre.x as i32, centre.z as i32);
-        let key = |n: usize| {
-            let (dx, dz) = (n / 17 * 16, n % 17 * 16);
-            chunk_of(IVec3::new(x - 128 + dx as i32, 64, z - 128 + dz as i32))
-        };
-        // Prefetch reads and generation while keeping installation in arrival order.
-        self.generating.collect();
-        for n in next..(next + saving::PREFETCH).min(BUILT) {
-            let k = key(n);
-            if !self.terrain.chunks.contains_key(&k) {
-                self.ask_for_chunk(k)?;
-                // Start generation for completed misses even if an earlier chunk is pending.
-                if matches!(
-                    self.prefetch.get_mut(&k).and_then(saving::Prefetched::poll),
-                    Some(Ok(None))
-                ) {
-                    self.generating.ask(&self.generator, k);
-                }
-            }
-        }
+        let key = build_key(centre);
+        self.prefetch_build(next, &key)?;
         while next < BUILT && start.elapsed() < budget {
             let k = key(next);
             if !self.install_prefetched(k) {

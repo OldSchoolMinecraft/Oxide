@@ -140,6 +140,10 @@ impl ChunkPages {
             recent: None,
         }
     }
+    pub fn shared(&self) -> bool {
+        self.shared
+    }
+
     #[cfg(test)]
     pub fn pages(&self) -> usize {
         self.pages.iter().flatten().count()

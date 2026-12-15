@@ -201,22 +201,53 @@ fn minimap_defaults_respect_saved() -> Result<()> {
 }
 
 #[test]
+fn render_distances_cycle_and_preserve_legacy_ids() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-view-{}.txt", std::process::id()));
+    for (id, chunks) in [16, 8, 4, 2].into_iter().enumerate() {
+        std::fs::write(&path, format!("render_distance:{id}\n"))?;
+        assert_eq!(Settings::load(&path).view_chunks(), chunks);
+    }
+    let mut options = Settings::default();
+    for radius in [16, 20, 24, 28, 32, 2, 4, 8, 12] {
+        assert_eq!(options.view_chunks(), radius);
+        assert_eq!(options.distance(), (radius * 16) as f32);
+        assert_eq!(options.local_view(false), (radius, (radius + 2).max(9)));
+        assert_eq!(options.local_view(true), (16, 18));
+        assert_eq!(
+            options.label(Setting::RenderDistance),
+            format!("Render Distance: {radius} chunks")
+        );
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path).view_chunks(), radius);
+        options.change(Setting::RenderDistance);
+    }
+    assert_eq!(options.view_chunks(), 16);
+    std::fs::write(&path, "render_distance:255\n")?;
+    assert_eq!(Settings::load(&path).view_chunks(), 16);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn performance_options_round_trip() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-performance-{}.txt", std::process::id()));
     std::fs::write(&path, "unknown:keep\n")?;
     let mut options = Settings::load(&path);
     assert_eq!(options.mesh_threads, 0);
-    assert_eq!(options.local_chunk_limit(), 15);
+    assert_eq!(options.local_view(false), (16, 18));
     assert!(!options.prefer_integrated_gpu);
     assert!(options.clouds && options.entity_shadows);
     assert_eq!(options.render_scale, 100);
+    assert!(!options.vsync);
+    // Older files and graphics presets can still use a reduced resolution.
+    options.render_scale = 85;
     for setting in [
         Setting::MeshThreads,
         Setting::ChunkBudget,
         Setting::GpuPreference,
         Setting::Clouds,
         Setting::EntityShadows,
-        Setting::RenderScale,
+        Setting::VSync,
     ] {
         options.change(setting);
     }
@@ -224,10 +255,11 @@ fn performance_options_round_trip() -> Result<()> {
     let saved = Settings::load(&path);
     std::fs::remove_file(path)?;
     assert_eq!(saved.mesh_threads, 1);
-    assert_eq!(saved.local_chunk_limit(), 9);
+    assert_eq!(saved.local_view(false), (16, 9));
     assert!(saved.prefer_integrated_gpu);
     assert!(!saved.clouds && !saved.entity_shadows);
     assert_eq!(saved.render_scale, 85);
+    assert!(saved.vsync);
     Ok(())
 }
 
@@ -604,7 +636,7 @@ fn options_round_trip_and_invalid_values() -> Result<()> {
     let mut s = Settings::load(&p);
     assert_eq!(s.cloud_height, 108);
     assert!(!s.smooth_lighting);
-    assert!(s.vsync);
+    assert!(!s.vsync);
     assert!(s.debug_watermark);
     assert_eq!(s.particles, 2);
     assert_eq!(s.chunk_uploads, 1);

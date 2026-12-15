@@ -164,9 +164,9 @@ fn water_keeps_global_order() {
     let mut batch = WaterBatch::default();
     batch.insert(Some(((0, 0), 0)), triangle(-3.));
     batch.insert(Some(((1, 0), 0)), triangle(-8.));
-    assert!(batch.prepare(Vec3::ZERO, &view()));
+    assert!(batch.prepare(Vec3::ZERO, &view(), 256.));
     assert_eq!(batch.indices, [64, 65, 66, 0, 1, 2]);
-    assert!(!batch.prepare(Vec3::ZERO, &view()));
+    assert!(!batch.prepare(Vec3::ZERO, &view(), 256.));
     batch.remove(Some(((0, 0), 0)));
     batch.insert(Some(((2, 0), 0)), triangle(-6.));
     assert_eq!(batch.entries[&Some(((2, 0), 0))].base, 0);
@@ -174,7 +174,7 @@ fn water_keeps_global_order() {
     batch.remove(Some(((1, 0), 0)));
     assert_eq!(batch.end, 64);
     batch.insert(Some(((2, 0), 0)), triangle(3.));
-    assert!(batch.prepare(Vec3::ZERO, &view()));
+    assert!(batch.prepare(Vec3::ZERO, &view(), 256.));
     assert!(batch.indices.is_empty());
 }
 #[test]
@@ -220,11 +220,70 @@ fn radix_water_sort_matches_unstable_sort() {
 fn turning_reveals_water() {
     let mut batch = WaterBatch::default();
     batch.insert(Some(((0, 0), 0)), triangle(3.));
-    batch.prepare(Vec3::ZERO, &view());
+    batch.prepare(Vec3::ZERO, &view(), 256.);
     assert!(batch.indices.is_empty());
     let turned = Frustum::new(
         Mat4::perspective_rh(1.2, 1., 0.1, 100.) * Mat4::from_rotation_y(std::f32::consts::PI),
     );
-    assert!(batch.prepare(Vec3::ZERO, &turned));
+    assert!(batch.prepare(Vec3::ZERO, &turned, 256.));
     assert_eq!(batch.indices, [0, 1, 2]);
+}
+
+#[test]
+fn water_respects_render_distance_and_rebuilds_after_edits() {
+    let mut batch = WaterBatch::default();
+    for (i, z) in [-4., -8., -16., -17.].into_iter().enumerate() {
+        batch.insert(Some(((i as i32, 0), 0)), triangle(z));
+    }
+    let eye = Vec3::ZERO;
+    let f = view();
+    assert!(batch.prepare(eye, &f, 32.));
+    assert_eq!(batch.indices.len(), 12);
+    // The exact boundary stays visible. A shorter range must drop even one
+    // section that would otherwise fit in the fringe.
+    assert!(batch.prepare(eye, &f, 16.));
+    assert_eq!(batch.indices.len(), 9);
+    assert!(!batch.prepare(eye, &f, 16.));
+    batch.insert(Some(((0, 0), 0)), triangle(-19.));
+    assert!(batch.prepare(eye, &f, 16.));
+    assert_eq!(batch.indices.len(), 6);
+    batch.remove(Some(((1, 0), 0)));
+    assert!(batch.prepare(eye, &f, 16.));
+    assert_eq!(batch.indices.len(), 3);
+    assert!(batch.prepare(eye, &f, 32.));
+    assert_eq!(batch.indices.len(), 9);
+}
+
+#[test]
+fn water_reuses_the_fringe_without_missing_new_sections() {
+    let mut batch = WaterBatch::default();
+    for (i, x) in [1., 2., 5.5, 7., 9.].into_iter().enumerate() {
+        let mut mesh = triangle(-10.).mesh;
+        for v in &mut mesh.vertices {
+            v.position[0] += x;
+        }
+        batch.insert(Some(((i as i32, 0), 0)), WaterSource::new(mesh));
+    }
+    // Change the field of view without changing any triangle's distance.
+    let frustum = |width: f32| {
+        Frustum::new(Mat4::perspective_rh(
+            2. * (width / 10.).atan(),
+            1.,
+            0.1,
+            100.,
+        ))
+    };
+    let eye = Vec3::ZERO;
+    assert!(batch.prepare(eye, &frustum(4.), 32.));
+    assert_eq!(batch.indices.len(), 6);
+    assert!(batch.prepare(eye, &frustum(6.), 32.));
+    assert_eq!(batch.indices.len(), 12);
+    assert!(!batch.prepare(eye, &frustum(6.5), 32.));
+    assert!(!batch.prepare(eye, &frustum(7.5), 32.));
+    assert!(batch.prepare(eye, &frustum(10.), 32.));
+    assert_eq!(batch.indices.len(), 15);
+    // Zooming in trims the excess. Walking still re-sorts after a quarter block.
+    assert!(batch.prepare(eye, &frustum(4.), 32.));
+    assert_eq!(batch.indices.len(), 6);
+    assert!(batch.prepare(Vec3::Z * 0.25, &frustum(4.), 32.));
 }

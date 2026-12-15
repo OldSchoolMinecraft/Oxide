@@ -1,6 +1,111 @@
 use super::*;
 use crate::{interactions::Command, network::Session};
 
+/// Reproducible CPU-side workload, without a renderer or a real save.
+/// cargo test --release -p oxide-client profile_local_stream -- --ignored --nocapture
+#[test]
+#[ignore]
+fn profile_local_stream() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-stream-{}-{}", std::process::id(), clock()));
+    let cancel = AtomicBool::new(false);
+    let start = Instant::now();
+    let mut world = LocalWorld::open_seeded(&dir, "Streaming", "173", 2, &cancel, 173)?;
+    let opened = start.elapsed();
+    let timing = world.generation_timing();
+    println!(
+        "open {opened:?}, generated on opening thread {}, workers {}",
+        timing.generated_main.0, timing.generated_worker.0
+    );
+    let radius = std::env::var("OXIDE_PROFILE_RADIUS").map_or(15, |v| v.parse().unwrap());
+    let budget = std::env::var("OXIDE_PROFILE_BUDGET_MS").map_or(2, |v| v.parse().unwrap());
+    world.set_view(radius, radius);
+    let mut samples = Vec::new();
+    let start = Instant::now();
+    loop {
+        let frame = Instant::now();
+        world.stream(Duration::from_millis(budget))?;
+        samples.push(frame.elapsed());
+        world.light();
+        if world.stream_wanted.is_empty() && world.stream_origin.is_some() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120));
+        std::thread::yield_now();
+    }
+    light_queue::drain(&mut world);
+    let elapsed = start.elapsed();
+    samples.sort_unstable();
+    println!(
+        "radius {radius}, budget {budget} ms, {} columns, fill + light {elapsed:?}, stream p99 {:?}, max {:?}",
+        world.terrain.chunks.len(),
+        samples[samples.len() * 99 / 100],
+        samples.last().unwrap()
+    );
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn extended_stream_tracks_movement_and_cancels_evictions() -> Result<()> {
+    let dir =
+        std::env::temp_dir().join(format!("oxide-extended-{}-{}", std::process::id(), clock()));
+    let mut world =
+        LocalWorld::open_seeded(&dir, "Extended", "173", 2, &AtomicBool::new(false), 173)?;
+    let (x, z) = current_chunk(world.player.feet);
+    let edge = (x - 32, z);
+    world.set_view(32, 34);
+    world.stream(Duration::ZERO)?;
+    assert!(world.stream_wanted.contains(&(1024, edge)));
+    assert!(!world.stream_wanted.contains(&(2048, (x + 32, z + 32))));
+    assert_eq!(world.stream_wanted.first().unwrap().0, 81);
+    assert!(world.prefetch.len() <= saving::PREFETCH);
+    world.terrain.chunks.insert(edge, Chunk::new());
+    let feet = world.player.feet;
+    world.player.feet.x = f64::from((x + 2) * 16);
+    world.stream(Duration::ZERO)?;
+    assert!(!world.stream_departures.contains(&edge));
+    world.player.feet.x += 16.;
+    world.stream(Duration::ZERO)?;
+    assert!(world.stream_departures.contains(&edge));
+    world.player.feet = feet;
+    world.stream(Duration::from_millis(2))?;
+    assert!(world.terrain.chunks.contains_key(&edge));
+    assert!(!world.stream_departures.contains(&edge));
+    world.set_view(32, 9);
+    world.stream(Duration::from_secs(1))?;
+    assert!(!world.terrain.chunks.contains_key(&edge));
+    assert_eq!(world.stream_origin, Some(((x, z), TICKED)));
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn reopening_builds_around_the_saved_player() -> Result<()> {
+    let dir =
+        std::env::temp_dir().join(format!("oxide-arrival-{}-{}", std::process::id(), clock()));
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open_seeded(&dir, "Arrival", "173", 2, &cancel, 173)?;
+    let spawn = chunk_of(world.spawn);
+    let feet = DVec3::new(-1600.5, 100., 800.25);
+    world.player.feet = feet;
+    world.save(true)?;
+    drop(world);
+    let world = LocalWorld::open(&dir, "Arrival", "173", 2, &cancel)?;
+    assert_eq!(world.player.feet, feet);
+    assert!(!world.terrain.chunks.contains_key(&spawn));
+    assert!(
+        (0..BUILT)
+            .map(build_key(feet))
+            .all(|key| world.terrain.chunks.contains_key(&key))
+    );
+    assert!(world.prefetch.is_empty());
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[test]
 fn shrinking_budget_evicts_outer_chunks() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-chunk-budget-{}", std::process::id()));

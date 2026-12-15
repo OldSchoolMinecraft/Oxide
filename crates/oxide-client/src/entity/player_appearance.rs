@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::RgbaImage;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, VecDeque},
     io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::{
@@ -134,6 +134,10 @@ pub struct Appearances {
     cache: Arc<CacheState>,
     clear_reply: Option<mpsc::Receiver<Result<()>>>,
     entries: BTreeMap<String, Entry>,
+    // Exact spelling in entity ID order, followed by our name and disguise.
+    roster: Vec<String>,
+    // At most one waiting job per texture slot when the worker queue fills.
+    pending: VecDeque<Job>,
     jobs: mpsc::SyncSender<Job>,
     done: mpsc::Receiver<Done>,
     next: u64,
@@ -457,6 +461,8 @@ impl Appearances {
         Self {
             cache: Arc::new(CacheState::new(crate::settings::root().join("cache"))),
             clear_reply: None,
+            roster: Vec::new(),
+            pending: VecDeque::new(),
             entries: looks
                 .iter()
                 .map(|(name, look)| {
@@ -565,6 +571,8 @@ impl Appearances {
             osm_disabled,
             cache,
             clear_reply: None,
+            roster: Vec::new(),
+            pending: VecDeque::new(),
             entries: BTreeMap::new(),
             jobs,
             done,
@@ -574,8 +582,13 @@ impl Appearances {
     }
     pub fn set_osm_disabled(&mut self, disabled: bool) {
         if self.osm_disabled.swap(disabled, Ordering::SeqCst) != disabled {
-            self.entries.clear();
+            self.reset_roster();
         }
+    }
+    fn reset_roster(&mut self) {
+        self.entries.clear();
+        self.roster.clear();
+        self.pending.clear();
     }
     pub fn clear_cache(&mut self, wake: impl FnOnce() + Send + 'static) -> Result<()> {
         if self.clear_reply.is_some() {
@@ -602,7 +615,7 @@ impl Appearances {
         };
         self.clear_reply = None;
         if result.is_ok() {
-            self.entries.clear();
+            self.reset_roster();
         }
         Some(result)
     }
@@ -612,7 +625,7 @@ impl Appearances {
         own: Option<&str>,
         renderer: &mut crate::renderer::Renderer,
     ) {
-        let active: BTreeMap<_, _> = entities
+        let names = entities
             .tracked
             .values()
             .filter_map(|e| {
@@ -622,12 +635,9 @@ impl Appearances {
                     None
                 }
             })
-            .chain(own)
-            .filter(|name| valid_name(name))
-            .map(|name| (name.to_ascii_lowercase(), name.to_owned()))
-            .collect();
-        self.entries
-            .retain(|name, entry| active.get(name) == Some(&entry.username));
+            .chain(own);
+        self.sync_roster(names);
+        // Workers finish independently of joins, departures and disguises.
         while let Ok(done) = self.done.try_recv() {
             if let Some(entry) = self.entries.get_mut(&done.name)
                 && entry.generation == done.generation
@@ -650,47 +660,89 @@ impl Appearances {
                 }
             }
         }
-        let mut used = BTreeSet::new();
+    }
+
+    fn sync_roster<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        let mut changed = false;
+        let mut count = 0;
+        for name in names.filter(|name| valid_name(name)) {
+            if let Some(saved) = self.roster.get_mut(count) {
+                if saved != name {
+                    saved.clear();
+                    saved.push_str(name);
+                    changed = true;
+                }
+            } else {
+                self.roster.push(name.to_owned());
+                changed = true;
+            }
+            count += 1;
+        }
+        if changed || count != self.roster.len() {
+            self.roster.truncate(count);
+            self.reconcile_roster();
+        }
+        while let Some(job) = self.pending.pop_front() {
+            if let Err(mpsc::TrySendError::Full(job)) = self.jobs.try_send(job) {
+                self.pending.push_front(job);
+                break;
+            }
+        }
+    }
+
+    fn reconcile_roster(&mut self) {
+        // Preserve the original last-name-wins rule and alphabetical slot order.
+        let active: BTreeMap<_, _> = self
+            .roster
+            .iter()
+            .map(|name| (name.to_ascii_lowercase(), name))
+            .collect();
+        self.entries
+            .retain(|name, entry| active.get(name).copied() == Some(&entry.username));
+        self.pending.retain(|job| {
+            self.entries
+                .get(&job.name)
+                .is_some_and(|e| e.generation == job.generation)
+        });
+        let mut used = [false; MAX_PLAYERS];
         for entry in self.entries.values() {
-            used.insert((entry.generation >> 32) as usize);
+            used[(entry.generation >> 32) as usize] = true;
         }
         for (name, username) in active {
             if self.entries.contains_key(&name) {
                 continue;
             }
-            let Some(slot) = (0..MAX_PLAYERS).find(|slot| !used.contains(slot)) else {
+            let Some(slot) = used.iter().position(|taken| !taken) else {
                 break;
             };
             self.next = self.next.wrapping_add(1);
             let generation = ((slot as u64) << 32) | (self.next & 0xffffffff);
-            if self
-                .jobs
-                .try_send(Job {
-                    osm_disabled: self.osm_disabled.load(Ordering::SeqCst),
-                    cache_epoch: self.cache.epoch.load(Ordering::SeqCst),
+            self.pending.push_back(Job {
+                osm_disabled: self.osm_disabled.load(Ordering::SeqCst),
+                cache_epoch: self.cache.epoch.load(Ordering::SeqCst),
+                username: username.clone(),
+                name: name.clone(),
+                generation,
+            });
+            self.entries.insert(
+                name,
+                Entry {
                     username: username.clone(),
-                    name: name.clone(),
                     generation,
-                })
-                .is_ok()
-            {
-                self.entries.insert(
-                    name,
-                    Entry {
-                        username,
-                        generation,
-                        look: None,
-                    },
-                );
-                used.insert(slot);
-            } else {
-                break;
-            }
+                    look: None,
+                },
+            );
+            used[slot] = true;
         }
     }
     pub fn look(&self, name: &str) -> Option<Look> {
+        // Beta names fit on the stack. This also serves nameplates and the map.
+        let mut key = [0; 16];
+        let bytes = key.get_mut(..name.len())?;
+        bytes.copy_from_slice(name.as_bytes());
+        bytes.make_ascii_lowercase();
         self.entries
-            .get(&name.to_ascii_lowercase())
+            .get(std::str::from_utf8(bytes).ok()?)
             .and_then(|e| e.look)
     }
 }

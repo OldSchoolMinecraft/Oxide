@@ -3,6 +3,139 @@
 use super::*;
 
 #[test]
+#[ignore = "GPU: render distance changes reach terrain past the old Far setting"]
+fn extended_render_distance_draws_distant_terrain() -> Result<()> {
+    use crate::settings::{Setting, Settings};
+    use glam::Vec3;
+    let key = (0, 30);
+    let terrain = crate::terrain::Terrain::generate(173, key, 0);
+    let atlas = Atlas::load(None, true)?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (512, 320)))?;
+    renderer.rebuild_column(&terrain, key);
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 68., 8.), Vec3::new(8., 50., 480.));
+    let mut settings = Settings::default();
+    renderer.configure_options(&settings);
+    renderer.update_camera(&camera);
+    assert_eq!(renderer.stats.terrain_draws, 0);
+    for _ in 0..4 {
+        settings.change(Setting::RenderDistance);
+    }
+    renderer.configure_options(&settings);
+    renderer.update_camera(&camera);
+    assert_eq!(renderer.render_distance, 512.);
+    assert!(renderer.stats.terrain_draws > 0);
+    let distant = renderer.capture_image()?;
+    renderer.remove_chunk(key);
+    renderer.update_camera(&camera);
+    assert!(renderer.capture_image()? != distant);
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: fully fogged terrain below the horizon can be skipped"]
+fn fog_culling_preserves_pixels() -> Result<()> {
+    use glam::Vec3;
+    let terrain = crate::terrain::Terrain::generate(173, (0, 0), 3);
+    let atlas = Atlas::load(None, true)?;
+    let mut r = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (512, 320)))?;
+    for &key in terrain.chunks.keys() {
+        r.rebuild_column(&terrain, key);
+    }
+    let mut camera = Camera::new(&terrain);
+    let eye = Vec3::new(8., 68., 8.);
+    camera.look_at(eye, eye + Vec3::new(1., -0.25, 1.));
+    r.render_distance = 32.;
+    // Zero and one both use linear fog in terrain.wgsl. Only one indicates
+    // normal world fog to the CPU, so zero gives a full reference draw.
+    r.fog_color[3] = 0.;
+    r.update_camera(&camera);
+    let draws = r.stats.terrain_draws;
+    let reference = r.capture_image()?;
+    r.fog_color[3] = 1.;
+    r.update_camera(&camera);
+    assert!(r.stats.terrain_draws < draws);
+    assert_eq!(r.capture_image()?, reference);
+    // Changing to underwater fog without moving must invalidate the list.
+    r.fog_color[3] = 0.1;
+    r.update_camera(&camera);
+    assert_eq!(r.stats.terrain_draws, draws);
+    // At a steep downward angle the lower sky plane can still be blue
+    // behind fully fogged terrain. Keep the terrain covering it.
+    let high = Vec3::new(8., 110., 8.);
+    camera.look_at(high, eye);
+    r.set_environment(&terrain, 6000, 0., high);
+    r.set_clouds(false);
+    r.fog_color[3] = 0.;
+    r.update_camera(&camera);
+    let reference = r.capture_image()?;
+    r.fog_color[3] = 1.;
+    r.update_camera(&camera);
+    assert!(r.capture_image()? == reference);
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: cached terrain matches a fresh walk after view and mesh changes"]
+fn terrain_visibility_cache() -> Result<()> {
+    use glam::Vec3;
+    let terrain = crate::terrain::Terrain::generate(173, (0, 0), 3);
+    let atlas = Atlas::load(None, true)?;
+    let mut r = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (512, 320)))?;
+    for &key in terrain.chunks.keys() {
+        r.rebuild_column(&terrain, key);
+    }
+    let mut camera = Camera::new(&terrain);
+    let eye = Vec3::new(8., 68., 8.);
+    let check = |r: &mut Renderer, camera: &Camera| {
+        r.update_camera(camera);
+        assert_eq!(r.camera_position, camera.precise_position());
+        let matrix = camera.relative_matrix(r.size.0 as f32 / r.size.1 as f32);
+        assert!(r.frustum.as_ref() == Some(&Frustum::new(matrix)));
+        let mut expected = Vec::new();
+        let (stats, indices, draws) = r.collect_visible_chunks(&mut expected);
+        assert_eq!(r.visible_chunks, expected);
+        assert_eq!(r.stats.culling, stats);
+        assert_eq!(r.stats.terrain_triangles, indices / 3);
+        assert_eq!(r.stats.terrain_draws, draws);
+    };
+    camera.look_at(eye, eye + Vec3::Z);
+    check(&mut r, &camera);
+    assert!(!r.visible_chunks.is_empty());
+    let original = r.capture_image()?;
+    check(&mut r, &camera);
+    assert_eq!(r.capture_image()?, original);
+    camera.look_at(eye, eye - Vec3::Z);
+    check(&mut r, &camera);
+    camera.set_position((eye + Vec3::X).as_dvec3());
+    check(&mut r, &camera);
+    camera.set_fov(35.);
+    check(&mut r, &camera);
+    r.resize(320, 512);
+    check(&mut r, &camera);
+    r.render_distance = 32.;
+    check(&mut r, &camera);
+    r.frustum_culling = false;
+    check(&mut r, &camera);
+    let key = r.visible_chunks[0].key.0;
+    r.remove_chunk(key);
+    assert!(r.visibility_settings.is_none());
+    assert!(
+        r.visible_chunks_in_depth_order()
+            .iter()
+            .all(|c| c.key.0 != key)
+    );
+    check(&mut r, &camera);
+    r.rebuild_column(&terrain, key);
+    check(&mut r, &camera);
+    r.clear_world();
+    check(&mut r, &camera);
+    assert!(r.visible_chunks.is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "GPU: verifies actual cached sign text pixels against the Beta palette"]
 fn sign_text_palette_matches_java_pixels() -> Result<()> {
     use glam::{IVec3, Vec3};

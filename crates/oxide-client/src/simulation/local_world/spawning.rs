@@ -42,6 +42,7 @@ impl LocalWorld {
                 .entities
                 .values()
                 .filter(|e| e.living().is_some_and(|l| Pass::of(l.species) == pass))
+                .filter(|e| simulated(self.centre, chunk_of(e.position.floor().as_ivec3())))
                 .count();
             let cap = match pass {
                 Pass::Monster => 70,

@@ -91,7 +91,7 @@ impl Renderer {
                     config.view_formats = vec![view];
                 }
             }
-            config.present_mode = wgpu::PresentMode::AutoVsync;
+            config.present_mode = wgpu::PresentMode::AutoNoVsync;
             surface.configure(&device, config);
         }
         // The format the pipelines render through, which is the non-sRGB view
@@ -544,7 +544,7 @@ impl Renderer {
             section_graphs: BTreeMap::new(),
             section_walk: Default::default(),
             visible_chunks: Vec::new(),
-            visibility_current: false,
+            visibility_settings: None,
             entities: DynamicMesh::default(),
             lightning_mesh: DynamicMesh::default(),
             hand: DynamicMesh::default(),

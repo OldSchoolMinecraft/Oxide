@@ -469,6 +469,7 @@ impl LocalWorld {
             .tiles
             .iter()
             .filter(|(_, t)| matches!(t, Tile::Furnace(_) | Tile::Piston(_) | Tile::Spawner(_)))
+            .filter(|&(&(x, _, z), _)| simulated(self.centre, (x >> 4, z >> 4)))
             .filter_map(|(k, _)| self.serials.get(k).map(|&s| (s, *k)))
             .collect();
         order.sort_unstable();

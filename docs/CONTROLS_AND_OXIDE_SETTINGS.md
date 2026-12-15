@@ -1,5 +1,28 @@
 # Controls and Oxide Settings
 
+## Render distance and singleplayer loading
+
+Choose **Render Distance** in **Video Settings** or **Performance**, or press
+**F** in game. The choices are 2, 4, 8, 12, 16, 20, 24, 28 and 32 chunks.
+The default is 16 chunks. The old Far, Normal, Short and Tiny settings still
+load as 16, 8, 4 and 2 chunks.
+
+For the full distance in singleplayer, leave **Local Chunks** on **Auto** in
+**Performance**. Auto keeps up to two extra chunks around the view as you move
+so turning back is cheaper. Low, Medium and High cap loading at 9, 11 and 13
+chunks. Short views still load the nearby area needed for block ticks.
+Multiplayer terrain availability depends on the server.
+
+With **Distant Lands** active, the mod controls the terrain beyond 16 chunks.
+Render Distance adjusts the fog up to the mod's full range at 16 chunks.
+Disable the mod to use the extended full-detail distances.
+
+At 32 chunks you can see up to 512 blocks away. Distant terrain fills in
+progressively after you join. Longer views need more memory, graphics memory
+and disk space for newly explored terrain. Reduce the distance first if the
+game slows down. Raising it leaves the random block tick radius at 9 chunks
+and keeps entities and tile entities within the original simulation area.
+
 ## Mouse sensitivity
 
 Open **Options** from the title or pause menu to adjust **Sensitivity**. The

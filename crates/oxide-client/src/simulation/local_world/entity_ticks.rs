@@ -161,6 +161,9 @@ impl LocalWorld {
     fn loaded_around(&mut self, p: IVec3) -> bool {
         let around = IVec3::new(32, 0, 32);
         let area = (chunk_of(p - around), chunk_of(p + around));
+        if !simulated(self.centre, area.0) || !simulated(self.centre, area.1) {
+            return false;
+        }
         if self.loaded_areas.contains(&area) {
             return true;
         }

@@ -1,14 +1,17 @@
 //! Chunk generation off the game thread. ChunkProviderGenerate.provideChunk depends only on
-//! the seed and the chunk, so a worker makes chunks ahead of the loading; reading the save,
-//! populating and lighting stay on the game thread, in the order they would anyway.
+//! the seed and the chunk. Workers can finish in any order. Only the world thread
+//! installs results, advances Nether decoration state, populates and lights chunks.
 use super::*;
 use std::{
     collections::{HashMap, HashSet},
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Mutex,
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 
 /// How many chunks the worker is asked for at once, so a moving player's old asks don't pile up.
-const IN_FLIGHT: usize = 16;
+const IN_FLIGHT: usize = saving::PREFETCH;
 
 type Job = (Arc<Generator>, ChunkKey);
 
@@ -25,21 +28,31 @@ impl Generating {
     pub(super) fn new() -> Self {
         let (jobs, inbox) = channel::<Job>();
         let (outbox, made) = channel();
-        // Without a worker the sends fail and every chunk is generated on the game thread.
-        let _ = std::thread::Builder::new()
-            .name("chunk generation".into())
-            .spawn(move || {
-                for (generator, key) in inbox {
-                    let started = Instant::now();
-                    let chunk = generator.chunk(key.0, key.1);
-                    if outbox
-                        .send(((generator, key), chunk, started.elapsed()))
-                        .is_err()
-                    {
-                        break;
+        // Leave room for rendering, meshing and save I/O. Only the dequeue is
+        // serialized. If no worker starts, sends fail and we generate locally.
+        let inbox = Arc::new(Mutex::new(inbox));
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        for i in 0..(cores / 3).clamp(1, 4) {
+            let inbox = inbox.clone();
+            let outbox = outbox.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("chunk-generation-{i}"))
+                .spawn(move || {
+                    loop {
+                        let Ok((generator, key)) = inbox.lock().unwrap().recv() else {
+                            break;
+                        };
+                        let started = Instant::now();
+                        let chunk = generator.chunk(key.0, key.1);
+                        if outbox
+                            .send(((generator, key), chunk, started.elapsed()))
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
-                }
-            });
+                });
+        }
         Self {
             jobs,
             made,
@@ -51,11 +64,26 @@ impl Generating {
 
     /// Takes in what the worker has made since.
     pub(super) fn collect(&mut self) {
-        for ((generator, key), chunk, took) in self.made.try_iter() {
-            self.made_total.0 += 1;
-            self.made_total.1 += took;
-            self.asked.remove(&key);
-            self.ready.insert(key, (generator, chunk));
+        while let Ok(result) = self.made.try_recv() {
+            self.accept(result);
+        }
+    }
+
+    fn accept(&mut self, ((generator, key), chunk, took): (Job, Arc<Chunk>, Duration)) {
+        self.made_total.0 += 1;
+        self.made_total.1 += took;
+        self.asked.remove(&key);
+        self.ready.insert(key, (generator, chunk));
+    }
+
+    /// Only used when opening the world, never from a gameplay frame.
+    pub(super) fn wait_for(&mut self, key: ChunkKey) {
+        while self.asked.contains(&key) {
+            let Ok(result) = self.made.recv() else {
+                self.asked.clear();
+                break;
+            };
+            self.accept(result);
         }
     }
 

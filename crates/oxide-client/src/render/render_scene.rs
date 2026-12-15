@@ -233,6 +233,7 @@ impl SectionWalk {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Frustum([Vec4; 6]);
 impl Frustum {
     pub fn new(matrix: Mat4) -> Self {
@@ -240,6 +241,20 @@ impl Frustum {
         let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
         // WGPU clip space is -w <= x,y <= w and 0 <= z <= w.
         Self([w + x, w - x, w + y, w - y, z, w - z])
+    }
+    /// Extend the four side planes to 1.25 times the view width and height,
+    /// leaving the near and far planes alone.
+    fn padded(&self) -> Self {
+        let [left, right, bottom, top, near, far] = self.0;
+        let margin = (left + right) * 0.125;
+        Self([
+            left + margin,
+            right + margin,
+            bottom + margin,
+            top + margin,
+            near,
+            far,
+        ])
     }
     pub fn contains(&self, bounds: Bounds) -> bool {
         self.0.iter().all(|plane| {
@@ -312,7 +327,10 @@ pub struct WaterBatch {
     pub limit: Option<u32>,
     free: Vec<Range<u32>>,
     dirty: bool,
-    last_position: Option<Vec3>,
+    /// Distance sorting tolerates a quarter block of movement. The view used
+    /// to select visible sections can be newer than the last sort.
+    sort_position: Option<Vec3>,
+    last_view: Option<(Vec3, Frustum, f32)>,
     visible: Vec<Option<SectionPos>>,
     visible_scratch: Vec<Option<SectionPos>>,
     sort_keys: Vec<u64>,
@@ -426,26 +444,64 @@ impl WaterBatch {
         self.dirty = true;
         true
     }
-    pub fn prepare(&mut self, position: Vec3, frustum: &Frustum) -> bool {
+    fn select_sections(&mut self, position: Vec3, frustum: &Frustum, distance: f32, pad: bool) {
+        let fringe = pad.then(|| frustum.padded());
         self.visible_scratch.clear();
         self.visible_scratch
             .extend(self.entries.iter().filter_map(|(&key, entry)| {
-                entry
-                    .source
-                    .bounds
-                    .filter(|&bounds| frustum.contains(bounds))
-                    .map(|_| key)
+                let b = entry.source.bounds?;
+                // Match the horizontal terrain cutoff. Keep a section if any part
+                // of its water intersects the range, even at an exact boundary.
+                let in_range = b.min.x <= position.x + distance
+                    && b.max.x >= position.x - distance
+                    && b.min.z <= position.z + distance
+                    && b.max.z >= position.z - distance;
+                (in_range
+                    && (frustum.contains(b) || fringe.as_ref().is_some_and(|f| f.contains(b))))
+                .then_some(key)
             }));
+    }
+
+    pub fn prepare(&mut self, position: Vec3, frustum: &Frustum, distance: f32) -> bool {
+        let view = (position, *frustum, distance);
+        if !self.dirty && self.last_view == Some(view) {
+            return false;
+        }
+        let same_distance = self.last_view.is_some_and(|(_, _, d)| d == distance);
+        self.last_view = Some(view);
+        self.select_sections(position, frustum, distance, false);
         if !self.dirty
             && self.visible == self.visible_scratch
             && self
-                .last_position
+                .sort_position
                 .is_some_and(|last| last.distance_squared(position) < 0.0625)
         {
             return false;
         }
+        if !self.dirty
+            && same_distance
+            && self.sort_position == Some(position)
+            && !self.visible_scratch.is_empty()
+        {
+            // Turning in place does not change triangle depth order. Keep a
+            // small fringe ready for the next turn. Both lists are in map
+            // order, so one forward scan proves every visible section is in
+            // the uploaded batch. Trim it again when zooming or looking away.
+            let mut uploaded = self.visible.iter();
+            if self
+                .visible_scratch
+                .iter()
+                .all(|key| uploaded.any(|old| old == key))
+            {
+                if self.visible_scratch.len() * 4 >= self.visible.len() * 3 {
+                    return false;
+                }
+            } else {
+                self.select_sections(position, frustum, distance, true);
+            }
+        }
         std::mem::swap(&mut self.visible, &mut self.visible_scratch);
-        self.last_position = Some(position);
+        self.sort_position = Some(position);
         self.dirty = false;
         self.sort_keys.clear();
         self.triangles.clear();

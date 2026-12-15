@@ -14,7 +14,7 @@ use crate::{
     world_tick::Weather,
 };
 use glam::{DVec3, IVec3};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type ChunkKey = (i32, i32);
 
@@ -202,7 +202,9 @@ fn damage_dropped(id: u8, meta: u8) -> u16 {
 #[derive(Default)]
 pub struct Ticks {
     due: BTreeMap<(i64, u64), (IVec3, u8)>,
-    pending: HashSet<(IVec3, u8)>,
+    /// A vein can schedule hundreds of gravel ticks. Keep duplicate checks
+    /// local so growing one chunk's set never rehashes the entire load area.
+    pending: HashMap<ChunkKey, HashSet<(IVec3, u8)>>,
     serial: u64,
     /// The table size BlockRedstoneWire's static HashSet has grown to (0 for Java's 16).
     pub(crate) wire_capacity: u32,
@@ -486,7 +488,7 @@ impl<L: Level> Blocks<'_, L> {
         }
         let time = self.level.time() + delay;
         let ticks = self.level.ticks();
-        if ticks.pending.insert((p, id)) {
+        if ticks.pending.entry(key(p)).or_default().insert((p, id)) {
             ticks.serial += 1;
             ticks.due.insert((time, ticks.serial), (p, id));
         }
@@ -516,7 +518,11 @@ impl<L: Level> Blocks<'_, L> {
                 break;
             }
             let (p, id) = entry.remove();
-            ticks.pending.remove(&(p, id));
+            let pending = ticks.pending.get_mut(&key(p)).expect("scheduled tick");
+            pending.remove(&(p, id));
+            if pending.is_empty() {
+                ticks.pending.remove(&key(p));
+            }
             let loaded = self.chunks_exist(p - IVec3::splat(8), p + IVec3::splat(8));
             // BlockSand.tryToFall has nowhere to fall to.
             let resting = loaded

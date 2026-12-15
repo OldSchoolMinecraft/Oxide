@@ -257,8 +257,8 @@ impl Pass {
                     draw_dynamic(&mut pass, &chunk.full);
                 }
             } else {
-                for (_, key) in renderer.visible_chunks_in_depth_order().iter() {
-                    draw_dynamic(&mut pass, &renderer.chunks[key].full);
+                for chunk in renderer.visible_chunks_in_depth_order().iter() {
+                    draw_dynamic(&mut pass, &renderer.chunks[&chunk.key].full);
                 }
             }
             if let SceneDraw::Terrain(Some(entities)) = draw {

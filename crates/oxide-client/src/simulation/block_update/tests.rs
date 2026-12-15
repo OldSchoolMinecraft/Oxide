@@ -249,4 +249,13 @@ fn block_queued_once_per_tick() {
     w.schedule(p, block::SAND);
     w.schedule(p, block::GRAVEL);
     assert_eq!(area.ticks().due.len(), 2);
+    assert_eq!(area.ticks().pending.len(), 1);
+    run(&mut area, 3);
+    // Landing schedules one fresh check at the new position.
+    let landed = IVec3::new(4, 64, 4);
+    assert_eq!(area.block(landed).0, block::SAND);
+    assert_eq!(area.ticks().pending[&(0, 0)].len(), 1);
+    assert!(area.ticks().pending[&(0, 0)].contains(&(landed, block::SAND)));
+    run(&mut area, 3);
+    assert!(area.ticks().pending.is_empty());
 }

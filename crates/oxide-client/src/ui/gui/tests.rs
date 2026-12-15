@@ -1329,6 +1329,11 @@ fn performance_controls_fit() {
     let mut gui = Gui::new(true);
     gui.screen = Screen::Performance;
     let entries = buttons(&gui, 320., 240.);
+    assert!(
+        !entries
+            .iter()
+            .any(|b| b.label.starts_with("World Resolution"))
+    );
     let done = entries
         .iter()
         .find(|entry| entry.action == Action::SettingsDone)
@@ -1350,6 +1355,9 @@ fn performance_controls_fit() {
             .unwrap()
             .rect;
         assert_eq!(y, performance_grid_top(240.) + (index / 2) as f32 * 24.);
+        if setting == Setting::DebugPerformance {
+            assert_eq!((x, width), (slider.rect[0], slider.rect[2]));
+        }
         assert!(y + height <= slider.rect[1]);
         assert_eq!(
             gui.click([x + width / 2., y + height / 2.], (320, 240)),
@@ -1445,7 +1453,7 @@ fn performance_and_video_hover_hints() {
     );
     gui.screen = Screen::Performance;
     let size = (320, 240);
-    let hovered = over(&gui, Action::Change(Setting::RenderScale), 320., 240.);
+    let hovered = over(&gui, Action::Change(Setting::RenderDistance), 320., 240.);
     let plain = gui.build(size, [1., 1.], &widths, None).vertices.len();
     assert!(gui.build(size, hovered, &widths, None).vertices.len() > plain);
     assert!(hint_lines(&gui, &b, 320., 240., [1., 1.]).is_none());

@@ -11,23 +11,33 @@ impl Renderer {
             self.atmosphere
                 .update(&self.device, &self.queue, camera, self.size, ticks);
         self.stats.atmosphere_ms = atmosphere_started.elapsed().as_secs_f64() * 1000.;
-        self.camera_position = camera.precise_position();
+        let position = camera.precise_position();
         let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
-        self.frustum = Some(Frustum::new(relative));
-        #[cfg(not(target_arch = "wasm32"))]
-        self.prepare_lod(camera);
+        let frustum = Frustum::new(relative);
         let visibility_started = web_time::Instant::now();
-        let mut visible = std::mem::take(&mut self.visible_chunks);
-        let indices;
-        (self.stats.culling, indices) = self.collect_visible_chunks(&mut visible);
-        self.visible_chunks = visible;
-        self.visibility_current = true;
-        self.stats.total_chunks = self.chunks.len();
-        self.stats.visible_chunks = self.visible_chunks.len();
-        self.stats.terrain_triangles = (indices + self.index_count as usize) / 3;
-        self.stats.terrain_draws = self.visible_chunks.len() + usize::from(self.index_count > 0);
+        let settings = self.visibility_options();
+        // Exact comparisons include zoom, bobbing, portal warp and aspect changes.
+        // Keep updating uniforms, animated meshes and water even on a cache hit.
+        if self.visibility_settings != Some(settings)
+            || self.camera_position != position
+            || self.frustum.as_ref() != Some(&frustum)
+        {
+            self.camera_position = position;
+            self.frustum = Some(frustum);
+            let mut visible = std::mem::take(&mut self.visible_chunks);
+            let (culling, indices, draws) = self.collect_visible_chunks(&mut visible);
+            self.visible_chunks = visible;
+            self.visibility_settings = Some(settings);
+            self.stats.culling = culling;
+            self.stats.total_chunks = self.chunks.len();
+            self.stats.visible_chunks = self.visible_chunks.len();
+            self.stats.terrain_triangles = (indices + self.index_count as usize) / 3;
+            self.stats.terrain_draws = draws + usize::from(self.index_count > 0);
+        }
         self.stats.water_triangles = self.water_mesh.count as usize / 3;
         self.stats.visibility_ms = visibility_started.elapsed().as_secs_f64() * 1000.;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prepare_lod(camera);
         #[cfg(debug_assertions)]
         if let Some(mut pipeline) = self.prism_terrain.take() {
             if pipeline.dimension == self.debug_dimension && !self.anaglyph {
@@ -156,12 +166,7 @@ impl Renderer {
         }
         // Every opaque face before any alpha-tested one: a pipeline that can
         // discard turns off hidden-surface removal on Apple GPUs.
-        // One map lookup per section serves both pipelines.
-        let visible: Vec<&ChunkMesh> = self
-            .visible_chunks_in_depth_order()
-            .iter()
-            .map(|(_, key)| &self.chunks[key])
-            .collect();
+        let visible = self.visible_chunks_in_depth_order();
         // Buffers stay bound across both pipelines; a page's buffers are
         // bound again only when the next section lies in another page.
         let mut bound = None;
@@ -170,7 +175,7 @@ impl Renderer {
             (&self.chunk_pipeline, true),
         ] {
             pass.set_pipeline(pipeline);
-            for gpu in &visible {
+            for gpu in visible.iter() {
                 let range = if alpha_tested {
                     gpu.cutout_start..gpu.count
                 } else {
@@ -179,8 +184,8 @@ impl Renderer {
                 if range.is_empty() {
                     continue;
                 }
-                let storage = gpu.storage.as_ref().unwrap();
-                self.chunk_pages.draw(&mut pass, &mut bound, storage, range);
+                self.chunk_pages
+                    .draw(&mut pass, &mut bound, &gpu.storage, range);
             }
         }
         // The land a mod has drawn beyond the chunks, where there is none of them.
@@ -363,7 +368,7 @@ impl Renderer {
 
     /// EntityRenderer.renderWorld calls renderSky only at Far and Normal, and renderSky
     /// draws nothing in the Nether: no sky planes, sunrise, sun, moon or stars.
-    fn sky_drawn(&self) -> bool {
+    pub(super) fn sky_drawn(&self) -> bool {
         self.atmosphere.enabled && self.storm.1 < 2
     }
     fn draw_effects(&self, pass: &mut wgpu::RenderPass<'_>) {

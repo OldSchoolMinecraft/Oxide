@@ -2447,7 +2447,7 @@ fn option_hints_and_player_list_render() -> Result<()> {
                 [w / 2. + 80., video_top + 6. * 24. + 10.],
             ),
             (
-                "performance-resolution",
+                "performance-distance",
                 Screen::Performance,
                 [w / 2. - 80., performance_top + 10.],
             ),
