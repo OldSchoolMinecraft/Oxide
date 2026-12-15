@@ -4047,6 +4047,31 @@ fn player_status_marks_only_other_players() -> Result<()> {
     session.advance_remote_emotes(now);
     assert!(!classic(&session, 8) && classic(&session, 9));
 
+    // The server's word that a player plays on Oxide, on that player alone and never our own.
+    use crate::hydra::channel::FLAG_OXIDE;
+    for entity in [7, 9, 10, 12] {
+        session.hydra_player_status(entity, FLAG_OXIDE, "");
+    }
+    session.advance_remote_emotes(now);
+    let oxide = |session: &Session, id: i32| {
+        session
+            .entities
+            .tracked
+            .get(&id)
+            .is_some_and(|entity| entity.oxide_client)
+    };
+    assert!(oxide(&session, 9) && oxide(&session, 10));
+    assert!(!oxide(&session, 7), "our own nameplate is not drawn");
+    assert!(!oxide(&session, 12), "only players are marked");
+    assert!(!oxide(&session, 8));
+    assert!(!classic(&session, 9), "the walk went with its flag");
+    session.hydra_player_status(10, 0, "");
+    session.advance_remote_emotes(now);
+    assert!(
+        !oxide(&session, 10),
+        "a channel that ended unmarks its player"
+    );
+
     // Permissions count only while the server's channel is there to take them back.
     session.hydra_permissions(vec!["oxide.*".into()]);
     assert!(!session.hydra_open());
@@ -4054,16 +4079,16 @@ fn player_status_marks_only_other_players() -> Result<()> {
     Ok(())
 }
 
-/// A player the server has a status for is on the Oxide client, and their name is marked:
-/// with the Oxide flag from a server that passes it on, or with any other from one that
-/// does not. Never this client's own player, and never a mob.
+/// A player whose status from the server has the Oxide flag is on the Oxide client, and
+/// their name is marked. A status without it, for the walk or a pet, is another client's
+/// and marks nobody. Never this client's own player, and never a mob.
 #[test]
-fn a_player_with_a_status_is_on_the_oxide_client() -> Result<()> {
+fn a_player_the_server_flags_is_on_the_oxide_client() -> Result<()> {
     use crate::hydra::channel::{FLAG_CLASSIC_WALK, FLAG_OXIDE};
     let (mut session, _packets, _sent, _peer) = packet_session()?;
     let now = Instant::now();
     session.entities.own_id = Some(7);
-    for (id, name) in [(7, "Me"), (8, "Oxide"), (9, "Older"), (10, "Vanilla")] {
+    for (id, name) in [(7, "Me"), (8, "Oxide"), (9, "Other"), (10, "Vanilla")] {
         spawn_player(&mut session, id, name, now)?;
     }
     session.entities.apply(
@@ -4094,7 +4119,11 @@ fn a_player_with_a_status_is_on_the_oxide_client() -> Result<()> {
             .get(&id)
             .is_some_and(|entity| entity.oxide_client)
     };
-    assert!(marked(&session, 8) && marked(&session, 9));
+    assert!(marked(&session, 8));
+    assert!(
+        !marked(&session, 9),
+        "a status without the flag is another client's"
+    );
     assert!(!marked(&session, 10), "the server said nothing of them");
     assert!(!marked(&session, 7) && !marked(&session, 12));
     // The status waits for a player not yet in view, and outlasts one sent again.
@@ -4105,7 +4134,7 @@ fn a_player_with_a_status_is_on_the_oxide_client() -> Result<()> {
     // Their channel ended: the server takes the status back.
     session.hydra_player_status(8, 0, "");
     session.advance_remote_emotes(now);
-    assert!(!marked(&session, 8) && marked(&session, 9));
+    assert!(!marked(&session, 8) && marked(&session, 11));
     Ok(())
 }
 

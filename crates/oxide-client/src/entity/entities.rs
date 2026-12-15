@@ -134,7 +134,8 @@ pub struct Entity {
     /// The player walks with the classic animation: this client's own setting for its player,
     /// and what a Hydra server passes on for the others.
     pub classic_walk: bool,
-    /// A Hydra server says this player is on the Oxide client: their name is marked.
+    /// Another player a Hydra server says is on the Oxide client
+    /// (`hydra::channel::FLAG_OXIDE`): their name is marked. Never this client's own player.
     pub oxide_client: bool,
 }
 

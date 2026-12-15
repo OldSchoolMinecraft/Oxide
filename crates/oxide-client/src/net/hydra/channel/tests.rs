@@ -113,6 +113,20 @@ fn status_and_permissions_round_trip() -> Result<()> {
         })
     );
 
+    // The server's mark for an Oxide player, as ChannelProtocol.FLAG_OXIDE, in the status it
+    // sends of them.
+    assert_eq!(FLAG_OXIDE, 4);
+    let bytes = server::player_status(12, FLAG_OXIDE | FLAG_CLASSIC_WALK);
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(
+        decode(&frame)?,
+        Some(Event::PlayerStatus {
+            entity: 12,
+            flags: FLAG_OXIDE | FLAG_CLASSIC_WALK,
+            pet_name: String::new()
+        })
+    );
+
     // A pet's name goes both ways as it was typed, color codes and all.
     let named = ClientStatus {
         classic_walk: false,

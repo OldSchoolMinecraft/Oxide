@@ -33,10 +33,11 @@ struct PlayerStatus {
     pet_told: Option<sync::Told>,
 }
 
-/// `hydra::channel`'s `FLAG_CLASSIC_WALK`, `FLAG_PET_YOUNG`, `PET_MASK` and `PET_SHIFT`, which
-/// the browser build has no channel module for.
+/// `hydra::channel`'s `FLAG_CLASSIC_WALK`, `FLAG_PET_YOUNG`, `FLAG_OXIDE`, `PET_MASK` and
+/// `PET_SHIFT`, which the browser build has no channel module for.
 const FLAG_CLASSIC_WALK: u32 = 1;
 const FLAG_PET_YOUNG: u32 = 2;
+const FLAG_OXIDE: u32 = 4;
 const PET_MASK: u32 = 0xFF00;
 const PET_SHIFT: u32 = 8;
 
@@ -200,22 +201,24 @@ impl Session {
 
     /// Copies each player's status onto its entity, as `pose_remote_players` does emotes.
     ///
-    /// A player the server has a status for is on the Oxide client, whichever flags it holds:
-    /// no other client opens the channel a status comes from. A server that passes the
-    /// Oxide flag on (`hydra::channel::FLAG_OXIDE`) has one for every such player; an older
-    /// one only for those with a pet or the classic walk.
+    /// A player is on the Oxide client when the server's status for them says so
+    /// (`hydra::channel::FLAG_OXIDE`): the server sets that bit itself for a client that named
+    /// itself Oxide, so a status without it, for a pet or the classic walk, is another
+    /// client's. A server from before the bit marks nobody.
     pub(super) fn apply_player_status(&mut self) {
         let players = &self.hydra_status.players;
         let own = self.entities.own_id;
         for (id, entity) in &mut self.entities.tracked {
-            let status = players
-                .get(id)
-                .filter(|_| Some(*id) != own && matches!(entity.kind, Kind::Player(_)));
-            let classic = status.is_some_and(|status| status.flags & FLAG_CLASSIC_WALK != 0);
+            let flags = if Some(*id) != own && matches!(entity.kind, Kind::Player(_)) {
+                players.get(id).map_or(0, |status| status.flags)
+            } else {
+                0
+            };
+            let classic = flags & FLAG_CLASSIC_WALK != 0;
             if entity.classic_walk != classic {
                 entity.classic_walk = classic;
             }
-            let oxide = status.is_some();
+            let oxide = flags & FLAG_OXIDE != 0;
             if entity.oxide_client != oxide {
                 entity.oxide_client = oxide;
             }
