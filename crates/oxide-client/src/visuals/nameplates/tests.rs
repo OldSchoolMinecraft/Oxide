@@ -57,6 +57,89 @@ fn labels_obey_visibility_rules() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A player on the Oxide client has an omega before their name, in both passes, and the
+/// label is that much wider.
+#[test]
+fn an_oxide_players_name_has_the_omega_before_it() -> anyhow::Result<()> {
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    entities.apply(
+        Update::Spawn {
+            id: 1,
+            kind: Kind::Player("Test".into()),
+            position: DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    let build_it = |entities: &Entities| {
+        build(
+            entities,
+            now,
+            DVec3::new(0., 0., 4.),
+            -Vec3::Z,
+            &[6; 256],
+            false,
+        )
+    };
+    // The background's width in label pixels: its first two corners are its bottom ones.
+    let wide = |mesh: &Mesh| {
+        let corner = |i: usize| Vec3::from_array(mesh.vertices[i].position);
+        ((corner(1) - corner(0)).length() / (1.6 / 60.)).round()
+    };
+    let marks = |mesh: &Mesh| {
+        mesh.vertices
+            .iter()
+            .filter(|v| v.tile == MARK_TILE)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let plain = build_it(&entities);
+    assert!(marks(&plain.0).is_empty() && marks(&plain.1).is_empty());
+    assert_eq!(wide(&plain.0), 4. * 6. + 2.);
+
+    entities.tracked.get_mut(&1).unwrap().oxide_client = true;
+    let (ghost, visible) = build_it(&entities);
+    assert_eq!(wide(&ghost), 4. * 6. + 2. + MARK_ADVANCE);
+    for (mesh, before, alpha) in [(&ghost, &plain.0, 0.125), (&visible, &plain.1, 1.)] {
+        let mark = marks(mesh);
+        assert_eq!(mark.len(), OMEGA.len() * 4);
+        assert_eq!(mesh.vertices.len(), before.vertices.len() + mark.len());
+        assert_eq!(mesh.indices.len(), before.indices.len() + OMEGA.len() * 6);
+        assert!(
+            mark.iter()
+                .all(|v| v.mode == 12. && v.tint == MARK_COLOR && v.shade == alpha)
+        );
+        // The letters are still the font's, and none of them is taken for the mark.
+        assert_eq!(
+            mesh.vertices.iter().filter(|v| v.mode == 13.).count(),
+            before.vertices.iter().filter(|v| v.mode == 13.).count()
+        );
+    }
+    // The omega stands left of every letter.
+    let right = (-Vec3::Z).cross(Vec3::Y);
+    let along = |v: &crate::mesh::Vertex| Vec3::from_array(v.position).dot(right);
+    let mark_end = marks(&visible).iter().map(along).fold(f32::MIN, f32::max);
+    let name_start = visible
+        .vertices
+        .iter()
+        .filter(|v| v.mode == 13.)
+        .map(along)
+        .fold(f32::MAX, f32::min);
+    assert!(mark_end < name_start);
+
+    // Sneaking, it is as faint as the name.
+    entities.tracked.get_mut(&1).unwrap().metadata.insert(0, 2);
+    let (ghost, visible) = build_it(&entities);
+    assert!(ghost.indices.is_empty());
+    let mark = marks(&visible);
+    assert_eq!(mark.len(), OMEGA.len() * 4);
+    assert!(mark.iter().all(|v| v.shade == 0.125));
+    Ok(())
+}
+
 /// RenderLiving.passSpecialRender: only with the debug screen up, and only on mobs.
 #[test]
 fn debug_screen_tags_mobs_with_their_ids() -> anyhow::Result<()> {

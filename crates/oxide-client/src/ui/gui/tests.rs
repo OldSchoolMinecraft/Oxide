@@ -324,6 +324,38 @@ fn chat_links_need_confirmation() {
     gui.scroll_chat(i32::MIN);
     assert_eq!(gui.scroll, 0);
 }
+/// A Bukkit server sends a long message as several chat lines, cutting an address where
+/// the line is full. Either piece opens the whole address.
+#[test]
+fn a_link_the_server_wrapped_opens_whole_from_either_line() {
+    let mut gui = super::Gui::new(false);
+    gui.open_chat(false);
+    let url = "https://example.com/gallery/album/2026/screenshots/oxide-client-far-lands.png";
+    let now = std::time::Instant::now();
+    let chat: std::collections::VecDeque<_> =
+        crate::chat_links::tests::bukkit_wrap(&format!("<LeowFlow> look at this {url}"))
+            .into_iter()
+            .map(|line| (line, now))
+            .collect();
+    assert_eq!(chat.len(), 2);
+    let size = (320, 240);
+    gui.build(size, [0.; 2], &[6; 256], Some(&chat));
+    let hits = gui.chat_link_hits.borrow().clone();
+    let rows: std::collections::BTreeSet<_> = hits.iter().map(|(rect, _)| rect[1] as i32).collect();
+    assert!(rows.len() >= 2, "the address is on more than one row");
+    for (rect, link) in hits {
+        assert_eq!(link, url);
+        assert_eq!(
+            gui.click_chat_link([rect[0] + 1., rect[1] + 1.], size),
+            Some(super::ChatLink::Web)
+        );
+        assert_eq!(gui.pending_link.take().as_deref(), Some(url));
+    }
+    // With Web Links off nothing links, joined or not.
+    gui.options.chat_links = false;
+    gui.build(size, [0.; 2], &[6; 256], Some(&chat));
+    assert!(gui.chat_link_hits.borrow().is_empty());
+}
 #[test]
 fn chat_preferences_apply() {
     let mut gui = Gui::new(false);

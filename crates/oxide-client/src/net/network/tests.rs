@@ -1117,6 +1117,7 @@ fn rei_minimap_access_is_connection_scoped() -> Result<()> {
 
 #[test]
 fn self_disguise_needs_server_confirmation() -> Result<()> {
+    use crate::entities::Kind;
     let (mut session, packets, sent, _peer) = packet_session()?;
     for message in [
         "/md pig",
@@ -1130,21 +1131,52 @@ fn self_disguise_needs_server_confirmation() -> Result<()> {
     for (message, expected) in [
         (
             "§a[MobDisguise] §fYou have been disguised as a pig!",
-            Some(90),
+            Some(Kind::Mob(90)),
         ),
-        ("[MobDisguise] Invalid mob type!", Some(90)),
-        ("[MobDisguise] You have been disguised as a cow!", Some(92)),
+        ("[MobDisguise] Invalid mob type!", Some(Kind::Mob(90))),
+        (
+            "[MobDisguise] You have been disguised as a cow!",
+            Some(Kind::Mob(92)),
+        ),
         (
             "[MobDisguise] You have been changed back to human form!",
             None,
         ),
         (
             "[MobDisguise] You are currently disguised as a wolf",
-            Some(95),
+            Some(Kind::Mob(95)),
         ),
         ("[MobDisguise] You are currently NOT disguised!", None),
-        ("[MobDisguise] You have been disguised as a pig!", Some(90)),
-        ("[MobDisguise] You have disguised as player Notch", None),
+        (
+            "[MobDisguise] You have been disguised as a pig!",
+            Some(Kind::Mob(90)),
+        ),
+        // `/md p Notch`: another player, in the mob's place.
+        (
+            "[MobDisguise] You have disguised as player Notch",
+            Some(Kind::Player("Notch".into())),
+        ),
+        // Not a name the game could hold: the disguise before it stands.
+        (
+            "[MobDisguise] You have disguised as player No tch!",
+            Some(Kind::Player("Notch".into())),
+        ),
+        (
+            "§a[MobDisguise] §fYou are currently disguised as player Leow_Flow1",
+            Some(Kind::Player("Leow_Flow1".into())),
+        ),
+        (
+            "[MobDisguise] You have undisguised as a different player and returned back to normal!",
+            None,
+        ),
+        (
+            "[MobDisguise] You have disguised as player Notch",
+            Some(Kind::Player("Notch".into())),
+        ),
+        (
+            "[MobDisguise] You have been disguised as a cow!",
+            Some(Kind::Mob(92)),
+        ),
     ] {
         deliver(&mut session, &packets, Packet::Chat(message.into()))?;
         assert_eq!(session.own_disguise, expected, "{message}");
@@ -1161,6 +1193,69 @@ fn self_disguise_needs_server_confirmation() -> Result<()> {
         sent.try_recv().is_err(),
         "self disguise must not send game commands"
     );
+    Ok(())
+}
+
+/// A Bukkit server wraps a chat line that is too long into two, and MobDisguise's word
+/// that a player disguise is off is too long: it is read from both lines together.
+#[test]
+fn self_disguise_reads_messages_the_server_wrapped() -> Result<()> {
+    use crate::{chat_links::tests::bukkit_wrap, entities::Kind};
+    let (mut session, packets, _sent, _peer) = packet_session()?;
+    let notch = Some(Kind::Player("Notch".into()));
+    let back = bukkit_wrap(
+        "[MobDisguise] You have undisguised as a different player and returned back to normal!",
+    );
+    assert_eq!(
+        back,
+        [
+            "[MobDisguise] You have undisguised as a different player and ",
+            "returned back to normal!"
+        ]
+    );
+    // `deliver` ends with a chat line of its own, so lines that belong together are sent
+    // ahead of it, and the last of them delivered.
+    for prefix in ["", "§a"] {
+        deliver(
+            &mut session,
+            &packets,
+            Packet::Chat("[MobDisguise] You have disguised as player Notch".into()),
+        )?;
+        assert_eq!(session.own_disguise, notch);
+        deliver(
+            &mut session,
+            &packets,
+            Packet::Chat(format!("{prefix}{}", back[0])),
+        )?;
+        assert_eq!(session.own_disguise, notch, "half the message says nothing");
+        packets.send(Packet::Chat(format!("{prefix}{}", back[0])))?;
+        deliver(
+            &mut session,
+            &packets,
+            Packet::Chat(format!("{prefix}{}", back[1])),
+        )?;
+        assert_eq!(session.own_disguise, None);
+    }
+    // A name wide enough to be cut is read whole as well.
+    let wide = bukkit_wrap("[MobDisguise] You are currently disguised as player WWWWWWWW_MMMMMMM");
+    assert_eq!(wide.len(), 2, "{wide:?}");
+    packets.send(Packet::Chat(wide[0].clone()))?;
+    deliver(&mut session, &packets, Packet::Chat(wide[1].clone()))?;
+    assert_eq!(
+        session.own_disguise,
+        Some(Kind::Player("WWWWWWWW_MMMMMMM".into()))
+    );
+    // The end of that message after a line that is not its start is nothing, and a
+    // message of its own straight after a full line is still read.
+    deliver(&mut session, &packets, Packet::Chat(back[1].clone()))?;
+    assert!(session.own_disguise.is_some());
+    packets.send(Packet::Chat(back[0].clone()))?;
+    deliver(
+        &mut session,
+        &packets,
+        Packet::Chat("[MobDisguise] You have been disguised as a pig!".into()),
+    )?;
+    assert_eq!(session.own_disguise, Some(Kind::Mob(90)));
     Ok(())
 }
 
@@ -3800,14 +3895,22 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     assert_eq!(
         statuses,
         [
-            // A young tabby is pet 3.
+            // A young tabby is pet 3. Every status says the client is Oxide.
             (
                 "Oxide".to_owned(),
                 version.clone(),
-                channel::FLAG_CLASSIC_WALK | channel::FLAG_PET_YOUNG | 3 << channel::PET_SHIFT,
+                channel::FLAG_OXIDE
+                    | channel::FLAG_CLASSIC_WALK
+                    | channel::FLAG_PET_YOUNG
+                    | 3 << channel::PET_SHIFT,
                 "&6Tibbles".to_owned()
             ),
-            ("Oxide".to_owned(), version, 0, String::new())
+            (
+                "Oxide".to_owned(),
+                version,
+                channel::FLAG_OXIDE,
+                String::new()
+            )
         ]
     );
     Ok(())
@@ -3948,6 +4051,61 @@ fn player_status_marks_only_other_players() -> Result<()> {
     session.hydra_permissions(vec!["oxide.*".into()]);
     assert!(!session.hydra_open());
     assert!(!session.permitted("oxide.staff.flight"));
+    Ok(())
+}
+
+/// A player the server has a status for is on the Oxide client, and their name is marked:
+/// with the Oxide flag from a server that passes it on, or with any other from one that
+/// does not. Never this client's own player, and never a mob.
+#[test]
+fn a_player_with_a_status_is_on_the_oxide_client() -> Result<()> {
+    use crate::hydra::channel::{FLAG_CLASSIC_WALK, FLAG_OXIDE};
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    for (id, name) in [(7, "Me"), (8, "Oxide"), (9, "Older"), (10, "Vanilla")] {
+        spawn_player(&mut session, id, name, now)?;
+    }
+    session.entities.apply(
+        crate::entities::Update::Spawn {
+            id: 12,
+            kind: crate::entities::Kind::Mob(90),
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    for (entity, flags) in [
+        (7, FLAG_OXIDE),
+        (8, FLAG_OXIDE),
+        (9, FLAG_CLASSIC_WALK),
+        (11, FLAG_OXIDE),
+        (12, FLAG_OXIDE),
+    ] {
+        session.hydra_player_status(entity, flags, "");
+    }
+    session.advance_remote_emotes(now);
+    let marked = |session: &Session, id: i32| {
+        session
+            .entities
+            .tracked
+            .get(&id)
+            .is_some_and(|entity| entity.oxide_client)
+    };
+    assert!(marked(&session, 8) && marked(&session, 9));
+    assert!(!marked(&session, 10), "the server said nothing of them");
+    assert!(!marked(&session, 7) && !marked(&session, 12));
+    // The status waits for a player not yet in view, and outlasts one sent again.
+    spawn_player(&mut session, 11, "Late", now)?;
+    spawn_player(&mut session, 8, "Oxide", now)?;
+    session.advance_remote_emotes(now);
+    assert!(marked(&session, 11) && marked(&session, 8));
+    // Their channel ended: the server takes the status back.
+    session.hydra_player_status(8, 0, "");
+    session.advance_remote_emotes(now);
+    assert!(!marked(&session, 8) && marked(&session, 9));
     Ok(())
 }
 

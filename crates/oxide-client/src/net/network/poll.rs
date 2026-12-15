@@ -387,8 +387,13 @@ impl Session {
                     self.minimap_access = Some(access);
                     self.minimap_welcome_until = None;
                 }
-                if let Some(disguise) = self_disguise_message(&message) {
-                    self.own_disguise = disguise;
+                // The line by itself, and then the message it may be the end of:
+                // MobDisguise's word that a player disguise is off is too long for one line.
+                let whole = self.whole_chat(&message, Instant::now());
+                for text in [message.as_str(), whole.as_str()] {
+                    if let Some(disguise) = self_disguise_message(text) {
+                        self.own_disguise = disguise;
+                    }
                 }
                 println!("Server: {}", crate::auto_login::redact(&message));
                 self.chat.push_back((message, Instant::now()));
@@ -537,6 +542,41 @@ impl Session {
         }
         self.entities.apply_world(update, now, &self.terrain)?;
         Ok(())
+    }
+
+    /// `message` with the chat lines before it that it carries on, as the one message the
+    /// server wrapped; by itself when it starts a message of its own. Without colour codes.
+    fn whole_chat(&mut self, message: &str, now: Instant) -> String {
+        use crate::chat_links::{Line, plain, wrapped_on};
+        let last = plain(message);
+        let chars = message.chars().count();
+        let line = Line {
+            plain: &last,
+            chars,
+            at: now,
+        };
+        let whole = match self.wrapped_chat.take() {
+            Some(before)
+                if wrapped_on(
+                    &Line {
+                        plain: &before.last,
+                        chars: before.chars,
+                        at: before.at,
+                    },
+                    &line,
+                ) =>
+            {
+                before.whole + &last
+            }
+            _ => last.clone(),
+        };
+        self.wrapped_chat = Some(super::WrappedChat {
+            whole: whole.clone(),
+            last,
+            chars,
+            at: now,
+        });
+        whole
     }
 
     fn apply_respawn(&mut self, dimension: i8) {

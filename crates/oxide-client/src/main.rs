@@ -358,7 +358,7 @@ fn main() -> Result<()> {
         {
             let origin = camera.precise_position();
             if remote.is_some() {
-                appearances.sync(entities, Some(&options.username), &mut renderer);
+                appearances.sync(entities, Some(options.username.as_str()), &mut renderer);
             }
             let entities_mesh = entity_mesh::build_world_appearance(
                 entities,

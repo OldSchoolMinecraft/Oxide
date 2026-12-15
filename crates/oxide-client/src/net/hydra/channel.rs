@@ -60,6 +60,9 @@ pub const PERMISSIONS: u8 = 0x20;
 pub const FLAG_CLASSIC_WALK: u32 = 1;
 /// Status flag: the player's pet is a young one.
 pub const FLAG_PET_YOUNG: u32 = 2;
+/// Status flag: the player is on the Oxide client. This client always sets it; a server
+/// that knows the bit passes it on, and the others then mark the player's name.
+pub const FLAG_OXIDE: u32 = 4;
 /// The status flags' bits that hold the player's pet (`pet::Pet::number`; 0 is none), and how
 /// far up they are.
 pub const PET_MASK: u32 = 0xFF00;
@@ -117,7 +120,7 @@ impl ClientStatus<'_> {
     }
 
     pub fn flags(self) -> u32 {
-        let mut flags = (u32::from(self.pet) << PET_SHIFT) & PET_MASK;
+        let mut flags = FLAG_OXIDE | ((u32::from(self.pet) << PET_SHIFT) & PET_MASK);
         if self.classic_walk {
             flags |= FLAG_CLASSIC_WALK;
         }

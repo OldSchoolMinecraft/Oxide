@@ -802,7 +802,7 @@ impl App {
                 &self.options.username,
                 self.camera.network_pose(),
                 self.sneaking(),
-                self.remote.as_ref().and_then(|s| s.own_disguise),
+                self.remote.as_ref().and_then(|s| s.own_disguise.as_ref()),
                 now,
             );
             let _ = self.local_entities.apply(entities::Update::Swing(0), now);

@@ -2885,3 +2885,80 @@ fn pet_mr_chonks_renders() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "GPU: the omega before the name of a player on the Oxide client"]
+fn oxide_mark_renders() -> Result<()> {
+    use crate::entities::{Entities, Kind, Update};
+    use glam::{DVec3, Vec3};
+
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 480)))?;
+    renderer.sky_color = [0.1, 0.2, 0.4, 1.];
+    renderer.fog_color = [0.1, 0.2, 0.4, 1.];
+    renderer.atmosphere.enabled = false;
+    let mut camera = Camera::new(&crate::terrain::Terrain::empty());
+    camera.look_at(Vec3::new(0., 2.3, 2.), Vec3::new(0., 2.3, 0.));
+    let origin = camera.precise_position();
+    renderer.replace_relative_entities(&Mesh::default(), origin);
+    renderer.update_camera(&camera);
+
+    let mut entities = Entities::default();
+    let now = std::time::Instant::now();
+    entities.apply(
+        Update::Spawn {
+            id: 1,
+            kind: Kind::Player("LeowFlow".into()),
+            position: DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/v1.1.4");
+    std::fs::create_dir_all(&dir)?;
+    let mut white = Vec::new();
+    for (name, oxide, sneak) in [
+        ("name-plain", false, false),
+        ("name-oxide", true, false),
+        ("name-oxide-sneaking", true, true),
+    ] {
+        let entity = entities.tracked.get_mut(&1).unwrap();
+        entity.oxide_client = oxide;
+        entity.metadata.insert(0, if sneak { 2 } else { 0 });
+        let (ghost, visible) = crate::nameplates::build(
+            &entities,
+            now,
+            origin,
+            camera.forward(),
+            &atlas.ui.glyph_widths,
+            false,
+        );
+        renderer.replace_labels(&ghost, &visible);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("{name}.png")))?;
+        // The leftmost and rightmost columns with a white pixel, and how many there are.
+        let columns: Vec<u32> = image
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p[0] > 240 && p[1] > 240 && p[2] > 240)
+            .map(|(x, _, _)| x)
+            .collect();
+        white.push((
+            columns.iter().copied().min(),
+            columns.iter().copied().max(),
+            columns.len(),
+        ));
+    }
+    let (plain, oxide) = (white[0], white[1]);
+    assert!(plain.2 > 100, "the name is drawn: {plain:?}");
+    // The omega is white as the name is, and the label has grown by it on both sides of
+    // the middle it stays centred on.
+    assert!(oxide.2 > plain.2 + 100, "{oxide:?} against {plain:?}");
+    assert!(
+        oxide.0 < plain.0 && oxide.1 > plain.1,
+        "{oxide:?} against {plain:?}"
+    );
+    Ok(())
+}

@@ -801,7 +801,20 @@ impl Mesh {
                                     );
                                 tint = terrain.vegetation(sample, false, 0);
                             }
-                            mesh.crossed_plant(pos, tile, tint, terrain.brightness_sample(pos, id));
+                            // Only Block.tallGrass stands off its block's middle; a flower,
+                            // a sapling or a mushroom is drawn in the middle of its own.
+                            let offset = if id == block::TALL_GRASS {
+                                tall_grass_offset(pos)
+                            } else {
+                                glam::Vec3::ZERO
+                            };
+                            mesh.crossed_plant(
+                                pos,
+                                offset,
+                                tile,
+                                tint,
+                                terrain.brightness_sample(pos, id),
+                            );
                         } else if id == block::SNOW {
                             mesh.block_box(
                                 terrain,
@@ -1117,7 +1130,16 @@ impl Mesh {
         }
     }
 
-    fn crossed_plant(&mut self, pos: IVec3, tile: u32, tint: [f32; 3], sample: u8) {
+    /// RenderBlocks.renderCrossedSquares: two planes corner to corner, 0.45 either side of
+    /// the block's middle, moved `offset` from it.
+    fn crossed_plant(
+        &mut self,
+        pos: IVec3,
+        offset: glam::Vec3,
+        tile: u32,
+        tint: [f32; 3],
+        sample: u8,
+    ) {
         let (shade, tile) = Vertex::gpu_lit(1., [sample; 4], tile);
         for corners in [
             [[0., 0., 0.], [1., 0., 1.], [1., 1., 1.], [0., 1., 0.]],
@@ -1137,7 +1159,7 @@ impl Mesh {
                             let mut p = glam::Vec3::from_array(corners[index]);
                             p.x = 0.5 + (p.x - 0.5) * 0.9;
                             p.z = 0.5 + (p.z - 0.5) * 0.9;
-                            p
+                            p + offset
                         })
                         .to_array(),
                         uv,
@@ -1152,6 +1174,27 @@ impl Mesh {
             }
         }
     }
+}
+
+/// RenderBlocks.renderBlockReed: tall grass, whichever of its three kinds, is drawn off the
+/// middle of its block by a hash of where it is: up to a quarter of a block along x and z,
+/// and up to a fifth of a block into the ground. The numbers are Beta's, step for step.
+pub(crate) fn tall_grass_offset(pos: IVec3) -> glam::Vec3 {
+    // (long)(x * 3129871) ^ (long)z * 116129781L ^ (long)y: x wraps as an int, z does not.
+    let hash = i64::from(pos.x.wrapping_mul(3129871))
+        ^ i64::from(pos.z).wrapping_mul(116129781)
+        ^ i64::from(pos.y);
+    let hash = hash
+        .wrapping_mul(hash)
+        .wrapping_mul(42317861)
+        .wrapping_add(hash.wrapping_mul(11));
+    let part = |shift: u32| f64::from((hash >> shift & 15) as f32 / 15.);
+    glam::DVec3::new(
+        (part(16) - 0.5) * 0.5,
+        (part(20) - 1.) * 0.2,
+        (part(24) - 0.5) * 0.5,
+    )
+    .as_vec3()
 }
 
 pub(crate) fn plant(id: u8, state: u8) -> Option<(u32, [f32; 3])> {
