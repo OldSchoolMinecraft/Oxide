@@ -333,3 +333,45 @@ fn pet_states_round_trip() -> Result<()> {
     assert!(decode(&frame(short)?).is_err());
     Ok(())
 }
+
+/// VOICE_CONFIG and VOICE_STATE as `ChannelProtocol.java` has them; a config of a later
+/// version is passed over, and one that may not be heard may not be spoken in either.
+#[test]
+fn voice_config_and_state_round_trip() -> Result<()> {
+    let bytes = server::voice_config(true, true, 48, 24_000);
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(
+        decode(&frame)?,
+        Some(Event::VoiceConfig(VoiceConfig {
+            available: true,
+            may_speak: true,
+            range: 48,
+            max_bitrate: 24_000,
+        }))
+    );
+    let bytes = server::voice_config(false, true, 0, 32_000);
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert!(matches!(
+        decode(&frame)?,
+        Some(Event::VoiceConfig(VoiceConfig {
+            available: false,
+            may_speak: false,
+            ..
+        }))
+    ));
+    let mut later = read_frame(
+        &mut &server::voice_config(true, true, 48, 24_000)[..],
+        MAX_FRAME,
+    )?
+    .expect("a frame");
+    later.payload[0] = VOICE_VERSION + 1;
+    assert_eq!(decode(&later)?, None);
+
+    for listening in [true, false] {
+        let bytes = voice_state(listening);
+        let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+        assert_eq!(server::read_voice_state(&frame)?, listening);
+        assert!(decode(&frame).is_err(), "a server never sends VOICE_STATE");
+    }
+    Ok(())
+}

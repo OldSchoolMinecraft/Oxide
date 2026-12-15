@@ -366,6 +366,31 @@ It applies to the sounds that have a place: blocks, footsteps, mobs, doors, rain
 and the record in a jukebox. Music, the menus' clicks and the mods' own looping sounds are
 left as they are. The setting takes effect for the sounds that start after you change it.
 
+## Voice chat
+
+On a server with the HydraProtocol plugin (1.5 or later), Oxide players can talk to each other.
+Open **Options > Oxide Settings > Voice Chat...**:
+
+- **Mode.** In **Push to Talk** you are heard only while you hold **V**. In **Voice Activation**
+  you are heard whenever you are louder than the **Activation Level**. The thin bar under that
+  slider shows your microphone's level and turns green when you would be heard.
+- **Test Microphone** plays your voice back to you as the others will hear it. It works without
+  a server.
+- **Microphone** and **Voice Output** choose your devices. Click to go through them.
+- **Mute Microphone** stops you being heard, and you still hear the others. **N** does the
+  same in game. Both keys can be changed on the screen.
+- **Voice Chat: OFF** turns it all off: you hear no one, and your microphone is never opened.
+- **Players...** lets you mute anyone or turn their voice up or down. This is remembered by
+  their name.
+
+Voices come from where the player stands. They fade with distance and stop beyond the
+server's range (48 blocks unless the server changes it). With Raytraced Audio on, walls muffle
+them as they do any other sound. A ♪ by a name, over their head and in the corner of the
+screen, shows who is talking.
+
+Server owners can set the range and quality, require the `oxide.voice.speak` permission, or
+mute a player with `/hydranet mute <player>`.
+
 ## Languages
 
 **Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the

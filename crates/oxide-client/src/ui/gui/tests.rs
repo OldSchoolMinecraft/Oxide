@@ -2134,3 +2134,113 @@ fn mods_screen_ticks_and_switches() {
     }
     assert_eq!(states(&gui)[2], ("Select none".to_owned(), true));
 }
+
+/// The Voice Chat screen, from Oxide Settings: every button on a 320 by 240 screen, none over
+/// another, and back again by its Done; its players page by six.
+#[test]
+fn voice_screens_fit_and_lead_back() {
+    use super::*;
+    use crate::settings::{MIC_MUTE_BINDING, PUSH_TO_TALK_BINDING, Setting};
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::OxideSettings;
+    let oxide = buttons(&gui, 320., 240.);
+    let open = oxide
+        .iter()
+        .find(|button| button.action == Action::VoiceChat)
+        .expect("a Voice Chat button");
+    assert_eq!(open.rect, [165., 170., 150., 20.], "beside raytraced audio");
+    gui.voice.players = (0..14)
+        .map(|i| PlayerRow {
+            name: format!("Player{i}"),
+            talking: i == 3,
+        })
+        .collect();
+    for screen in [Screen::VoiceChat, Screen::VoicePlayers] {
+        gui.screen = screen;
+        let controls = buttons(&gui, 320., 240.);
+        for (index, button) in controls.iter().enumerate() {
+            let [x, y, width, height] = button.rect;
+            assert!(
+                x >= 0. && y >= 0. && x + width <= 320. && y + height <= 240.,
+                "{screen:?}: {} at {:?}",
+                button.label,
+                button.rect
+            );
+            for other in &controls[index + 1..] {
+                let [ox, oy, ow, oh] = other.rect;
+                assert!(
+                    x + width <= ox || ox + ow <= x || y + height <= oy || oy + oh <= y,
+                    "overlapping {screen:?} buttons: {} and {}",
+                    button.label,
+                    other.label
+                );
+            }
+        }
+    }
+    gui.screen = Screen::VoiceChat;
+    let controls = buttons(&gui, 320., 240.);
+    let actions: Vec<_> = controls.iter().map(|button| button.action).collect();
+    for setting in Setting::VOICE {
+        assert!(actions.contains(&Action::Change(setting)), "{setting:?}");
+    }
+    for action in [
+        Action::Rebind(PUSH_TO_TALK_BINDING),
+        Action::Rebind(MIC_MUTE_BINDING),
+        Action::VoiceTest,
+        Action::VoicePlayers,
+        Action::Change(Setting::VoiceMicMute),
+    ] {
+        assert!(actions.contains(&action), "{action:?}");
+    }
+    // The devices wait for their list.
+    let device = |controls: &[Button]| {
+        controls
+            .iter()
+            .find(|button| button.action == Action::VoiceInputDevice)
+            .unwrap()
+            .enabled
+    };
+    assert!(!device(&controls));
+    gui.voice.inputs = Some(vec!["USB Mic".into()]);
+    gui.voice.outputs = Some(Vec::new());
+    assert!(device(&buttons(&gui, 320., 240.)));
+
+    gui.screen = Screen::VoicePlayers;
+    let controls = buttons(&gui, 320., 240.);
+    let mutes = controls
+        .iter()
+        .filter(|button| matches!(button.action, Action::VoicePlayerMute(_)))
+        .count();
+    assert_eq!(mutes, PLAYERS_PER_PAGE);
+    let next = controls
+        .iter()
+        .find(|button| button.action == Action::VoicePlayersPage(true))
+        .unwrap();
+    assert!(next.enabled, "14 players are three pages");
+    gui.voice.page = 2;
+    let last = buttons(&gui, 320., 240.);
+    assert_eq!(
+        last.iter()
+            .filter(|button| matches!(button.action, Action::VoicePlayerMute(_)))
+            .map(|button| button.action)
+            .collect::<Vec<_>>(),
+        [Action::VoicePlayerMute(12), Action::VoicePlayerMute(13)]
+    );
+
+    gui.settings_back();
+    assert_eq!(gui.screen, Screen::VoiceChat);
+    gui.settings_back();
+    assert_eq!(gui.screen, Screen::OxideSettings);
+}
+
+/// The device buttons go round the list, the default first; a device gone is the default again.
+#[test]
+fn voice_devices_go_round() {
+    use super::*;
+    let devices = vec!["A".to_owned(), "B".to_owned()];
+    assert_eq!(next_device(&devices, ""), "A");
+    assert_eq!(next_device(&devices, "A"), "B");
+    assert_eq!(next_device(&devices, "B"), "");
+    assert_eq!(next_device(&devices, "Unplugged"), "");
+    assert_eq!(next_device(&[], ""), "");
+}

@@ -41,6 +41,10 @@ tcpmodem = { path = "../tcpmodem" }
 # Lua mods (src/modding): the Luau VM, built from source, so a C++ compiler is needed.
 # No `luau-jit`: mods are untrusted and the interpreter is the sandbox. Native only.
 mlua = { version = "=0.12.3", default-features = false, features = ["luau"] }
+# Voice chat (src/audio/voice): Opus in pure Rust, so no C library to build, and the
+# microphone through the same cpal rodio already plays through.
+opus-pure = "=0.2.6"
+cpal = "=0.16.0"
 
 # Controllers (src/app/gamepad.rs).
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]

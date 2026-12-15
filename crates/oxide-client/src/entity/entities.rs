@@ -137,6 +137,9 @@ pub struct Entity {
     /// Another player a Hydra server says plays on Oxide (`hydra::channel::FLAG_OXIDE`); their
     /// nameplate carries the Ohm sign. Never this client's own player.
     pub oxide: bool,
+    /// Another player whose voice is being heard now (`audio::voice`); their nameplate shows
+    /// it. Set each frame by the game.
+    pub talking: bool,
 }
 
 /// Oxide draws dropped items of one kind lying together as one stack, as later releases
@@ -1047,6 +1050,7 @@ impl Entities {
                         emote: None,
                         classic_walk: false,
                         oxide: false,
+                        talking: false,
                     },
                 );
             }

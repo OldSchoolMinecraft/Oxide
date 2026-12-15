@@ -3,7 +3,7 @@
 use super::*;
 
 /// Adds a button: its rectangle, label, whether it can be pressed, and what it does.
-type Add<'a> = dyn FnMut([f32; 4], &str, bool, Action) + 'a;
+pub(super) type Add<'a> = dyn FnMut([f32; 4], &str, bool, Action) + 'a;
 
 pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
     let screen = gui.screen;
@@ -84,6 +84,8 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         | Screen::OxideSettings
         | Screen::Performance => settings_buttons(gui, &mut add, w, h),
         Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
+        Screen::VoiceChat => voice_menu::voice_buttons(gui, &mut add, w, h),
+        Screen::VoicePlayers => voice_menu::voice_players_buttons(gui, &mut add, w, h),
         Screen::AddWaypoint => add_waypoint_buttons(gui, &mut add, w, h),
         Screen::LogoText => {
             add([x, h - 52., 98., 20.], "Save", true, Action::SaveLogoText);
@@ -641,6 +643,15 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             "Pets...",
             true,
             Action::Pets,
+        );
+        // Beside raytraced audio, which its voices are played through. The browser has no
+        // voice chat.
+        #[cfg(not(target_arch = "wasm32"))]
+        add(
+            [w / 2. + 5., top + 144., 150., 20.],
+            "Voice Chat...",
+            true,
+            Action::VoiceChat,
         );
         // Under the seventh row and the two lines there may be below it (`draw_settings`).
         done_y = h - 22.;

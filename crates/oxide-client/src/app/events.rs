@@ -356,6 +356,8 @@ impl ApplicationHandler for App {
                 self.gui.options.fancy,
             ),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        self.update_voice();
         let sneaking = self.sneaking();
         if !paused && let Some(session) = &mut self.remote {
             let mut pose = self.camera.network_pose();

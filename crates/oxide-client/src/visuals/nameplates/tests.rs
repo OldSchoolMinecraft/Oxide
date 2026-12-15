@@ -164,6 +164,12 @@ fn a_pet_wears_its_name_in_colors() -> anyhow::Result<()> {
 fn oxide_players_wear_the_ohm_sign() -> anyhow::Result<()> {
     assert_eq!(shown_name("Notch", false), "Notch");
     assert_eq!(shown_name("Notch", true), "Notch \u{3a9}");
+    // A voice being heard turns the plate green behind a note.
+    assert_eq!(plate_text("Notch", false, false), "Notch");
+    assert_eq!(
+        plate_text("Notch", true, true),
+        "\u{a7}a\u{266a} Notch \u{3a9}"
+    );
     let now = Instant::now();
     let mut entities = Entities::default();
     entities.apply(

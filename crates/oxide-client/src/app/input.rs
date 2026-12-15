@@ -457,6 +457,8 @@ impl App {
                 self.gui.open_chat(command_key == KeyCode::Slash);
                 self.capture(false);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            KeyCode::KeyN if self.captured => self.toggle_mic_mute(),
             KeyCode::F1 => self.hud_visible = !self.hud_visible,
             // Shift+F3 (an Oxide addition) adds the profiler breakdown to F3.
             KeyCode::F3

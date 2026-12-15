@@ -15,6 +15,8 @@
 //! | 0x10 | EMOTE_PLAY    | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
 //! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
 //! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
+//! | 0x30 | VOICE_CONFIG  |                      | u8 version, u8 flags, u16 range, i32 max bitrate, u8 frame ms |
+//! | 0x31 | VOICE_STATE   | u8 flags             |                                          |
 //!
 //! CLIENT_STATUS says what this client is and how it is set up; it goes out once the server has
 //! welcomed us and again whenever it changes. The server passes the flags other players may see
@@ -37,6 +39,14 @@
 //! codes too) and empty for none. It is at the messages' end because it came later: a status
 //! from an older peer simply ends before it. The server passes it on with the pet, and only if
 //! its chat filter lets the name by.
+//!
+//! VOICE_CONFIG says whether the server has voice chat ([`VOICE_AVAILABLE`]), whether this
+//! player's voice is passed on ([`VOICE_MAY_SPEAK`]), how far a voice carries in blocks (0 for
+//! the whole world) and the most bits a second a voice may use. A server without voice chat sends
+//! none. VOICE_STATE tells the server whether this player has voice chat on
+//! ([`VOICE_LISTENING`]), so that it is sent the voices near it. The voices themselves go on a
+//! stream of their own: [`super::voice`]. Bit 3 of the status flags ([`FLAG_VOICE`]) is the
+//! server's own, as [`FLAG_OXIDE`] is: that Oxide player has voice chat on.
 //!
 //! PET_STATE is where this player's pet is and what it is doing (`pet::sync::Told`): how far
 //! it is from where the player stood a moment before, in 32nds of a block, where it looks in
@@ -61,6 +71,17 @@ pub const PET_STATE: u8 = 0x05;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
 pub const PERMISSIONS: u8 = 0x20;
+pub const VOICE_CONFIG: u8 = 0x30;
+pub const VOICE_STATE: u8 = 0x31;
+
+/// The voice messages' version, in VOICE_CONFIG and the voice stream's hello.
+pub const VOICE_VERSION: u8 = 1;
+/// VOICE_CONFIG's flags: the server relays voices.
+pub const VOICE_AVAILABLE: u8 = 1;
+/// VOICE_CONFIG's flags: this player's voice is passed on.
+pub const VOICE_MAY_SPEAK: u8 = 2;
+/// VOICE_STATE's flags: this player has voice chat on and hears the others.
+pub const VOICE_LISTENING: u8 = 1;
 
 /// Status flag: the player walks with the classic animation.
 pub const FLAG_CLASSIC_WALK: u32 = 1;
@@ -68,6 +89,10 @@ pub const FLAG_CLASSIC_WALK: u32 = 1;
 pub const FLAG_PET_YOUNG: u32 = 2;
 /// Status flag, set by the server alone: the player's client is Oxide.
 pub const FLAG_OXIDE: u32 = 4;
+/// Status flag, set by the server alone: that Oxide player has voice chat on. `hydra_status`
+/// reads it with a copy of its own, which the browser has too.
+#[allow(dead_code)]
+pub const FLAG_VOICE: u32 = 8;
 /// The status flags' bits that hold the player's pet (`pet::Pet::number`; 0 is none), and how
 /// far up they are.
 pub const PET_MASK: u32 = 0xFF00;
@@ -160,6 +185,21 @@ pub enum Event {
     },
     /// That player's emote ended or was interrupted.
     EmoteStopped { entity: i32 },
+    /// What the server's voice chat is for this player.
+    VoiceConfig(VoiceConfig),
+}
+
+/// A server's VOICE_CONFIG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceConfig {
+    /// The server relays voices at all.
+    pub available: bool,
+    /// This player's voice is passed on.
+    pub may_speak: bool,
+    /// How far a voice carries, in blocks; 0 for the whole world.
+    pub range: u16,
+    /// The most bits a second this client may code its voice with.
+    pub max_bitrate: i32,
 }
 
 /// Reads one frame, or `None` at a clean end of stream between frames.
@@ -350,6 +390,13 @@ pub fn emote_stop() -> Vec<u8> {
     Writer::new(EMOTE_STOP).frame()
 }
 
+/// Whether this player has voice chat on, and so is sent the voices near them.
+pub fn voice_state(listening: bool) -> Vec<u8> {
+    Writer::new(VOICE_STATE)
+        .byte(if listening { VOICE_LISTENING } else { 0 })
+        .frame()
+}
+
 /// What a server frame says, if it is one this client acts on.
 pub fn decode(frame: &Frame) -> Result<Option<Event>> {
     let mut body = Body(&frame.payload);
@@ -396,8 +443,24 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
             }
             Some(Event::Permissions(nodes))
         }
+        VOICE_CONFIG => {
+            // A later version's config: this client does not know what it says.
+            if body.byte()? != VOICE_VERSION {
+                return Ok(None);
+            }
+            let flags = body.byte()?;
+            let available = flags & VOICE_AVAILABLE != 0;
+            Some(Event::VoiceConfig(VoiceConfig {
+                available,
+                may_speak: available && flags & VOICE_MAY_SPEAK != 0,
+                range: body.short()?,
+                max_bitrate: body.int()?,
+            }))
+        }
         WELCOME => None,
-        HELLO | CLIENT_STATUS => bail!("the server sent a client's message {}", frame.kind),
+        HELLO | CLIENT_STATUS | VOICE_STATE => {
+            bail!("the server sent a client's message {}", frame.kind)
+        }
         // A later server's message this client does not know.
         _ => None,
     })
@@ -451,6 +514,28 @@ pub mod server {
             frame.kind
         );
         Body(&frame.payload).told()
+    }
+
+    pub fn voice_config(available: bool, may_speak: bool, range: u16, max_bitrate: i32) -> Vec<u8> {
+        let flags =
+            (u8::from(available) * VOICE_AVAILABLE) | (u8::from(may_speak) * VOICE_MAY_SPEAK);
+        Writer::new(VOICE_CONFIG)
+            .byte(VOICE_VERSION)
+            .byte(flags)
+            .short(range)
+            .int(max_bitrate)
+            .byte(20)
+            .frame()
+    }
+
+    /// Whether a client's VOICE_STATE says it listens.
+    pub fn read_voice_state(frame: &Frame) -> Result<bool> {
+        ensure!(
+            frame.kind == VOICE_STATE,
+            "expected VOICE_STATE, got {}",
+            frame.kind
+        );
+        Ok(Body(&frame.payload).byte()? & VOICE_LISTENING != 0)
     }
 
     pub fn permissions(nodes: &[&str]) -> Result<Vec<u8>> {

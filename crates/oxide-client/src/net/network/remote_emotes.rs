@@ -102,6 +102,7 @@ impl Session {
                     crate::hydra::Event::PetState { entity, told } => {
                         self.hydra_pet_state(entity, told)
                     }
+                    crate::hydra::Event::VoiceConfig(config) => self.hydra_voice = Some(config),
                 }
             }
         }

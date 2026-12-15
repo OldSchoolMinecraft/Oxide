@@ -1,0 +1,117 @@
+use super::*;
+use crate::hydra::voice::Heard;
+
+#[test]
+fn voices_fade_with_distance_to_nothing_at_the_range() {
+    assert_eq!(distance_gain(0., 48), 1.);
+    assert_eq!(distance_gain(48. * NEAR, 48), 1., "full volume nearby");
+    let mut before = 1.;
+    for distance in [10., 20., 30., 40., 47.] {
+        let gain = distance_gain(distance, 48);
+        assert!(gain < before, "{distance} blocks: {gain}");
+        before = gain;
+    }
+    assert_eq!(distance_gain(48., 48), 0.);
+    assert_eq!(distance_gain(500., 48), 0.);
+    assert_eq!(
+        distance_gain(500., 0),
+        1.,
+        "a range of 0 is the whole world"
+    );
+}
+
+fn packet() -> Vec<u8> {
+    let mut encoder = codec::Encoder::new(24_000).unwrap();
+    encoder.encode(&[0.1; codec::FRAME]).unwrap().to_vec()
+}
+
+#[test]
+fn heard_voices_are_kept_by_speaker_and_muted_ones_are_not() {
+    let speakers = Speakers::default();
+    let opus = packet();
+    let heard = |entity, seq| Heard {
+        entity,
+        seq,
+        flags: 0,
+        opus: opus.clone(),
+    };
+    speakers.heard(heard(4, 0));
+    speakers.heard(heard(4, 1));
+    speakers.heard(heard(9, 0));
+    speakers.muted.lock().unwrap().insert(7);
+    speakers.heard(heard(7, 0));
+    let voices = speakers.voices.lock().unwrap();
+    assert_eq!(voices.len(), 2, "the muted speaker is not decoded");
+    assert_eq!(voices[&4].lock().unwrap().stats.received, 2);
+    assert_eq!(voices[&9].lock().unwrap().stats.received, 1);
+    drop(voices);
+    speakers.clear();
+    assert!(speakers.voices.lock().unwrap().is_empty());
+}
+
+/// Without a server nothing is opened: no microphone, no stream, nothing told.
+#[test]
+fn nothing_opens_without_a_server_with_voice_chat() {
+    let mut voice = VoiceChat::default();
+    let mut effects = Effects::new(None, None, false);
+    let settings = Settings::default();
+    voice.update(
+        World {
+            hydra: None,
+            config: Some(VoiceConfig {
+                available: true,
+                may_speak: true,
+                range: 48,
+                max_bitrate: 24_000,
+            }),
+            players: Vec::new(),
+            listener: DVec3::ZERO,
+            push_to_talk: true,
+        },
+        &settings,
+        &mut effects,
+    );
+    assert!(voice.capture.is_none());
+    assert!(voice.link.is_none());
+    assert!(
+        voice.config().is_none(),
+        "a config without its channel counts for nothing"
+    );
+    assert!(!voice.transmitting());
+    assert_eq!(
+        voice.status(&settings).line,
+        "Not on a server with voice chat."
+    );
+    let off = Settings {
+        voice_chat: false,
+        ..Settings::default()
+    };
+    assert_eq!(voice.status(&off).line, "Voice chat is off.");
+}
+
+/// The bitrate is the Quality setting's, no more than the server allows.
+#[test]
+fn the_bitrate_follows_quality_and_the_server() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut voice = VoiceChat::default();
+    let now = Instant::now();
+    let mut settings = Settings::default();
+    voice.update_controls(&settings, false, false, now);
+    assert_eq!(voice.controls.bitrate.load(Relaxed), codec::BITRATES[1]);
+    settings.voice_quality = 2;
+    voice.config = Some(VoiceConfig {
+        available: true,
+        may_speak: true,
+        range: 48,
+        max_bitrate: 20_000,
+    });
+    voice.update_controls(&settings, true, false, now);
+    assert_eq!(voice.controls.bitrate.load(Relaxed), 20_000);
+    assert!(
+        !voice.controls.held.load(Relaxed),
+        "the key does nothing while nothing may be sent"
+    );
+    voice.update_controls(&settings, true, true, now);
+    assert!(voice.controls.held.load(Relaxed));
+    assert_eq!(voice.controls.level_db(), dsp::FLOOR_DB);
+}

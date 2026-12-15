@@ -38,6 +38,7 @@ struct PlayerStatus {
 const FLAG_CLASSIC_WALK: u32 = 1;
 const FLAG_PET_YOUNG: u32 = 2;
 const FLAG_OXIDE: u32 = 4;
+const FLAG_VOICE: u32 = 8;
 const PET_MASK: u32 = 0xFF00;
 const PET_SHIFT: u32 = 8;
 
@@ -186,6 +187,16 @@ impl Session {
                 },
             );
         }
+    }
+
+    /// The other players a Hydra server says have voice chat on, by entity id.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn hydra_voice_players(&self) -> impl Iterator<Item = i32> + '_ {
+        self.hydra_status
+            .players
+            .iter()
+            .filter(|(_, status)| status.flags & FLAG_VOICE != 0)
+            .map(|(id, _)| *id)
     }
 
     /// The server passed on where another player's pet is. It tells of a player's pet before

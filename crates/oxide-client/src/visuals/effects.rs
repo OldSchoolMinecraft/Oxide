@@ -58,6 +58,15 @@ struct Record {
     gains: crate::spatial_audio::Gains,
     traced: Option<Traced>,
 }
+/// Another player's voice (`voice`), playing for as long as they are heard.
+struct VoiceSound {
+    sink: Sink,
+    gains: crate::spatial_audio::Gains,
+    /// Where the speaker is; `None` heard as if beside the listener (the microphone test, a
+    /// speaker not in view).
+    position: Option<DVec3>,
+    traced: Option<Traced>,
+}
 /// Sounds traced again each frame at most, in turn, beside every new one.
 const TRACED_A_FRAME: usize = 2;
 pub struct Effects {
@@ -93,6 +102,11 @@ pub struct Effects {
     /// The sound to trace again next, and how many times the sounds have been traced.
     trace_turn: usize,
     trace_frame: u32,
+    /// The voices of voice chat, by the speaker's entity id.
+    voices: BTreeMap<i32, VoiceSound>,
+    /// The device voices play on, where one other than the game's is chosen, and its name.
+    voice_output: Option<OutputStream>,
+    voice_output_name: String,
 }
 /// The download cache as the only root, and the download filling it if it is incomplete.
 #[cfg(not(target_arch = "wasm32"))]
@@ -183,6 +197,9 @@ impl Effects {
             probe: Default::default(),
             trace_turn: 0,
             trace_frame: 0,
+            voices: BTreeMap::new(),
+            voice_output: None,
+            voice_output_name: String::new(),
         }
     }
     /// Turns raytraced audio on or off. It is the sounds started while it is on that are
@@ -199,7 +216,8 @@ impl Effects {
     fn untrace(&mut self) {
         let record = self.record_sink.as_mut().map(|record| &mut record.traced);
         let sounds = self.sinks.iter_mut().map(|active| &mut active.traced);
-        for traced in sounds.chain(record).flatten() {
+        let voices = self.voices.values_mut().map(|voice| &mut voice.traced);
+        for traced in sounds.chain(record).chain(voices).flatten() {
             traced.controls.clear();
             traced.from = None;
         }
@@ -242,6 +260,17 @@ impl Effects {
             crate::spatial_audio::update(gains, heard.from, listener, self.listener_yaw);
         }
         self.trace_turn = next;
+        // Voices are few and long: each is traced again as the listener moves or a second goes by.
+        for voice in self.voices.values_mut() {
+            let (Some(source), Some(traced)) = (voice.position, &mut voice.traced) else {
+                continue;
+            };
+            if traced.stale(listener, frame) {
+                let heard = self.probe.hear(terrain, source);
+                traced.set(heard, listener, frame);
+                crate::spatial_audio::update(&voice.gains, heard.from, listener, self.listener_yaw);
+            }
+        }
     }
     /// Pick up files a running download has finished since the last frame.
     fn poll_download(&mut self) {
@@ -590,6 +619,11 @@ impl Effects {
     }
     pub fn listener(&mut self, position: DVec3, yaw: f32) {
         self.listener_yaw = yaw;
+        for voice in self.voices.values() {
+            let from = voice.traced.as_ref().and_then(|traced| traced.from);
+            let at = from.or(voice.position).unwrap_or(position);
+            crate::spatial_audio::update(&voice.gains, at, position, yaw);
+        }
         for active in &mut self.sinks {
             if let Some((source, volume, gains)) = &active.spatial {
                 // Raytraced audio may have it come from the way round to it.
@@ -666,6 +700,107 @@ impl Effects {
             spatial,
             traced,
         });
+    }
+
+    /// Starts playing a voice (`voice::playback`) for `id`, where the speaker is (`None` for no
+    /// place: heard from the middle). It plays through the same stereo panning, and where that
+    /// is on the same raytraced muffling and ringing, as the game's positioned sounds, on the
+    /// voice output device if one was chosen. It starts silent: [`Self::voice_set`] gives it
+    /// its volume. Without audio nothing plays.
+    pub fn voice_play<S>(&mut self, id: i32, source: S, position: Option<DVec3>, listener: DVec3)
+    where
+        S: Source<Item = f32> + Send + 'static,
+    {
+        self.voices.remove(&id);
+        let Some(audio) = self.voice_output.as_ref().or(self.audio.as_ref()) else {
+            return;
+        };
+        let gains = crate::spatial_audio::gains();
+        crate::spatial_audio::update(
+            &gains,
+            position.unwrap_or(listener),
+            listener,
+            self.listener_yaw,
+        );
+        let format = (audio.config().channel_count(), audio.config().sample_rate());
+        let traced = (self.raytraced && position.is_some()).then(Traced::new);
+        let stereo = crate::spatial_audio::Stereo::new(source, gains.clone());
+        let sink = match &traced {
+            Some(traced) => start_sound(
+                audio.mixer(),
+                crate::acoustic_filter::Filtered::new(
+                    stereo,
+                    traced.controls.clone(),
+                    self.probe.room().size,
+                ),
+                0.,
+                format,
+            ),
+            None => start_sound(audio.mixer(), stereo, 0., format),
+        };
+        self.voices.insert(
+            id,
+            VoiceSound {
+                sink,
+                gains,
+                position,
+                traced,
+            },
+        );
+    }
+
+    /// Moves a playing voice and sets how loud it is: the voice volume, the speaker's own
+    /// volume and how far away they are, all in one.
+    pub fn voice_set(&mut self, id: i32, position: Option<DVec3>, gain: f32) {
+        if let Some(voice) = self.voices.get_mut(&id) {
+            // A speaker who came into view, or went out of it, is heard from somewhere else:
+            // what was traced for where they were no longer holds.
+            if (voice.position.is_some() != position.is_some()
+                || voice
+                    .position
+                    .zip(position)
+                    .is_some_and(|(a, b)| a.distance_squared(b) > 0.25))
+                && let Some(traced) = &mut voice.traced
+            {
+                traced.from = None;
+            }
+            voice.position = position;
+            voice.sink.set_volume(gain.max(0.));
+        }
+    }
+
+    /// Whether a voice is playing for `id`.
+    pub fn voice_playing(&self, id: i32) -> bool {
+        self.voices.contains_key(&id)
+    }
+
+    /// Stops every voice for which `keep` is false.
+    pub fn voice_retain(&mut self, mut keep: impl FnMut(i32) -> bool) {
+        self.voices.retain(|&id, _| keep(id));
+    }
+
+    /// Plays voices on the output device named `name`, or on the game's own for an empty name.
+    /// The voices playing stop, to be started again on it. Err says why the device could not be
+    /// used; the game's own is used meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_voice_output(&mut self, name: &str) -> Result<(), String> {
+        if self.voice_output_name == name {
+            return Ok(());
+        }
+        self.voice_output_name = name.to_owned();
+        self.voices.clear();
+        self.voice_output = None;
+        if name.is_empty() || self.audio.is_none() {
+            return Ok(());
+        }
+        let device = crate::voice::capture::output_device(name)
+            .ok_or_else(|| format!("{name} is not connected"))?;
+        let mut stream = rodio::OutputStreamBuilder::from_device(device)
+            .and_then(|builder| builder.open_stream_or_fallback())
+            .map_err(|error| format!("{name}: {error}"))?;
+        stream.log_on_drop(false);
+        self.voice_output = Some(stream);
+        Ok(())
     }
 
     /// Whether there is a recording of the sound `name` to play, reading its files the first

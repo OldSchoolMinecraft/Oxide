@@ -125,6 +125,14 @@ pub enum Setting {
     CreativeMenu,
     DroppedItems,
     RaytracedAudio,
+    VoiceChat,
+    VoiceMode,
+    VoiceThreshold,
+    VoiceMicVolume,
+    VoiceVolume,
+    VoiceQuality,
+    VoiceIndicator,
+    VoiceMicMute,
     MenuLogo,
     PetAge,
     DiscordPresence,
@@ -241,6 +249,16 @@ impl Setting {
         Self::CreativeMenu,
         Self::DroppedItems,
         Self::RaytracedAudio,
+    ];
+    /// The Voice Chat screen's switches and sliders, in its order (`gui::layout`); its devices,
+    /// keys, test and players have buttons of their own.
+    pub const VOICE: [Self; 6] = [
+        Self::VoiceChat,
+        Self::VoiceMode,
+        Self::VoiceVolume,
+        Self::VoiceMicVolume,
+        Self::VoiceThreshold,
+        Self::VoiceQuality,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -482,6 +500,30 @@ pub struct Settings {
     /// Sounds are muffled by the blocks between them and the listener, each by its material,
     /// and ring in the space around; off, they are heard as Beta plays them (`acoustics`).
     pub raytraced_audio: bool,
+    /// Voice chat with the other Oxide players on a Hydra server that has it (`voice`); off, the
+    /// microphone is never opened and no voice is heard.
+    pub voice_chat: bool,
+    /// The voice is sent while the push-to-talk key is held; off, whenever the microphone is
+    /// louder than `voice_threshold` (voice activation).
+    pub voice_push_to_talk: bool,
+    /// Voice activation's threshold, in decibels below full scale: 10 to 70.
+    pub voice_threshold: u8,
+    /// The microphone's volume, in percent: 0 to 200.
+    pub voice_mic_volume: u8,
+    /// The other players' voices' volume, in percent: 0 to 200.
+    pub voice_volume: u8,
+    /// The microphone by its device name; empty for the system's default.
+    pub voice_input: String,
+    /// Where voices play, by device name; empty for wherever the game's sound plays.
+    pub voice_output: String,
+    /// The microphone is muted: nothing is sent, and it is not even opened.
+    pub voice_mic_muted: bool,
+    /// How many bits a second the voice is coded with: `voice::codec::BITRATES`' index.
+    pub voice_quality: u8,
+    /// Where the list of who is talking is drawn: 0 nowhere, 1 top left, 2 top right.
+    pub voice_indicator: u8,
+    /// Each other player's voice as this player has set it, by their name in lower case.
+    pub voice_players: BTreeMap<String, VoicePlayer>,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
@@ -501,6 +543,23 @@ pub struct Settings {
     pub emote_wheel_version: u8,
     pub bindings: Vec<KeyCode>,
 }
+/// How this player hears another's voice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoicePlayer {
+    pub muted: bool,
+    /// In percent: 0 to 200.
+    pub volume: u8,
+}
+/// The loudest another player's voice can be turned up to, in percent.
+pub const VOICE_PLAYER_MAX_VOLUME: u8 = 200;
+impl Default for VoicePlayer {
+    fn default() -> Self {
+        Self {
+            muted: false,
+            volume: 100,
+        }
+    }
+}
 pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
 /// Oxide's minimap keys follow the Controls screen's; they have their own page.
@@ -511,7 +570,11 @@ pub const EMOTE_WHEEL_VERSION: u8 = 3;
 /// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
 /// existed keep every key they had.
 pub const EMOTE_BINDING: usize = 17;
-pub const CONTROLS: [(&str, KeyCode); 18] = [
+/// Voice chat's keys, held to talk and pressed to mute the microphone. They are newer than the
+/// emote wheel's and have their place on the Voice Chat screen.
+pub const PUSH_TO_TALK_BINDING: usize = 18;
+pub const MIC_MUTE_BINDING: usize = 19;
+pub const CONTROLS: [(&str, KeyCode); 20] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -530,6 +593,8 @@ pub const CONTROLS: [(&str, KeyCode); 18] = [
     ("Large map", KeyCode::KeyX),
     ("Add waypoint", KeyCode::KeyC),
     ("Emote wheel", KeyCode::KeyB),
+    ("Push to talk", KeyCode::KeyV),
+    ("Mute microphone", KeyCode::KeyN),
 ];
 impl Default for Settings {
     fn default() -> Self {
@@ -605,6 +670,17 @@ impl Default for Settings {
             classic_creative: false,
             dropped_items_3d: false,
             raytraced_audio: false,
+            voice_chat: true,
+            voice_push_to_talk: true,
+            voice_threshold: 40,
+            voice_mic_volume: 100,
+            voice_volume: 100,
+            voice_input: String::new(),
+            voice_output: String::new(),
+            voice_mic_muted: false,
+            voice_quality: 1,
+            voice_indicator: 1,
+            voice_players: BTreeMap::new(),
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             pet: crate::pet::Pet::None,
@@ -704,6 +780,12 @@ impl Settings {
             Setting::Fov => Some(f32::from(self.fov.saturating_sub(30)) / 80.),
             Setting::HandFov => Some(f32::from(self.hand_fov.saturating_sub(30)) / 80.),
             Setting::Brightness => Some(f32::from(self.gamma) / 100.),
+            Setting::VoiceVolume => Some(f32::from(self.voice_volume) / 200.),
+            Setting::VoiceMicVolume => Some(f32::from(self.voice_mic_volume) / 200.),
+            // Left is the most sensitive: the quietest sound that opens the microphone.
+            Setting::VoiceThreshold => {
+                Some(f32::from(70 - self.voice_threshold.clamp(10, 70)) / 60.)
+            }
             Setting::GraphicsQuality => Some(
                 GRAPHICS_LEVELS
                     .iter()
@@ -734,6 +816,10 @@ impl Settings {
             Setting::HandFov => self.hand_fov = 30 + (value * 80.).round() as u16,
             // Steps of 5 so the untouched 100% is easy to drag back to.
             Setting::Brightness => self.gamma = (value * 100.).round() as u8,
+            // Steps of 5, so 100% is easy to drag back to.
+            Setting::VoiceVolume => self.voice_volume = ((value * 40.).round() * 5.) as u8,
+            Setting::VoiceMicVolume => self.voice_mic_volume = ((value * 40.).round() * 5.) as u8,
+            Setting::VoiceThreshold => self.voice_threshold = 70 - (value * 60.).round() as u8,
             Setting::GraphicsQuality => {
                 let level =
                     &GRAPHICS_LEVELS[(value * (GRAPHICS_LEVELS.len() - 1) as f32).round() as usize];
@@ -892,6 +978,27 @@ impl Settings {
                 if self.dropped_items_3d { "3D" } else { "Flat" }
             ),
             RaytracedAudio => format!("Raytraced Audio: {}", on(self.raytraced_audio)),
+            VoiceChat => format!("Voice Chat: {}", on(self.voice_chat)),
+            VoiceMode => format!(
+                "Mode: {}",
+                if self.voice_push_to_talk {
+                    "Push to Talk"
+                } else {
+                    "Voice Activation"
+                }
+            ),
+            VoiceThreshold => format!("Activation Level: -{} dB", self.voice_threshold),
+            VoiceMicVolume => format!("Mic Volume: {}%", self.voice_mic_volume),
+            VoiceVolume => format!("Voice Volume: {}%", self.voice_volume),
+            VoiceQuality => format!(
+                "Quality: {}",
+                ["Low", "Normal", "High"][usize::from(self.voice_quality.min(2))]
+            ),
+            VoiceIndicator => format!(
+                "Talking List: {}",
+                ["Hidden", "Top Left", "Top Right"][usize::from(self.voice_indicator.min(2))]
+            ),
+            VoiceMicMute => format!("Mute Microphone: {}", on(self.voice_mic_muted)),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
             PetAge => format!(
                 "Pet Age: {}",
@@ -1111,6 +1218,13 @@ impl Settings {
             CreativeMenu => self.classic_creative = !self.classic_creative,
             DroppedItems => self.dropped_items_3d = !self.dropped_items_3d,
             RaytracedAudio => self.raytraced_audio = !self.raytraced_audio,
+            VoiceChat => self.voice_chat = !self.voice_chat,
+            VoiceMode => self.voice_push_to_talk = !self.voice_push_to_talk,
+            VoiceQuality => self.voice_quality = (self.voice_quality + 1) % 3,
+            VoiceIndicator => self.voice_indicator = (self.voice_indicator + 1) % 3,
+            VoiceMicMute => self.voice_mic_muted = !self.voice_mic_muted,
+            // Sliders: a click sets them where it is.
+            VoiceThreshold | VoiceMicVolume | VoiceVolume => {}
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             PetAge => self.pet_kitten = !self.pet_kitten,
             DiscordPresence => self.discord_presence = !self.discord_presence,
@@ -1317,6 +1431,29 @@ impl Settings {
         boolean!(classic_creative, "classic_creative");
         boolean!(dropped_items_3d, "dropped_items_3d");
         boolean!(raytraced_audio, "raytraced_audio");
+        boolean!(voice_chat, "voice_chat");
+        boolean!(voice_push_to_talk, "voice_push_to_talk");
+        boolean!(voice_mic_muted, "voice_mic_muted");
+        number!(voice_threshold, 70);
+        s.voice_threshold = s.voice_threshold.max(10);
+        number!(voice_mic_volume, 200);
+        number!(voice_volume, 200);
+        number!(voice_quality, 2);
+        number!(voice_indicator, 2);
+        for (field, key) in [
+            (&mut s.voice_input, "voice_input"),
+            (&mut s.voice_output, "voice_output"),
+        ] {
+            if let Some(v) = values
+                .get(key)
+                .and_then(|v| serde_json::from_str::<String>(v).ok())
+            {
+                *field = v;
+            }
+        }
+        if let Some(v) = values.get("voice_players") {
+            s.voice_players = voice_players_from_json(v);
+        }
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1433,7 +1570,37 @@ impl Settings {
                     .expect("more bindable keys than actions")
             });
         s.bindings[EMOTE_BINDING] = emote;
+        // Voice chat's keys came later still, in the same way.
+        for i in [PUSH_TO_TALK_BINDING, MIC_MUTE_BINDING] {
+            let earlier = &s.bindings[..i];
+            let key = values
+                .get(&format!("key_{i}"))
+                .and_then(|v| parse_key(v))
+                .unwrap_or_else(|| {
+                    std::iter::once(CONTROLS[i].1)
+                        .chain(bindable_keys())
+                        .find(|key| !earlier.contains(key))
+                        .expect("more bindable keys than actions")
+                });
+            s.bindings[i] = key;
+        }
         s
+    }
+    /// How this player hears the player named `name`.
+    pub fn voice_player(&self, name: &str) -> VoicePlayer {
+        self.voice_players
+            .get(&name.to_lowercase())
+            .copied()
+            .unwrap_or_default()
+    }
+    /// Sets how this player hears `name`; the default is not kept.
+    pub fn set_voice_player(&mut self, name: &str, player: VoicePlayer) {
+        let key = name.to_lowercase();
+        if player == VoicePlayer::default() {
+            self.voice_players.remove(&key);
+        } else {
+            self.voice_players.insert(key, player);
+        }
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut values = read(path);
@@ -1490,7 +1657,27 @@ impl Settings {
             dropped_items_3d,
             raytraced_audio,
             flight_speed,
-            discord_presence
+            discord_presence,
+            voice_chat,
+            voice_push_to_talk,
+            voice_threshold,
+            voice_mic_volume,
+            voice_volume,
+            voice_mic_muted,
+            voice_quality,
+            voice_indicator
+        );
+        values.insert(
+            "voice_input".into(),
+            serde_json::to_string(&self.voice_input)?,
+        );
+        values.insert(
+            "voice_output".into(),
+            serde_json::to_string(&self.voice_output)?,
+        );
+        values.insert(
+            "voice_players".into(),
+            voice_players_to_json(&self.voice_players),
         );
         values.insert("ao".into(), self.smooth_lighting.to_string());
         put!(
@@ -1568,6 +1755,36 @@ impl Settings {
         crate::fs::write(&tmp, text).context("Writing options")?;
         crate::fs::rename(tmp, path).context("Saving options")
     }
+}
+/// The voice players as a JSON object on one line: `{"name":{"muted":true,"volume":80}}`.
+fn voice_players_to_json(players: &BTreeMap<String, VoicePlayer>) -> String {
+    let object: serde_json::Map<String, serde_json::Value> = players
+        .iter()
+        .map(|(name, player)| {
+            (
+                name.clone(),
+                serde_json::json!({ "muted": player.muted, "volume": player.volume }),
+            )
+        })
+        .collect();
+    serde_json::Value::Object(object).to_string()
+}
+fn voice_players_from_json(text: &str) -> BTreeMap<String, VoicePlayer> {
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str(text) else {
+        return BTreeMap::new();
+    };
+    object
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty() && name.len() <= 16)
+        .map(|(name, value)| {
+            let player = VoicePlayer {
+                muted: value["muted"].as_bool().unwrap_or(false),
+                volume: value["volume"].as_u64().map_or(100, |v| v.min(200) as u8),
+            };
+            (name.to_lowercase(), player)
+        })
+        .filter(|(_, player)| *player != VoicePlayer::default())
+        .collect()
 }
 fn read(path: &Path) -> BTreeMap<String, String> {
     crate::fs::read_to_string(path)

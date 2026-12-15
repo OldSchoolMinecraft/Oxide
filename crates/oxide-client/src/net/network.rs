@@ -256,6 +256,20 @@ impl Connection {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl Session {
+    /// The server's Hydra channel, while there is a connection to have one.
+    pub fn hydra_channel(&self) -> Option<&crate::hydra::HydraChannel> {
+        self.connection.as_ref().map(Connection::hydra)
+    }
+
+    /// What the server's voice chat is for this player: `None` until its channel says, and
+    /// for good on a server without voice chat. A channel that closed takes it with it.
+    pub fn hydra_voice(&self) -> Option<crate::hydra::VoiceConfig> {
+        self.hydra_voice.filter(|_| self.hydra_open())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Connection {
     /// The Hydra Protocol side channel; it does nothing until the server offers one.
     pub fn hydra(&self) -> &crate::hydra::HydraChannel {
@@ -460,6 +474,9 @@ pub struct Session {
     remote_emotes: remote_emotes::RemoteEmotes,
     /// This player's permissions and the other players' status, from the same channel.
     hydra_status: hydra_status::HydraStatus,
+    /// What the server's voice chat is for this player, once its channel said (VOICE_CONFIG).
+    #[cfg(not(target_arch = "wasm32"))]
+    hydra_voice: Option<crate::hydra::VoiceConfig>,
 }
 
 impl Session {
@@ -771,6 +788,8 @@ impl Session {
             last_position: Instant::now(),
             remote_emotes: Default::default(),
             hydra_status: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            hydra_voice: None,
         }
     }
 

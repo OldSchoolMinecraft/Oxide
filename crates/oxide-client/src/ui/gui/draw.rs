@@ -220,6 +220,8 @@ impl Gui {
                     | Screen::Dogs
                     | Screen::Performance
                     | Screen::Controls
+                    | Screen::VoiceChat
+                    | Screen::VoicePlayers
             ) && self.options_parent == Screen::Main)
         {
             for y in (0..h as usize).step_by(32) {
@@ -247,6 +249,8 @@ impl Gui {
                 | Screen::Dogs
                 | Screen::Performance
                 | Screen::Controls
+                | Screen::VoiceChat
+                | Screen::VoicePlayers
                 | Screen::Statistics
                 | Screen::Achievements
                 | Screen::ItemsOptions
@@ -300,6 +304,8 @@ impl Gui {
                 );
             }
             Screen::Waypoints => self.draw_waypoints(b, w),
+            Screen::VoiceChat => self.draw_voice(b, w, h),
+            Screen::VoicePlayers => self.draw_voice_players(b, w),
             Screen::AddWaypoint => {
                 b.center("Add Waypoint", w / 2., 48., [1.; 3]);
                 b.text("Name this location", w / 2. - 100., 88., [0.75; 3]);

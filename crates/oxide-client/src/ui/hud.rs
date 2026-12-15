@@ -174,6 +174,10 @@ pub struct Hud {
     /// The singleplayer world is in Creative mode.
     pub creative: bool,
     pub debug: crate::debug_overlay::DebugOverlay,
+    /// Voice chat's lines (who is talking, and this player's microphone) and the corner they
+    /// are drawn in: 1 top left, 2 top right (`Settings::voice_indicator`).
+    pub voice: Vec<VoiceLine>,
+    pub voice_corner: u8,
     /// How far into a portal the player is, this frame.
     pub portal: f32,
     /// Fancy graphics, which draw the vignette.
@@ -187,6 +191,14 @@ pub struct Hud {
     previous_health: i16,
     flash: f32,
     time: f32,
+}
+
+/// A line of voice chat's indicator: a speaker drawn before it when `speaking`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoiceLine {
+    pub text: String,
+    pub color: [f32; 3],
+    pub speaking: bool,
 }
 
 impl Hud {
@@ -464,6 +476,10 @@ impl Hud {
                 h - 12.,
                 [1., 1., 0.],
             );
+        }
+        // Voice chat's indicator; the debug screen has the top left to itself.
+        if !(self.show_debug && self.voice_corner == 1) {
+            draw_voice_lines(&mut b, &self.voice, self.voice_corner, w);
         }
         if self.show_debug {
             self.debug.build(&mut b, size, (w, h));
@@ -752,6 +768,38 @@ pub fn cursor_mesh(
 }
 
 /// Truncate a row by its actual font width.
+/// Voice chat's lines down a top corner, each on a dark band, with a speaker before those that
+/// are speaking.
+fn draw_voice_lines(b: &mut Builder<'_>, lines: &[VoiceLine], corner: u8, w: f32) {
+    if corner == 0 {
+        return;
+    }
+    for (row, line) in lines.iter().enumerate() {
+        let icon = if line.speaking { 10. } else { 0. };
+        let width = icon + b.width(&line.text);
+        let x = if corner == 2 { w - width - 3. } else { 3. };
+        let y = 3. + row as f32 * 11.;
+        b.alpha([x - 2., y - 1., width + 4., 10.], [0.; 3], 0.4);
+        if line.speaking {
+            speaker_icon(b, x, y, line.color);
+        }
+        b.text(&line.text, x + icon, y, line.color);
+    }
+}
+
+/// A small speaker giving off sound, eight pixels high, at `x`, `y`.
+pub(crate) fn speaker_icon(b: &mut Builder<'_>, x: f32, y: f32, color: [f32; 3]) {
+    for rect in [
+        [x, y + 2., 2., 4.],
+        [x + 2., y + 1., 1., 6.],
+        [x + 3., y, 1., 8.],
+        [x + 5., y + 2., 1., 4.],
+        [x + 7., y + 1., 1., 6.],
+    ] {
+        b.solid(rect, color);
+    }
+}
+
 pub(crate) fn fit(text: &str, b: &Builder<'_>, width: f32) -> String {
     if b.width(text) <= width {
         return text.into();

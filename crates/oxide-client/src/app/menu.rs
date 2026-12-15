@@ -434,6 +434,17 @@ impl App {
             }
 
             Action::OxideSettings => self.gui.screen = Screen::OxideSettings,
+            Action::VoiceChat
+            | Action::VoiceInputDevice
+            | Action::VoiceOutputDevice
+            | Action::VoiceTest
+            | Action::VoicePlayers
+            | Action::VoicePlayerMute(_)
+            | Action::VoicePlayerVolume(..)
+            | Action::VoicePlayersPage(_) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.voice_menu_action(action);
+            }
             Action::ItemsSettings
             | Action::ItemsToggle(_)
             | Action::ItemsControls
@@ -1132,6 +1143,8 @@ impl App {
                 | Screen::MinimapSurface
                 | Screen::MinimapRadar
                 | Screen::MinimapControls
+                | Screen::VoiceChat
+                | Screen::VoicePlayers
                 | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::AddWaypoint => self.menu_action(Action::CancelWaypoint, event_loop),
                 Screen::LogoText => self.menu_action(Action::CancelLogoText, event_loop),

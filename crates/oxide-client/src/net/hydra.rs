@@ -11,6 +11,7 @@
 
 pub mod channel;
 mod permissions;
+pub mod voice;
 
 use std::{
     collections::VecDeque,
@@ -28,7 +29,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use tcpmodem::{Multiplexer, VirtualStream};
 
-pub use channel::{ClientStatus, Event};
+pub use channel::{ClientStatus, Event, VoiceConfig};
 pub use permissions::Permissions;
 
 use crate::protocol::HYDRA_CHANNEL_HOST_LIMIT;
@@ -197,12 +198,28 @@ impl HydraChannel {
     }
 
     /// The open channel's multiplexer, once connected and welcomed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn multiplexer(&self) -> Option<Arc<Multiplexer>> {
         match &*lock(&self.shared.slot) {
             Slot::Open(open) if open.mux.is_open() => Some(open.mux.clone()),
             _ => None,
         }
+    }
+
+    /// A number that tells this connection's channel from another's, for as long as it lives.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
+    }
+
+    /// Opens voice chat's own stream ([`voice`]) beside the channel's, once the channel is open;
+    /// each voice heard is handed to `heard` on the stream's reader thread.
+    pub fn open_voice(
+        &self,
+        heard: impl FnMut(voice::Heard) + Send + 'static,
+    ) -> Result<voice::VoiceLink> {
+        let mux = self
+            .multiplexer()
+            .context("the Hydra channel is not open")?;
+        voice::VoiceLink::open(&mux, heard)
     }
 
     /// Whether the channel is connected and the server accepted us.

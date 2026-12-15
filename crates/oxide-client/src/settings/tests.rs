@@ -438,7 +438,11 @@ fn minimap_keys_bind_and_migrate() -> Result<()> {
     );
     options.bind(16, KeyCode::KeyN);
     assert_eq!(options.command_key(KeyCode::KeyN), Some(KeyCode::KeyC));
-    assert_eq!(options.command_key(KeyCode::KeyC), None);
+    // N was Mute microphone's: that action takes C in the swap, so no action is left without one.
+    assert_eq!(
+        options.command_key(KeyCode::KeyC),
+        Some(crate::settings::CONTROLS[crate::settings::MIC_MUTE_BINDING].1)
+    );
     options.save(&path)?;
     let saved = Settings::load(&path);
     assert_eq!(saved.bindings[16], KeyCode::KeyN);

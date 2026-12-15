@@ -769,7 +769,9 @@ fn sky_fog_matches_java() -> Result<()> {
         camera.look_at(eye, eye + Vec3::new(turn.cos(), turn.sin(), 0.) * 100.);
         renderer.set_environment(terrain, 6000, 0., camera.position);
         renderer.update_camera(&camera);
-        renderer.capture_image().map(|image| image.get_pixel(320, 240).0)
+        renderer
+            .capture_image()
+            .map(|image| image.get_pixel(320, 240).0)
     };
     let near = |pixel: [u8; 4], color: [f32; 3], what: &str| {
         for i in 0..3 {
@@ -781,9 +783,8 @@ fn sky_fog_matches_java() -> Result<()> {
         }
     };
     let mixed = |renderer: &Renderer, fog: f32| {
-        [0, 1, 2].map(|i| {
-            renderer.sky_color[i] + (renderer.fog_color[i] - renderer.sky_color[i]) * fog
-        })
+        [0, 1, 2]
+            .map(|i| renderer.sky_color[i] + (renderer.fog_color[i] - renderer.sky_color[i]) * fog)
     };
     // Far: 16 blocks up at 30 degrees is 32 blocks away, of 204.8.
     for rise in [30., -30.] {
@@ -793,7 +794,11 @@ fn sky_fog_matches_java() -> Result<()> {
     // At 9 degrees the plane is 102.3 blocks away: half fog, where terrain's fog from
     // 64 to 256 would give a fifth.
     let pixel = center(&mut renderer, &terrain, 9.)?;
-    near(pixel, mixed(&renderer, 16. / 9_f32.to_radians().sin() / 204.8), "band");
+    near(
+        pixel,
+        mixed(&renderer, 16. / 9_f32.to_radians().sin() / 204.8),
+        "band",
+    );
     let pixel = center(&mut renderer, &terrain, 2.)?;
     near(pixel, mixed(&renderer, 1.), "horizon");
     // Short: the fog's colour everywhere, and no sun overhead.

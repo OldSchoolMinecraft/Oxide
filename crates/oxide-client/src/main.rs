@@ -552,6 +552,8 @@ fn main() -> Result<()> {
         hud: hud::Hud::new(health),
         hand,
         effects,
+        #[cfg(not(target_arch = "wasm32"))]
+        voice: Default::default(),
         ambient: ambient_particles::Ambient::default(),
         appearances,
         local_entities: entities::Entities::default(),
@@ -723,6 +725,9 @@ struct App {
     hud_visible: bool,
     wheel: f64,
     effects: effects::Effects,
+    /// Voice chat on a Hydra server (`app::voice_chat`).
+    #[cfg(not(target_arch = "wasm32"))]
+    voice: voice::VoiceChat,
     ambient: ambient_particles::Ambient,
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,

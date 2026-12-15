@@ -21,6 +21,8 @@ mod pets;
 mod presence;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod touch;
+#[cfg(not(target_arch = "wasm32"))]
+mod voice_chat;
 
 impl App {
     #[cfg(debug_assertions)]

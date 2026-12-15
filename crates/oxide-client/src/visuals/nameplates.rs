@@ -63,7 +63,7 @@ pub fn build(
                 };
         label(
             (&mut ghost, &mut visible),
-            &shown_name(name, entity.oxide),
+            &plate_text(name, entity.oxide, entity.talking),
             pos,
             (right, up, forward),
             sneak,
@@ -84,6 +84,20 @@ pub fn shown_name(name: &str, oxide: bool) -> std::borrow::Cow<'_, str> {
         format!("{name} {OXIDE_MARK}").into()
     } else {
         name.into()
+    }
+}
+
+/// The sign before the name of a player being heard on voice chat.
+pub const TALKING_MARK: char = '\u{266a}';
+
+/// A nameplate's text: the name as [`shown_name`] has it, green behind [`TALKING_MARK`] while
+/// the player's voice is heard (green even where a font lacks the mark).
+pub fn plate_text(name: &str, oxide: bool, talking: bool) -> std::borrow::Cow<'_, str> {
+    let shown = shown_name(name, oxide);
+    if talking {
+        format!("\u{a7}a{TALKING_MARK} {shown}").into()
+    } else {
+        shown
     }
 }
 

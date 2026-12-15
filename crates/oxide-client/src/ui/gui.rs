@@ -85,6 +85,9 @@ pub enum Screen {
     /// A Lua mod's screen, over the world: the mod draws it and is given its input
     /// (`app::mods`), so this screen has no buttons of its own.
     Mod,
+    /// Oxide Settings > Voice Chat..., and its players (`voice_menu`).
+    VoiceChat,
+    VoicePlayers,
 }
 impl Screen {
     fn is_shaders(self) -> bool {
@@ -184,6 +187,16 @@ pub enum Action {
     #[cfg(debug_assertions)]
     ShaderPage(bool),
     OxideSettings,
+    /// Opens the Voice Chat screen; its device buttons choose the next microphone or output;
+    /// the test plays the microphone back; Players... lists who can be muted or turned down.
+    VoiceChat,
+    VoiceInputDevice,
+    VoiceOutputDevice,
+    VoiceTest,
+    VoicePlayers,
+    VoicePlayerMute(usize),
+    VoicePlayerVolume(usize, bool),
+    VoicePlayersPage(bool),
     MinimapSettings,
     MinimapDisplay,
     MinimapSurface,
@@ -325,6 +338,8 @@ pub struct Gui {
     pub waypoint_parent: Screen,
     pub waypoint_location: Option<([i32; 3], i8)>,
     pub waypoint_rows: Vec<String>,
+    /// What the voice screens show (`voice_menu`).
+    pub voice: VoicePanel,
     pub waypoint_page: usize,
     pub pack_parent: Screen,
     /// HowManyItems' config, and the screen its options go back to.
@@ -435,6 +450,8 @@ impl Gui {
             | Screen::Dogs
             | Screen::Performance
             | Screen::Language
+            | Screen::VoiceChat
+            | Screen::VoicePlayers
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
         }
@@ -454,6 +471,17 @@ impl Gui {
         if self.screen.is_shaders() {
             self.screen = Screen::VideoSettings;
             return;
+        }
+        match self.screen {
+            Screen::VoiceChat => {
+                self.screen = Screen::OxideSettings;
+                return;
+            }
+            Screen::VoicePlayers => {
+                self.screen = Screen::VoiceChat;
+                return;
+            }
+            _ => {}
         }
         self.screen = if matches!(
             self.screen,
@@ -561,6 +589,7 @@ impl Gui {
             waypoint_parent: Screen::Game,
             waypoint_location: None,
             waypoint_rows: Vec::new(),
+            voice: VoicePanel::default(),
             waypoint_page: 0,
             pack_parent: Screen::Main,
             items: Default::default(),
@@ -1478,6 +1507,10 @@ mod input;
 mod layout;
 mod server_list;
 use layout::buttons;
+mod voice_menu;
+// The browser has no voice chat to fill the screens with.
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+pub use voice_menu::{PLAYERS_PER_PAGE, PlayerRow, VoicePanel, next_device};
 
 #[cfg(test)]
 mod tests;
