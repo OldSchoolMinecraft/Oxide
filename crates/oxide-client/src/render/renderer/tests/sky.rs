@@ -990,3 +990,119 @@ fn cloud_volume_renders() -> Result<()> {
     renderer.set_cloud_volume(None);
     Ok(())
 }
+
+/// What BetterWeather's clouds cost a frame, at 1920x1080 with the whole volume built: the
+/// time of a frame with them and without, from places and in directions that see few of
+/// them and many. With `OXIDE_COST_OUT` the pictures go to that folder, so that two builds
+/// can be compared pixel for pixel.
+#[test]
+#[ignore = "GPU: prints what the cloud volume costs a frame"]
+fn cloud_volume_cost() -> Result<()> {
+    use crate::modding::{
+        mod_events::TileSlot,
+        mod_weather::{CloudVolume, tests::better_weather},
+    };
+    use glam::{DVec3, Vec3};
+    let mut atlas = vanilla_test_atlas()?;
+    let spec = better_weather();
+    let cloud = image::open(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../mods/better-weather/assets/textures/cloud.png"),
+    )?
+    .into_rgba8();
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(vec![TileSlot {
+        tile: spec.cloud_tile,
+        width: cloud.width(),
+        height: cloud.height(),
+        rgba: Arc::new(cloud.into_raw()),
+        pack: None,
+    }]);
+    drawing.paint(&mut atlas, None);
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    let out = std::env::var_os("OXIDE_COST_OUT").map(std::path::PathBuf::from);
+    if let Some(out) = &out {
+        std::fs::create_dir_all(out)?;
+    }
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (1920, 1080)))?;
+    renderer.render_distance = 256.;
+    let mut camera = Camera::new(&terrain);
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Cost"),
+        size: wgpu::Extent3d {
+            width: 1920,
+            height: 1080,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: renderer.format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    // Frames one after another with nothing between them, so that it is the GPU that is
+    // waited for; the median of several runs of them.
+    let cost = |renderer: &Renderer| -> Result<f64> {
+        let mut runs = Vec::new();
+        for _ in 0..15 {
+            let started = std::time::Instant::now();
+            for _ in 0..20 {
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                renderer.encode(&mut encoder, &view);
+                renderer.queue.submit([encoder.finish()]);
+            }
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            runs.push(started.elapsed().as_secs_f64() * 1000. / 20.);
+        }
+        runs.sort_by(f64::total_cmp);
+        Ok(runs[runs.len() / 2])
+    };
+    let ground = DVec3::new(8., 66., 8.);
+    for (weather, storm) in [("fair", 0.), ("storm", 0.25)] {
+        let mut volume = CloudVolume::new(Arc::new(spec.clone()));
+        renderer.set_cloud_volume(Some(spec.cloud_tile));
+        let started = std::time::Instant::now();
+        let mut built = 0;
+        while built < 361 && started.elapsed() < std::time::Duration::from_secs(120) {
+            let changes = volume.update(ground, 0., storm, 108);
+            built += changes.built.len();
+            renderer.update_cloud_volume(changes);
+            std::thread::yield_now();
+        }
+        anyhow::ensure!(built >= 361, "only {built} chunks were built");
+        println!("{weather}: {} cells", renderer.cloud_volume_cells());
+        for (name, eye, look) in [
+            ("ahead", ground, Vec3::new(0.3, 0.1, 1.)),
+            ("up", ground, Vec3::new(0.3, 0.45, 1.)),
+            ("down", ground, Vec3::new(0.3, -1., 1.)),
+            ("inside", DVec3::new(8., 130., 8.), Vec3::new(1., 0.05, 0.4)),
+            ("above", DVec3::new(8., 190., 8.), Vec3::new(0.2, -0.5, 1.)),
+        ] {
+            // The worker has no more to do: this only moves the volume under the camera.
+            renderer.update_cloud_volume(volume.update(eye, 0., storm, 108));
+            camera.look_at(eye.as_vec3(), eye.as_vec3() + look);
+            renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
+            renderer.update_camera(&camera);
+            let with = cost(&renderer)?;
+            if let Some(out) = &out {
+                renderer
+                    .capture_image()?
+                    .save(out.join(format!("{weather}-{name}.png")))?;
+            }
+            renderer.atmosphere.show_clouds = false;
+            let without = cost(&renderer)?;
+            renderer.atmosphere.show_clouds = true;
+            println!(
+                "{weather} {name}: {with:.3} ms with, {without:.3} without, {:.3} for the clouds",
+                with - without
+            );
+        }
+    }
+    renderer.set_cloud_volume(None);
+    Ok(())
+}

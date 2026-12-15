@@ -55,6 +55,10 @@ impl Chunk {
     pub fn block_id(&self, p: IVec3) -> u8 {
         self.block[index(p)]
     }
+    /// The ids of a column's blocks, from the bottom up.
+    pub fn column(&self, x: i32, z: i32) -> &[u8] {
+        &self.block[index(IVec3::new(x, 0, z))..][..CHUNK_HEIGHT]
+    }
     pub fn set_block(&mut self, p: IVec3, id: u8, meta: u8) {
         let i = index(p);
         let before = self.block[i];

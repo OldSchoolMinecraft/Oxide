@@ -32,13 +32,18 @@ pub fn rainy_column(terrain: &Terrain, x: i32, z: i32) -> bool {
 /// First air block above solid material or liquid. Unloaded columns have no weather.
 pub fn surface(terrain: &Terrain, x: i32, z: i32) -> Option<i32> {
     let chunk = terrain.chunks.get(&(x.div_euclid(16), z.div_euclid(16)))?;
-    for y in (1..128).rev() {
-        let (id, _) = chunk.get_block(IVec3::new(x, y, z));
-        if matches!(id, 8..=11) || crate::registry::block(id).is_some_and(|b| b.solid) {
-            return Some(y + 1);
-        }
-    }
-    Some(-1)
+    // Rain asks this of hundreds of columns a frame: the blocks that stop it are looked up
+    // once, and a column's blocks lie side by side.
+    static STOPS: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
+    let stops = STOPS.get_or_init(|| {
+        std::array::from_fn(|id| {
+            matches!(id, 8..=11) || crate::registry::block(id as u8).is_some_and(|b| b.solid)
+        })
+    });
+    let top = chunk.column(x, z)[1..]
+        .iter()
+        .rposition(|&id| stops[usize::from(id)]);
+    Some(top.map_or(-1, |y| y as i32 + 2))
 }
 fn seed(x: i32, z: i32) -> i32 {
     x.wrapping_mul(x)

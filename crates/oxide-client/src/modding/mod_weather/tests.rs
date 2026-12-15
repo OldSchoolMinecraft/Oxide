@@ -1,5 +1,10 @@
 use super::*;
 
+/// The rain with nothing kept from a frame before.
+fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fancy: bool) -> Mesh {
+    super::precipitation(field, terrain, viewer, fancy, &mut RainColumns::default())
+}
+
 fn map(name: &str, smooth: bool) -> Sampler {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../mods/better-weather/assets/textures")
@@ -291,7 +296,7 @@ fn a_cloud_chunk_is_its_cells_with_an_open_side() {
             assert!((value - value.round()).abs() <= 0.05 + 1e-6);
         }
         // Between the storm's grey and white.
-        assert!(cell.color[0] >= 66 && cell.color[3] == 255);
+        assert!(cell.color[0] >= 66);
         assert!(cell.color[2] >= cell.color[0]);
     }
     // The same chunk is the same cells, and another chunk is others.
@@ -817,4 +822,324 @@ fn the_weather_follows_the_height_of_the_clouds() {
     let moved = volume.update(eye, 0., 0., 200);
     assert_eq!(moved.origin[1], 130.);
     assert!(!moved.reset && moved.dropped.is_empty());
+}
+
+/// A generated world about the origin, for what depends on real ground.
+fn generated_world(radius: i32) -> Terrain {
+    let mut terrain = Terrain::empty();
+    let generator = crate::generation::Generator::new(1);
+    for x in -radius..=radius {
+        for z in -radius..=radius {
+            terrain.chunks.insert((x, z), generator.chunk(x, z));
+        }
+    }
+    terrain
+}
+
+#[test]
+#[ignore = "prints what the rain's mesh costs a frame"]
+fn precipitation_cost() {
+    let terrain = generated_world(6);
+    for (name, storm) in [("fair", 0.), ("storm", 0.25), ("whole storm", 1.)] {
+        let mut field = field(0.);
+        field.storm = storm;
+        let mut columns = RainColumns::default();
+        let (mut quads, frames) = (0, 2000);
+        let started = std::time::Instant::now();
+        for frame in 0..frames {
+            // A walk at Beta's pace, at 500 frames a second.
+            let viewer = DVec3::new(8.5 + f64::from(frame) * 0.0086, 80.62, 8.5);
+            field.time = f64::from(frame) * 0.04;
+            quads += super::precipitation(&field, &terrain, viewer, true, &mut columns)
+                .vertices
+                .len()
+                / 4;
+        }
+        println!(
+            "{name}: {:.1} us a frame, {} sheets and rings",
+            started.elapsed().as_secs_f64() * 1e6 / f64::from(frames),
+            quads / frames as usize
+        );
+        let started = std::time::Instant::now();
+        for frame in 0..200 {
+            let eye = DVec3::new(8.5 + f64::from(frame), 80.62, 8.5);
+            std::hint::black_box(field.rain_density(&terrain, eye, false));
+            std::hint::black_box(field.rain_density(&terrain, eye, true));
+        }
+        println!(
+            "{name}: {:.1} us for the density about the camera",
+            started.elapsed().as_secs_f64() * 1e6 / 200.
+        );
+    }
+}
+
+/// `weather::surface` as it was first written, a block at a time.
+fn surface_scan(terrain: &Terrain, x: i32, z: i32) -> Option<i32> {
+    let chunk = terrain.chunks.get(&(x.div_euclid(16), z.div_euclid(16)))?;
+    for y in (1..128).rev() {
+        let (id, _) = chunk.get_block(IVec3::new(x, y, z));
+        if matches!(id, 8..=11) || crate::registry::block(id).is_some_and(|b| b.solid) {
+            return Some(y + 1);
+        }
+    }
+    Some(-1)
+}
+
+/// `precipitation` as it was first written, asking everything of every column each frame:
+/// what the one that keeps its columns must give, to the bit.
+fn precipitation_unkept(
+    field: &WeatherField,
+    terrain: &Terrain,
+    viewer: DVec3,
+    fancy: bool,
+) -> Mesh {
+    let mut mesh = Mesh::default();
+    if terrain.lighting.dimension != 0 {
+        return mesh;
+    }
+    let center = viewer.floor().as_ivec3();
+    let radius: i32 = if fancy { 10 } else { 5 };
+    let middle = radius / 2 - 1;
+    let top = field.height
+        + if field.spec.vanilla_clouds.is_some() {
+            2
+        } else {
+            8
+        };
+    if center.y - top > 40 {
+        return mesh;
+    }
+    let (offsets, indices) = rain_tables();
+    let table = |x: i32, z: i32| ((x & 15) << 4 | z & 15) as usize;
+    let mut quad = |corners: [[f64; 3]; 4],
+                    uv: [[f32; 2]; 4],
+                    light: f32,
+                    alpha: f32,
+                    mode: f32,
+                    tile: u32| {
+        let base = mesh.vertices.len() as u32;
+        for (corner, uv) in corners.into_iter().zip(uv) {
+            mesh.vertices.push(Vertex {
+                #[cfg(debug_assertions)]
+                prism: Default::default(),
+                position_low: [0.; 3],
+                position: (DVec3::from_array(corner) - viewer).as_vec3().to_array(),
+                uv,
+                tint: [light; 3],
+                shade: alpha,
+                mode,
+                tile,
+            });
+        }
+        mesh.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+    for snow in [false, true] {
+        let scroll = (field.time * if snow { 0.002 } else { 0.05 }).rem_euclid(1.) as f32;
+        // Every fourth column out to forty blocks, then every column near by.
+        let far = (-radius..=radius)
+            .flat_map(|dx| (-radius..=radius).map(move |dz| (dx, dz)))
+            .filter(|(dx, dz)| dx.abs() >= middle || dz.abs() >= middle)
+            .map(|(dx, dz)| ((center.x & -4) + (dx << 2), (center.z & -4) + (dz << 2)));
+        let near = (-radius..=radius)
+            .flat_map(|dx| (-radius..=radius).map(move |dz| (center.x + dx, center.z + dz)));
+        for (x, z) in far.chain(near) {
+            let Some(ground) = surface_scan(terrain, x, z).map(|at| at.clamp(0, field.height + 4))
+            else {
+                continue;
+            };
+            if ground - center.y > 40
+                || ground >= top
+                || snows(terrain, x, z) != snow
+                // The column's own rain height is in hand: it is not looked up again.
+                || !field.raining_over(x, z)
+            {
+                continue;
+            }
+            let v1 = offsets[table(x, z)] + scroll;
+            let v2 = (top - ground) as f32 * 0.0625 + v1;
+            let light = terrain.brightness(IVec3::new(x, ground, z), 0);
+            let alpha = ((field.sample_front(x, z, 0.1) - 0.2) * 2.).clamp(0.5, 1.);
+            let u1 = ((x + z) & 3) as f32 * 0.25;
+            let u2 = u1 + 0.25;
+            // Half a block either side of the column's middle, square to the camera.
+            let (mut dx, mut dz) = (
+                (viewer.x - (f64::from(x) + 0.5)) as f32,
+                (viewer.z - (f64::from(z) + 0.5)) as f32,
+            );
+            let length = dx * dx + dz * dz;
+            if length > 0. {
+                let length = length.sqrt() / 0.5;
+                (dx, dz) = (-dz / length, dx / length);
+            } else {
+                (dx, dz) = (0.5, 0.);
+            }
+            let (x1, x2) = (
+                f64::from(x) + 0.5 + f64::from(dx),
+                f64::from(x) + 0.5 - f64::from(dx),
+            );
+            let (z1, z2) = (
+                f64::from(z) + 0.5 + f64::from(dz),
+                f64::from(z) + 0.5 - f64::from(dz),
+            );
+            let (low, high) = (f64::from(ground), f64::from(top));
+            quad(
+                [[x1, low, z1], [x1, high, z1], [x2, high, z2], [x2, low, z2]],
+                [[u1, v1], [u1, v2], [u2, v2], [u2, v1]],
+                light,
+                alpha,
+                if snow { 1. } else { 0. },
+                0,
+            );
+        }
+        if snow {
+            continue;
+        }
+        // The rings on still water, between the rain and the snow as the original draws.
+        let Some(tiles) = field.spec.circle_tiles else {
+            continue;
+        };
+        let scroll = (field.time * 0.07).rem_euclid(1.) as f32;
+        for x in center.x - radius..=center.x + radius {
+            for z in center.z - radius..=center.z + radius {
+                let Some(height) = surface_scan(terrain, x, z) else {
+                    continue;
+                };
+                if (height - center.y).abs() > 40
+                    || terrain.block(IVec3::new(x, height - 1, z)) != crate::block::WATER_STILL
+                    || height > field.height + 8
+                    || !field.raining_over(x, z)
+                {
+                    continue;
+                }
+                let away = (IVec3::new(x, center.y, z).as_dvec3() - viewer).length() as f32;
+                let alpha = ((1. - away / radius as f32) * 4.).min(1.);
+                if alpha <= 0.01 {
+                    continue;
+                }
+                let light = terrain.brightness(IVec3::new(x, height, z), 0);
+                let frame = ((scroll + offsets[table(x, z)]) * 6.).floor() as usize % 6;
+                let index = indices[table(x, z)];
+                let (u1, u2) = if index & 1 == 0 { (1., 0.) } else { (0., 1.) };
+                let (v1, v2) = if index > 1 { (1., 0.) } else { (0., 1.) };
+                let (x, y, z) = (f64::from(x), f64::from(height), f64::from(z));
+                quad(
+                    [
+                        [x, y, z],
+                        [x, y, z + 1.],
+                        [x + 1., y, z + 1.],
+                        [x + 1., y, z],
+                    ],
+                    [[u1, v1], [u1, v2], [u2, v2], [u2, v1]],
+                    light,
+                    alpha,
+                    2.,
+                    u32::from(tiles[frame]),
+                );
+            }
+        }
+    }
+    mesh
+}
+
+#[test]
+fn the_kept_columns_give_the_same_rain() {
+    let mut terrain = generated_world(4);
+    let same = |field: &WeatherField, terrain: &Terrain, viewer, fancy, columns: &mut _| {
+        let kept = super::precipitation(field, terrain, viewer, fancy, columns);
+        let fresh = precipitation_unkept(field, terrain, viewer, fancy);
+        assert_eq!(kept.indices, fresh.indices);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&kept.vertices),
+            bytemuck::cast_slice::<_, u8>(&fresh.vertices)
+        );
+        kept.vertices.iter().fold([0; 3], |mut modes, vertex| {
+            modes[vertex.mode as usize] += 1;
+            modes
+        })
+    };
+    let mut columns = RainColumns::default();
+    let mut drawn = [0; 3];
+    for round in 0..3 {
+        // Another world's climate, then the first's ground changed under the same columns.
+        if round == 1 {
+            // One with snow on some of the way and rain on the rest.
+            terrain.lighting.climate = (0..)
+                .map(|seed| Arc::new(crate::biome::Climate::new(seed)))
+                .find(|climate| {
+                    let cold = |x, z| climate.at(x, z).0 < 0.45;
+                    cold(-30, 20) && !cold(28, -13)
+                })
+                .unwrap();
+        }
+        if round == 2 {
+            for x in -8..8 {
+                for z in -8..8 {
+                    terrain.set_remote_block(IVec3::new(x, 100, z), 1, 0);
+                }
+            }
+        }
+        for frame in 0..160 {
+            let mut field = field(f64::from(frame) * 7.3 + f64::from(round) * 1000.);
+            // The storm comes on, holds and goes.
+            field.storm = [0., 0.1, 0.25, 0.25, 1., 1., 0.25, 0.][frame as usize / 20];
+            field.height = if frame % 50 == 49 { 130 } else { CLOUD_HEIGHT };
+            let viewer = DVec3::new(
+                f64::from(frame) * 0.37 - 30.,
+                66. + f64::from(frame % 60),
+                20.3 - f64::from(frame) * 0.21,
+            );
+            let modes = same(&field, &terrain, viewer, frame % 7 != 0, &mut columns);
+            for (sum, count) in drawn.iter_mut().zip(modes) {
+                *sum += count;
+            }
+        }
+    }
+    assert!(drawn[0] > 0 && drawn[1] > 0 && drawn[2] > 0, "{drawn:?}");
+}
+
+/// A cell is hidden only with cloud all about it, in the next chunk too.
+#[test]
+fn a_cells_open_sides_are_those_with_no_cloud() {
+    let mut storm = field(0.);
+    storm.storm = 0.25;
+    let cloud = |x: i32, y: i32, z: i32| {
+        let rain = storm.sample_front(x, z, 0.2);
+        (0..32).contains(&y)
+            && storm.cloud_density(x << 1, y << 1, z << 1, rain) >= WeatherField::coverage(rain)
+    };
+    let (mut hidden, mut seen) = (0, 0);
+    for (cx, cz) in [(0, 0), (3, -2), (-5, 4)] {
+        for cell in cloud_chunk(&storm, cx, cz) {
+            let at: [i32; 3] = cell.position.map(|value| value.round() as i32);
+            let about = |axis: usize, way: i32| {
+                (0..9).all(|i| {
+                    let mut to = [i % 3 - 1, i / 3 - 1, 0];
+                    to[2] = way;
+                    to.swap(axis, 2);
+                    cloud(
+                        cx * 16 + at[0] + to[0],
+                        at[1] + to[1],
+                        cz * 16 + at[2] + to[2],
+                    )
+                })
+            };
+            for (bit, axis, way) in [
+                (side::WEST, 0, -1),
+                (side::EAST, 0, 1),
+                (side::DOWN, 1, -1),
+                (side::UP, 1, 1),
+                (side::NORTH, 2, -1),
+                (side::SOUTH, 2, 1),
+            ] {
+                assert_eq!(cell.open & bit == 0, about(axis, way), "{at:?} {bit}");
+            }
+            if cell.open == 0 {
+                hidden += 1;
+            } else {
+                seen += 1;
+            }
+        }
+    }
+    assert!(hidden > 0 && seen > 0, "{hidden} {seen}");
 }

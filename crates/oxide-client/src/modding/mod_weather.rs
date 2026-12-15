@@ -204,6 +204,12 @@ impl WeatherField {
         self.time * self.spec.clouds_speed * 32.
     }
 
+    /// A column's z in the clouds' own place, as the original takes it: cut to a whole
+    /// number.
+    fn cloud_z(&self, z: i32) -> i32 {
+        (f64::from(z) - self.drift()) as i32
+    }
+
     /// WeatherAPI.sampleFront: how much of a rain front is over a place, from 0 to 1.
     pub fn sample_front(&self, x: i32, z: i32, scale: f64) -> f32 {
         let spec = &self.spec;
@@ -258,8 +264,7 @@ impl WeatherField {
     /// WeatherAPI.isRaining, for a place in the open at or above its column's rain height.
     pub fn raining_over(&self, x: i32, z: i32) -> bool {
         let spec = &self.spec;
-        // The clouds' own z, as the original takes it: cut to a whole number.
-        let z = (f64::from(z) - self.drift()) as i32;
+        let z = self.cloud_z(z);
         if spec.eternal_rain {
             return spec.vanilla_clouds.is_none() || self.cloud_density(x, 2, z, 1.) > 0.5;
         }
@@ -382,7 +387,20 @@ fn offsets() -> &'static [(i32, i32)] {
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct CloudCell {
     pub position: [f32; 3],
-    pub color: [u8; 4],
+    pub color: [u8; 3],
+    /// The sides with no cloud beside them, as bits of `side`: the renderer leaves out the
+    /// cells a cloud hides behind itself.
+    pub open: u8,
+}
+
+/// The bits of `CloudCell::open`.
+pub mod side {
+    pub const WEST: u8 = 1;
+    pub const EAST: u8 = 2;
+    pub const DOWN: u8 = 4;
+    pub const UP: u8 = 8;
+    pub const NORTH: u8 = 16;
+    pub const SOUTH: u8 = 32;
 }
 
 /// CloudChunk's colours: a cell goes from the first toward the second as its rain front
@@ -403,15 +421,19 @@ pub fn cloud_chunk(field: &WeatherField, cx: i32, cz: i32) -> Vec<CloudCell> {
     // Bits 0 to 3 of a cell's index are x, 4 to 8 are y and the rest z.
     let mut front = vec![0_u8; CELLS];
     let mut held = vec![false; CELLS];
+    // The front at a cell of the clouds' own place, if there is cloud in it.
+    let cloud = |x: i32, y: i32, z: i32| {
+        let rain = field.sample_front(x, z, 0.2);
+        let density = field.cloud_density(x << 1, y << 1, z << 1, rain);
+        (density >= WeatherField::coverage(rain)).then_some(((rain * 15.) as i32 & 15) as u8)
+    };
     for index in 0..CELLS {
         let x = (index & 15) as i32 | cx << 4;
         let y = (index >> 4 & 31) as i32;
         let z = (index >> 9) as i32 | cz << 4;
-        let rain = field.sample_front(x, z, 0.2);
-        let density = field.cloud_density(x << 1, y << 1, z << 1, rain);
-        if density >= WeatherField::coverage(rain) {
+        if let Some(rain) = cloud(x, y, z) {
             held[index] = true;
-            front[index] = ((rain * 15.) as i32 & 15) as u8;
+            front[index] = rain;
         }
     }
     let noise = light_noise();
@@ -448,6 +470,20 @@ pub fn cloud_chunk(field: &WeatherField, cx: i32, cz: i32) -> Vec<CloudCell> {
             held[index] = false;
         }
     }
+    // Whether a cell holds cloud, for one in the chunk or a cell past its sides. One past
+    // them in the thick of a front may be one that is not drawn (above): it counts as none.
+    let mut past: BTreeMap<(i32, i32, i32), bool> = BTreeMap::new();
+    let mut around = |x: i32, y: i32, z: i32| -> bool {
+        if !(0..32).contains(&y) {
+            false
+        } else if (0..16).contains(&x) && (0..16).contains(&z) {
+            held[(x | y << 4 | z << 9) as usize]
+        } else {
+            *past
+                .entry((x, y, z))
+                .or_insert_with(|| cloud(cx * 16 + x, y, cz * 16 + z).is_some_and(|rain| rain < 15))
+        }
+    };
     let mut cells = Vec::new();
     for index in 0..CELLS {
         if !held[index] {
@@ -470,6 +506,28 @@ pub fn cloud_chunk(field: &WeatherField, cx: i32, cz: i32) -> Vec<CloudCell> {
         if !open {
             continue;
         }
+        // Which of its sides are truly open: past the chunk's own sides the next chunk's
+        // cloud is asked for. A cell's quads reach past the cells beside it, so a side
+        // counts as open if any of the nine cells on it is, not only the one it touches.
+        let mut open = 0;
+        for at in 0..27 {
+            let (dx, dy, dz) = (at % 3 - 1, at / 3 % 3 - 1, at / 9 - 1);
+            let sides = [
+                (dx < 0, side::WEST),
+                (dx > 0, side::EAST),
+                (dy < 0, side::DOWN),
+                (dy > 0, side::UP),
+                (dz < 0, side::NORTH),
+                (dz > 0, side::SOUTH),
+            ]
+            .into_iter()
+            .filter_map(|(on, side)| on.then_some(side))
+            .fold(0, |sides, side| sides | side);
+            let (x, y, z) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+            if open | sides != open && !around(x, y, z) {
+                open |= sides;
+            }
+        }
         let mut random = JavaRandom::new(hash(x as i32, y as i32, z as i32));
         let mut brightness = (f32::from(light[index]) + random.float()) / 16.;
         let wetness = (f32::from(front[index]) + random.float()) / 16.;
@@ -485,8 +543,8 @@ pub fn cloud_chunk(field: &WeatherField, cx: i32, cz: i32) -> Vec<CloudCell> {
                 (color[0].clamp(0., 1.) * 255.) as u8,
                 (color[1].clamp(0., 1.) * 255.) as u8,
                 (color[2].clamp(0., 1.) * 255.) as u8,
-                255,
             ],
+            open,
         });
     }
     cells
@@ -550,6 +608,9 @@ pub struct CloudVolume {
     /// The chunks the renderer holds, and the storm each was built for.
     built: BTreeMap<(i32, i32), u8>,
     waiting: Option<(i32, i32)>,
+    /// Where the camera was and the storm when every chunk was last found built: until
+    /// either changes there is nothing to look for.
+    settled: Option<((i32, i32), u8)>,
     jobs: mpsc::Sender<Job>,
     done: mpsc::Receiver<WorkedChunk>,
     stop: Arc<AtomicBool>,
@@ -590,6 +651,7 @@ impl CloudVolume {
             anchor: (0, 0),
             built: BTreeMap::new(),
             waiting: None,
+            settled: None,
             jobs,
             done,
             stop,
@@ -637,6 +699,7 @@ impl CloudVolume {
             self.anchor = center;
             self.built.clear();
             self.waiting = None;
+            self.settled = None;
             self.reset = false;
             changes.reset = true;
         }
@@ -662,19 +725,18 @@ impl CloudVolume {
                 .built
                 .push((key, [offset[0] + 8., offset[2] + 8.], cells));
         }
-        let gone: Vec<_> = self
-            .built
-            .keys()
-            .filter(|key| {
-                (key.0 - center.0).abs() > RADIUS + 1 || (key.1 - center.1).abs() > RADIUS + 1
-            })
-            .copied()
-            .collect();
-        for key in gone {
-            self.built.remove(&key);
-            changes.dropped.push(key);
+        let settled = self.settled == Some((center, step));
+        if !settled {
+            self.built.retain(|key, _| {
+                let kept = (key.0 - center.0).abs() <= RADIUS + 1
+                    && (key.1 - center.1).abs() <= RADIUS + 1;
+                if !kept {
+                    changes.dropped.push(*key);
+                }
+                kept
+            });
         }
-        if self.waiting.is_none() {
+        if self.waiting.is_none() && !settled {
             let mut missing: Vec<_> = (-RADIUS..=RADIUS)
                 .flat_map(|x| (-RADIUS..=RADIUS).map(move |z| (x, z)))
                 .filter(|(x, z)| self.built.get(&(center.0 + x, center.1 + z)) != Some(&step))
@@ -685,6 +747,8 @@ impl CloudVolume {
                 if self.jobs.send(Job { key, field, step }).is_ok() {
                     self.waiting = Some(key);
                 }
+            } else {
+                self.settled = Some((center, step));
             }
         }
         changes.origin = [
@@ -710,11 +774,102 @@ fn rain_tables() -> &'static ([f32; 256], [u8; 256]) {
     })
 }
 
+/// Columns a side of `RainColumns`: more than the rain reaches across (every fourth column
+/// out to forty blocks either way).
+const COLUMNS: i32 = 96;
+
+/// One column as the rain needs it. Where it stands says which column it is.
+#[derive(Clone, Copy)]
+struct RainColumn {
+    x: i32,
+    z: i32,
+    /// Its place in the clouds, which drift over it a block at a time.
+    cloud_z: i32,
+    wet: bool,
+    /// How thick the rain is, and whether it is snow: known only of a wet column.
+    alpha: f32,
+    snow: bool,
+}
+
+/// What `precipitation` keeps from one frame to the next: whether it rains on each column
+/// about the camera. That changes when the clouds have drifted a block, or the world's rain
+/// has, and is the same for the hundreds of frames between.
+#[derive(Default)]
+pub struct RainColumns {
+    spec: Option<Arc<WeatherSpec>>,
+    climate: Option<Arc<crate::biome::Climate>>,
+    storm: f32,
+    columns: Vec<Option<RainColumn>>,
+}
+
+impl RainColumns {
+    /// Forgets what another weather, storm or world left.
+    fn prepare(&mut self, field: &WeatherField, terrain: &Terrain) {
+        let climate = &terrain.lighting.climate;
+        let same = self.storm == field.storm
+            && self
+                .spec
+                .as_ref()
+                .is_some_and(|spec| Arc::ptr_eq(spec, &field.spec))
+            && self
+                .climate
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, climate));
+        if !same {
+            self.spec = Some(Arc::clone(&field.spec));
+            self.climate = Some(Arc::clone(climate));
+            self.storm = field.storm;
+            self.columns.clear();
+            self.columns.resize((COLUMNS * COLUMNS) as usize, None);
+        }
+    }
+
+    /// The column at `(x, z)` if it rains or snows there.
+    fn wet(
+        &mut self,
+        field: &WeatherField,
+        terrain: &Terrain,
+        x: i32,
+        z: i32,
+    ) -> Option<RainColumn> {
+        let cloud_z = field.cloud_z(z);
+        let slot = (x.rem_euclid(COLUMNS) * COLUMNS + z.rem_euclid(COLUMNS)) as usize;
+        let column = match self.columns[slot] {
+            Some(column) if (column.x, column.z, column.cloud_z) == (x, z, cloud_z) => column,
+            _ => {
+                let wet = field.raining_over(x, z);
+                let column = RainColumn {
+                    x,
+                    z,
+                    cloud_z,
+                    wet,
+                    alpha: if wet {
+                        ((field.sample_front(x, z, 0.1) - 0.2) * 2.).clamp(0.5, 1.)
+                    } else {
+                        0.
+                    },
+                    // The climate is the dearest to ask for, so it is not asked of the dry.
+                    snow: wet && snows(terrain, x, z),
+                };
+                self.columns[slot] = Some(column);
+                column
+            }
+        };
+        column.wet.then_some(column)
+    }
+}
+
 /// WeatherRenderer.render: the rain and the snow that fall where the field says, as sheets
 /// turned to the camera, and the rings rain makes on still water. Places are from `viewer`.
 /// A vertex's `shade` is its alpha and `mode` what it is drawn from: 0 rain, 1 snow, 2 the
-/// atlas tile in `tile`.
-pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fancy: bool) -> Mesh {
+/// atlas tile in `tile`. `columns` is what it keeps for the next frame.
+pub fn precipitation(
+    field: &WeatherField,
+    terrain: &Terrain,
+    viewer: DVec3,
+    fancy: bool,
+    columns: &mut RainColumns,
+) -> Mesh {
     let mut mesh = Mesh::default();
     if terrain.lighting.dimension != 0 {
         return mesh;
@@ -731,6 +886,23 @@ pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fan
     if center.y - top > 40 {
         return mesh;
     }
+    columns.prepare(field, terrain);
+    // Every fourth column out to forty blocks, then every column near by, where it rains.
+    // Whether it does is asked first: it is remembered, and mostly it does not.
+    let far = (-radius..=radius)
+        .flat_map(|dx| (-radius..=radius).map(move |dz| (dx, dz)))
+        .filter(|(dx, dz)| dx.abs() >= middle || dz.abs() >= middle)
+        .map(|(dx, dz)| ((center.x & -4) + (dx << 2), (center.z & -4) + (dz << 2)));
+    let near = (-radius..=radius)
+        .flat_map(|dx| (-radius..=radius).map(move |dz| (center.x + dx, center.z + dz)));
+    let falls: Vec<(RainColumn, i32)> = far
+        .chain(near)
+        .filter_map(|(x, z)| {
+            let column = columns.wet(field, terrain, x, z)?;
+            let ground = field.rain_height(terrain, x, z)?;
+            (ground - center.y <= 40 && ground < top).then_some((column, ground))
+        })
+        .collect();
     let (offsets, indices) = rain_tables();
     let table = |x: i32, z: i32| ((x & 15) << 4 | z & 15) as usize;
     let mut quad = |corners: [[f64; 3]; 4],
@@ -758,29 +930,12 @@ pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fan
     };
     for snow in [false, true] {
         let scroll = (field.time * if snow { 0.002 } else { 0.05 }).rem_euclid(1.) as f32;
-        // Every fourth column out to forty blocks, then every column near by.
-        let far = (-radius..=radius)
-            .flat_map(|dx| (-radius..=radius).map(move |dz| (dx, dz)))
-            .filter(|(dx, dz)| dx.abs() >= middle || dz.abs() >= middle)
-            .map(|(dx, dz)| ((center.x & -4) + (dx << 2), (center.z & -4) + (dz << 2)));
-        let near = (-radius..=radius)
-            .flat_map(|dx| (-radius..=radius).map(move |dz| (center.x + dx, center.z + dz)));
-        for (x, z) in far.chain(near) {
-            let Some(ground) = field.rain_height(terrain, x, z) else {
-                continue;
-            };
-            if ground - center.y > 40
-                || ground >= top
-                || snows(terrain, x, z) != snow
-                // The column's own rain height is in hand: it is not looked up again.
-                || !field.raining_over(x, z)
-            {
-                continue;
-            }
+        for &(RainColumn { x, z, alpha, .. }, ground) in
+            falls.iter().filter(|(column, _)| column.snow == snow)
+        {
             let v1 = offsets[table(x, z)] + scroll;
             let v2 = (top - ground) as f32 * 0.0625 + v1;
             let light = terrain.brightness(IVec3::new(x, ground, z), 0);
-            let alpha = ((field.sample_front(x, z, 0.1) - 0.2) * 2.).clamp(0.5, 1.);
             let u1 = ((x + z) & 3) as f32 * 0.25;
             let u2 = u1 + 0.25;
             // Half a block either side of the column's middle, square to the camera.
@@ -823,13 +978,15 @@ pub fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fan
         let scroll = (field.time * 0.07).rem_euclid(1.) as f32;
         for x in center.x - radius..=center.x + radius {
             for z in center.z - radius..=center.z + radius {
+                if columns.wet(field, terrain, x, z).is_none() {
+                    continue;
+                }
                 let Some(height) = crate::weather::surface(terrain, x, z) else {
                     continue;
                 };
                 if (height - center.y).abs() > 40
                     || terrain.block(IVec3::new(x, height - 1, z)) != crate::block::WATER_STILL
                     || height > field.height + 8
-                    || !field.raining_over(x, z)
                 {
                     continue;
                 }

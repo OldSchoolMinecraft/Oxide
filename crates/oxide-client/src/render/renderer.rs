@@ -909,19 +909,23 @@ impl Renderer {
         self.atmosphere.brightness = crate::sky::star_brightness(time, rain);
         self.atmosphere.visible = 1. - rain;
         self.atmosphere.volume_glow = self.mod_weather.as_ref().map_or(0., |weather| weather.glow);
+        let built;
         let rain_mesh = match &self.mod_weather {
             // The mod's rain falls where its clouds bring it, whatever the game's does.
-            Some(weather) => weather.rain.clone(),
-            None => crate::weather::build_precipitation(
-                terrain,
-                position.as_dvec3(),
-                self.atmosphere.started.elapsed().as_secs_f64() * 20.,
-                rain,
-                lighting.fancy,
-                false,
-            ),
+            Some(weather) => &weather.rain,
+            None => {
+                built = crate::weather::build_precipitation(
+                    terrain,
+                    position.as_dvec3(),
+                    self.atmosphere.started.elapsed().as_secs_f64() * 20.,
+                    rain,
+                    lighting.fancy,
+                    false,
+                );
+                &built
+            }
         };
-        upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, &rain_mesh);
+        upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, rain_mesh);
         self.hand_brightness = terrain.brightness(position.floor().as_ivec3(), 0);
     }
 

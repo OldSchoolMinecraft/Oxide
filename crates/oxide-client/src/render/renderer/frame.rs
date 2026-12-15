@@ -272,7 +272,7 @@ impl Renderer {
             // BetterWeather draws its chunks out to half as far again as the fog reaches.
             self.atmosphere
                 .volume
-                .draw(&mut pass, self.render_distance * 1.5);
+                .draw(&mut pass, self.render_distance * 1.5, self.view().frustum);
         } else if self.atmosphere.enabled
             && self.atmosphere.show_clouds
             && !self.atmosphere.volume.active

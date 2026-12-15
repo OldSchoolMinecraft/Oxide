@@ -62,6 +62,8 @@ pub(crate) struct Drawing {
     /// That weather where the camera is, when it was last worked out, and how much it
     /// dims the sky (rain and snow together).
     weather_here: Option<(mod_events::WeatherHere, Instant, f32)>,
+    /// Where it rains about the camera, kept between frames.
+    rain_columns: crate::modding::mod_weather::RainColumns,
     /// That weather as the last frame had it, for where its rain splashes.
     weather_field: Option<crate::modding::mod_weather::WeatherField>,
     /// How much of its light a mod's sky takes from the land under it: an eclipse.
@@ -488,7 +490,13 @@ impl App {
             .weather_here
             .map_or((0., 0.), |(here, _, dim)| (dim, here.cloud));
         renderer.set_mod_weather(Some(crate::renderer::ModWeather {
-            rain: precipitation(&field, terrain, eye, self.gui.options.fancy),
+            rain: precipitation(
+                &field,
+                terrain,
+                eye,
+                self.gui.options.fancy,
+                &mut self.mod_draw.rain_columns,
+            ),
             dim,
             cloud,
             fog: field.spec.rain_fog,
