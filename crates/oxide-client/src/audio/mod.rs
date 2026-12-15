@@ -1,6 +1,8 @@
 //! Sound: locating and decoding the game's audio, which sound a block or entity makes, and
-//! where it plays.
+//! where it plays; and, where it is chosen, what the blocks around do to it (`acoustics`).
 
+pub mod acoustic_filter;
+pub mod acoustics;
 pub mod audio_assets;
 pub mod legacy_vorbis;
 #[cfg(not(target_arch = "wasm32"))]

@@ -345,6 +345,27 @@ right and above it, or to its left where the screen ends.
 It is Classic until you change it, the Creative inventory's included: its search still adds
 the item's tab on a line under the name.
 
+## Raytraced audio
+
+**Options > Oxide Settings > Raytraced Audio** is **OFF** until you turn it on: off, every
+sound is played as Beta 1.7.3 plays it. On, the sounds of the world are heard through the
+blocks around you:
+
+- **What is in the way muffles.** A sound behind a wall is quieter and duller, by what the wall
+  is made of and how thick it is. Wool and sponge muffle most, then stone, dirt and sand, then
+  planks, then glass; leaves and fences hardly at all, and torches, flowers and signs not at
+  all. Six blocks of stone leave next to nothing.
+- **Sound finds the way round.** Through an open door, a window with no glass in it or round
+  the bend of a tunnel a sound comes clearer than through the wall, and from the side the
+  opening is on. A shut door keeps it out; opening it lets it in.
+- **Rooms ring.** A cave or a stone hall echoes, longer the bigger it is; a wooden house rings
+  less, a room lined with wool not at all, and neither does the open.
+- **Under water** everything is dull, and little passes the surface either way.
+
+It applies to the sounds that have a place: blocks, footsteps, mobs, doors, rain, note blocks
+and the record in a jukebox. Music, the menus' clicks and the mods' own looping sounds are
+left as they are. The setting takes effect for the sounds that start after you change it.
+
 ## Languages
 
 **Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the

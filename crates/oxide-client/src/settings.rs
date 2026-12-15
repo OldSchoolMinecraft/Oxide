@@ -124,6 +124,7 @@ pub enum Setting {
     ItemTooltips,
     CreativeMenu,
     DroppedItems,
+    RaytracedAudio,
     MenuLogo,
     PetAge,
     DiscordPresence,
@@ -231,7 +232,7 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 7] = [
+    pub const OXIDE: [Self; 8] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
@@ -239,6 +240,7 @@ impl Setting {
         Self::ItemTooltips,
         Self::CreativeMenu,
         Self::DroppedItems,
+        Self::RaytracedAudio,
     ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
@@ -477,6 +479,9 @@ pub struct Settings {
     /// as release 1.12 draws it; off, it is Beta's flat sprite facing the viewer
     /// (`object_mesh::set_items_3d`).
     pub dropped_items_3d: bool,
+    /// Sounds are muffled by the blocks between them and the listener, each by its material,
+    /// and ring in the space around; off, they are heard as Beta plays them (`acoustics`).
+    pub raytraced_audio: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
@@ -599,6 +604,7 @@ impl Default for Settings {
             modern_tooltips: false,
             classic_creative: false,
             dropped_items_3d: false,
+            raytraced_audio: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             pet: crate::pet::Pet::None,
@@ -885,6 +891,7 @@ impl Settings {
                 "Dropped Items: {}",
                 if self.dropped_items_3d { "3D" } else { "Flat" }
             ),
+            RaytracedAudio => format!("Raytraced Audio: {}", on(self.raytraced_audio)),
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
             PetAge => format!(
                 "Pet Age: {}",
@@ -1103,6 +1110,7 @@ impl Settings {
             ItemTooltips => self.modern_tooltips = !self.modern_tooltips,
             CreativeMenu => self.classic_creative = !self.classic_creative,
             DroppedItems => self.dropped_items_3d = !self.dropped_items_3d,
+            RaytracedAudio => self.raytraced_audio = !self.raytraced_audio,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             PetAge => self.pet_kitten = !self.pet_kitten,
             DiscordPresence => self.discord_presence = !self.discord_presence,
@@ -1308,6 +1316,7 @@ impl Settings {
         boolean!(modern_tooltips, "modern_tooltips");
         boolean!(classic_creative, "classic_creative");
         boolean!(dropped_items_3d, "dropped_items_3d");
+        boolean!(raytraced_audio, "raytraced_audio");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1479,6 +1488,7 @@ impl Settings {
             modern_tooltips,
             classic_creative,
             dropped_items_3d,
+            raytraced_audio,
             flight_speed,
             discord_presence
         );

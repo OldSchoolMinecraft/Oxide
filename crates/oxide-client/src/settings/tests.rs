@@ -687,6 +687,35 @@ fn creative_menu_is_a_choice_that_is_kept() -> Result<()> {
 }
 
 #[test]
+fn raytraced_audio_is_a_choice_that_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-raytraced-audio-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    // Beta's own sound until it is chosen, on Oxide Settings.
+    assert!(!options.raytraced_audio);
+    assert_eq!(
+        options.label(Setting::RaytracedAudio),
+        "Raytraced Audio: OFF"
+    );
+    assert!(Setting::OXIDE.contains(&Setting::RaytracedAudio));
+    options.change(Setting::RaytracedAudio);
+    assert_eq!(
+        options.label(Setting::RaytracedAudio),
+        "Raytraced Audio: ON"
+    );
+    options.save(&path)?;
+    assert!(Settings::load(&path).raytraced_audio);
+    options.change(Setting::RaytracedAudio);
+    options.save(&path)?;
+    assert!(!Settings::load(&path).raytraced_audio);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+#[test]
 fn dropped_items_are_a_choice_that_is_kept() -> Result<()> {
     let path = std::env::temp_dir().join(format!(
         "oxide-dropped-items-options-{}.txt",

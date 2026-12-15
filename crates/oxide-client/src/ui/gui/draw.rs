@@ -916,7 +916,7 @@ impl Gui {
             (w / 2.).floor() - (b.width(title) / 2.).floor(),
             match self.screen {
                 Screen::MultiplayerSettings => 10.,
-                Screen::VideoSettings | Screen::Performance => 16.,
+                Screen::VideoSettings | Screen::OxideSettings | Screen::Performance => 16.,
                 _ => 20.,
             },
             [1.; 3],
@@ -933,7 +933,7 @@ impl Gui {
                 b.center(
                     line,
                     w / 2.,
-                    h / 6. + 141. + row as f32 * 10.,
+                    h / 6. + 153. + row as f32 * 10.,
                     [1., 0.82, 0.4],
                 );
             }

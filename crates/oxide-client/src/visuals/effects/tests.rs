@@ -312,3 +312,139 @@ fn sound_catalog_decodes() {
         names.len()
     );
 }
+
+/// Raytraced audio off is the game's own path; on, a sound with nothing in its way comes
+/// out of the mixer as it does off, sample for sample.
+#[test]
+fn raytraced_audio_leaves_an_open_sound_as_it_is() {
+    use rodio::buffer::SamplesBuffer;
+    for pitch in [0.6_f32, 1., 1.35] {
+        let samples: Vec<_> = (0..4410).map(|i| (i as f32 * 0.13).sin() * 0.5).collect();
+        let source = || {
+            let gains = crate::spatial_audio::gains();
+            crate::spatial_audio::update(&gains, DVec3::new(3., 0., 1.), DVec3::ZERO, 20.);
+            crate::spatial_audio::Stereo::new(
+                SamplesBuffer::new(1, 44100, samples.clone()).speed(pitch),
+                gains,
+            )
+        };
+        let (mixer, output) = rodio::mixer::mixer(2, 48000);
+        let _sink = start_sound(&mixer, source(), 1., (2, 48000));
+        let plain: Vec<_> = output.take(8000).collect();
+        let controls = crate::acoustic_filter::controls();
+        controls.clear();
+        let (mixer, output) = rodio::mixer::mixer(2, 48000);
+        let _sink = start_sound(
+            &mixer,
+            crate::acoustic_filter::Filtered::new(source(), controls, 1.),
+            1.,
+            (2, 48000),
+        );
+        let traced: Vec<_> = output.take(8000).collect();
+        assert_eq!(traced.len(), plain.len());
+        assert!(plain.iter().any(|sample| *sample != 0.));
+        for (i, (a, b)) in traced.iter().zip(&plain).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-5,
+                "pitch {pitch}, sample {i}: {a} != {b}"
+            );
+        }
+    }
+}
+
+/// A sound that is playing, as `play_at` has it, without a device to play it on.
+#[cfg(test)]
+fn playing(position: DVec3, traced: bool) -> ActiveSound {
+    ActiveSound {
+        sink: Sink::new().0,
+        volume: 1.,
+        spatial: Some((position, 1., crate::spatial_audio::gains())),
+        traced: traced.then(Traced::new),
+    }
+}
+
+#[test]
+fn raytraced_audio_traces_the_sounds_that_play() {
+    use glam::IVec3;
+    let mut terrain = Terrain::empty();
+    for x in -2..2 {
+        for z in -2..2 {
+            terrain.chunks.insert((x, z), crate::chunk::Chunk::new());
+        }
+    }
+    // The listener and one sound on this side of a stone wall, another sound behind it.
+    for y in 60..80 {
+        for z in -30..30 {
+            terrain.set_remote_block(IVec3::new(5, y, z), 1, 0);
+        }
+    }
+    let entities = crate::entities::Entities::default();
+    let listener = DVec3::new(0.5, 65.5, 0.5);
+    let (near, behind) = (DVec3::new(3.5, 65.5, 0.5), DVec3::new(10.5, 65.5, 0.5));
+    // What a steady half comes out as: half if untouched, nothing while it waits.
+    let read = |traced: &Traced| {
+        let mut filtered = crate::acoustic_filter::Filtered::new(
+            rodio::buffer::SamplesBuffer::new(2, 44100, vec![0.5; 4000]),
+            traced.controls.clone(),
+            1.,
+        );
+        // Once its low-pass has settled on the steady level.
+        filtered.nth(3999).unwrap()
+    };
+    let mut effects = Effects::new(None, None, false);
+    effects.sinks.push(playing(near, true));
+    effects.sinks.push(playing(behind, true));
+    effects.sinks.push(playing(behind, false));
+    // Off, nothing is traced, and a sound that waits for it waits (the filter's patience).
+    effects.listener(listener, 0.);
+    effects.world(Some((&terrain, &entities)), listener, false, (0., true));
+    assert!(
+        effects
+            .sinks
+            .iter()
+            .all(|a| a.traced.as_ref().is_none_or(|t| t.from.is_none()))
+    );
+    assert_eq!(read(effects.sinks[0].traced.as_ref().unwrap()), 0.);
+    // On, the first call traces every sound: the one in view is as it was, the one behind
+    // the wall is quieter; the one that was started untraced stays so.
+    effects.set_raytraced(true);
+    effects.world(Some((&terrain, &entities)), listener, false, (0., true));
+    let [clear, muffled, plain] = &effects.sinks[..] else {
+        panic!()
+    };
+    assert_eq!(clear.traced.as_ref().unwrap().from, Some(near));
+    // But for what little the wall throws back at the listener.
+    assert!((read(clear.traced.as_ref().unwrap()) - 0.5).abs() < 0.01);
+    assert!(muffled.traced.as_ref().unwrap().from.is_some());
+    let heard = read(muffled.traced.as_ref().unwrap());
+    assert!(heard > 0.1 && heard < 0.4, "{heard}");
+    assert!(plain.traced.is_none());
+    // With the wall gone the sound behind it clears once the listener has moved.
+    for y in 60..80 {
+        for z in -30..30 {
+            terrain.set_remote_block(IVec3::new(5, y, z), 0, 0);
+        }
+    }
+    effects.world(Some((&terrain, &entities)), listener, false, (0., true));
+    assert_eq!(read(effects.sinks[1].traced.as_ref().unwrap()), heard);
+    let moved = listener + DVec3::Z;
+    effects.listener(moved, 0.);
+    effects.world(Some((&terrain, &entities)), moved, false, (0., true));
+    assert!((read(effects.sinks[1].traced.as_ref().unwrap()) - 0.5).abs() < 0.01);
+    // Turned off, or with no world to trace through, every sound is as it is.
+    for y in 60..80 {
+        for z in -30..30 {
+            terrain.set_remote_block(IVec3::new(5, y, z), 1, 0);
+        }
+    }
+    let back = moved + DVec3::Z;
+    effects.world(Some((&terrain, &entities)), back, false, (0., true));
+    assert!(read(effects.sinks[1].traced.as_ref().unwrap()) < 0.4);
+    effects.set_raytraced(false);
+    assert_eq!(read(effects.sinks[1].traced.as_ref().unwrap()), 0.5);
+    effects.set_raytraced(true);
+    effects.world(Some((&terrain, &entities)), back, false, (0., true));
+    assert!(read(effects.sinks[1].traced.as_ref().unwrap()) < 0.4);
+    effects.world(None, back, false, (0., true));
+    assert_eq!(read(effects.sinks[1].traced.as_ref().unwrap()), 0.5);
+}

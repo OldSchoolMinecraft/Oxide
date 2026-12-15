@@ -16,7 +16,50 @@ struct ActiveSound {
     sink: Sink,
     volume: f32,
     spatial: Option<(DVec3, f32, crate::spatial_audio::Gains)>,
+    /// Raytraced audio's hold on the sound, where that is on.
+    traced: Option<Traced>,
 }
+/// A sound that is heard as the blocks around leave it (`acoustics`).
+struct Traced {
+    controls: crate::acoustic_filter::Shared,
+    /// Where it seems to come from; `None` until it is first traced, and silent until then.
+    from: Option<DVec3>,
+    /// Where the listener was, and which frame it was, when it was last traced.
+    listener: DVec3,
+    frame: u32,
+}
+impl Traced {
+    fn new() -> Self {
+        Self {
+            controls: crate::acoustic_filter::controls(),
+            from: None,
+            listener: DVec3::ZERO,
+            frame: 0,
+        }
+    }
+    /// Whether to trace it again: it never was, the listener has moved half a block, or a
+    /// second has gone by, in which a door may have opened.
+    fn stale(&self, listener: DVec3, frame: u32) -> bool {
+        self.from.is_none()
+            || listener.distance_squared(self.listener) > 0.25
+            || frame.wrapping_sub(self.frame) > 60
+    }
+    fn set(&mut self, heard: crate::acoustics::Heard, listener: DVec3, frame: u32) {
+        self.controls
+            .set(heard.gain, heard.cutoff, heard.wet, heard.decay);
+        self.from = Some(heard.from);
+        (self.listener, self.frame) = (listener, frame);
+    }
+}
+/// A record playing in a jukebox.
+struct Record {
+    sink: Sink,
+    position: DVec3,
+    gains: crate::spatial_audio::Gains,
+    traced: Option<Traced>,
+}
+/// Sounds traced again each frame at most, in turn, beside every new one.
+const TRACED_A_FRAME: usize = 2;
 pub struct Effects {
     listener_yaw: f32,
     item_random: crate::biome::JavaRandom,
@@ -41,8 +84,15 @@ pub struct Effects {
     music_volume: f32,
     music: Vec<PathBuf>,
     music_sink: Option<Sink>,
-    record_sink: Option<(Sink, DVec3, crate::spatial_audio::Gains)>,
+    record_sink: Option<Record>,
     next_music: web_time::Instant,
+    /// Raytraced audio (Oxide Settings): positioned sounds are muffled by the blocks in the
+    /// way and ring in the space around the listener.
+    raytraced: bool,
+    probe: crate::acoustics::Probe,
+    /// The sound to trace again next, and how many times the sounds have been traced.
+    trace_turn: usize,
+    trace_frame: u32,
 }
 /// The download cache as the only root, and the download filling it if it is incomplete.
 #[cfg(not(target_arch = "wasm32"))]
@@ -129,7 +179,69 @@ impl Effects {
             download,
             sounds: BTreeMap::new(),
             pet_sounds: 0,
+            raytraced: false,
+            probe: Default::default(),
+            trace_turn: 0,
+            trace_frame: 0,
         }
+    }
+    /// Turns raytraced audio on or off. It is the sounds started while it is on that are
+    /// traced: turned off, those play on untouched; turned on, the ones already playing
+    /// stay as Beta has them.
+    pub fn set_raytraced(&mut self, on: bool) {
+        if self.raytraced == on {
+            return;
+        }
+        self.raytraced = on;
+        self.untrace();
+    }
+    /// Leaves every playing sound as it is and forgets the listener's surroundings.
+    fn untrace(&mut self) {
+        let record = self.record_sink.as_mut().map(|record| &mut record.traced);
+        let sounds = self.sinks.iter_mut().map(|active| &mut active.traced);
+        for traced in sounds.chain(record).flatten() {
+            traced.controls.clear();
+            traced.from = None;
+        }
+        self.probe.clear();
+    }
+    /// Traces the listener's surroundings, every sound not yet traced, and a few of the
+    /// others in turn where the listener has moved since: no answer lasts.
+    fn trace(&mut self, terrain: &Terrain, listener: DVec3, seconds: f32) {
+        self.probe.update(terrain, listener, seconds);
+        self.trace_frame = self.trace_frame.wrapping_add(1);
+        let frame = self.trace_frame;
+        if let Some(record) = &mut self.record_sink
+            && let Some(traced) = &mut record.traced
+            && traced.stale(listener, frame)
+        {
+            traced.set(self.probe.hear(terrain, record.position), listener, frame);
+        }
+        let count = self.sinks.len();
+        let mut again = TRACED_A_FRAME;
+        let mut next = self.trace_turn;
+        for step in 0..count {
+            let index = (self.trace_turn + step) % count;
+            let active = &mut self.sinks[index];
+            let (Some((source, _, gains)), Some(traced)) = (&active.spatial, &mut active.traced)
+            else {
+                continue;
+            };
+            if !traced.stale(listener, frame) {
+                continue;
+            }
+            if traced.from.is_some() {
+                if again == 0 {
+                    continue;
+                }
+                again -= 1;
+                next = index + 1;
+            }
+            let heard = self.probe.hear(terrain, *source);
+            traced.set(heard, listener, frame);
+            crate::spatial_audio::update(gains, heard.from, listener, self.listener_yaw);
+        }
+        self.trace_turn = next;
     }
     /// Pick up files a running download has finished since the last frame.
     fn poll_download(&mut self) {
@@ -193,12 +305,9 @@ impl Effects {
         // A record fades to nothing over 64 blocks; at half of that it is plainly music.
         const EARSHOT: f64 = 32.;
         let playing = |sink: &Sink| !sink.empty() && !sink.is_paused();
-        self.record_sink
-            .as_ref()
-            .is_some_and(|(sink, position, _)| {
-                playing(sink) && position.distance(listener) <= EARSHOT
-            })
-            || (self.music_volume > 0. && self.music_sink.as_ref().is_some_and(playing))
+        self.record_sink.as_ref().is_some_and(|record| {
+            playing(&record.sink) && record.position.distance(listener) <= EARSHOT
+        }) || (self.music_volume > 0. && self.music_sink.as_ref().is_some_and(playing))
     }
 
     pub fn update_music(&mut self, paused: bool) {
@@ -209,17 +318,17 @@ impl Effects {
                 sink.play();
             }
         }
-        if let Some((sink, _, _)) = &self.record_sink {
+        if let Some(record) = &self.record_sink {
             if paused {
-                sink.pause();
+                record.sink.pause();
             } else {
-                sink.play();
+                record.sink.play();
             }
         }
         if self
             .record_sink
             .as_ref()
-            .is_some_and(|(sink, _, _)| sink.empty())
+            .is_some_and(|record| record.sink.empty())
         {
             self.record_sink = None;
         }
@@ -339,12 +448,22 @@ impl Effects {
         let Some((terrain, entities)) = world else {
             self.world_audio = Default::default();
             self.record_sink = None;
+            // No blocks to trace through: what waits to be traced plays as it is.
+            self.untrace();
             return;
         };
-        if let Some((sink, position, gains)) = &self.record_sink {
-            crate::spatial_audio::update(gains, *position, listener, self.listener_yaw);
-            let gain = 0.5 * (1. - position.distance(listener) as f32 / 64.).clamp(0., 1.);
-            sink.set_volume(gain * self.sound_volume);
+        if let Some(record) = &self.record_sink {
+            crate::spatial_audio::update(
+                &record.gains,
+                record.position,
+                listener,
+                self.listener_yaw,
+            );
+            let gain = 0.5 * (1. - record.position.distance(listener) as f32 / 64.).clamp(0., 1.);
+            record.sink.set_volume(gain * self.sound_volume);
+        }
+        if self.raytraced {
+            self.trace(terrain, listener, dt as f32);
         }
         if !paused {
             for sound in self
@@ -372,14 +491,31 @@ impl Effects {
         {
             let gains = crate::spatial_audio::gains();
             crate::spatial_audio::update(&gains, position, listener, self.listener_yaw);
-            let sink = start_sound(
-                audio.mixer(),
-                crate::spatial_audio::Stereo::new(source, gains.clone()),
-                0.5 * (1. - position.distance(listener) as f32 / 64.).clamp(0., 1.)
-                    * self.sound_volume,
-                (audio.config().channel_count(), audio.config().sample_rate()),
-            );
-            self.record_sink = Some((sink, position, gains));
+            let source = crate::spatial_audio::Stereo::new(source, gains.clone());
+            let volume = 0.5
+                * (1. - position.distance(listener) as f32 / 64.).clamp(0., 1.)
+                * self.sound_volume;
+            let format = (audio.config().channel_count(), audio.config().sample_rate());
+            let traced = self.raytraced.then(Traced::new);
+            let sink = match &traced {
+                Some(traced) => start_sound(
+                    audio.mixer(),
+                    crate::acoustic_filter::Filtered::new(
+                        source,
+                        traced.controls.clone(),
+                        self.probe.room().size,
+                    ),
+                    volume,
+                    format,
+                ),
+                None => start_sound(audio.mixer(), source, volume, format),
+            };
+            self.record_sink = Some(Record {
+                sink,
+                position,
+                gains,
+                traced,
+            });
             self.music_sink = None;
         }
     }
@@ -456,7 +592,9 @@ impl Effects {
         self.listener_yaw = yaw;
         for active in &mut self.sinks {
             if let Some((source, volume, gains)) = &active.spatial {
-                crate::spatial_audio::update(gains, *source, position, yaw);
+                // Raytraced audio may have it come from the way round to it.
+                let from = active.traced.as_ref().and_then(|traced| traced.from);
+                crate::spatial_audio::update(gains, from.unwrap_or(*source), position, yaw);
                 active.volume = crate::sound_rules::gain(*volume, source.distance(position) as f32);
                 active.sink.set_volume(active.volume * self.sound_volume);
             }
@@ -502,20 +640,31 @@ impl Effects {
         let mixer = audio.mixer();
         let format = (audio.config().channel_count(), audio.config().sample_rate());
         let volume_setting = volume * self.sound_volume;
-        let sink = if let Some((_, _, gains)) = &spatial {
-            start_sound(
+        let traced = (self.raytraced && spatial.is_some()).then(Traced::new);
+        let sink = match (&spatial, &traced) {
+            (Some((_, _, gains)), Some(traced)) => start_sound(
+                mixer,
+                crate::acoustic_filter::Filtered::new(
+                    crate::spatial_audio::Stereo::new(source, gains.clone()),
+                    traced.controls.clone(),
+                    self.probe.room().size,
+                ),
+                volume_setting,
+                format,
+            ),
+            (Some((_, _, gains)), None) => start_sound(
                 mixer,
                 crate::spatial_audio::Stereo::new(source, gains.clone()),
                 volume_setting,
                 format,
-            )
-        } else {
-            start_sound(mixer, source, volume_setting, format)
+            ),
+            (None, _) => start_sound(mixer, source, volume_setting, format),
         };
         self.sinks.push(ActiveSound {
             sink,
             volume,
             spatial,
+            traced,
         });
     }
 

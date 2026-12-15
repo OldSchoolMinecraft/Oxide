@@ -197,7 +197,7 @@ fn oxide_credits_fit_title_menu() {
     assert_eq!(gui.click([110., 202.], size), Some(Action::Options));
     assert_eq!(gui.click([210., 202.], size), Some(Action::Quit));
     gui.screen = Screen::OxideSettings;
-    assert_eq!(gui.click([240., 98.], size), Some(Action::Credits));
+    assert_eq!(gui.click([240., 84.], size), Some(Action::Credits));
     gui.screen = Screen::Credits;
     assert!(!gui.shows_world());
     for (y, url) in [
@@ -1042,13 +1042,15 @@ fn settings_menus_fit() {
             }
         }
         if screen == Screen::OxideSettings {
-            // The dropped items' choice is beside the Creative menu's, in the last row.
+            // The dropped items' choice is beside the Creative menu's, and raytraced
+            // audio's is under them, in the last row.
             let rect = |setting| {
                 let action = Action::Change(setting);
                 controls.iter().find(|b| b.action == action).unwrap().rect
             };
-            assert_eq!(rect(Setting::CreativeMenu), [5., 160., 150., 20.]);
-            assert_eq!(rect(Setting::DroppedItems), [165., 160., 150., 20.]);
+            assert_eq!(rect(Setting::CreativeMenu), [5., 146., 150., 20.]);
+            assert_eq!(rect(Setting::DroppedItems), [165., 146., 150., 20.]);
+            assert_eq!(rect(Setting::RaytracedAudio), [5., 170., 150., 20.]);
         }
         for (index, button) in controls.iter().enumerate() {
             let [x, y, width, height] = button.rect;
@@ -1100,6 +1102,7 @@ fn settings_menus_fit() {
             (Setting::DebugPerformance, Screen::Performance),
             (Setting::DebugWatermark, Screen::OxideSettings),
             (Setting::DroppedItems, Screen::OxideSettings),
+            (Setting::RaytracedAudio, Screen::OxideSettings),
             (Setting::Fov, Screen::Options),
             (Setting::VSync, Screen::VideoSettings),
         ] {
@@ -1123,7 +1126,7 @@ fn settings_menus_fit() {
         gui.screen = Screen::OxideSettings;
         assert_eq!(gui.shows_world(), parent == Screen::Pause);
         assert_eq!(
-            gui.click([10., 98.], (320, 240)),
+            gui.click([10., 84.], (320, 240)),
             Some(Action::Change(Setting::DebugWatermark))
         );
         gui.settings_back();
@@ -1140,11 +1143,11 @@ fn logo_editor_works_from_menus() {
         gui.open_options();
         gui.screen = Screen::OxideSettings;
         assert_eq!(
-            gui.click([10., 50.], (320, 240)),
+            gui.click([10., 36.], (320, 240)),
             Some(Action::Change(crate::settings::Setting::MenuLogo))
         );
         assert_eq!(
-            gui.click([240., 50.], (320, 240)),
+            gui.click([240., 36.], (320, 240)),
             Some(Action::EditLogoText)
         );
         let controls = buttons(&gui, 320., 240.);
@@ -1797,11 +1800,11 @@ fn hmi_screens_match_layout() {
     let (rect, label, _) = at(&gui, Action::ItemsSettings).unwrap();
     assert_eq!(
         (rect, label.as_str()),
-        ([w / 2. + 5., h / 6. + 24., 150., 20.], "HowManyItems...")
+        ([w / 2. + 5., h / 6. + 10., 150., 20.], "HowManyItems...")
     );
     assert_eq!(
         at(&gui, Action::MinimapSettings).unwrap().0,
-        [w / 2. - 155., h / 6. + 24., 150., 20.]
+        [w / 2. - 155., h / 6. + 10., 150., 20.]
     );
     // GuiOptionsHMI: six GuiSmallButtons in two columns, then Keybinds, the viewer's
     // settings and Done.
@@ -1971,7 +1974,7 @@ fn oxide_settings_says_when_discord_has_nothing_to_show() {
         .filter(|button| button.action != Action::SettingsDone)
         .map(|button| button.rect[1] + button.rect[3])
         .fold(0., f32::max);
-    let (first, last) = (240. / 6. + 141., 240. / 6. + 151. + 8.);
+    let (first, last) = (240. / 6. + 153., 240. / 6. + 163. + 8.);
     assert!(
         first >= lowest && last <= done.rect[1],
         "{lowest} {first} {last} {}",

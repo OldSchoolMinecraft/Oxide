@@ -484,7 +484,8 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         _ => &crate::settings::Setting::PERFORMANCE,
     };
     let top = match screen {
-        Screen::VideoSettings => h / 6. - 14.,
+        // Seven rows of buttons each: they start higher than Beta's own screens do.
+        Screen::VideoSettings | Screen::OxideSettings => h / 6. - 14.,
         Screen::Performance => performance_grid_top(h),
         _ => h / 6.,
     };
@@ -503,7 +504,7 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Screen::VideoSettings if i >= 3 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
             // beside Credits, the pets beside Discord, Classic Walk beside the item
-            // tooltips, then the Creative menu beside the dropped items.
+            // tooltips, the Creative menu beside the dropped items, then raytraced audio.
             Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             _ => i,
@@ -590,7 +591,7 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     }
     if screen == Screen::OxideSettings {
         add(
-            [w / 2. + 5., h / 6., 150., 20.],
+            [w / 2. + 5., top, 150., 20.],
             "Edit 3D Logo Text...",
             true,
             Action::EditLogoText,
@@ -618,29 +619,31 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     }
     if screen == Screen::OxideSettings {
         add(
-            [w / 2. - 155., h / 6. + 24., 150., 20.],
+            [w / 2. - 155., top + 24., 150., 20.],
             "Minimap Settings...",
             true,
             Action::MinimapSettings,
         );
         add(
-            [w / 2. + 5., h / 6. + 24., 150., 20.],
+            [w / 2. + 5., top + 24., 150., 20.],
             "HowManyItems...",
             true,
             Action::ItemsSettings,
         );
         add(
-            [w / 2. + 5., h / 6. + 48., 150., 20.],
+            [w / 2. + 5., top + 48., 150., 20.],
             "Credits...",
             true,
             Action::Credits,
         );
         add(
-            [w / 2. - 155., h / 6. + 72., 150., 20.],
+            [w / 2. - 155., top + 72., 150., 20.],
             "Pets...",
             true,
             Action::Pets,
         );
+        // Under the seventh row and the two lines there may be below it (`draw_settings`).
+        done_y = h - 22.;
     }
     add(
         match screen {
