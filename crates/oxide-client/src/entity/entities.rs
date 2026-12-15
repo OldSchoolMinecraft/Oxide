@@ -134,6 +134,9 @@ pub struct Entity {
     /// The player walks with the classic animation: this client's own setting for its player,
     /// and what a Hydra server passes on for the others.
     pub classic_walk: bool,
+    /// Another player a Hydra server says plays on Oxide (`hydra::channel::FLAG_OXIDE`); their
+    /// nameplate carries the Ohm sign. Never this client's own player.
+    pub oxide: bool,
 }
 
 /// Oxide draws dropped items of one kind lying together as one stack, as later releases
@@ -1043,6 +1046,7 @@ impl Entities {
                         arrow_look: Default::default(),
                         emote: None,
                         classic_walk: false,
+                        oxide: false,
                     },
                 );
             }

@@ -33,10 +33,11 @@ struct PlayerStatus {
     pet_told: Option<sync::Told>,
 }
 
-/// `hydra::channel`'s `FLAG_CLASSIC_WALK`, `FLAG_PET_YOUNG`, `PET_MASK` and `PET_SHIFT`, which
-/// the browser build has no channel module for.
+/// `hydra::channel`'s `FLAG_CLASSIC_WALK`, `FLAG_PET_YOUNG`, `FLAG_OXIDE`, `PET_MASK` and
+/// `PET_SHIFT`, which the browser build has no channel module for.
 const FLAG_CLASSIC_WALK: u32 = 1;
 const FLAG_PET_YOUNG: u32 = 2;
+const FLAG_OXIDE: u32 = 4;
 const PET_MASK: u32 = 0xFF00;
 const PET_SHIFT: u32 = 8;
 
@@ -203,14 +204,16 @@ impl Session {
         let players = &self.hydra_status.players;
         let own = self.entities.own_id;
         for (id, entity) in &mut self.entities.tracked {
-            let classic = Some(*id) != own
-                && matches!(entity.kind, Kind::Player(_))
-                && players
-                    .get(id)
-                    .is_some_and(|status| status.flags & FLAG_CLASSIC_WALK != 0);
+            let flags = if Some(*id) != own && matches!(entity.kind, Kind::Player(_)) {
+                players.get(id).map_or(0, |status| status.flags)
+            } else {
+                0
+            };
+            let classic = flags & FLAG_CLASSIC_WALK != 0;
             if entity.classic_walk != classic {
                 entity.classic_walk = classic;
             }
+            entity.oxide = flags & FLAG_OXIDE != 0;
         }
     }
 }

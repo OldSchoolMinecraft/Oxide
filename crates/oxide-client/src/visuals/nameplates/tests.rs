@@ -158,3 +158,39 @@ fn a_pet_wears_its_name_in_colors() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// A player a Hydra server says plays on Oxide wears the Ohm sign; the others do not.
+#[test]
+fn oxide_players_wear_the_ohm_sign() -> anyhow::Result<()> {
+    assert_eq!(shown_name("Notch", false), "Notch");
+    assert_eq!(shown_name("Notch", true), "Notch \u{3a9}");
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    entities.apply(
+        Update::Spawn {
+            id: 1,
+            kind: Kind::Player("Test".into()),
+            position: DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    let width = |entities: &Entities| {
+        let (_, visible) = build(
+            entities,
+            now,
+            DVec3::new(0., 0., 4.),
+            -Vec3::Z,
+            &[6; 256],
+            false,
+        );
+        let xs = visible.vertices.iter().map(|v| v.position[0]);
+        xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+    };
+    let plain = width(&entities);
+    entities.tracked.get_mut(&1).unwrap().oxide = true;
+    assert!(width(&entities) > plain, "the sign widens the plate");
+    Ok(())
+}

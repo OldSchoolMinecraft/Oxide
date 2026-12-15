@@ -1,5 +1,6 @@
 //! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label. With F3's
-//! debug screen up, every mob wears its entity ID the same way.
+//! debug screen up, every mob wears its entity ID the same way. A player a Hydra server says
+//! plays on Oxide wears the Ohm sign after their name.
 use crate::{
     entities::{Entities, Kind},
     mesh::Mesh,
@@ -62,7 +63,7 @@ pub fn build(
                 };
         label(
             (&mut ghost, &mut visible),
-            name,
+            &shown_name(name, entity.oxide),
             pos,
             (right, up, forward),
             sneak,
@@ -71,6 +72,19 @@ pub fn build(
         );
     }
     (ghost, visible)
+}
+
+/// The sign after the name of a player who plays on Oxide.
+pub const OXIDE_MARK: char = 'Ω';
+
+/// A player's name as their nameplate reads: with [`OXIDE_MARK`] after it when a Hydra server
+/// says they play on Oxide (`Entity::oxide`).
+pub fn shown_name(name: &str, oxide: bool) -> std::borrow::Cow<'_, str> {
+    if oxide {
+        format!("{name} {OXIDE_MARK}").into()
+    } else {
+        name.into()
+    }
 }
 
 /// A pet's name is drawn this much the size of a player's.

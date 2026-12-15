@@ -3944,6 +3944,31 @@ fn player_status_marks_only_other_players() -> Result<()> {
     session.advance_remote_emotes(now);
     assert!(!classic(&session, 8) && classic(&session, 9));
 
+    // The server's word that a player plays on Oxide, on that player alone and never our own.
+    use crate::hydra::channel::FLAG_OXIDE;
+    for entity in [7, 9, 10, 12] {
+        session.hydra_player_status(entity, FLAG_OXIDE, "");
+    }
+    session.advance_remote_emotes(now);
+    let oxide = |session: &Session, id: i32| {
+        session
+            .entities
+            .tracked
+            .get(&id)
+            .is_some_and(|entity| entity.oxide)
+    };
+    assert!(oxide(&session, 9) && oxide(&session, 10));
+    assert!(!oxide(&session, 7), "our own nameplate is not drawn");
+    assert!(!oxide(&session, 12), "only players are marked");
+    assert!(!oxide(&session, 8));
+    assert!(!classic(&session, 9), "the walk went with its flag");
+    session.hydra_player_status(10, 0, "");
+    session.advance_remote_emotes(now);
+    assert!(
+        !oxide(&session, 10),
+        "a channel that ended unmarks its player"
+    );
+
     // Permissions count only while the server's channel is there to take them back.
     session.hydra_permissions(vec!["oxide.*".into()]);
     assert!(!session.hydra_open());
