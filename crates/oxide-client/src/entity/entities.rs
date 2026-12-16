@@ -6,7 +6,7 @@ use glam::{DVec3, IVec3};
 
 pub type Metadata = BTreeMap<u8, u8>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Player(String),
     Painting {
@@ -134,9 +134,9 @@ pub struct Entity {
     /// The player walks with the classic animation: this client's own setting for its player,
     /// and what a Hydra server passes on for the others.
     pub classic_walk: bool,
-    /// Another player a Hydra server says plays on Oxide (`hydra::channel::FLAG_OXIDE`); their
-    /// nameplate carries the Ohm sign. Never this client's own player.
-    pub oxide: bool,
+    /// Another player a Hydra server says is on the Oxide client
+    /// (`hydra::channel::FLAG_OXIDE`): their name is marked. Never this client's own player.
+    pub oxide_client: bool,
     /// Another player whose voice is being heard now (`audio::voice`); their nameplate shows
     /// it. Set each frame by the game.
     pub talking: bool,
@@ -606,20 +606,21 @@ impl Entities {
         self.update_local_disguise(name, pose, sneaking, None, now);
     }
 
-    /// A server-confirmed self disguise changes only the rendered body.
+    /// A server-confirmed self disguise changes only the rendered body: a mob's, or another
+    /// player's (`Kind::Player` with their name, so drawn in their skin).
     pub fn update_local_disguise(
         &mut self,
         name: &str,
         pose: crate::protocol::Pose,
         sneaking: bool,
-        disguise: Option<u8>,
+        disguise: Option<&Kind>,
         now: Instant,
     ) {
         let yaw = pose.yaw.to_radians();
         let pitch = pose.pitch.to_radians();
         if self.tracked.get(&0).is_none_or(|entity| {
             !(match (&entity.kind, disguise) {
-                (Kind::Mob(current), Some(mob)) => *current == mob,
+                (current, Some(disguise)) => current == disguise,
                 (Kind::Player(current), None) => current == name,
                 _ => false,
             }) || entity.position.distance_squared(pose.feet) > 16.
@@ -627,7 +628,9 @@ impl Entities {
             self.apply(
                 Update::Spawn {
                     id: 0,
-                    kind: disguise.map_or_else(|| Kind::Player(name.to_owned()), Kind::Mob),
+                    kind: disguise
+                        .cloned()
+                        .unwrap_or_else(|| Kind::Player(name.to_owned())),
                     position: pose.feet,
                     yaw,
                     pitch,
@@ -1049,7 +1052,7 @@ impl Entities {
                         arrow_look: Default::default(),
                         emote: None,
                         classic_walk: false,
-                        oxide: false,
+                        oxide_client: false,
                         talking: false,
                     },
                 );

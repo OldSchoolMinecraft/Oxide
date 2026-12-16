@@ -195,6 +195,9 @@ pub fn vehicle(mesh: &mut Mesh, kind: u8, pos: Vec3, angles: (f32, f32, f32), br
         );
     }
 }
+/// A block as an item or an entity, lit by `brightness`. The light goes with each face's
+/// shade and not with its tint: a grass block's side takes its tint for the overlay alone,
+/// and the dirt under the overlay is lit by the shade.
 pub(crate) fn block_cube(mesh: &mut Mesh, id: u8, meta: u8, frame: Mat4, brightness: f32) {
     for face in &crate::mesh::FACES {
         let (tile, tint, mode) = crate::mesh::material(id, meta, face);
@@ -208,8 +211,8 @@ pub(crate) fn block_cube(mesh: &mut Mesh, id: u8, meta: u8, frame: Mat4, brightn
                 .map(|p| crate::mesh::face_uv(face.normal, p.into())),
             mode,
             u32::from(tile),
-            tint.map(|c| c * brightness),
-            face.shade,
+            tint,
+            face.shade * brightness,
         );
     }
 }
@@ -479,7 +482,7 @@ pub fn append_entity(
                 for (i, face) in crate::mesh::FACES.iter().enumerate() {
                     let light = t.brightness(cell + face.normal, 0).max(own);
                     for v in &mut mesh.vertices[start + i * 4..start + i * 4 + 4] {
-                        v.tint = v.tint.map(|c| c * light);
+                        v.shade *= light;
                     }
                 }
             }
@@ -645,7 +648,8 @@ pub fn append_entity(
                             v.position = frame
                                 .transform_point3(Vec3::from_array(v.position) - Vec3::splat(0.5))
                                 .to_array();
-                            v.shade = brightness;
+                            // Each face keeps its own shade under the light.
+                            v.shade *= brightness;
                         }
                         mesh.append(shape);
                     } else {

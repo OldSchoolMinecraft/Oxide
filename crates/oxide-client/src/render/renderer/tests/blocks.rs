@@ -1234,3 +1234,127 @@ fn better_light_mod_renders() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+#[ignore = "GPU: tall grass off its block's middle beside centred flowers, and a dropped grass block in the dark"]
+fn tall_grass_offsets_and_dark_drops_render() -> Result<()> {
+    use crate::{
+        chunk::Chunk,
+        entities::{Entities, Kind, Metadata, Update},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    let mut terrain = Terrain::empty();
+    for cx in -1..=2 {
+        for cz in -1..=1 {
+            let mut c = Chunk::new();
+            // The chunk to the east is unlit but for the cells the dropped blocks lie in.
+            let sky = if cx == 1 { 0 } else { 255 };
+            Arc::make_mut(&mut c).sky_light.inner.fill(sky);
+            terrain.chunks.insert((cx, cz), c);
+        }
+    }
+    for x in 0..32 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 63, z), crate::block::GRASS, 0);
+        }
+    }
+    // Rows of tall grass, ferns and flowers, a block apart so each one's place shows.
+    for x in (2..14).step_by(2) {
+        terrain.set_remote_block(IVec3::new(x, 64, 4), crate::block::DANDELION, 0);
+        terrain.set_remote_block(IVec3::new(x, 64, 6), crate::block::TALL_GRASS, 1);
+        terrain.set_remote_block(IVec3::new(x, 64, 8), crate::block::TALL_GRASS, 2);
+        terrain.set_remote_block(IVec3::new(x, 64, 10), crate::block::POPPY, 0);
+    }
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    let drops = [
+        (2, DVec3::new(8.5, 64.125, 13.5)),
+        (44, DVec3::new(10.5, 64.125, 13.5)),
+        (2, DVec3::new(20.5, 64.125, 8.5)),
+        (44, DVec3::new(22.5, 64.125, 8.5)),
+    ];
+    for (i, (id, position)) in drops.into_iter().enumerate() {
+        let cell = position.floor().as_ivec3();
+        if cell.x >= 16 {
+            let chunk = terrain.chunks.get_mut(&(1, 0)).unwrap();
+            Arc::make_mut(chunk).set_block_light(cell, 7);
+        }
+        entities.apply(
+            Update::Spawn {
+                id: i as i32,
+                kind: Kind::Item {
+                    id,
+                    damage: 0,
+                    count: 1,
+                },
+                position,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::new(),
+            },
+            now,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut camera = Camera::new(&terrain);
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1100, 750),
+    ))?;
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/v1.1.4");
+    std::fs::create_dir_all(&dir)?;
+    for (name, eye, target) in [
+        // From straight above, a plant's cross shows where in its block it stands.
+        (
+            "plants-above",
+            Vec3::new(8., 76., 7.01),
+            Vec3::new(8., 64., 7.),
+        ),
+        ("plants", Vec3::new(8., 67., 14.), Vec3::new(8., 64., 6.)),
+        (
+            "drops-lit",
+            Vec3::new(9.5, 65.2, 15.5),
+            Vec3::new(9.5, 64.3, 13.5),
+        ),
+        (
+            "drops-dark",
+            Vec3::new(21.5, 65.2, 10.5),
+            Vec3::new(21.5, 64.3, 8.5),
+        ),
+    ] {
+        camera.look_at(eye, target);
+        let origin = camera.precise_position();
+        renderer.set_environment(&terrain, 6000, 0., camera.position);
+        let objects = crate::entity_mesh::build_world_view(
+            &entities,
+            now,
+            0.,
+            Some(&terrain),
+            origin,
+            camera.forward(),
+        );
+        renderer.replace_relative_entities(&objects, origin);
+        renderer.update_camera(&camera);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("{name}.png")))?;
+        if name == "drops-dark" {
+            // The grass block, on the left, is dim all over: its sides were bright, lit by
+            // no light. The sky and the lit chunk beyond are outside this part.
+            let brightest = image
+                .enumerate_pixels()
+                .filter(|(x, y, _)| (200..400).contains(x) && (300..450).contains(y))
+                .map(|(_, _, p)| p[0].max(p[1]).max(p[2]))
+                .max()
+                .unwrap();
+            assert!(
+                (20..110).contains(&brightest),
+                "the grass block's brightest pixel is {brightest}"
+            );
+        }
+    }
+    Ok(())
+}

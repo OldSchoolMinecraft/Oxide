@@ -19,7 +19,8 @@ fn chests_soul_sand_and_foliage_bounds() {
             );
         }
     }
-    let mesh = Mesh::build(&fixture(&[(IVec3::ZERO, block::TALL_GRASS)]));
+    // A flower stands in the middle of its block; tall grass has a test of its own.
+    let mesh = Mesh::build(&fixture(&[(IVec3::ZERO, block::DANDELION)]));
     for axis in [0, 2] {
         assert!(
             (mesh
@@ -415,6 +416,76 @@ fn tall_grass_is_crossed_and_double_sided() {
     assert!(mesh.vertices.iter().all(|v| v.atlas_tile() == 39));
     assert!(face_visible(block::STONE, block::TALL_GRASS));
     assert!(face_visible(block::STONE, block::SLAB));
+}
+
+#[test]
+fn tall_grass_stands_where_beta_draws_it() {
+    use super::*;
+    // RenderBlocks.renderBlockReed's own arithmetic, run in Java for these places.
+    let places = [
+        (IVec3::new(0, 0, 0), [-0.25, -0.2, -0.25]),
+        (
+            IVec3::new(1, 64, 1),
+            [-0.11666666, -0.013333333, 0.116666675],
+        ),
+        (IVec3::new(-7, 70, 12), [0.25, 0.0, 0.050000012]),
+        (
+            IVec3::new(123456, 65, -98765),
+            [0.01666668, -0.13333333, 0.050000012],
+        ),
+        (
+            IVec3::new(-30000000, 127, 30000000),
+            [-0.18333334, -0.05333333, 0.01666668],
+        ),
+        (IVec3::new(2147483, 3, -2147483), [-0.049999997, 0.0, -0.15]),
+        (IVec3::new(15, 64, -16), [-0.049999997, 0.0, -0.21666667]),
+    ];
+    for (pos, offset) in places {
+        assert_eq!(tall_grass_offset(pos).to_array(), offset, "{pos}");
+    }
+    // The mesh is moved by it, whichever kind of tall grass it is, and a flower is not.
+    let pos = IVec3::new(1, 64, 1);
+    let ends = |id: u8, state: u8| {
+        let mut terrain = fixture(&[(pos, id)]);
+        terrain.set_remote_block(pos, id, state);
+        let mesh = Mesh::build(&terrain);
+        assert_eq!(mesh.vertices.len(), 16);
+        let all = || {
+            mesh.vertices
+                .iter()
+                .map(|v| glam::Vec3::from_array(v.position))
+        };
+        (
+            all().reduce(glam::Vec3::min).unwrap() - pos.as_vec3(),
+            all().reduce(glam::Vec3::max).unwrap() - pos.as_vec3(),
+        )
+    };
+    let offset = glam::Vec3::from_array(places[1].1);
+    for state in 0..3 {
+        let (min, max) = ends(block::TALL_GRASS, state);
+        assert!(
+            (min - (glam::Vec3::new(0.05, 0., 0.05) + offset))
+                .abs()
+                .max_element()
+                < 1e-4
+        );
+        assert!(
+            (max - (glam::Vec3::new(0.95, 1., 0.95) + offset))
+                .abs()
+                .max_element()
+                < 1e-4
+        );
+    }
+    for id in [
+        block::DANDELION,
+        block::POPPY,
+        block::SAPLING,
+        block::DEAD_BUSH,
+    ] {
+        let (min, max) = ends(id, 0);
+        assert!((min - glam::Vec3::new(0.05, 0., 0.05)).abs().max_element() < 1e-4);
+        assert!((max - glam::Vec3::new(0.95, 1., 0.95)).abs().max_element() < 1e-4);
+    }
 }
 
 #[test]

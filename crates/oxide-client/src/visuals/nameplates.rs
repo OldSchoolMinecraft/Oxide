@@ -1,6 +1,6 @@
 //! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label. With F3's
-//! debug screen up, every mob wears its entity ID the same way. A player a Hydra server says
-//! plays on Oxide wears the Ohm sign after their name.
+//! debug screen up, every mob wears its entity ID the same way. A player a Hydra server
+//! says is on the Oxide client has an omega before their name.
 use crate::{
     entities::{Entities, Kind},
     mesh::Mesh,
@@ -33,7 +33,7 @@ pub fn build(
                     &id.to_string(),
                     (position - origin).as_vec3() + Vec3::Y * 2.3,
                     (right, up, forward),
-                    false,
+                    (false, false),
                     1.,
                     widths,
                 );
@@ -63,10 +63,10 @@ pub fn build(
                 };
         label(
             (&mut ghost, &mut visible),
-            &plate_text(name, entity.oxide, entity.talking),
+            &plate_text(name, entity.talking),
             pos,
             (right, up, forward),
-            sneak,
+            (sneak, entity.oxide_client),
             1.,
             widths,
         );
@@ -74,32 +74,44 @@ pub fn build(
     (ghost, visible)
 }
 
-/// The sign after the name of a player who plays on Oxide.
-pub const OXIDE_MARK: char = 'Ω';
+/// The sign before the name of a player being heard on voice chat.
+pub const TALKING_MARK: char = '\u{266a}';
 
-/// A player's name as their nameplate reads: with [`OXIDE_MARK`] after it when a Hydra server
-/// says they play on Oxide (`Entity::oxide`).
-pub fn shown_name(name: &str, oxide: bool) -> std::borrow::Cow<'_, str> {
-    if oxide {
-        format!("{name} {OXIDE_MARK}").into()
+/// A nameplate's text: the name, green behind [`TALKING_MARK`] while the player's voice is
+/// heard (green even where a font lacks the mark). The omega is not part of it ([`OMEGA`]).
+pub fn plate_text(name: &str, talking: bool) -> std::borrow::Cow<'_, str> {
+    if talking {
+        format!("\u{a7}a{TALKING_MARK} {name}").into()
     } else {
         name.into()
     }
 }
 
-/// The sign before the name of a player being heard on voice chat.
-pub const TALKING_MARK: char = '\u{266a}';
+/// The omega's vertices carry this in `tile`, which a plain colour does not use: they are
+/// drawn with the name's letters and write depth as those do, not with its background.
+pub const MARK_TILE: u32 = 1;
 
-/// A nameplate's text: the name as [`shown_name`] has it, green behind [`TALKING_MARK`] while
-/// the player's voice is heard (green even where a font lacks the mark).
-pub fn plate_text(name: &str, oxide: bool, talking: bool) -> std::borrow::Cow<'_, str> {
-    let shown = shown_name(name, oxide);
-    if talking {
-        format!("\u{a7}a{TALKING_MARK} {shown}").into()
-    } else {
-        shown
-    }
-}
+/// How far a marked name starts after its omega: the letter's seven pixels and one, and a
+/// space, as if both were typed in Beta's font.
+const MARK_ADVANCE: f32 = 12.;
+
+/// White, as the name beside it is.
+const MARK_COLOR: [f32; 3] = [1.; 3];
+
+/// A capital omega as Beta's default font draws it, in rectangles of whole pixels
+/// (x, y, width, height). It is drawn so and not from the font: Beta's character list has
+/// no omega, and a texture pack's font may leave the place empty.
+const OMEGA: [[f32; 4]; 9] = [
+    [2., 0., 3., 1.],
+    [1., 1., 2., 1.],
+    [4., 1., 2., 1.],
+    [0., 2., 2., 2.],
+    [5., 2., 2., 2.],
+    [1., 4., 2., 2.],
+    [4., 4., 2., 2.],
+    [0., 6., 3., 1.],
+    [4., 6., 3., 1.],
+];
 
 /// A pet's name is drawn this much the size of a player's.
 const PET_SIZE: f32 = 0.75;
@@ -129,7 +141,7 @@ pub fn pet(
                 text,
                 (position - origin).as_vec3() + Vec3::Y * lift,
                 (right, up, forward),
-                false,
+                (false, false),
                 PET_SIZE,
                 widths,
             );
@@ -140,13 +152,14 @@ pub fn pet(
 
 /// One label facing the camera at `pos`, `size` times a player's: its faint pass, seen through
 /// walls, and its plain one.
-/// A sneaking player's has only a faint one that walls hide.
+/// A sneaking player's has only a faint one that walls hide. `oxide` puts the omega of a
+/// player on the Oxide client before the name.
 fn label(
     (ghost, visible): (&mut Mesh, &mut Mesh),
     name: &str,
     pos: Vec3,
     (right, up, forward): (Vec3, Vec3, Vec3),
-    sneak: bool,
+    (sneak, oxide): (bool, bool),
     size: f32,
     widths: &[u8; 256],
 ) {
@@ -156,10 +169,18 @@ fn label(
             scale: 1.,
             glyph_widths: widths,
         };
-        let width = b.width(name);
+        let lead = if oxide { MARK_ADVANCE } else { 0. };
+        let width = lead + b.width(name);
         b.alpha([-width / 2. - 1., -1., width + 2., 9.], [0.; 3], 0.25);
         let background = b.mesh.vertices.len();
-        b.text_plain(name, -width / 2., 0., [1.; 3]);
+        if oxide {
+            // On whole pixels, as the letters are.
+            let left = (-width / 2.).floor();
+            for [x, y, w, h] in OMEGA {
+                b.alpha([left + x, y, w, h], MARK_COLOR, 1.);
+            }
+        }
+        b.text_plain(name, -width / 2. + lead, 0., [1.; 3]);
         let scale = 1.6 / 60. * size;
         let frame = Mat4::from_cols(
             (right * scale).extend(0.),
@@ -172,7 +193,12 @@ fn label(
                 .transform_point3(Vec3::from_array(v.position))
                 .to_array();
             if i >= background {
-                v.mode = 13.;
+                // The omega is plain colour; the letters are the font's.
+                if v.mode == 12. {
+                    v.tile = MARK_TILE;
+                } else {
+                    v.mode = 13.;
+                }
                 // RenderPlayer.renderName: colour 0x20FFFFFF, an eighth of full alpha.
                 v.shade = if sneak { 0.125 } else { 1. };
             }

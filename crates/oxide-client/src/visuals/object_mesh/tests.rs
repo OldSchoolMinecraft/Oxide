@@ -517,3 +517,59 @@ fn dropped_items_have_release_1_12s_thickness_when_chosen() {
     set_items_3d(false);
     assert_eq!(draw(264, 64).0.vertices.len(), 16);
 }
+
+#[test]
+fn a_block_in_the_dark_is_dark_on_every_face() {
+    // fs_terrain lights the dirt of a grass block's side by the vertex's shade and only the
+    // overlay by its tint: light kept in the tint left the sides bright in the dark.
+    let (mut lit, mut dark) = (Mesh::default(), Mesh::default());
+    block_cube(&mut lit, crate::block::GRASS, 0, Mat4::IDENTITY, 1.);
+    block_cube(&mut dark, crate::block::GRASS, 0, Mat4::IDENTITY, 0.25);
+    assert_eq!(lit.vertices.iter().filter(|v| v.mode == 1.).count(), 16);
+    for (lit, dark) in lit.vertices.iter().zip(&dark.vertices) {
+        assert_eq!(dark.tint, lit.tint);
+        assert_eq!(dark.shade, lit.shade * 0.25);
+    }
+    // A dropped slab is a shape of its own: its faces keep their shades under the light.
+    let now = Instant::now();
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).sky_light.inner.fill(0);
+    Arc::make_mut(&mut chunk).set_block_light(IVec3::new(2, 64, 3), 7);
+    terrain.chunks.insert((0, 0), chunk);
+    let mut entities = Entities::default();
+    entities
+        .apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Item {
+                    id: 44,
+                    damage: 0,
+                    count: 1,
+                },
+                position: DVec3::new(2.5, 64.125, 3.5),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::new(),
+            },
+            now,
+        )
+        .unwrap();
+    let mut slab = Mesh::default();
+    append_entity(
+        &mut slab,
+        &entities.tracked[&1],
+        now,
+        Some(&terrain),
+        DVec3::ZERO,
+        Vec3::Z,
+    );
+    let light = crate::lighting::entity_brightness(&terrain, &entities.tracked[&1]);
+    assert!(light > 0. && light < 1., "{light}");
+    let shades: std::collections::BTreeSet<_> = slab
+        .vertices
+        .iter()
+        .map(|v| (v.shade / light * 100.).round() as u32)
+        .collect();
+    assert_eq!(shades, [50, 60, 80, 100].into());
+}

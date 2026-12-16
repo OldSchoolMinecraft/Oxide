@@ -114,7 +114,7 @@ impl App {
             &self.options.username,
             self.camera.network_pose(),
             self.sneaking(),
-            self.remote.as_ref().and_then(|s| s.own_disguise),
+            self.remote.as_ref().and_then(|s| s.own_disguise.as_ref()),
             now,
         );
         // The classic walk and the pet are this client's settings; a Hydra server tells the
@@ -291,11 +291,16 @@ impl App {
             .map(|s| &s.terrain)
             .or(self.offline.as_ref());
         if let Some(renderer) = &mut self.renderer {
+            // MobDisguise's other player, whose skin this player's own body is drawn in.
+            let disguise = self.remote.as_ref().and_then(|s| match &s.own_disguise {
+                Some(entities::Kind::Player(name)) => Some(name.as_str()),
+                _ => None,
+            });
             self.appearances.sync(
                 self.remote
                     .as_ref()
                     .map_or(&self.local_entities, |s| &s.entities),
-                Some(&self.options.username),
+                std::iter::once(self.options.username.as_str()).chain(disguise),
                 renderer,
             );
             self.hud.look = self.appearances.look(&self.options.username);

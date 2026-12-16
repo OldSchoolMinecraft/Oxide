@@ -619,10 +619,12 @@ impl Appearances {
         }
         Some(result)
     }
-    pub fn sync(
+    /// Keeps a look for every player in `entities` and for each name in `own`: this
+    /// player's, and the player they are disguised as.
+    pub fn sync<'a>(
         &mut self,
-        entities: &Entities,
-        own: Option<&str>,
+        entities: &'a Entities,
+        own: impl IntoIterator<Item = &'a str>,
         renderer: &mut crate::renderer::Renderer,
     ) {
         let names = entities

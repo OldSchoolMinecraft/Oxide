@@ -13,6 +13,27 @@ fn hidden_windows_have_no_frame_deadline() {
 }
 
 #[test]
+fn requested_redraws_are_waited_for() {
+    let now = Instant::now() + Duration::from_secs(10);
+    let soon = now + Duration::from_millis(5);
+    // A frame not yet due is slept until; a due one is asked for once.
+    assert_eq!(redraw_step(soon, None, now), (false, soon));
+    assert_eq!(redraw_step(now, None, now), (true, now + REDRAW_PATIENCE));
+    // While the window owes that redraw the loop sleeps, however overdue the frame is:
+    // waking at once to ask again is what kept the main thread at 100% on Wayland.
+    let asked = now - Duration::from_millis(8);
+    let (request, wake) = redraw_step(asked, Some(asked), now);
+    assert!(!request && wake > now);
+    assert_eq!(wake, asked + REDRAW_PATIENCE);
+    // A redraw that never came is asked for again.
+    let lost = now - REDRAW_PATIENCE;
+    assert_eq!(
+        redraw_step(lost, Some(lost), now),
+        (true, now + REDRAW_PATIENCE)
+    );
+}
+
+#[test]
 fn backend_override_keeps_saved_preference() {
     use settings::GraphicsBackend;
     let saved = settings::Settings {

@@ -200,7 +200,7 @@ impl Inventory {
                 s.filter(|s| {
                     crate::item_names::same_kind(*s, held)
                         && slot_accepts(w.kind, i, Some(held))
-                        && slot_limit(w.kind, i, held.id) >= limit
+                        && slot_limit(w.kind, i) >= limit
                 })
                 .map(|s| (i, s.count))
             })
@@ -234,7 +234,7 @@ impl Inventory {
                     .filter(|(i, s)| {
                         *i != source
                             && slot_accepts(w.kind, *i, Some(carried))
-                            && slot_limit(w.kind, *i, carried.id) >= carried.count
+                            && slot_limit(w.kind, *i) >= carried.count
                             && s.is_none_or(|s| !crate::item_names::same_kind(s, carried))
                     })
                     .min_by_key(|(i, s)| (s.is_some(), *i))
@@ -269,7 +269,7 @@ impl Inventory {
         if w.slots.get(index).is_some_and(|s| {
             s.is_none_or(|s| {
                 crate::item_names::same_kind(s, held)
-                    && s.count < slot_limit(w.kind, index, held.id)
+                    && s.count < slot_limit(w.kind, index).min(crate::registry::max_stack(held.id))
             })
         }) && slot_accepts(w.kind, index, Some(held))
             && self.queued_clicks.len() < 256
@@ -294,11 +294,109 @@ impl Inventory {
             return None;
         }
         while let Some((slot, button, shift)) = self.queued_clicks.pop_front() {
-            if let Some(packet) = self.click(slot, button, shift) {
-                return Some(packet);
+            let packet = if shift {
+                self.shift_click(slot, button)
+            } else {
+                self.click(slot, button, false)
+            };
+            if packet.is_some() {
+                return packet;
             }
         }
         None
+    }
+    /// The player's shift-click. Beta's own moves a stack between the window's halves and
+    /// takes one crafting result; two things later versions do are made here out of clicks
+    /// a Beta server already knows, so they work on any server: on a crafting result,
+    /// crafting until the ingredients run out, and in a furnace, sending what can be
+    /// smelted or burnt to its slot. The first click's packet is returned and the others
+    /// follow it.
+    fn shift_click(&mut self, slot: i16, button: u8) -> Option<Vec<u8>> {
+        let kind = self.window.as_ref()?.kind;
+        if self.version.alpha_rules() {
+            return self.click(slot, button, true);
+        }
+        if slot == 0 && matches!(kind, 1 | 4) {
+            return self.craft_all(button);
+        }
+        if kind == 2
+            && slot >= 3
+            && let Some(target) = self.furnace_target(slot as usize)
+        {
+            return self.move_stack(slot as usize, target);
+        }
+        self.click(slot, button, true)
+    }
+    /// AbstractContainerMenu.doClick's QUICK_MOVE on a result slot: one shift-click after
+    /// another while the result stays the same stack. Unlike it, a result that would not go
+    /// whole into the player's slots is left uncrafted, because a Beta server throws the
+    /// part that did not fit away (ContainerWorkbench.getStackInSlot). Beta's own single
+    /// shift-click is still made first, whatever it does.
+    fn craft_all(&mut self, button: u8) -> Option<Vec<u8>> {
+        let result = self.window.as_ref()?.slots.first().copied().flatten();
+        let packet = self.click(0, button, true)?;
+        while let Some(result) = result
+            && let Some(w) = &self.window
+            && w.slots[0] == Some(result)
+        {
+            let mut slots = w.slots.clone();
+            let mut moving = result;
+            let indices = (w.top_slots..slots.len()).rev().collect();
+            merge_into(&mut slots, &mut moving, indices);
+            if moving.count > 0 {
+                break;
+            }
+            match self.click(0, button, true) {
+                Some(packet) => self.retry_packets.push_back(packet),
+                None => break,
+            }
+        }
+        Some(packet)
+    }
+    /// AbstractFurnaceMenu.quickMoveStack for one of the player's slots: what smelts goes
+    /// to the input and other fuel to the fuel slot; anything else, as in Beta, between the
+    /// storage and the hotbar. None is Beta's own shift-click.
+    fn furnace_target(&self, slot: usize) -> Option<usize> {
+        let stack = self.window.as_ref()?.slots.get(slot).copied().flatten()?;
+        // The stack is carried over on the cursor, which has to be free and able to put
+        // all of it down again.
+        if self.cursor.is_some() || stack.count > 64 {
+            return None;
+        }
+        if crate::registry::smelted(stack.id).is_some() {
+            Some(0)
+        } else if crate::world_tiles::burn_time(Some(stack)) > 0 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+    /// Moves what `target` has room for from `source` with ordinary clicks: the stack is
+    /// picked up, put on the target, and what is left put back. Nothing is done when the
+    /// target can take none of it, as quickMoveStack does nothing.
+    fn move_stack(&mut self, source: usize, target: usize) -> Option<Vec<u8>> {
+        let w = self.window.as_ref()?;
+        let stack = w.slots.get(source).copied().flatten()?;
+        let room = match w.slots.get(target).copied()? {
+            None => true,
+            Some(there) => {
+                crate::item_names::same_kind(there, stack)
+                    && there.count < crate::registry::max_stack(stack.id)
+            }
+        };
+        if !room || self.pending_clicks.len() + 3 > 128 {
+            return None;
+        }
+        let packet = self.click(source as i16, 0, false)?;
+        for slot in [target, source] {
+            if self.cursor.is_none() {
+                break;
+            }
+            if let Some(packet) = self.click(slot as i16, 0, false) {
+                self.retry_packets.push_back(packet);
+            }
+        }
+        Some(packet)
     }
     pub fn click(&mut self, slot: i16, button: u8, shift: bool) -> Option<Vec<u8>> {
         // GuiContainer.mouseClicked in Alpha: no shift transfer, and same ID is same item.
@@ -337,11 +435,21 @@ impl Inventory {
             if index == 0 && matches!(w.kind, 1 | 4) {
                 let output = original?;
                 if shift {
-                    let mut moving = output;
-                    let indices = (w.top_slots..after.len()).rev().collect();
-                    merge_into(&mut after, &mut moving, indices);
-                    if moving.count < output.count {
+                    // Container.slotClick makes the transfer again while the result left in
+                    // the slot is a smaller stack than the one it took.
+                    let mut result = output;
+                    loop {
+                        let mut moving = result;
+                        let indices = (w.top_slots..after.len()).rev().collect();
+                        merge_into(&mut after, &mut moving, indices);
+                        if moving.count == result.count {
+                            break;
+                        }
                         consume_recipe(&mut after, w.kind, alpha);
+                        match after[0] {
+                            Some(next) if next.count < result.count => result = next,
+                            _ => break,
+                        }
                     }
                 } else if cursor.is_none_or(|c| {
                     same(c, output)
@@ -383,30 +491,7 @@ impl Inventory {
                 if index < w.top_slots && !matches!(w.kind, 1 | 4) && (w.kind != 2 || index == 2) {
                     indices.reverse();
                 }
-                for &i in &indices {
-                    if let Some(dest) = &mut after[i]
-                        && crate::item_names::same_kind(*dest, moving)
-                    {
-                        let amount = moving
-                            .count
-                            .min(crate::registry::max_stack(moving.id).saturating_sub(dest.count));
-                        dest.count += amount;
-                        moving.count -= amount;
-                    }
-                }
-                for &i in &indices {
-                    if moving.count == 0 {
-                        break;
-                    }
-                    if after[i].is_none() {
-                        let amount = moving.count.min(crate::registry::max_stack(moving.id));
-                        after[i] = Some(ItemStack {
-                            count: amount,
-                            ..moving
-                        });
-                        moving.count -= amount;
-                    }
-                }
+                merge_into(&mut after, &mut moving, indices);
                 if moving.count == original.unwrap().count {
                     if matches!(w.kind, 1 | 2 | 4) {
                         None
@@ -431,11 +516,8 @@ impl Inventory {
                     }
                     (Some(mut held), None) => {
                         if slot_accepts(w.kind, index, Some(held)) {
-                            let n = if button == 0 {
-                                held.count.min(slot_limit(w.kind, index, held.id))
-                            } else {
-                                1
-                            };
+                            let n = if button == 0 { held.count } else { 1 }
+                                .min(slot_limit(w.kind, index));
                             after[index] = Some(ItemStack { count: n, ..held });
                             held.count -= n;
                             cursor = (held.count > 0).then_some(held);
@@ -444,11 +526,17 @@ impl Inventory {
                     (Some(mut held), Some(mut item)) => {
                         if same(held, item) {
                             if slot_accepts(w.kind, index, Some(held)) {
-                                let n = held.count.min(if button == 0 { u8::MAX } else { 1 }).min(
-                                    slot_limit(w.kind, index, item.id).saturating_sub(item.count),
-                                );
-                                item.count += n;
-                                held.count -= n;
+                                // Container.slotClick caps the amount by the room under the
+                                // slot's limit and under the item's own, and does not stop
+                                // at zero: on a stack larger than the item allows the room
+                                // is negative, and the excess comes off it onto the cursor.
+                                let there = i32::from(item.count);
+                                let n = i32::from(if button == 0 { held.count } else { 1 })
+                                    .min(i32::from(slot_limit(w.kind, index)) - there)
+                                    .min(i32::from(crate::registry::max_stack(held.id)) - there)
+                                    .max(i32::from(held.count) - i32::from(u8::MAX));
+                                item.count = (there + n) as u8;
+                                held.count = (i32::from(held.count) - n) as u8;
                                 after[index] = Some(item);
                                 cursor = (held.count > 0).then_some(held);
                             } else if u16::from(held.count) + u16::from(item.count)
@@ -459,7 +547,7 @@ impl Inventory {
                                 cursor = Some(held);
                             }
                         } else if slot_accepts(w.kind, index, Some(held))
-                            && held.count <= slot_limit(w.kind, index, held.id)
+                            && held.count <= slot_limit(w.kind, index)
                         {
                             after[index] = Some(held);
                             cursor = Some(item);
@@ -794,11 +882,13 @@ fn armor_slot(id: u16) -> Option<usize> {
         .contains(&id)
         .then(|| 5 + usize::from(id - 298) % 4)
 }
-fn slot_limit(kind: u8, slot: usize, id: u16) -> u8 {
+/// Slot.getSlotStackLimit: the inventory's limit, whatever the item's own is. A stack a
+/// server made larger than its item allows goes whole into an empty slot.
+fn slot_limit(kind: u8, slot: usize) -> u8 {
     if kind == 4 && (5..9).contains(&slot) {
         1
     } else {
-        crate::registry::max_stack(id)
+        64
     }
 }
 fn refresh_crafting(w: &mut Window) {
@@ -850,6 +940,8 @@ fn consume_recipe(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
     }
     refresh_slots(slots, kind, alpha);
 }
+/// Container.func_28125_a, a shift-click's transfer: `moving` tops up the stacks of its
+/// kind in `indices`' order, each to the item's own limit.
 fn merge_into(slots: &mut [Option<ItemStack>], moving: &mut ItemStack, indices: Vec<usize>) {
     for &i in &indices {
         if let Some(s) = &mut slots[i]
@@ -862,18 +954,13 @@ fn merge_into(slots: &mut [Option<ItemStack>], moving: &mut ItemStack, indices: 
             moving.count -= n;
         }
     }
-    for i in indices {
-        if moving.count == 0 {
-            break;
-        }
-        if slots[i].is_none() {
-            let n = moving.count.min(crate::registry::max_stack(moving.id));
-            slots[i] = Some(ItemStack {
-                count: n,
-                ..*moving
-            });
-            moving.count -= n;
-        }
+    // What is left goes whole into the first empty slot, even when it is more than the item
+    // stacks to: a server's 64 cookies stay one stack.
+    if moving.count > 0
+        && let Some(i) = indices.into_iter().find(|&i| slots[i].is_none())
+    {
+        slots[i] = Some(*moving);
+        moving.count = 0;
     }
 }
 fn slot_accepts(kind: u8, slot: usize, stack: Option<ItemStack>) -> bool {

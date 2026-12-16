@@ -202,6 +202,11 @@ impl Session {
     }
 
     /// Copies each player's status onto its entity, as `pose_remote_players` does emotes.
+    ///
+    /// A player is on the Oxide client when the server's status for them says so
+    /// (`hydra::channel::FLAG_OXIDE`): the server sets that bit itself for a client that named
+    /// itself Oxide, so a status without it, for a pet or the classic walk, is another
+    /// client's. A server from before the bit marks nobody.
     pub(super) fn apply_player_status(&mut self) {
         let players = &self.hydra_status.players;
         let own = self.entities.own_id;
@@ -215,7 +220,10 @@ impl Session {
             if entity.classic_walk != classic {
                 entity.classic_walk = classic;
             }
-            entity.oxide = flags & FLAG_OXIDE != 0;
+            let oxide = flags & FLAG_OXIDE != 0;
+            if entity.oxide_client != oxide {
+                entity.oxide_client = oxide;
+            }
         }
     }
 }

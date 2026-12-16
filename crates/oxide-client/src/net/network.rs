@@ -332,8 +332,12 @@ fn next_movement_tick(last: Instant, now: Instant) -> Option<Instant> {
     (elapsed >= TICK).then(|| if elapsed < TICK * 2 { last + TICK } else { now })
 }
 
-/// MobDisguise MDCommand: the owner receives chat confirmation, not a mob spawn.
-fn self_disguise_message(message: &str) -> Option<Option<u8>> {
+/// MobDisguise MDCommand: the owner receives chat confirmation, not a spawn, of the mob
+/// (`/md pig`) or the other player (`/md p Notch`) the others now see in their place.
+/// `Some(None)` is the word that the disguise is off. `message` is the whole message: a
+/// Bukkit server wraps the longer ones over two chat lines (`Session::whole_chat`).
+fn self_disguise_message(message: &str) -> Option<Option<crate::entities::Kind>> {
+    use crate::entities::Kind;
     let plain = crate::chat_links::plain(message);
     let message = plain.strip_prefix("[MobDisguise] ")?;
     if matches!(
@@ -345,22 +349,21 @@ fn self_disguise_message(message: &str) -> Option<Option<u8>> {
     ) {
         return Some(None);
     }
-    if message
+    if let Some(name) = message
         .strip_prefix("You have disguised as player ")
         .or_else(|| message.strip_prefix("You are currently disguised as player "))
-        .is_some_and(|name| {
-            !name.is_empty()
-                && name.len() <= 16
-                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
     {
-        return Some(None);
+        // A name the game could not hold is not one to draw or to ask a skin for.
+        return (!name.is_empty()
+            && name.len() <= 16
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        .then(|| Some(Kind::Player(name.to_owned())));
     }
     let mob = message
         .strip_prefix("You have been disguised as a ")
         .and_then(|mob| mob.strip_suffix('!'))
         .or_else(|| message.strip_prefix("You are currently disguised as a "))?;
-    Some(Some(match mob {
+    Some(Some(Kind::Mob(match mob {
         "steve" => 49,
         "creeper" => 50,
         "skeleton" => 51,
@@ -377,7 +380,19 @@ fn self_disguise_message(message: &str) -> Option<Option<u8>> {
         "squid" => 94,
         "wolf" => 95,
         _ => return None,
-    }))
+    })))
+}
+
+/// A chat message as far as it has come. A Bukkit server sends a long one as several chat
+/// lines (`chat_links::wrapped_on`), and what reads such a message needs it whole.
+struct WrappedChat {
+    /// The lines so far end to end, without colour codes.
+    whole: String,
+    /// The last of them without colour codes, how many characters it had with them, and
+    /// when it came.
+    last: String,
+    chars: usize,
+    at: Instant,
 }
 
 struct PredictedBlockChange {
@@ -390,8 +405,11 @@ struct PredictedBlockChange {
 pub struct Session {
     pub minimap_access: Option<crate::minimap::Access>,
     minimap_welcome_until: Option<Instant>,
-    /// Render-only self disguise confirmed by MobDisguise's server messages.
-    pub own_disguise: Option<u8>,
+    /// Render-only self disguise confirmed by MobDisguise's server messages: a mob, or
+    /// another player by name.
+    pub own_disguise: Option<crate::entities::Kind>,
+    /// The chat message last received, for when the server sends more of it.
+    wrapped_chat: Option<WrappedChat>,
     block_predictions: BTreeMap<(i32, i32, i32), PredictedBlockChange>,
     prediction_sequence: u64,
     pub statistics: Vec<(i32, u64)>,
@@ -726,6 +744,7 @@ impl Session {
             minimap_access: Default::default(),
             minimap_welcome_until: None,
             own_disguise: None,
+            wrapped_chat: None,
             block_predictions: BTreeMap::new(),
             prediction_sequence: 0,
             statistics: Vec::new(),

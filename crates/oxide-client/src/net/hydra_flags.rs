@@ -6,7 +6,9 @@
 pub const FLAG_CLASSIC_WALK: u32 = 1;
 /// The player's pet is a young one.
 pub const FLAG_PET_YOUNG: u32 = 2;
-/// Set by the server alone: the player's client is Oxide.
+/// The player's client is Oxide. In a PLAYER_STATUS it is the server's word, and the others
+/// then mark the player's name. This client sets it in its own status too, where the server
+/// ignores it.
 pub const FLAG_OXIDE: u32 = 4;
 /// Set by the server alone: that Oxide player has voice chat on.
 pub const FLAG_VOICE: u32 = 8;

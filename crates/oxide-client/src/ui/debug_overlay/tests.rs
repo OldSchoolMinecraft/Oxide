@@ -209,3 +209,21 @@ fn first_line_names_server_version() {
         assert!(overlay.lines[0].starts_with(name), "{}", overlay.lines[0]);
     }
 }
+
+#[test]
+fn cpu_line_is_a_share_of_the_machine() {
+    // One thread of twelve kept busy is 8% of the machine, as a task manager shows it.
+    assert_eq!(
+        cpu_line(0.99, 1.01, 12),
+        "CPU: 8% (1.0 of 12 threads), main thread 100%"
+    );
+    assert_eq!(
+        cpu_line(3.3, 0.25, 4),
+        "CPU: 82% (3.3 of 4 threads), main thread 25%"
+    );
+    // Sampling can run a little past the wall clock.
+    assert_eq!(
+        cpu_line(1.02, 1.02, 1),
+        "CPU: 100% (1.0 of 1 threads), main thread 100%"
+    );
+}

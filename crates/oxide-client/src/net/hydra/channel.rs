@@ -29,11 +29,11 @@
 //! of the walk only while the player holds `oxide.special.classicwalk`, and of the pet only
 //! while they hold `oxide.pets`.
 //!
-//! Bit 2 ([`FLAG_OXIDE`]) is the server's own, and only ever in a PLAYER_STATUS: that player's
-//! client named itself Oxide ([`crate::hydra::CLIENT_NAME`]) in its CLIENT_STATUS. A client
-//! cannot ask for it; the server ignores the bit in a CLIENT_STATUS. Every Oxide player has it,
-//! so each is told of to those who can see them, and told of again with no flags when their
-//! channel ends.
+//! Bit 2 ([`FLAG_OXIDE`]) is the server's own in a PLAYER_STATUS: that player's client named
+//! itself Oxide ([`crate::hydra::CLIENT_NAME`]) in its CLIENT_STATUS. A client cannot ask for
+//! it; the server ignores the bit in a CLIENT_STATUS, where this client sets it all the same.
+//! Every Oxide player has it, so each is told of to those who can see them, and told of again
+//! with no flags when their channel ends.
 //!
 //! The pet's name follows the flags in both status messages, as it was typed (its `&` color
 //! codes too) and empty for none. It is at the messages' end because it came later: a status
@@ -137,7 +137,7 @@ impl ClientStatus<'_> {
     }
 
     pub fn flags(self) -> u32 {
-        let mut flags = (u32::from(self.pet) << PET_SHIFT) & PET_MASK;
+        let mut flags = FLAG_OXIDE | ((u32::from(self.pet) << PET_SHIFT) & PET_MASK);
         if self.classic_walk {
             flags |= FLAG_CLASSIC_WALK;
         }

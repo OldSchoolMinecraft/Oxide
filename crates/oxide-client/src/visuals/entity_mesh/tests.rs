@@ -669,7 +669,8 @@ fn self_disguise_draws_pig() {
         count: 1,
         damage: 0,
     });
-    for (disguise, skin) in [(None, None), (Some(90), Some(Skin::Pig)), (None, None)] {
+    let pig = Kind::Mob(90);
+    for (disguise, skin) in [(None, None), (Some(&pig), Some(Skin::Pig)), (None, None)] {
         entities.update_local_disguise("Local", pose, false, disguise, now);
         // The classic walk is a player's; a disguise's model is drawn as that mob.
         entities.set_local_classic_walk(true);
@@ -709,6 +710,58 @@ fn self_disguise_draws_pig() {
             );
         }
     }
+}
+
+#[test]
+fn self_disguise_as_a_player_draws_their_skin() {
+    use crate::player_appearance::{Appearances, Look};
+    let now = Instant::now();
+    let look = |layer| Look {
+        layer,
+        cape: false,
+        modern: true,
+        slim: false,
+    };
+    let appearances = Appearances::fixture(&[("Local", look(4)), ("Other", look(8))]);
+    let mut pose = crate::protocol::Pose {
+        feet: glam::DVec3::new(5., 64., 8.),
+        yaw: 30.,
+        pitch: -15.,
+    };
+    let mut entities = Entities::default();
+    let layers = |entities: &Entities| {
+        let mesh = build_world_appearance(
+            entities,
+            now,
+            0.,
+            None,
+            pose.feet,
+            -Vec3::Z,
+            Some(&appearances),
+        );
+        assert!(!mesh.vertices.is_empty());
+        assert!(mesh.vertices.iter().all(|v| v.mode == 15.));
+        mesh.vertices
+            .iter()
+            .map(|v| v.tile)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    entities.update_local_disguise("Local", pose, false, None, now);
+    let own = layers(&entities);
+    // `/md p Other`: the same body, in the other player's skin.
+    let other = Kind::Player("Other".into());
+    entities.update_local_disguise("Local", pose, false, Some(&other), now);
+    assert_eq!(entities.tracked[&0].kind, other);
+    let disguised = layers(&entities);
+    assert_eq!((own, disguised), ([4].into(), [8].into()));
+    // While the disguise lasts the body is kept, not spawned again each frame.
+    entities.tracked.get_mut(&0).unwrap().metadata.insert(16, 1);
+    pose.feet.x += 0.1;
+    entities.update_local_disguise("Local", pose, false, Some(&other), now);
+    assert_eq!(entities.tracked[&0].metadata.get(&16), Some(&1));
+    // Undisguised, it is this player's own again.
+    entities.update_local_disguise("Local", pose, false, None, now);
+    assert_eq!(entities.tracked[&0].kind, Kind::Player("Local".into()));
 }
 
 #[test]

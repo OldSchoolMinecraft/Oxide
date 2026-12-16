@@ -86,7 +86,7 @@ pub(crate) struct Furnace {
 }
 
 /// TileEntityFurnace.getItemBurnTime.
-fn burn_time(stack: Option<ItemStack>) -> i32 {
+pub(crate) fn burn_time(stack: Option<ItemStack>) -> i32 {
     match stack.map(|s| s.id) {
         // Blocks of Material.wood.
         Some(5 | 17 | 25 | 47 | 53 | 54 | 58 | 63 | 64 | 68 | 72 | 84 | 85 | 95 | 96) => 300,

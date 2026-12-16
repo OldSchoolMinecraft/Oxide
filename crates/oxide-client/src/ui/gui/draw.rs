@@ -1356,16 +1356,38 @@ impl Gui {
         let rows = (((chat_y / chat_scale + 8.).min(height) / 9.).max(0.)) as usize;
         let opacity = f32::from(self.options.chat_opacity) / 100.;
         let mut lines = Vec::new();
-        if let Some(chat) = chat.filter(|_| self.options.chat_visible && opacity > 0.) {
-            for (message, time) in chat.iter().rev() {
-                if open || time.elapsed().as_secs_f32() < 10. {
+        // Nothing to draw once the newest line has faded and chat is shut.
+        let shown = |time: &Instant| open || time.elapsed().as_secs_f32() < 10.;
+        if let Some(chat) = chat.filter(|chat| {
+            self.options.chat_visible
+                && opacity > 0.
+                && chat.back().is_some_and(|line| shown(&line.1))
+        }) {
+            let plains: Vec<String> = chat
+                .iter()
+                .map(|(message, _)| crate::chat_links::plain(message))
+                .collect();
+            // Found over all the lines together: a server that wraps chat cuts a long
+            // address in two, and each piece links to the whole.
+            let mut links = if self.options.chat_links {
+                let arrived: Vec<_> = chat
+                    .iter()
+                    .zip(&plains)
+                    .map(|((message, at), plain)| crate::chat_links::Line {
+                        plain,
+                        chars: message.chars().count(),
+                        at: *at,
+                    })
+                    .collect();
+                crate::chat_links::wrapped_links(&arrived)
+            } else {
+                vec![Vec::new(); plains.len()]
+            };
+            for (index, (message, time)) in chat.iter().enumerate().rev() {
+                if shown(time) {
                     let age = time.elapsed().as_secs_f32();
-                    let plain = crate::chat_links::plain(message);
-                    let mut links = if self.options.chat_links {
-                        crate::chat_links::links(&plain)
-                    } else {
-                        Vec::new()
-                    };
+                    let plain = &plains[index];
+                    let mut links = std::mem::take(&mut links[index]);
                     // The game's own file, so it links whatever the website setting says.
                     if let Some(name) = plain
                         .strip_prefix(SCREENSHOT_SAVED)
@@ -1379,7 +1401,7 @@ impl Gui {
                     let message = if self.options.chat_colors {
                         message
                     } else {
-                        &plain
+                        plain
                     };
                     let mut offset = 0;
                     let mut wrapped = Vec::new();

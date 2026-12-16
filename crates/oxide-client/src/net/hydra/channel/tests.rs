@@ -18,10 +18,11 @@ fn frames_match_the_plugin() -> Result<()> {
         client_status("Oxide", "1.0", classic_walk())?,
         [
             0, 0, 0, 19, 0x03, 0, 5, b'O', b'x', b'i', b'd', b'e', 0, 3, b'1', b'.', b'0', 0, 0, 0,
-            1, 0, 0
+            5, 0, 0
         ]
     );
-    // A young pet number 5, called Bo, beside a player who walks classic: 0x0503.
+    // A young pet number 5, called Bo, beside a player who walks classic: 0x0503, and
+    // 0x0507 from this client, which says it is Oxide (`FLAG_OXIDE`).
     let status = ClientStatus {
         classic_walk: true,
         pet: 5,
@@ -32,7 +33,7 @@ fn frames_match_the_plugin() -> Result<()> {
         client_status("Oxide", "1.0", status)?,
         [
             0, 0, 0, 21, 0x03, 0, 5, b'O', b'x', b'i', b'd', b'e', 0, 3, b'1', b'.', b'0', 0, 0, 5,
-            3, 0, 2, b'B', b'o'
+            7, 0, 2, b'B', b'o'
         ]
     );
     assert_eq!(
@@ -78,20 +79,24 @@ fn status_and_permissions_round_trip() -> Result<()> {
         (
             "Oxide".into(),
             "0.9.1".into(),
-            FLAG_CLASSIC_WALK,
+            FLAG_CLASSIC_WALK | FLAG_OXIDE,
             String::new()
         )
     );
-    assert_eq!(ClientStatus::default().flags(), 0);
+    // Whatever else it says, the client says it is Oxide.
+    assert_eq!(ClientStatus::default().flags(), FLAG_OXIDE);
     let pet = |pet, pet_young| ClientStatus {
         classic_walk: false,
         pet,
         pet_young,
         pet_name: "",
     };
-    assert_eq!(pet(73, false).flags(), 73 << PET_SHIFT);
-    assert_eq!(pet(255, true).flags(), PET_MASK | FLAG_PET_YOUNG);
-    assert_eq!(pet(0, true).flags(), 0, "no pet, none to be young");
+    assert_eq!(pet(73, false).flags(), (73 << PET_SHIFT) | FLAG_OXIDE);
+    assert_eq!(
+        pet(255, true).flags(),
+        PET_MASK | FLAG_PET_YOUNG | FLAG_OXIDE
+    );
+    assert_eq!(pet(0, true).flags(), FLAG_OXIDE, "no pet, none to be young");
     assert!(
         decode(&frame).is_err(),
         "a server never sends CLIENT_STATUS"
@@ -108,16 +113,9 @@ fn status_and_permissions_round_trip() -> Result<()> {
         })
     );
 
-    // The server's mark for an Oxide player, as ChannelProtocol.FLAG_OXIDE; this client never
-    // asks for it, whatever its status.
+    // The server's mark for an Oxide player, as ChannelProtocol.FLAG_OXIDE, in the status it
+    // sends of them.
     assert_eq!(FLAG_OXIDE, 4);
-    let everything = ClientStatus {
-        classic_walk: true,
-        pet: 255,
-        pet_young: true,
-        pet_name: "Bo",
-    };
-    assert_eq!(everything.flags() & FLAG_OXIDE, 0);
     let bytes = server::player_status(12, FLAG_OXIDE | FLAG_CLASSIC_WALK);
     let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
     assert_eq!(

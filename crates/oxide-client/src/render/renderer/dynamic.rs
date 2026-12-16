@@ -87,7 +87,10 @@ impl Renderer {
         self.label_indices.clear();
         for glyphs in [false, true] {
             for triangle in visible.indices.as_chunks::<3>().0 {
-                if (visible.vertices[triangle[0] as usize].mode == 13.) == glyphs {
+                // Letters, and the Oxide mark that stands with them.
+                let vertex = &visible.vertices[triangle[0] as usize];
+                let glyph = vertex.mode == 13. || vertex.tile == crate::nameplates::MARK_TILE;
+                if glyph == glyphs {
                     self.label_indices.extend_from_slice(triangle);
                 }
             }
