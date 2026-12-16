@@ -6,9 +6,15 @@
 - [Emotes](#emotes) and [pets](#pets)
 - [Creative mode](#creative-mode) and [server list](#server-list)
 - [Item tooltips](#item-tooltips), [music and sounds](#music-and-sounds), [languages](#languages) and [Discord](#discord)
+- [Raytraced audio](#raytraced-audio) and [voice chat](#voice-chat)
+- [More features](#more-features) and [development](#development)
+
+Raytraced audio, voice chat, the Music & Sounds screen, Lua mods and render distances over
+16 chunks are on the `dev` branch and not in v1.1.4.
 
 ## Launch options
 
+Oxide opens on its [main menu](images/main-menu.png).
 Run `oxide-client --help` (`oxide-client.exe --help` on Windows) for all options.
 If you use Cargo, put the options after `--`.
 
@@ -466,3 +472,33 @@ looked for again every fifteen seconds.
 Discord itself must be running on the same computer, with sharing your activity turned on in
 its Activity Privacy settings. A build made with an empty ID and given none has nothing to
 show, whatever Discord Status says: Oxide Settings then says so under its buttons.
+
+## More features
+
+- **Worlds:** **Import...** on the Select World screen copies in a world from Java Beta.
+- **Crafting:** Shift-click a result to craft it until you run out of materials or room.
+  In a furnace, Shift-click puts smeltable items and fuel in their own slots.
+- **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
+  singleplayer world lists the commands.
+- **Lua mods:** the title screen's **Mods** button switches them on and off. See the
+  [modding guide](MODDING.md#installing-a-mod).
+- **Video Settings:** the hand's field of view, brightness, smooth zoom, cloud height, GUI scale,
+  VSync, fullscreen, 3D anaglyph and the graphics backend. **FOV** itself is under **Options**.
+- **Performance:** [render distance and full detail](CONTROLS_AND_OXIDE_SETTINGS.md#render-distance-and-full-detail),
+  frame limit, low latency, particles, clouds and entity shadows.
+- **Multiplayer Settings:** the chat's size, width, height, opacity and colors, and whether links
+  can be clicked.
+- **Oxide Settings:** 3D dropped items, the classic walking animation and the title screen's logo.
+- **Statistics and achievements** are on the pause menu.
+- **Other Oxide players** have a white Ω before their name on servers that run HydraProtocol.
+- **Controllers** work in game and in the menus.
+
+## Development
+
+```bash
+cargo fmt -p oxide-client -- --check
+cargo test --locked --workspace --all-targets
+cargo clippy --locked -p oxide-client --all-targets --no-deps -- -D warnings
+```
+
+The [web build](../scripts/build-web.sh) runs in a browser and supports touch controls.
