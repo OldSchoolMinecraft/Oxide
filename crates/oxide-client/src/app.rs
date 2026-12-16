@@ -149,6 +149,7 @@ impl App {
             .set_hand_fov(f32::from(self.gui.options.hand_fov));
         self.effects.set_volumes(self.gui.options.volumes);
         self.effects.set_raytraced(self.gui.options.raytraced_audio);
+        self.effects.set_tuning(self.gui.options.audio_tuning());
         if let Some(renderer) = &mut self.renderer {
             renderer.configure_options(&self.gui.options);
         }

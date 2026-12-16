@@ -107,6 +107,82 @@ fn it_rings_for_as_long_as_the_place_does_and_then_is_still() {
     }
 }
 
+/// The player's strengths turn the echoes and the ringing each by itself, also while they
+/// play, and the length stretches the ringing without making its start any quieter.
+#[test]
+fn the_player_has_it_as_strong_and_as_long_as_they_like() {
+    let echo = Echo {
+        taps: std::array::from_fn(|tap| (0.005 + 0.001 * tap as f32, 0.3)),
+        ringing: (0.06, 0.5),
+    };
+    // The loudness of the echoes, of the ringing's start, and of it half a second on.
+    let heard = |tuning: Tuning| {
+        let out = ring(click(), &space(1.), &echo, 2., |turn, hall, _| {
+            if turn == 0 {
+                hall.tune(&tuning);
+            }
+        });
+        [(0.004, 0.05), (0.06, 0.16), (0.56, 0.66)].map(|(from, to)| {
+            let [from, to] = [from, to].map(|at| (at * RATE as f32) as usize);
+            let part = out[from..to].iter().flatten();
+            part.map(|s| s * s).sum::<f32>().sqrt()
+        })
+    };
+    let near = |a: f32, b: f32| assert!((a / b - 1.).abs() < 0.12, "{a} for {b}");
+    let plain = Tuning::default();
+    let [echoes, start, later] = heard(plain);
+    let [a, b, c] = heard(Tuning {
+        echoes: 4.,
+        ..plain
+    });
+    near(a, 4. * echoes);
+    near(b, start);
+    near(c, later);
+    let [a, b, c] = heard(Tuning {
+        reverb: 3.,
+        ..plain
+    });
+    near(a, echoes);
+    near(b, 3. * start);
+    near(c, 3. * later);
+    let [a, b, _] = heard(Tuning {
+        echoes: 0.,
+        reverb: 0.,
+        ..plain
+    });
+    assert!(a < 1e-6 && b < 1e-6);
+    // 60 dB over two seconds and not over one: half a second on it is 15 dB louder.
+    let [a, b, c] = heard(Tuning {
+        length: 2.,
+        ..plain
+    });
+    near(a, echoes);
+    assert!((0.9..1.4).contains(&(b / start)), "{b} {start}");
+    assert!((4.5..8.).contains(&(c / later)), "{c} {later}");
+}
+
+#[test]
+fn the_strongest_ringing_does_not_clip_by_itself() {
+    let loud = Echo {
+        taps: std::array::from_fn(|tap| (0.005 * (tap + 1) as f32, 1.5)),
+        ringing: (0.045, 3.),
+    };
+    let out = ring(tone(440., 2.), &space(6.), &loud, 3., |turn, hall, _| {
+        if turn == 0 {
+            hall.tune(&Tuning {
+                echoes: 4.,
+                reverb: 4.,
+                length: 3.,
+                muffling: 1.,
+            });
+        }
+    });
+    // The sound itself is half.
+    assert!(out.iter().flatten().all(|s| s.abs() <= 1.5));
+    assert_eq!(bounded(0.5), 0.5);
+    assert!(bounded(-9.) > -1. && bounded(-9.) < -0.9);
+}
+
 #[test]
 fn the_loudest_ringing_stays_in_bounds() {
     let loud = Echo {

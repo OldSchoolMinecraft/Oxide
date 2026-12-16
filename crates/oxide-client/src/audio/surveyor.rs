@@ -28,6 +28,7 @@ pub struct Job {
     /// How closely to look around anew, or only to trace the sounds.
     pub survey: Option<Detail>,
     pub raining: bool,
+    pub tuning: acoustics::Tuning,
     pub asks: Vec<Ask>,
     pub hall: Option<Arc<Hall>>,
 }
@@ -80,7 +81,7 @@ impl Ear {
         }
         let mut heard = Vec::with_capacity(job.asks.len());
         for ask in &job.asks {
-            let sound = self.probe.hear(&job.view, ask.position);
+            let sound = job.tuning.of(self.probe.hear(&job.view, ask.position));
             let echo = ask
                 .echo
                 .then(|| (self.probe.survey()).echo(&job.view, ask.position, sound.clear));

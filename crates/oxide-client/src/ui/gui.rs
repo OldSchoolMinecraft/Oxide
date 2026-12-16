@@ -33,6 +33,8 @@ pub enum Screen {
     Options,
     /// Release 1.8.9's GuiScreenOptionsSounds: a volume for each category of sounds.
     SoundSettings,
+    /// Oxide Settings > Raytraced Audio...: its switch, and how strongly its parts play.
+    RaytracedAudio,
     VideoSettings,
     MultiplayerSettings,
     #[cfg(debug_assertions)]
@@ -176,6 +178,8 @@ pub enum Action {
     Options,
     /// Release 1.8.9's GuiScreenOptionsSounds: a volume for each category of sounds.
     SoundSettings,
+    /// Oxide Settings > Raytraced Audio...: its switch, and how strongly its parts play.
+    RaytracedAudio,
     VideoSettings,
     MultiplayerSettings,
     #[cfg(debug_assertions)]
@@ -446,6 +450,7 @@ impl Gui {
             }
             Screen::Options
             | Screen::SoundSettings
+            | Screen::RaytracedAudio
             | Screen::VideoSettings
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
@@ -478,7 +483,7 @@ impl Gui {
             return;
         }
         match self.screen {
-            Screen::VoiceChat => {
+            Screen::VoiceChat | Screen::RaytracedAudio => {
                 self.screen = Screen::OxideSettings;
                 return;
             }
@@ -1448,12 +1453,35 @@ fn video_hint(setting: Setting) -> Option<&'static str> {
     })
 }
 
-/// What a button of the Performance screen or of Video Settings says of itself while the
-/// pointer is on it.
+/// What a button of the Raytraced Audio screen does.
+fn raytraced_hint(setting: Setting) -> Option<&'static str> {
+    Some(match setting {
+        Setting::RaytracedAudio => {
+            "Sounds are muffled by the blocks in the way and ring in the space around you. OFF \
+             plays them as Beta 1.7.3 does."
+        }
+        Setting::RaytracedEchoes => {
+            "How loud the first echoes off the nearest walls are. Small rooms and tunnels are \
+             mostly these."
+        }
+        Setting::RaytracedReverb => {
+            "How loud the ringing after the echoes is. Caves and large halls are mostly this."
+        }
+        Setting::RaytracedLength => "How long caves and rooms go on ringing after a sound.",
+        Setting::RaytracedMuffling => {
+            "How much walls and water dull and quieten the sounds behind them. OFF lets them \
+             through. Rain is always heard through the roof."
+        }
+        _ => return None,
+    })
+}
+
+/// What a button of a screen with hints says of itself while the pointer is on it.
 fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
     match (screen, action) {
         (Screen::Performance, Action::Change(setting)) => performance_hint(setting),
         (Screen::VideoSettings, Action::Change(setting)) => video_hint(setting),
+        (Screen::RaytracedAudio, Action::Change(setting)) => raytraced_hint(setting),
         (Screen::VideoSettings, Action::ToggleSmoothLighting) => {
             video_hint(Setting::SmoothLighting)
         }
@@ -1469,13 +1497,15 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
 /// (Tooltip.MAX_WIDTH).
 const HINT_WIDTH: f32 = 170.;
 
-/// The hint of the button under the pointer, on the Performance screen and in Video
-/// Settings, in lines no wider than `HINT_WIDTH`. `tooltip::draw` puts them beside the
+/// The hint of the button under the pointer, on the Performance and Raytraced Audio screens
+/// and in Video Settings, in lines no wider than `HINT_WIDTH`. `tooltip::draw` puts them beside the
 /// pointer, which they follow as later Minecraft's tooltips do: there is none while a
 /// slider is dragged, which the pointer is busy with.
 fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Option<Vec<String>> {
-    if !matches!(gui.screen, Screen::Performance | Screen::VideoSettings)
-        || gui.active_slider.is_some()
+    if !matches!(
+        gui.screen,
+        Screen::Performance | Screen::VideoSettings | Screen::RaytracedAudio
+    ) || gui.active_slider.is_some()
     {
         return None;
     }

@@ -229,6 +229,8 @@ pub struct Effects {
     /// How hard it rains, from 0 to 1.
     raining: f32,
     surveyor: crate::surveyor::Surveyor,
+    /// How strongly the player has each part of it play.
+    tuning: crate::acoustics::Tuning,
     /// What all sounds on the game's device ring in, once there is one that does.
     hall: Option<std::sync::Arc<crate::hall::Hall>>,
     /// The listener's space and the rain around, as last found.
@@ -339,6 +341,7 @@ impl Effects {
             raytraced: false,
             raining: 0.,
             surveyor,
+            tuning: Default::default(),
             hall: None,
             room: crate::acoustics::Room::NONE,
             rain: None,
@@ -363,6 +366,26 @@ impl Effects {
         self.untrace();
         for held in self.loops.values() {
             held.apply(self.volumes, on, self.rain_about.as_ref());
+        }
+    }
+    /// Sets how strongly each part of raytraced audio plays, for the sounds playing too.
+    pub fn set_tuning(&mut self, tuning: crate::acoustics::Tuning) {
+        if self.tuning == tuning {
+            return;
+        }
+        self.tuning = tuning;
+        if let Some(hall) = &self.hall {
+            hall.tune(&tuning);
+        }
+        self.ask_again();
+    }
+    /// Has every sound that is traced be traced anew, the next time there is a chance to.
+    fn ask_again(&mut self) {
+        let record = (self.record_sink.as_mut()).and_then(|record| record.traced.as_mut());
+        let voices = (self.voices.values_mut()).filter_map(|voice| voice.traced.as_mut());
+        let sounds = (self.sinks.iter_mut()).filter_map(|active| active.traced.as_mut());
+        for traced in sounds.chain(record).chain(voices) {
+            traced.asked = false;
         }
     }
     /// Leaves every playing sound as it is and forgets the listener's surroundings.
@@ -400,12 +423,7 @@ impl Effects {
         if submerged != self.submerged {
             self.submerged = submerged;
             self.surveyed = None;
-            let record = (self.record_sink.as_mut()).and_then(|record| record.traced.as_mut());
-            let voices = (self.voices.values_mut()).filter_map(|voice| voice.traced.as_mut());
-            let sounds = (self.sinks.iter_mut()).filter_map(|active| active.traced.as_mut());
-            for traced in sounds.chain(record).chain(voices) {
-                traced.asked = false;
-            }
+            self.ask_again();
         }
         let busy = self.surveyor.busy();
         let mut asks = Vec::new();
@@ -479,6 +497,7 @@ impl Effects {
             listener,
             survey,
             raining,
+            tuning: self.tuning,
             asks,
             hall: self.hall.clone(),
         });
@@ -861,7 +880,7 @@ impl Effects {
             let traced = self.raytraced.then(Traced::new);
             let sink = match &traced {
                 Some(traced) => {
-                    let hall = hall(&mut self.hall, audio.mixer(), format.1);
+                    let hall = hall(&mut self.hall, audio.mixer(), format.1, &self.tuning);
                     start_traced(audio.mixer(), source, volume, format, traced, hall)
                 }
                 None => start_sound(audio.mixer(), source, volume, format),
@@ -1043,7 +1062,7 @@ impl Effects {
             (Some((_, _, gains)), Some(traced)) => {
                 let source = crate::resample::Resampled::new(source, format.1);
                 let source = crate::spatial_audio::Stereo::new(source, gains.clone());
-                let hall = hall(&mut self.hall, mixer, format.1);
+                let hall = hall(&mut self.hall, mixer, format.1, &self.tuning);
                 start_traced(mixer, source, volume_setting, format, traced, hall)
             }
             (Some((_, _, gains)), None) => start_sound(
@@ -1099,7 +1118,7 @@ impl Effects {
                 format,
             ),
             Some(traced) => {
-                let hall = hall(&mut self.hall, audio.mixer(), format.1);
+                let hall = hall(&mut self.hall, audio.mixer(), format.1, &self.tuning);
                 start_traced(audio.mixer(), stereo, 0., format, traced, hall)
             }
             None => start_sound(audio.mixer(), stereo, 0., format),
@@ -1313,9 +1332,11 @@ fn hall(
     hall: &mut Option<std::sync::Arc<crate::hall::Hall>>,
     mixer: &rodio::mixer::Mixer,
     rate: u32,
+    tuning: &crate::acoustics::Tuning,
 ) -> std::sync::Arc<crate::hall::Hall> {
     hall.get_or_insert_with(|| {
         let (hall, ringing) = crate::hall::Hall::new(rate);
+        hall.tune(tuning);
         mixer.add(ringing);
         hall
     })

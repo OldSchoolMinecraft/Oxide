@@ -634,3 +634,29 @@ fn rain_is_not_heard_deep_underground() {
     survey.take(&view, listener);
     assert_eq!(survey.rain(&view), [0.; BANDS]);
 }
+
+/// The player's muffling: none of it, twice of it, and at 1 what it was.
+#[test]
+fn muffling_is_as_strong_as_the_player_has_it() {
+    let heard = Heard {
+        gain: 0.5,
+        cutoff: 5000.,
+        tone: [1.2, 1., 0.8],
+        clear: 0.5,
+        from: DVec3::ONE,
+        wet: 0.1,
+        decay: 2.,
+    };
+    let of = |muffling| {
+        Tuning {
+            muffling,
+            ..Tuning::default()
+        }
+        .of(heard)
+    };
+    let (none, same, twice) = (of(0.), of(1.), of(2.));
+    assert_eq!((none.gain, none.clear, none.cutoff), (1., 1., OPEN));
+    assert_eq!(none.tone, [1.; BANDS]);
+    assert!((same.cutoff - heard.cutoff).abs() < 0.01 && same.gain == heard.gain);
+    assert!((twice.gain - 0.25).abs() < 1e-6 && (twice.cutoff - 1250.).abs() < 0.1);
+}

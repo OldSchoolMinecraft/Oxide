@@ -382,6 +382,7 @@ impl App {
             }
             Action::Options => self.gui.open_options(),
             Action::SoundSettings => self.gui.screen = Screen::SoundSettings,
+            Action::RaytracedAudio => self.gui.screen = Screen::RaytracedAudio,
             Action::VideoSettings => self.gui.screen = Screen::VideoSettings,
             Action::MultiplayerSettings => self.gui.screen = Screen::MultiplayerSettings,
             #[cfg(debug_assertions)]
@@ -1143,6 +1144,7 @@ impl App {
                 | Screen::MinimapSurface
                 | Screen::MinimapRadar
                 | Screen::MinimapControls
+                | Screen::RaytracedAudio
                 | Screen::VoiceChat
                 | Screen::VoicePlayers
                 | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),

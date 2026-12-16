@@ -653,6 +653,44 @@ impl Room {
     }
 }
 
+/// How strongly the player has each part of raytraced audio play (the Raytraced Audio
+/// screen): 1 is as it is worked out to be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    /// How much what is in the way takes: at 0 nothing, at 2 as if it were there twice.
+    pub muffling: f32,
+    /// How loud the single echoes are, and the ringing after them.
+    pub echoes: f32,
+    pub reverb: f32,
+    /// How long it rings.
+    pub length: f32,
+}
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            muffling: 1.,
+            echoes: 1.,
+            reverb: 1.,
+            length: 1.,
+        }
+    }
+}
+impl Tuning {
+    /// What it makes of how a sound is heard.
+    pub fn of(&self, heard: Heard) -> Heard {
+        let muffled = |share: f32| share.powf(self.muffling);
+        Heard {
+            gain: muffled(heard.gain),
+            clear: muffled(heard.clear),
+            cutoff: OPEN * muffled(heard.cutoff / OPEN),
+            tone: heard.tone.map(muffled),
+            from: heard.from,
+            wet: heard.wet * self.reverb,
+            decay: heard.decay * self.length,
+        }
+    }
+}
+
 /// A sound as it reaches the listener.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Heard {

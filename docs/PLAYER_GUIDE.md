@@ -366,7 +366,7 @@ Volumes set with the older **Music** and **Sound** sliders are carried over.
 
 ## Raytraced audio
 
-**Options > Oxide Settings > Raytraced Audio** is **OFF** until you turn it on: off, every
+**Options > Oxide Settings > Raytraced Audio...** is **OFF** until you turn it on: off, every
 sound is played as Beta 1.7.3 plays it. On, the sounds of the world are heard through the
 blocks around you:
 
@@ -391,7 +391,17 @@ blocks around you:
 
 It applies to the sounds that have a place: blocks, footsteps, mobs, doors, rain, note blocks
 and the record in a jukebox. Music, the menus' clicks and the mods' own looping sounds other
-than rain are left as they are. The setting takes effect for the sounds that start after you change it.
+than rain are left as they are. Turning it on takes effect for the sounds that start afterwards.
+
+While it is on, its screen has a slider for each part. 100% is as Oxide works it out from the
+blocks around you, and a change is heard at once, in the sounds already playing too:
+
+| Slider | What it changes |
+| --- | --- |
+| Echoes (OFF to 400%) | How loud the first echoes off the nearest walls are: most of what a small room or a tunnel sounds like |
+| Reverb (OFF to 400%) | How loud the ringing after them is: most of what a cave or a large hall sounds like |
+| Reverb Length (50% to 300%) | How long it goes on ringing |
+| Muffling (OFF to 200%) | How much walls and water take from the sounds behind them; rain is not changed by it |
 
 ## Voice chat
 

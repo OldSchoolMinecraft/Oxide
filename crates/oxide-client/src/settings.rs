@@ -130,6 +130,10 @@ pub enum Setting {
     CreativeMenu,
     DroppedItems,
     RaytracedAudio,
+    RaytracedEchoes,
+    RaytracedReverb,
+    RaytracedLength,
+    RaytracedMuffling,
     VoiceChat,
     VoiceMode,
     VoiceThreshold,
@@ -243,7 +247,7 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 8] = [
+    pub const OXIDE: [Self; 7] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
@@ -251,7 +255,13 @@ impl Setting {
         Self::ItemTooltips,
         Self::CreativeMenu,
         Self::DroppedItems,
-        Self::RaytracedAudio,
+    ];
+    /// The Raytraced Audio screen's sliders, in its order; its switch is over them.
+    pub const RAYTRACED: [Self; 4] = [
+        Self::RaytracedEchoes,
+        Self::RaytracedReverb,
+        Self::RaytracedLength,
+        Self::RaytracedMuffling,
     ];
     /// The Voice Chat screen's switches and sliders, in its order (`gui::layout`); its devices,
     /// keys, test and players have buttons of their own.
@@ -502,6 +512,12 @@ pub struct Settings {
     /// Sounds are muffled by the blocks between them and the listener, each by its material,
     /// and ring in the space around; off, they are heard as Beta plays them (`acoustics`).
     pub raytraced_audio: bool,
+    /// How strongly raytraced audio's parts play, in percent of what they are worked out to
+    /// be ([`Self::audio_tuning`]).
+    pub raytraced_echoes: u16,
+    pub raytraced_reverb: u16,
+    pub raytraced_length: u16,
+    pub raytraced_muffling: u16,
     /// Voice chat with the other Oxide players on a Hydra server that has it (`voice`); off, the
     /// microphone is never opened and no voice is heard.
     pub voice_chat: bool,
@@ -671,6 +687,10 @@ impl Default for Settings {
             classic_creative: false,
             dropped_items_3d: false,
             raytraced_audio: false,
+            raytraced_echoes: 100,
+            raytraced_reverb: 100,
+            raytraced_length: 100,
+            raytraced_muffling: 100,
             voice_chat: true,
             voice_push_to_talk: true,
             voice_threshold: 40,
@@ -782,6 +802,15 @@ impl Settings {
         })
     }
 
+    pub fn audio_tuning(&self) -> crate::acoustics::Tuning {
+        let share = |percent: u16| f32::from(percent) / 100.;
+        crate::acoustics::Tuning {
+            muffling: share(self.raytraced_muffling),
+            echoes: share(self.raytraced_echoes),
+            reverb: share(self.raytraced_reverb),
+            length: share(self.raytraced_length),
+        }
+    }
     /// GameSettings.getSoundLevel, in percent.
     pub fn volume(&self, category: Category) -> u8 {
         self.volumes[category as usize]
@@ -809,6 +838,12 @@ impl Settings {
             Setting::Fov => Some(f32::from(self.fov.saturating_sub(30)) / 80.),
             Setting::HandFov => Some(f32::from(self.hand_fov.saturating_sub(30)) / 80.),
             Setting::Brightness => Some(f32::from(self.gamma) / 100.),
+            Setting::RaytracedEchoes => Some(f32::from(self.raytraced_echoes) / 400.),
+            Setting::RaytracedReverb => Some(f32::from(self.raytraced_reverb) / 400.),
+            Setting::RaytracedLength => {
+                Some(f32::from(self.raytraced_length.saturating_sub(50)) / 250.)
+            }
+            Setting::RaytracedMuffling => Some(f32::from(self.raytraced_muffling) / 200.),
             Setting::VoiceVolume => Some(f32::from(self.voice_volume) / 200.),
             Setting::VoiceMicVolume => Some(f32::from(self.voice_mic_volume) / 200.),
             // Left is the most sensitive: the quietest sound that opens the microphone.
@@ -846,6 +881,14 @@ impl Settings {
             Setting::HandFov => self.hand_fov = 30 + (value * 80.).round() as u16,
             // Steps of 5 so the untouched 100% is easy to drag back to.
             Setting::Brightness => self.gamma = (value * 100.).round() as u8,
+            Setting::RaytracedEchoes => self.raytraced_echoes = (value * 40.).round() as u16 * 10,
+            Setting::RaytracedReverb => self.raytraced_reverb = (value * 40.).round() as u16 * 10,
+            Setting::RaytracedLength => {
+                self.raytraced_length = 50 + (value * 25.).round() as u16 * 10
+            }
+            Setting::RaytracedMuffling => {
+                self.raytraced_muffling = (value * 40.).round() as u16 * 5
+            }
             // Steps of 5, so 100% is easy to drag back to.
             Setting::VoiceVolume => self.voice_volume = ((value * 40.).round() * 5.) as u8,
             Setting::VoiceMicVolume => self.voice_mic_volume = ((value * 40.).round() * 5.) as u8,
@@ -1013,6 +1056,18 @@ impl Settings {
                 if self.dropped_items_3d { "3D" } else { "Flat" }
             ),
             RaytracedAudio => format!("Raytraced Audio: {}", on(self.raytraced_audio)),
+            RaytracedEchoes | RaytracedReverb | RaytracedLength | RaytracedMuffling => {
+                let (name, percent) = match setting {
+                    RaytracedEchoes => ("Echoes", self.raytraced_echoes),
+                    RaytracedReverb => ("Reverb", self.raytraced_reverb),
+                    RaytracedLength => ("Reverb Length", self.raytraced_length),
+                    _ => ("Muffling", self.raytraced_muffling),
+                };
+                match percent {
+                    0 => format!("{name}: OFF"),
+                    percent => format!("{name}: {percent}%"),
+                }
+            }
             VoiceChat => format!("Voice Chat: {}", on(self.voice_chat)),
             VoiceMode => format!(
                 "Mode: {}",
@@ -1250,6 +1305,7 @@ impl Settings {
             VoiceMicMute => self.voice_mic_muted = !self.voice_mic_muted,
             // Sliders: a click sets them where it is.
             VoiceThreshold | VoiceMicVolume | VoiceVolume => {}
+            RaytracedEchoes | RaytracedReverb | RaytracedLength | RaytracedMuffling => {}
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
             PetAge => self.pet_kitten = !self.pet_kitten,
             DiscordPresence => self.discord_presence = !self.discord_presence,
@@ -1461,6 +1517,11 @@ impl Settings {
         boolean!(classic_creative, "classic_creative");
         boolean!(dropped_items_3d, "dropped_items_3d");
         boolean!(raytraced_audio, "raytraced_audio");
+        number!(raytraced_echoes, 400);
+        number!(raytraced_reverb, 400);
+        number!(raytraced_length, 300);
+        s.raytraced_length = s.raytraced_length.max(50);
+        number!(raytraced_muffling, 200);
         boolean!(voice_chat, "voice_chat");
         boolean!(voice_push_to_talk, "voice_push_to_talk");
         boolean!(voice_mic_muted, "voice_mic_muted");
@@ -1687,6 +1748,10 @@ impl Settings {
             classic_creative,
             dropped_items_3d,
             raytraced_audio,
+            raytraced_echoes,
+            raytraced_reverb,
+            raytraced_length,
+            raytraced_muffling,
             flight_speed,
             discord_presence,
             voice_chat,

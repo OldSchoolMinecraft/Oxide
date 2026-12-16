@@ -212,6 +212,7 @@ impl Gui {
                 self.screen,
                 Screen::Options
                     | Screen::SoundSettings
+                    | Screen::RaytracedAudio
                     | Screen::VideoSettings
                     | Screen::MultiplayerSettings
                     | Screen::OxideSettings
@@ -242,6 +243,7 @@ impl Gui {
                 | Screen::AddWaypoint
                 | Screen::Options
                 | Screen::SoundSettings
+                | Screen::RaytracedAudio
                 | Screen::VideoSettings
                 | Screen::MultiplayerSettings
                 | Screen::OxideSettings
@@ -320,6 +322,7 @@ impl Gui {
             Screen::Shaders => self.draw_shaders(b, w),
             Screen::Options
             | Screen::SoundSettings
+            | Screen::RaytracedAudio
             | Screen::VideoSettings
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
@@ -915,6 +918,7 @@ impl Gui {
         let title = match self.screen {
             Screen::Options => "Options",
             Screen::SoundSettings => "Music & Sound Options",
+            Screen::RaytracedAudio => "Raytraced Audio",
             Screen::VideoSettings => "Video Settings",
             Screen::OxideSettings => "Oxide Settings",
             Screen::MultiplayerSettings => "Multiplayer Settings",

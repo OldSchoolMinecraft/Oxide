@@ -982,7 +982,7 @@ fn cache_clear_disabled_while_working() {
     );
     assert!(gui.release_slider());
     assert_eq!(
-        gui.click([240., 170.], (320, 240)),
+        gui.click([240., 146.], (320, 240)),
         Some(Action::MultiplayerSettings)
     );
     gui.screen = Screen::MultiplayerSettings;
@@ -1020,6 +1020,7 @@ fn settings_menus_fit() {
     for screen in [
         Screen::Options,
         Screen::SoundSettings,
+        Screen::RaytracedAudio,
         Screen::OxideSettings,
         Screen::VideoSettings,
         Screen::MultiplayerSettings,
@@ -1029,10 +1030,12 @@ fn settings_menus_fit() {
         let controls = buttons(&gui, 320., 240.);
         if screen == Screen::Options {
             for (action, x, y) in [
-                (Action::VideoSettings, 5., 136.),
-                (Action::OxideSettings, 165., 136.),
-                (Action::Controls, 5., 160.),
-                (Action::MultiplayerSettings, 165., 160.),
+                (Action::VideoSettings, 5., 112.),
+                (Action::OxideSettings, 165., 112.),
+                (Action::Controls, 5., 136.),
+                (Action::MultiplayerSettings, 165., 136.),
+                (Action::Language, 5., 160.),
+                (Action::SoundSettings, 165., 160.),
             ] {
                 let button = controls
                     .iter()
@@ -1044,14 +1047,13 @@ fn settings_menus_fit() {
         }
         if screen == Screen::OxideSettings {
             // The dropped items' choice is beside the Creative menu's, and raytraced
-            // audio's is under them, in the last row.
-            let rect = |setting| {
-                let action = Action::Change(setting);
-                controls.iter().find(|b| b.action == action).unwrap().rect
-            };
-            assert_eq!(rect(Setting::CreativeMenu), [5., 146., 150., 20.]);
-            assert_eq!(rect(Setting::DroppedItems), [165., 146., 150., 20.]);
-            assert_eq!(rect(Setting::RaytracedAudio), [5., 170., 150., 20.]);
+            // audio is under them, in the last row.
+            let rect = |action| controls.iter().find(|b| b.action == action).unwrap().rect;
+            let [creative, items] =
+                [Setting::CreativeMenu, Setting::DroppedItems].map(Action::Change);
+            assert_eq!(rect(creative), [5., 146., 150., 20.]);
+            assert_eq!(rect(items), [165., 146., 150., 20.]);
+            assert_eq!(rect(Action::RaytracedAudio), [5., 170., 150., 20.]);
         }
         for (index, button) in controls.iter().enumerate() {
             let [x, y, width, height] = button.rect;
@@ -1103,7 +1105,8 @@ fn settings_menus_fit() {
             (Setting::DebugPerformance, Screen::Performance),
             (Setting::DebugWatermark, Screen::OxideSettings),
             (Setting::DroppedItems, Screen::OxideSettings),
-            (Setting::RaytracedAudio, Screen::OxideSettings),
+            (Setting::RaytracedAudio, Screen::RaytracedAudio),
+            (Setting::RaytracedReverb, Screen::RaytracedAudio),
             (Setting::Fov, Screen::Options),
             (Setting::VSync, Screen::VideoSettings),
         ] {
@@ -1121,7 +1124,7 @@ fn settings_menus_fit() {
         gui.screen = parent;
         gui.open_options();
         assert_eq!(
-            gui.click([240., 146.], (320, 240)),
+            gui.click([240., 122.], (320, 240)),
             Some(Action::OxideSettings)
         );
         gui.screen = Screen::OxideSettings;
@@ -1552,9 +1555,9 @@ fn sliders_capture_drag() {
     use crate::{settings::Setting, sound_rules::Category};
     let mut gui = Gui::new(true);
     gui.open_options();
-    // Options > Music & Sounds..., over Video Settings.
+    // Options > Music & Sounds..., under Multiplayer Settings.
     assert_eq!(
-        gui.click([80., 122.], (320, 240)),
+        gui.click([240., 170.], (320, 240)),
         Some(Action::SoundSettings)
     );
     gui.screen = Screen::SoundSettings;
@@ -1574,6 +1577,30 @@ fn sliders_capture_drag() {
     assert_eq!(gui.options.volume(Category::Music), 0);
     gui.settings_back();
     assert_eq!(gui.screen, Screen::Options);
+}
+/// The Raytraced Audio screen's sliders do something, and so can be dragged, while it is on.
+#[test]
+fn raytraced_sliders_wait_for_it_to_be_on() {
+    use crate::settings::Setting;
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::RaytracedAudio;
+    let size = (320, 240);
+    assert_eq!(gui.click([240., 74.], size), None);
+    let switch = Action::Change(Setting::RaytracedAudio);
+    assert_eq!(gui.click([160., 50.], size), Some(switch));
+    gui.options.change(Setting::RaytracedAudio);
+    assert!(matches!(
+        gui.click([240., 74.], size),
+        Some(Action::SetSlider(Setting::RaytracedReverb, _))
+    ));
+    assert!(gui.drag_slider([400., 74.], size));
+    assert_eq!(gui.options.raytraced_reverb, 400);
+    assert!(gui.release_slider());
+    for setting in Setting::RAYTRACED {
+        assert!(button_hint(Screen::RaytracedAudio, Action::Change(setting)).is_some());
+    }
+    gui.settings_back();
+    assert_eq!(gui.screen, Screen::OxideSettings);
 }
 /// The rectangles GuiScreenOptionsSounds.initGui (release 1.8.9) gives on a 427x240 screen.
 #[test]
@@ -1657,7 +1684,7 @@ fn video_settings_live_toggle() {
         gui.screen = parent;
         gui.open_options();
         assert_eq!(
-            gui.click([80., 146.], (320, 240)),
+            gui.click([80., 122.], (320, 240)),
             Some(Action::VideoSettings)
         );
         gui.screen = Screen::VideoSettings;

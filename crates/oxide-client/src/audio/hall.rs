@@ -10,7 +10,7 @@
 //! shared without locks: a ring of samples to come that the sends add to and the hall
 //! takes from.
 use crate::{
-    acoustics::BANDS,
+    acoustics::{BANDS, Tuning},
     echoes::{Echo, Space, TAPS},
 };
 use rodio::Source;
@@ -122,6 +122,8 @@ pub struct Hall {
     /// The last frame anything has been sent for.
     until: AtomicU32,
     space: Dials<{ 2 * BANDS }>,
+    /// How loud the player has the echoes and the ringing, and how long it rings.
+    tuning: Dials<3>,
 }
 
 impl Hall {
@@ -136,7 +138,9 @@ impl Hall {
             clock: AtomicU32::new(0),
             until: AtomicU32::new(0),
             space: Dials::new(),
+            tuning: Dials::new(),
         });
+        hall.tune(&Tuning::default());
         (hall.clone(), Ringing::new(hall))
     }
 
@@ -146,6 +150,11 @@ impl Hall {
         values[..BANDS].copy_from_slice(&space.decay);
         values[BANDS..].copy_from_slice(&space.tone);
         self.space.set(values);
+    }
+
+    /// Sets how strongly the player has it ring, for what already plays as well.
+    pub fn tune(&self, tuning: &Tuning) {
+        (self.tuning).set([tuning.echoes, tuning.reverb, tuning.length]);
     }
 }
 
@@ -382,6 +391,17 @@ fn all(each: impl Fn(usize) -> f32) -> [f32; LINES] {
     std::array::from_fn(each)
 }
 
+/// `sample` as it is while it is not loud, and bent over short of 1 where it is: however
+/// strong the player has the ringing, it does not clip by itself.
+fn bounded(sample: f32) -> f32 {
+    const KNEE: f32 = 0.6;
+    let over = sample.abs() - KNEE;
+    if over <= 0. {
+        return sample;
+    }
+    (KNEE + (1. - KNEE) * over / (over + 1. - KNEE)).copysign(sample)
+}
+
 /// Too small to hear, and slow to work with.
 const FAINT: f32 = 1e-15;
 
@@ -390,6 +410,10 @@ const FAINT: f32 = 1e-15;
 pub struct Ringing {
     hall: Arc<Hall>,
     seen: u32,
+    /// The place as last read; none until there has been one.
+    space: Option<[f32; 2 * BANDS]>,
+    tuning_seen: u32,
+    tuning: [f32; 3],
     split: Split,
     /// The same for the lines, at their rate.
     line_split: Split,
@@ -427,6 +451,9 @@ impl Ringing {
         });
         Self {
             seen: 0,
+            space: None,
+            tuning_seen: 0,
+            tuning: [1.; 3],
             split: Split::new(rate),
             line_split: Split::new(rate / 2.),
             samples: vec![0.; start],
@@ -447,11 +474,20 @@ impl Ringing {
     }
 
     fn turn(&mut self) {
-        let Some(values) = self.hall.space.read(&mut self.seen) else {
+        let space = self.hall.space.read(&mut self.seen);
+        let tuning = self.hall.tuning.read(&mut self.tuning_seen);
+        if space.is_none() && tuning.is_none() {
+            return;
+        }
+        self.space = space.or(self.space);
+        self.tuning = tuning.unwrap_or(self.tuning);
+        let Some(values) = self.space else {
             return;
         };
+        let [echoes, reverb, length] = self.tuning;
         let rate = self.hall.rate as f32 / 2.;
-        let decay: [f32; BANDS] = std::array::from_fn(|band| values[band].clamp(0.05, 6.));
+        let decay: [f32; BANDS] =
+            std::array::from_fn(|band| (values[band].clamp(0.05, 6.) * length).clamp(0.05, 12.));
         let tone: [f32; BANDS] = std::array::from_fn(|band| values[BANDS + band].max(0.).sqrt());
         let mut mean = [0.; BANDS];
         for (index, (_, length, _)) in self.lines.iter().enumerate() {
@@ -463,11 +499,14 @@ impl Ringing {
                 mean[band] += wanted[band] * wanted[band] / LINES as f32;
             }
         }
-        // So that what rings holds as much energy, all of it together, as what was sent.
+        // So that what rings holds as much energy, all of it together, as what was sent; and
+        // what the player has ring for longer more, so that it starts out no quieter.
+        let ringing = reverb * length.sqrt();
         let level: [f32; BANDS] = std::array::from_fn(|band| {
-            HALVED[band] * tone[band] * ((1. - mean[band]) / mean[band]).sqrt()
+            HALVED[band] * tone[band] * ((1. - mean[band]) / mean[band]).sqrt() * ringing
         });
-        self.tone_to = [self.split.gains(level, 30.), self.split.gains(tone, 30.)];
+        let tone = tone.map(|tone| tone * echoes);
+        self.tone_to = [self.split.gains(level, 120.), self.split.gains(tone, 120.)];
         self.longest = decay.into_iter().fold(0., f32::max);
         if self.awake == 0 {
             (self.keep, self.tone) = (self.keep_to, self.tone_to);
@@ -581,6 +620,9 @@ impl Ringing {
         }
         self.low = [low, under];
         self.last = last;
+        for sample in self.out.as_flattened_mut() {
+            *sample = bounded(*sample);
+        }
         for (index, (start, length, at)) in self.lines.iter_mut().enumerate() {
             let line = &mut self.samples[*start..*start + *length];
             let (tail, head) = line.split_at_mut(*at);

@@ -736,7 +736,24 @@ fn raytraced_audio_is_a_choice_that_is_kept() -> Result<()> {
         options.label(Setting::RaytracedAudio),
         "Raytraced Audio: OFF"
     );
-    assert!(Setting::OXIDE.contains(&Setting::RaytracedAudio));
+    assert_eq!(
+        options.audio_tuning(),
+        crate::acoustics::Tuning::default(),
+        "as it is worked out to be, until chosen"
+    );
+    for (setting, at, label) in [
+        (Setting::RaytracedEchoes, 1., "Echoes: 400%"),
+        (Setting::RaytracedReverb, 0., "Reverb: OFF"),
+        (Setting::RaytracedLength, 0., "Reverb Length: 50%"),
+        (Setting::RaytracedMuffling, 0.75, "Muffling: 150%"),
+    ] {
+        let before = options.slider(setting).unwrap();
+        options.set_slider(setting, before);
+        assert!(options.label(setting).ends_with(": 100%"));
+        options.set_slider(setting, at);
+        assert_eq!(options.label(setting), label);
+        assert_eq!(options.slider(setting), Some(at));
+    }
     options.change(Setting::RaytracedAudio);
     assert_eq!(
         options.label(Setting::RaytracedAudio),
@@ -744,6 +761,7 @@ fn raytraced_audio_is_a_choice_that_is_kept() -> Result<()> {
     );
     options.save(&path)?;
     assert!(Settings::load(&path).raytraced_audio);
+    assert_eq!(Settings::load(&path).audio_tuning(), options.audio_tuning());
     options.change(Setting::RaytracedAudio);
     options.save(&path)?;
     assert!(!Settings::load(&path).raytraced_audio);

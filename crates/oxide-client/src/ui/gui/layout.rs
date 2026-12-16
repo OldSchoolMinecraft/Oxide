@@ -84,6 +84,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         | Screen::OxideSettings
         | Screen::Performance => settings_buttons(gui, &mut add, w, h),
         Screen::SoundSettings => sound_buttons(gui, &mut add, w, h),
+        Screen::RaytracedAudio => raytraced_buttons(gui, &mut add, w, h),
         Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
         Screen::VoiceChat => voice_menu::voice_buttons(gui, &mut add, w, h),
         Screen::VoicePlayers => voice_menu::voice_players_buttons(gui, &mut add, w, h),
@@ -505,6 +506,38 @@ fn sound_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     );
 }
 
+/// The Raytraced Audio screen: its switch, and the sliders, which do something while it is on.
+fn raytraced_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    use crate::settings::Setting;
+    let (left, top) = ((w / 2.).floor() - 155., (h / 6.).floor());
+    let switch = Setting::RaytracedAudio;
+    add(
+        [left, top, 310., 20.],
+        &gui.options.label(switch),
+        true,
+        Action::Change(switch),
+    );
+    for (i, setting) in Setting::RAYTRACED.into_iter().enumerate() {
+        add(
+            [
+                left + (i % 2) as f32 * 160.,
+                top + 24. + (i / 2) as f32 * 24.,
+                150.,
+                20.,
+            ],
+            &gui.options.label(setting),
+            gui.options.raytraced_audio,
+            Action::Change(setting),
+        );
+    }
+    add(
+        [left + 55., top + 168., 200., 20.],
+        "Done",
+        true,
+        Action::SettingsDone,
+    );
+}
+
 fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
     let x = w / 2. - 100.;
@@ -536,7 +569,7 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Screen::VideoSettings if i >= 3 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
             // beside Credits, the pets beside Discord, Classic Walk beside the item
-            // tooltips, the Creative menu beside the dropped items, then raytraced audio.
+            // tooltips, the Creative menu beside the dropped items.
             Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             _ => i,
@@ -583,43 +616,42 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     }
     let mut done_y = h - 40.;
     if screen == Screen::Options {
-        // Where release 1.8.9's GuiOptions has it.
         add(
             [w / 2. - 155., h / 6. + 72., 150., 20.],
-            "Music & Sounds...",
-            true,
-            Action::SoundSettings,
-        );
-        add(
-            [w / 2. - 155., h / 6. + 96., 150., 20.],
             "Video Settings...",
             true,
             Action::VideoSettings,
         );
         add(
-            [w / 2. + 5., h / 6. + 96., 150., 20.],
+            [w / 2. + 5., h / 6. + 72., 150., 20.],
             "Oxide Settings...",
             true,
             Action::OxideSettings,
         );
         add(
-            [w / 2. - 155., h / 6. + 120., 150., 20.],
+            [w / 2. - 155., h / 6. + 96., 150., 20.],
             "Controls...",
             true,
             Action::Controls,
         );
         add(
-            [w / 2. + 5., h / 6. + 120., 150., 20.],
+            [w / 2. + 5., h / 6. + 96., 150., 20.],
             "Multiplayer Settings...",
             true,
             Action::MultiplayerSettings,
         );
         // Release 1.6.4's GuiOptions has it in the same corner.
         add(
-            [w / 2. - 155., h / 6. + 144., 150., 20.],
+            [w / 2. - 155., h / 6. + 120., 150., 20.],
             "Language...",
             true,
             Action::Language,
+        );
+        add(
+            [w / 2. + 5., h / 6. + 120., 150., 20.],
+            "Music & Sounds...",
+            true,
+            Action::SoundSettings,
         );
     } else if screen == Screen::VideoSettings {
         // The row above Done: the debug-only button on the left, the
@@ -686,6 +718,12 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             "Pets...",
             true,
             Action::Pets,
+        );
+        add(
+            [w / 2. - 155., top + 144., 150., 20.],
+            "Raytraced Audio...",
+            true,
+            Action::RaytracedAudio,
         );
         // Beside raytraced audio, which its voices are played through. The browser has no
         // voice chat.
