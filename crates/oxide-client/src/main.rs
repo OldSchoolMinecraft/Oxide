@@ -84,6 +84,12 @@ struct Options {
         "smooth_lighting", "fps", "width", "height", "username",
     ])]
     benchmark: Option<PathBuf>,
+    /// Run the benchmark at this render distance in chunks instead of the standard one.
+    #[arg(long, value_name = "CHUNKS", requires = "benchmark")]
+    benchmark_view: Option<i32>,
+    /// Fly the benchmark's route, streaming the world, instead of turning above spawn.
+    #[arg(long, requires = "benchmark")]
+    benchmark_flight: bool,
     /// Local legacy resources or Minecraft/launcher directory for sounds and music.
     #[arg(long)]
     sounds: Option<PathBuf>,
@@ -169,7 +175,13 @@ fn main() -> Result<()> {
         .clone()
         .map(|path| benchmark::Benchmark::new(path, options.frame_log.is_some()))
         .transpose()
-        .context("Preparing the benchmark")?;
+        .context("Preparing the benchmark")?
+        .map(|run| {
+            run.scenario(benchmark::Scenario {
+                view: options.benchmark_view,
+                flight: options.benchmark_flight,
+            })
+        });
     if benchmark.is_some() {
         options.username = benchmark::USERNAME.into();
         options.mute = true;
@@ -191,7 +203,11 @@ fn main() -> Result<()> {
         options.server.is_none() && options.snapshot.is_none() && !options.entity_preview;
     // The benchmark never reads or writes the player's options.
     let mut saved = if benchmark.is_some() {
-        benchmark::settings(options.graphics_backend)
+        let mut fixed = benchmark::settings(options.graphics_backend);
+        if let Some(chunks) = options.benchmark_view {
+            fixed.set_view_chunks(chunks);
+        }
+        fixed
     } else {
         settings::Settings::load(&settings::path())
     };

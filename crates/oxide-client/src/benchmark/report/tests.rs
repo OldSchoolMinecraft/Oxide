@@ -33,6 +33,7 @@ fn record_flags_short_and_debug_runs() {
         textures: "embedded".into(),
         mesh_workers: Some(2),
         settings: super::super::settings(None),
+        gpu_allocated: None,
         backend_override: false,
     };
     let root = b.root().to_owned();

@@ -37,6 +37,59 @@ pub const USERNAME: &str = "Oxide_Benchmark";
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
 
+/// The view scenarios: the same world and durations at a chosen render distance
+/// (`--benchmark-view`), turning above spawn or flying a straight route
+/// (`--benchmark-flight`). Bumped apart from `spawn-orbit`, which they leave alone.
+pub const VIEW_SCENARIO_VERSION: u32 = 1;
+/// The route: along +X at this many blocks a second, this high, looking from side to side.
+const FLIGHT_SPEED: f64 = 32.;
+const FLIGHT_HEIGHT: f64 = 120.;
+
+/// What is run: the standard scenario unless a view distance or the route is asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scenario {
+    /// Render distance in chunks, or the default settings' if not given.
+    pub view: Option<i32>,
+    pub flight: bool,
+}
+
+impl Scenario {
+    pub fn name(self) -> String {
+        match (self.view, self.flight) {
+            (None, false) => SCENARIO.into(),
+            (view, flight) => format!(
+                "view-{}-{}",
+                if flight { "flight" } else { "orbit" },
+                view.map_or("default".into(), |view| view.to_string())
+            ),
+        }
+    }
+    pub fn version(self) -> u32 {
+        if self == Self::default() {
+            SCENARIO_VERSION
+        } else {
+            VIEW_SCENARIO_VERSION
+        }
+    }
+}
+
+/// Where the route has led, and where it looks, after `t` in the air.
+fn flight(anchor: DVec3, t: Duration) -> Pose {
+    let t = t.as_secs_f64();
+    let yaw = (60. * (std::f64::consts::TAU * t / ORBIT.as_secs_f64()).sin()).to_radians();
+    let pitch = -12_f64.to_radians();
+    Pose {
+        position: DVec3::new(anchor.x + FLIGHT_SPEED * t, FLIGHT_HEIGHT, anchor.z),
+        direction: DVec3::new(
+            pitch.cos() * yaw.cos(),
+            pitch.sin(),
+            pitch.cos() * yaw.sin(),
+        )
+        .as_vec3(),
+        flying: true,
+    }
+}
+
 /// How far above the player's eyes at spawn the camera turns, in blocks.
 const CAMERA_RISE: f64 = 12.;
 /// One full turn of the path; every pass is exactly one turn.
@@ -111,6 +164,8 @@ pub struct Progress {
 pub struct Pose {
     pub position: DVec3,
     pub direction: Vec3,
+    /// The player is taken along, so the world streams in around the route.
+    pub flying: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +257,7 @@ struct Sample {
 pub struct Benchmark {
     output: PathBuf,
     root: PathBuf,
+    scenario: Scenario,
     started_wall: SystemTime,
     started: Instant,
     phase: Phase,
@@ -224,6 +280,8 @@ pub struct Benchmark {
     progress: Progress,
     resident_start: Option<u64>,
     frame_log: bool,
+    /// When the route was set out on.
+    airborne: Option<Instant>,
 }
 
 impl Benchmark {
@@ -244,6 +302,7 @@ impl Benchmark {
         Ok(Self {
             output,
             root,
+            scenario: Scenario::default(),
             started_wall,
             started: now,
             phase: Phase::Loading,
@@ -265,7 +324,13 @@ impl Benchmark {
             progress: Progress::default(),
             resident_start: None,
             frame_log,
+            airborne: None,
         })
+    }
+
+    pub fn scenario(mut self, scenario: Scenario) -> Self {
+        self.scenario = scenario;
+        self
     }
 
     /// The temporary folder holding the world and the run's statistics; removed afterwards.
@@ -375,6 +440,16 @@ impl Benchmark {
             self.sample();
         }
         let anchor = self.anchor?;
+        if self.scenario.flight {
+            return match self.phase {
+                Phase::Settling { .. } => Some(flight(anchor, Duration::ZERO)),
+                Phase::Warmup | Phase::Measuring(_) => {
+                    let started = *self.airborne.get_or_insert(now);
+                    Some(flight(anchor, now - started))
+                }
+                _ => None,
+            };
+        }
         let t = match self.phase {
             Phase::Warmup | Phase::Measuring(_) => now - self.phase_started,
             Phase::Settling { .. } => Duration::ZERO,
@@ -383,6 +458,7 @@ impl Benchmark {
         Some(Pose {
             position: anchor,
             direction: path_direction(t),
+            flying: false,
         })
     }
 

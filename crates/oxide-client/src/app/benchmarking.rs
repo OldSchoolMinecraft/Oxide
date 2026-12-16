@@ -124,6 +124,10 @@ impl App {
         };
         if let Some(pose) = b.update(now, progress) {
             let position = pose.position.as_vec3();
+            if pose.flying {
+                let eye = self.player.eye() - self.player.feet;
+                self.player.teleport(pose.position - eye);
+            }
             self.camera.look_at(position, position + pose.direction);
         }
         if b.finished() {
@@ -161,6 +165,7 @@ impl App {
             mesh_workers: self.renderer.as_ref().map(|r| r.stats.stream.workers),
             settings: self.gui.options.clone(),
             backend_override: self.options.graphics_backend.is_some(),
+            gpu_allocated: self.renderer.as_ref().and_then(|r| r.allocated_bytes()),
         };
         match b.finish(Instant::now(), &environment) {
             Ok(valid) => self.benchmark_valid = Some(valid),

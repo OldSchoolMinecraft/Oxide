@@ -1,6 +1,6 @@
 //! The benchmark's JSON record and the rules that mark a run invalid.
 use super::{
-    Benchmark, HEIGHT, PASSES, Pass, SCENARIO, SCENARIO_VERSION, SCHEMA, SCHEMA_VERSION, Summary,
+    Benchmark, HEIGHT, PASSES, Pass, SCHEMA, SCHEMA_VERSION, Summary,
     WIDTH, Window, spread, system, utc,
 };
 use crate::{
@@ -22,6 +22,8 @@ pub struct Environment {
     pub mesh_workers: Option<usize>,
     pub settings: Settings,
     pub backend_override: bool,
+    /// What the device has allocated, where the backend can tell.
+    pub gpu_allocated: Option<u64>,
 }
 
 fn round(v: f64, places: i32) -> f64 {
@@ -258,7 +260,8 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
         }
     }
     if summaries.len() > 1 {
-        if fps_cv > super::PASS_CV_LIMIT {
+        // Each pass of the flown route covers other land, so only the turning ones compare.
+        if fps_cv > super::PASS_CV_LIMIT && !b.scenario.flight {
             f.error(
                 "inconsistent_passes",
                 format!("Pass average FPS varied by {:.1}%", fps_cv * 100.),
@@ -389,9 +392,13 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
             b.started_wall.duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())
         ),
         "benchmark": {
-            "scenario": SCENARIO,
-            "scenario_version": SCENARIO_VERSION,
-            "comparability_key": format!("{SCENARIO}/v{SCENARIO_VERSION}/{WIDTH}x{HEIGHT}/{backend}"),
+            "scenario": b.scenario.name(),
+            "scenario_version": b.scenario.version(),
+            "comparability_key": format!(
+                "{}/v{}/{WIDTH}x{HEIGHT}/{backend}",
+                b.scenario.name(),
+                b.scenario.version()
+            ),
             "hardware_key": hardware_key,
             "warmup_s": super::WARMUP.as_secs_f64(),
             "passes": PASSES,
@@ -481,6 +488,7 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
                 "resident_end_bytes": resident.last(),
                 "resident_max_bytes": resident.iter().max(),
                 "peak_resident_bytes": memory.map(|m| m.3),
+                "gpu_allocated_bytes": env.gpu_allocated,
             },
             "passes": b.passes.iter().zip(&summaries).enumerate()
                 .map(|(i, (p, s))| pass_json(i, p, *s, threads))

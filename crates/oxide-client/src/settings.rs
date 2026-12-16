@@ -916,6 +916,13 @@ impl Settings {
             .unwrap_or(16)
     }
 
+    /// Chooses the render distance nearest to `chunks`.
+    pub fn set_view_chunks(&mut self, chunks: i32) {
+        self.render_distance = (0..VIEW_CHUNKS.len())
+            .min_by_key(|&id| (VIEW_CHUNKS[id] - chunks).abs())
+            .unwrap_or(0) as u8;
+    }
+
     pub fn distance(&self) -> f32 {
         (self.view_chunks() * 16) as f32
     }

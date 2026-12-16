@@ -1074,6 +1074,11 @@ impl Renderer {
         self.scaled_scene.as_ref()
     }
 
+    /// What the device has allocated for buffers and textures, where the backend can tell.
+    pub fn allocated_bytes(&self) -> Option<u64> {
+        Some(self.device.generate_allocator_report()?.total_allocated_bytes)
+    }
+
     /// How far the chunks themselves are drawn: the render distance, or Far's while a mod
     /// has the land drawn beyond them (`oxide.lod.set`), when the setting moves only the fog.
     pub(crate) fn chunk_distance(&self) -> f32 {
