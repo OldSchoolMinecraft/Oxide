@@ -6,7 +6,7 @@
 //! One job is done at a time: while one is, the game goes on without waiting for it.
 use crate::{
     acoustic_filter, acoustics,
-    echoes::{Detail, Rain, View},
+    echoes::{Detail, Echo, Rain, View},
     hall::{Echoes, Hall},
 };
 use glam::DVec3;
@@ -30,6 +30,8 @@ pub struct Job {
     pub raining: bool,
     pub tuning: acoustics::Tuning,
     pub asks: Vec<Ask>,
+    /// The game's music, if it is playing: it rings in the place as it is looked at.
+    pub music: Option<(acoustic_filter::Shared, Arc<Echoes>)>,
     pub hall: Option<Arc<Hall>>,
 }
 
@@ -45,6 +47,10 @@ pub struct Found {
     #[cfg(test)]
     pub spent: std::time::Duration,
 }
+
+/// The low-pass corner, in Hz, the music keeps under water however strong the muffling is:
+/// any lower and there would be no tune left.
+const MUSIC_DULLEST: f32 = 450.;
 
 /// Counts up each time the sounds are to be left alone: what was asked before is not set.
 type Turn = Arc<Mutex<u32>>;
@@ -72,6 +78,16 @@ impl Ear {
             let space = self.probe.survey().space();
             if let Some(hall) = &job.hall {
                 set(&|| hall.set(&space));
+            }
+            if let Some((controls, echoes)) = &job.music {
+                // It is where the listener is, and so behind nothing; under water it is dull.
+                let heard = job.tuning.of(self.probe.hear(&job.view, job.listener));
+                let echo = Echo::around(&space);
+                set(&|| {
+                    echoes.set(&echo);
+                    controls.set_tone(heard.tone);
+                    controls.set(heard.gain, heard.cutoff.max(MUSIC_DULLEST), 0., 0.1);
+                });
             }
             if job.raining {
                 rain = Some(self.probe.survey().rain(&job.view));

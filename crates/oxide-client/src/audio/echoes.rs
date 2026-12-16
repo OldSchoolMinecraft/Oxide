@@ -413,6 +413,11 @@ impl Echo {
             *loud *= by;
         }
     }
+    /// The echoes of what has no place of its own, the game's music: as of a sound far
+    /// off, which rings the most, for music never stops to let its ringing be heard.
+    pub fn around(space: &Space) -> Self {
+        Self::plain(space, 16.)
+    }
     /// The echoes a sound `away` from the listener has in `space`, going by nothing but how
     /// it rings: all of it as loud as it should be, and as soon as the walls are near.
     pub fn plain(space: &Space, away: f32) -> Self {

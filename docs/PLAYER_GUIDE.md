@@ -386,12 +386,14 @@ blocks around you:
   it and wool all but silences it; it comes in at doors and windows, and not at all deep
   underground. Under a mod's weather, as BetterWeather's, rain is heard from as far off as it
   is drawn, fainter the further away.
+- **Music** rings in caves and halls as the sounds around you do, is dulled under water, and
+  plays as it always has in the open.
 - **Under water** everything is dull, and little passes the surface either way. Rain on the
   water over your head is heard as a low patter.
 
 It applies to the sounds that have a place: blocks, footsteps, mobs, doors, rain, note blocks
-and the record in a jukebox. Music, the menus' clicks and the mods' own looping sounds other
-than rain are left as they are. Turning it on takes effect for the sounds that start afterwards.
+and the record in a jukebox, and to the game's music. The menus' clicks and the mods' own
+looping sounds other than rain are left as they are. Turning it on takes effect for the sounds that start afterwards.
 
 While it is on, its screen has a slider for each part. 100% is as Oxide works it out from the
 blocks around you; Echoes starts there, and the other three start at 200%. A change is heard at once, in the sounds already playing too:

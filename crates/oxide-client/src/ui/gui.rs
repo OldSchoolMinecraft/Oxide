@@ -1457,7 +1457,7 @@ fn video_hint(setting: Setting) -> Option<&'static str> {
 fn raytraced_hint(setting: Setting) -> Option<&'static str> {
     Some(match setting {
         Setting::RaytracedAudio => {
-            "Sounds are muffled by the blocks in the way and ring in the space around you. OFF \
+            "Sounds are muffled by the blocks in the way and ring in the space around you, music too. OFF \
              plays them as Beta 1.7.3 does."
         }
         Setting::RaytracedEchoes => {

@@ -221,6 +221,9 @@ pub struct Effects {
     volumes: Volumes,
     music: Vec<PathBuf>,
     music_sink: Option<Sink>,
+    /// How the place the listener is in has the music sound, with raytraced audio.
+    music_controls: crate::acoustic_filter::Shared,
+    music_echoes: std::sync::Arc<crate::hall::Echoes>,
     record_sink: Option<Record>,
     next_music: web_time::Instant,
     /// Raytraced audio (Oxide Settings): positioned sounds are muffled by the blocks in the
@@ -329,6 +332,12 @@ impl Effects {
             volumes: Volumes([1.; Category::ALL.len()]),
             music,
             music_sink: None,
+            music_controls: {
+                let controls = crate::acoustic_filter::controls();
+                controls.clear();
+                controls
+            },
+            music_echoes: crate::hall::Echoes::new(),
             record_sink: None,
             next_music: web_time::Instant::now() + std::time::Duration::from_secs_f32(music_delay),
             random: 173,
@@ -404,6 +413,8 @@ impl Effects {
             for rain in loops {
                 rain.clear();
             }
+            self.music_controls.clear();
+            self.music_echoes.set(&Default::default());
         });
         self.surveyed = None;
         self.rain = None;
@@ -473,6 +484,9 @@ impl Effects {
         let raining = self.raining > 0.
             || (self.rain_about.as_ref()).is_some_and(|about| about.heard()[0] > 0.)
             || (self.loops.values()).any(|held| held.rain.is_some() && held.volume > 0.);
+        let music = self.music_volume() > 0.
+            && (self.music_sink.as_ref()).is_some_and(|sink| !sink.empty() && !sink.is_paused());
+        playing += usize::from(music);
         let survey = !busy
             && (playing > 0 || raining)
             && self.surveyed.is_none_or(|(from, since)| {
@@ -499,6 +513,7 @@ impl Effects {
             raining,
             tuning: self.tuning,
             asks,
+            music: music.then(|| (self.music_controls.clone(), self.music_echoes.clone())),
             hall: self.hall.clone(),
         });
         // Where it is done here it is done by now.
@@ -659,10 +674,12 @@ impl Effects {
             if let Ok(file) = std::fs::File::open(&self.music[index])
                 && let Ok(source) = crate::legacy_vorbis::Vorbis::new(file)
             {
-                let sink = Sink::connect_new(self.audio.as_ref().unwrap().mixer());
-                sink.set_volume(self.music_volume());
-                sink.append(source);
-                self.music_sink = Some(sink);
+                let volume = self.music_volume();
+                let audio = self.audio.as_ref().unwrap();
+                let (mixer, rate) = (audio.mixer(), audio.config().sample_rate());
+                let hall = hall(&mut self.hall, mixer, rate, &self.tuning);
+                let room = (&self.music_controls, &self.music_echoes);
+                self.music_sink = Some(start_music(mixer, source, volume, rate, room, hall));
             } else {
                 self.next_music = web_time::Instant::now() + std::time::Duration::from_secs(30);
             }
@@ -1366,6 +1383,31 @@ fn start_traced<S: Source + Send + 'static>(
     }
     let playing = crate::spatial_audio::Primed::new(queue);
     mixer.add(crate::hall::Send::new(playing, hall, traced.echoes.clone()));
+    sink
+}
+
+/// Starts the game's music. It goes by way of the hall whether or not raytraced audio is on,
+/// for it plays for minutes and that may change meanwhile: off, nothing is done to it.
+fn start_music<S: Source + Send + 'static>(
+    mixer: &rodio::mixer::Mixer,
+    source: S,
+    volume: f32,
+    rate: u32,
+    (controls, echoes): (
+        &crate::acoustic_filter::Shared,
+        &std::sync::Arc<crate::hall::Echoes>,
+    ),
+    hall: std::sync::Arc<crate::hall::Hall>,
+) -> Sink {
+    let source = rodio::source::UniformSourceIterator::new(source, 2, rate);
+    let (sink, queue) = Sink::new();
+    sink.set_volume(volume);
+    sink.append(crate::acoustic_filter::Filtered::dry(
+        source,
+        controls.clone(),
+    ));
+    let playing = crate::spatial_audio::Primed::new(queue);
+    mixer.add(crate::hall::Send::new(playing, hall, echoes.clone()));
     sink
 }
 

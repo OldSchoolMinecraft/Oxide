@@ -525,3 +525,99 @@ fn each_category_has_its_volume_under_the_master() {
     assert_eq!(heard(&effects), [50., 10., 50.]);
     assert_eq!(effects.music_volume(), 0.5);
 }
+
+/// The game's music rings in a cave, not in the open, is dull under water, and is left as it
+/// is with raytraced audio off, also when that changes while it plays.
+#[test]
+fn music_sounds_as_the_place_has_it() {
+    use glam::IVec3;
+    const RATE: u32 = 48_000;
+    let place = |fill: u8, hollow: Option<u8>| {
+        let mut terrain = Terrain::empty();
+        for x in -4..4 {
+            for z in -4..4 {
+                terrain.chunks.insert((x, z), crate::chunk::Chunk::new());
+            }
+        }
+        for x in -30_i32..30 {
+            for z in -30_i32..30 {
+                for y in 50..90 {
+                    let inside = x.abs() < 10 && z.abs() < 10 && (60..72).contains(&y);
+                    let id = match hollow {
+                        Some(hollow) if inside => hollow,
+                        None if y >= 64 => 0,
+                        _ => fill,
+                    };
+                    terrain.set_remote_block(IVec3::new(x, y, z), id, 0);
+                }
+            }
+        }
+        terrain
+    };
+    let listener = DVec3::new(0.5, 65.6, 0.5);
+    // Short bursts of a high and a low note: how loud they are, and the silences after them.
+    let samples: Vec<f32> = (0..RATE * 3)
+        .flat_map(|i| {
+            let t = i as f32 / RATE as f32;
+            let on = if t % 0.5 < 0.1 { 0.2 } else { 0. };
+            [((t * 4000. * 6.283).sin() + (t * 200. * 6.283).sin()) * on; 2]
+        })
+        .collect();
+    let strong = crate::settings::Settings::default().audio_tuning();
+    let heard_at = |tuning, terrain: &Terrain, on: bool, off_again: bool| {
+        let mut effects = Effects::new(None, None, false);
+        effects.set_tuning(tuning);
+        effects.set_raytraced(on);
+        let (mixer, output) = rodio::mixer::mixer(2, RATE);
+        let hall = hall(&mut effects.hall, &mixer, RATE, &effects.tuning);
+        let source = rodio::buffer::SamplesBuffer::new(2, RATE, samples.clone());
+        let room = (&effects.music_controls, &effects.music_echoes);
+        effects.music_sink = Some(start_music(&mixer, source, 1., RATE, room, hall));
+        if on {
+            effects.trace(terrain, listener, 0.016);
+        }
+        if off_again {
+            effects.set_raytraced(false);
+        }
+        // The third second, all settled by then.
+        let out: Vec<f32> = output.take(RATE as usize * 5).collect();
+        let part = |from: f32, to: f32| {
+            let [from, to] = [from, to].map(|at| (at * RATE as f32) as usize * 2);
+            (out[from..to].iter().map(|s| s * s).sum::<f32>() / (to - from) as f32).sqrt()
+        };
+        (part(2.02, 2.1), part(2.15, 2.4))
+    };
+    let heard = |terrain: &Terrain, on, off| heard_at(Default::default(), terrain, on, off);
+    let (cave, field, pool) = (place(1, Some(0)), place(2, None), place(1, Some(9)));
+    let (plain, silence) = heard(&cave, false, false);
+    assert!(
+        (plain - 0.2).abs() < 0.01 && silence < 1e-6,
+        "{plain} {silence}"
+    );
+    let (_, stopped) = heard(&cave, true, true);
+    assert!(stopped < 1e-6, "{stopped}");
+    let (_, rings) = heard(&cave, true, false);
+    let (open, still) = heard(&field, true, false);
+    let (under, _) = heard(&pool, true, false);
+    let db = |level: f32| 20. * (level / plain).log10();
+    println!(
+        "cave {:.1} dB, field {:.1} dB, under water {:.1} dB",
+        db(rings),
+        db(still),
+        db(under)
+    );
+    assert!((-34. ..-12.).contains(&db(rings)), "{}", db(rings));
+    assert!(db(still) < -50., "{}", db(still));
+    assert!((open / plain - 1.).abs() < 0.1);
+    assert!(under < plain * 0.75);
+    // As the settings start out: plainly ringing, and under water still to be heard.
+    let (_, rings) = heard_at(strong, &cave, true, false);
+    let (under, _) = heard_at(strong, &pool, true, false);
+    println!(
+        "strong: cave {:.1} dB, under water {:.1} dB",
+        db(rings),
+        db(under)
+    );
+    assert!((-22. ..-8.).contains(&db(rings)), "{}", db(rings));
+    assert!((-14. ..-4.).contains(&db(under)), "{}", db(under));
+}
