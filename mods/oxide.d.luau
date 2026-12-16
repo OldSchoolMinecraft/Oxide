@@ -414,7 +414,7 @@ declare oxide: {
 	audio: {
 		-- Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing.
 		play: (sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean,
-		-- A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4.
+		-- A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4. A file whose name begins with `rain` is rain: with Raytraced Audio on, it plays at its own speed, as loud as the rain drawn around the player, and is heard through the roofs and walls there are.
 		loop: (path: string) -> Loop,
 	},
 	weather: {

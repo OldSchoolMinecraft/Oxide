@@ -7,15 +7,16 @@
 //!   cell (`Paths`): a sound comes by it less muffled the less it has to turn, and from the
 //!   side the way opens to. It is searched for, not left to rays: few rays ever find a
 //!   doorway, and a sound must not come and go with them;
-//! - rays sent out from the listener and thrown back by what they hit measure the space the
-//!   listener is in, how far its walls are and how much they throw back, which is how long
-//!   and how loud it rings (`Probe`, `Room`).
+//! - rays sent out from the listener and thrown back by what they hit find how the space
+//!   around rings, and how it answers each sound (`echoes`).
 //!
-//! Nothing here plays anything: `acoustic_filter` does to the samples what `Heard` says.
+//! Nothing here plays anything: `acoustic_filter` does to the samples what `Heard` says,
+//! and `hall` does the ringing.
 //! Original to Oxide; Beta has none of it, so it is off unless chosen on Oxide Settings.
 use crate::{
     block::*,
     chunk::{CHUNK_HEIGHT, Chunk},
+    echoes::{Detail, Space, Survey, View},
     geometry::BoundingBox,
     terrain::Terrain,
 };
@@ -26,15 +27,6 @@ use std::{cmp::Reverse, collections::BinaryHeap, sync::OnceLock};
 pub const OPEN: f32 = 20_000.;
 /// However much is in the way, what is left of a sound keeps this much of its range.
 const DULLEST: f32 = 300.;
-/// Rays the listener sends out, evenly over the sphere.
-pub const RAYS: usize = 32;
-/// How many times each is thrown back before it is dropped.
-const BOUNCES: usize = 4;
-/// How far a ray goes without hitting anything before it counts as gone into the open.
-const REACH: f64 = 48.;
-/// Rays walked again each time the listener's surroundings are asked after; the rest keep
-/// what they found, so the whole set is fresh every eighth call.
-const RAYS_A_CALL: usize = 4;
 /// Muffling past this leaves nothing to hear, so a line is walked no further.
 const SILENT: f32 = 5.;
 /// How far apart a sound and the listener may be for a way round to be looked for, how far
@@ -44,6 +36,8 @@ const PATH_MARGIN: i32 = 6;
 const PATH_CELLS: usize = 1200;
 /// Muffling that shuts the way from one cell to the next: leaves and water do not, glass does.
 const SHUT: f32 = 0.25;
+/// How far behind an edge, in blocks, a sound is still partly in view.
+const ASIDE: f64 = 1.5;
 /// A line with less than this in its way is clear.
 const CLEAR: f32 = 0.05;
 const STEPS: [IVec3; 6] = [
@@ -66,12 +60,72 @@ pub struct Material {
     cube: bool,
 }
 
+impl Material {
+    pub fn fills_its_cell(&self) -> bool {
+        self.cube
+    }
+}
+
+/// The bands a sound's ringing is worked out in, and the middle of each in Hz.
+pub const BANDS: usize = 3;
+pub const BAND_MIDDLES: [f32; BANDS] = [250., 1000., 4000.];
+
+/// What a block's faces throw back of a sound's energy, by band: the middle is the
+/// material's `reflection`, and the others lie to either side of it as they do for measured
+/// walls, panes, boards, curtains and soils. `tilt` is what the low and the high band lose
+/// beside the middle one.
+pub fn reflection(id: u8) -> [f32; BANDS] {
+    let back = material(id).reflection;
+    if back == 0. {
+        return [0.; BANDS];
+    }
+    let sound = crate::registry::block(id).map_or("", |block| block.sound.as_str());
+    let tilt = match (id, sound) {
+        // A pane gives way to the lows and throws back the highs.
+        (GLASS | ICE | GLOWSTONE, _) => [2., 0.5],
+        (WOOL | SPONGE | BED | CAKE, _) | (_, "step.cloth") => [0.833, 1.022],
+        (_, "step.sand") => [0.615, 1.154],
+        (GRASS | SNOW | SNOW_BLOCK | LEAVES, _) | (_, "step.grass" | "step.gravel") => {
+            [0.583, 1.25]
+        }
+        // Boards sound along with the lows, which takes from them.
+        (BOOKSHELF | NOTE_BLOCK | JUKEBOX | WOOD_DOOR | TRAPDOOR, _) | (_, "step.wood") => {
+            [1.4286, 1.086]
+        }
+        _ => [0.667, 1.667],
+    };
+    [tilt[0], 1., tilt[1]].map(|tilt| (1. - (1. - back) * tilt).clamp(0.02, 0.98))
+}
+
+/// How much more or less of the low and the high band than of the middle one a block takes
+/// from a sound that passes through it. Mass stops highs first; boards give way to lows,
+/// panes pass highs on, and cloth swallows them.
+pub fn taking(id: u8) -> [f32; BANDS] {
+    static TABLE: OnceLock<[[f32; BANDS]; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|id| {
+            let id = id as u8;
+            let sound = crate::registry::block(id).map_or("", |block| block.sound.as_str());
+            match (id, sound) {
+                (GLASS | ICE | GLOWSTONE, _) => [0.6, 1., 1.1],
+                (GOLD_BLOCK | IRON_BLOCK | DIAMOND_BLOCK | IRON_DOOR, _) => [0.8, 1., 1.2],
+                (WATER_MOVING | WATER_STILL | LAVA_MOVING | LAVA_STILL, _) => [0.5, 1., 2.],
+                (LEAVES, _) => [0.3, 1., 2.5],
+                (WOOL | SPONGE | BED | SNOW | SNOW_BLOCK, _) | (_, "step.cloth") => [0.4, 1., 1.9],
+                (_, "step.wood") => [0.5, 1., 1.5],
+                (_, "step.grass" | "step.gravel" | "step.sand") => [0.55, 1., 1.8],
+                _ => [0.65, 1., 1.6],
+            }
+        })
+    })[usize::from(id)]
+}
+
 pub fn material(id: u8) -> Material {
     static TABLE: OnceLock<[Material; 256]> = OnceLock::new();
     TABLE.get_or_init(|| std::array::from_fn(|id| describe(id as u8)))[usize::from(id)]
 }
 
-fn liquid(id: u8) -> bool {
+pub fn liquid(id: u8) -> bool {
     matches!(id, WATER_MOVING | WATER_STILL | LAVA_MOVING | LAVA_STILL)
 }
 
@@ -145,17 +199,27 @@ fn openness(muffling: f32) -> f32 {
     (-muffling).exp()
 }
 
-/// The terrain's blocks, remembering the chunk last read: a ray stays in one for many cells.
-struct Blocks<'a> {
-    terrain: &'a Terrain,
+/// Somewhere chunks are found: the game's world, or a view of it taken elsewhere.
+pub trait Ground {
+    fn chunk(&self, key: (i32, i32)) -> Option<&Chunk>;
+}
+impl Ground for Terrain {
+    fn chunk(&self, key: (i32, i32)) -> Option<&Chunk> {
+        self.chunks.get(&key).map(|chunk| &**chunk)
+    }
+}
+
+/// The ground's blocks, remembering the chunk last read: a ray stays in one for many cells.
+struct Blocks<'a, G> {
+    ground: &'a G,
     key: (i32, i32),
     chunk: Option<&'a Chunk>,
 }
 
-impl<'a> Blocks<'a> {
-    fn new(terrain: &'a Terrain) -> Self {
+impl<'a, G: Ground> Blocks<'a, G> {
+    fn new(ground: &'a G) -> Self {
         Self {
-            terrain,
+            ground,
             key: (i32::MIN, i32::MIN),
             chunk: None,
         }
@@ -168,7 +232,7 @@ impl<'a> Blocks<'a> {
         let key = (cell.x >> 4, cell.z >> 4);
         if key != self.key {
             self.key = key;
-            self.chunk = self.terrain.chunks.get(&key).map(|chunk| &**chunk);
+            self.chunk = self.ground.chunk(key);
         }
         self.chunk.map_or((AIR, 0), |chunk| chunk.get_block(cell))
     }
@@ -177,14 +241,19 @@ impl<'a> Blocks<'a> {
     /// is past `SILENT`. The cells the two ends are in do not count: a block's own sound is
     /// at its middle, and the listener's head may be in water.
     fn muffling(&mut self, from: DVec3, to: DVec3) -> f32 {
+        self.muffling_by_band(from, to)[1]
+    }
+
+    /// The same for each band: what a wall is made of tells in what it takes most of.
+    fn muffling_by_band(&mut self, from: DVec3, to: DVec3) -> [f32; BANDS] {
         let offset = to - from;
         let length = offset.length();
         if length < 1e-6 {
-            return 0.;
+            return [0.; BANDS];
         }
         let direction = offset / length;
         let ends = [from.floor().as_ivec3(), to.floor().as_ivec3()];
-        let mut total = 0.;
+        let mut total = [0.; BANDS];
         walk(from, direction, length, |cell, enter, exit, _| {
             if ends.contains(&cell) {
                 return true;
@@ -206,11 +275,76 @@ impl<'a> Blocks<'a> {
                     .sum()
             };
             if inside > 0. {
-                total += loss(material, inside);
+                let loss = loss(material, inside);
+                for (total, share) in total.iter_mut().zip(taking(id)) {
+                    *total += loss * share;
+                }
             }
-            total < SILENT
+            total[1] < SILENT
         });
         total
+    }
+
+    /// How near a blocked line is to being a clear one, from 0 to just under 1: by how
+    /// little either end would have to be moved aside to be in view of the other.
+    fn glimpse(&mut self, listener: DVec3, source: DVec3) -> f32 {
+        let along = (source - listener).normalize();
+        let up = if along.y.abs() < 0.9 {
+            DVec3::Y
+        } else {
+            DVec3::X
+        };
+        let (across, over) = (
+            along.cross(up).normalize(),
+            along.cross(up).cross(along).normalize(),
+        );
+        let mut nearest = ASIDE;
+        for (end, other) in [(listener, source), (source, listener)] {
+            for turn in 0..8 {
+                let (sin, cos) = (f64::from(turn) * std::f64::consts::FRAC_PI_4).sin_cos();
+                let aside = across * cos + over * sin;
+                let mut seen = |by: f64| {
+                    let moved = end + aside * by;
+                    self.muffling(end, moved) < CLEAR
+                        // A source lies on a face as often as not: not from inside of it.
+                        && self.solid(moved) < CLEAR
+                        && self.muffling(moved, other) < CLEAR
+                };
+                let mut before = 0.;
+                for step in 1..=4 {
+                    let by = ASIDE * f64::from(step) / 4.;
+                    if before >= nearest {
+                        break;
+                    }
+                    if seen(by) {
+                        // Between the last that was not and this: closer in on it.
+                        let (mut near, mut far) = (before, by);
+                        for _ in 0..4 {
+                            let middle = (near + far) / 2.;
+                            if seen(middle) {
+                                far = middle;
+                            } else {
+                                near = middle;
+                            }
+                        }
+                        nearest = nearest.min(far);
+                        break;
+                    }
+                    before = by;
+                }
+            }
+        }
+        (1. - nearest / ASIDE) as f32
+    }
+
+    /// How much what fills the cell at a place would muffle.
+    fn solid(&mut self, place: DVec3) -> f32 {
+        let material = material(self.at(place.floor().as_ivec3()).0);
+        if material.cube {
+            material.absorption
+        } else {
+            0.
+        }
     }
 
     /// How much a sound loses going from the middle of `cell` to the middle of the next one
@@ -268,52 +402,6 @@ impl<'a> Blocks<'a> {
         }
         least
     }
-
-    /// The first thing a ray from `from` meets that throws sound back: how far off, which
-    /// axis its face is across, and what it is made of. `None` is the open.
-    fn first_hit(&mut self, from: DVec3, direction: DVec3) -> Option<(f64, usize, Material)> {
-        let start = from.floor().as_ivec3();
-        let mut hit = None;
-        walk(from, direction, REACH, |cell, enter, exit, axis| {
-            // Out of the world, and going further out.
-            if (cell.y >= CHUNK_HEIGHT as i32 && direction.y >= 0.)
-                || (cell.y < 0 && direction.y <= 0.)
-            {
-                return false;
-            }
-            if cell == start {
-                return true;
-            }
-            let (id, meta) = self.at(cell);
-            if id == AIR {
-                return true;
-            }
-            let material = material(id);
-            if material.reflection == 0. {
-                return true;
-            }
-            if material.cube {
-                hit = Some((enter, axis, material));
-                return false;
-            }
-            for bounds in crate::shapes::collision(cell, id, meta) {
-                let Some((near, far, face)) = span(from, direction, bounds) else {
-                    continue;
-                };
-                // A shape that reaches out of its cell is met where the ray comes in.
-                let (near, face) = if near < enter {
-                    (enter, axis)
-                } else {
-                    (near, face)
-                };
-                if near <= exit && far > enter && hit.is_none_or(|(nearest, _, _)| near < nearest) {
-                    hit = Some((near, face, material));
-                }
-            }
-            hit.is_none()
-        });
-        hit
-    }
 }
 
 /// Calls `visit` for each cell a ray passes, in order: the cell, how far along the ray it is
@@ -359,7 +447,7 @@ fn walk(
 }
 
 /// Where along a ray it is inside a box, and the axis of the face it goes in by.
-fn span(origin: DVec3, direction: DVec3, bounds: BoundingBox) -> Option<(f64, f64, usize)> {
+pub fn span(origin: DVec3, direction: DVec3, bounds: BoundingBox) -> Option<(f64, f64, usize)> {
     let (mut near, mut far, mut face) = (f64::NEG_INFINITY, f64::INFINITY, 1);
     for axis in 0..3 {
         let along = direction[axis];
@@ -379,66 +467,6 @@ fn span(origin: DVec3, direction: DVec3, bounds: BoundingBox) -> Option<(f64, f6
         far = far.min(b);
     }
     (near < far && far > 0.).then_some((near, far, face))
-}
-
-/// The directions the listener's rays set out in: a spiral that covers the sphere evenly,
-/// the same every time, so that standing still nothing changes.
-fn directions() -> &'static [DVec3; RAYS] {
-    static DIRECTIONS: OnceLock<[DVec3; RAYS]> = OnceLock::new();
-    DIRECTIONS.get_or_init(|| {
-        let turn = std::f64::consts::PI * (3. - 5_f64.sqrt());
-        std::array::from_fn(|index| {
-            let y = 1. - (2 * index + 1) as f64 / RAYS as f64;
-            let radius = (1. - y * y).sqrt();
-            let angle = turn * index as f64;
-            DVec3::new(angle.cos() * radius, y, angle.sin() * radius)
-        })
-    })
-}
-
-/// One of the listener's rays, as last walked.
-#[derive(Clone, Copy, Default)]
-struct Ray {
-    /// The faces it was thrown back by.
-    hits: usize,
-    /// The sum of the lengths of its legs that ended on a face.
-    travelled: f32,
-    /// The sum of what those faces throw back.
-    reflected: f32,
-    /// It ended in the open.
-    escaped: bool,
-}
-
-fn trace(blocks: &mut Blocks, origin: DVec3, index: usize) -> Ray {
-    let mut ray = Ray::default();
-    let (mut from, mut direction) = (origin, directions()[index]);
-    let mut energy = 1_f32;
-    for bounce in 0..BOUNCES {
-        let Some((distance, axis, material)) = blocks.first_hit(from, direction) else {
-            ray.escaped = true;
-            break;
-        };
-        energy *= material.reflection;
-        ray.hits += 1;
-        ray.travelled += distance as f32;
-        ray.reflected += material.reflection;
-        if energy < 0.02 {
-            break;
-        }
-        let mut normal = DVec3::ZERO;
-        normal[axis] = -direction[axis].signum();
-        // From just off the face, thrown back as a mirror would and then turned somewhat:
-        // on flat faces square to one another a mirror alone would send every ray down the
-        // same few lines.
-        from += direction * distance + normal * 0.02;
-        direction[axis] = -direction[axis];
-        direction =
-            (direction + directions()[(index * 5 + bounce * 11 + 3) % RAYS] * 0.5).normalize();
-        if direction.dot(normal) < 0.1 {
-            direction = (direction + normal * (0.2 - direction.dot(normal))).normalize();
-        }
-    }
-    ray
 }
 
 /// The search for the open way from the listener to a sound, and what it keeps between one
@@ -469,7 +497,12 @@ impl Paths {
     /// The shortest way through open cells from `listener` to `source` (A* over the grid,
     /// in a box around the two), pulled straight where one of its cells can be seen from
     /// another. `None` if there is none short enough to be found.
-    fn find(&mut self, blocks: &mut Blocks, listener: DVec3, source: DVec3) -> Option<Way> {
+    fn find(
+        &mut self,
+        blocks: &mut Blocks<'_, impl Ground>,
+        listener: DVec3,
+        source: DVec3,
+    ) -> Option<Way> {
         let (start, goal) = (listener.floor().as_ivec3(), source.floor().as_ivec3());
         let through = self.search(blocks, start, goal)?;
         let last = self.route.len() - 1;
@@ -499,7 +532,12 @@ impl Paths {
 
     /// Fills `route` with the middles of the cells from `start` to `goal`, and gives the
     /// muffling met on the way.
-    fn search(&mut self, blocks: &mut Blocks, start: IVec3, goal: IVec3) -> Option<f32> {
+    fn search(
+        &mut self,
+        blocks: &mut Blocks<'_, impl Ground>,
+        start: IVec3,
+        goal: IVec3,
+    ) -> Option<f32> {
         let low = (start.min(goal) - PATH_MARGIN).max(IVec3::new(i32::MIN, 0, i32::MIN));
         let high = (start.max(goal) + PATH_MARGIN).min(IVec3::new(
             i32::MAX,
@@ -605,6 +643,14 @@ impl Room {
         decay: 0.1,
         size: 0.5,
     };
+
+    fn of(space: &Space) -> Self {
+        Self {
+            wet: (0.2 * space.level(1.).sqrt()).min(0.4),
+            decay: space.decay[1].clamp(0.05, 3.5),
+            size: (space.free_path / 12.).clamp(0.2, 1.5),
+        }
+    }
 }
 
 /// A sound as it reaches the listener.
@@ -614,6 +660,10 @@ pub struct Heard {
     pub gain: f32,
     /// The low-pass corner in Hz that muffles it; `OPEN` is none.
     pub cutoff: f32,
+    /// What is left of each band beside the middle one, by what the sound came through.
+    pub tone: [f32; BANDS],
+    /// `gain` but for what water over the listener's own ears takes.
+    pub clear: f32,
     /// Where it seems to come from: its own place, or toward where the way round to it opens.
     pub from: DVec3,
     /// How loud and how long the listener's space rings with it.
@@ -621,99 +671,115 @@ pub struct Heard {
     pub decay: f32,
 }
 
-/// The listener: where it is, its rays and what they found.
+/// The listener: where it is, and what its rays (`echoes`) found of the space around it.
 pub struct Probe {
     listener: DVec3,
-    rays: [Ray; RAYS],
     paths: Paths,
-    /// The ray to walk next.
-    turn: usize,
+    survey: Survey,
     traced: bool,
+    /// Seconds since the rays were last followed, and where from.
+    #[cfg(test)]
+    since: f32,
+    #[cfg(test)]
+    surveyed: DVec3,
     /// The listener's head is in water or lava.
     submerged: bool,
-    /// What the faces around throw back, the open counting as a face that throws back
-    /// nothing; and how far off they are. Both eased, so the ringing does not jump.
-    reflection: f32,
-    free_path: f32,
+    /// The space, eased toward what the rays last found so the ringing does not jump.
+    room: Room,
 }
 
 impl Default for Probe {
     fn default() -> Self {
         Self {
             listener: DVec3::ZERO,
-            rays: [Ray::default(); RAYS],
             paths: Paths::default(),
-            turn: 0,
+            survey: Survey::default(),
             traced: false,
+            #[cfg(test)]
+            since: 0.,
+            #[cfg(test)]
+            surveyed: DVec3::ZERO,
             submerged: false,
-            reflection: 0.,
-            free_path: 1.,
+            room: Room::NONE,
         }
     }
 }
 
+/// Seconds between one look at the surroundings and the next: at least, while the listener
+/// moves, and at most, in which a door may have opened.
+pub const SURVEY_SOONEST: f32 = 0.2;
+pub const SURVEY_LATEST: f32 = 1.;
+
 impl Probe {
-    /// Forgets the surroundings: the next `update` walks every ray.
-    pub fn clear(&mut self) {
-        self.traced = false;
+    pub fn set_detail(&mut self, detail: Detail) {
+        self.survey.set_detail(detail);
     }
 
-    /// Walks some of the rays again from where the listener now is; all of them the first
-    /// time and after a jump. `seconds` is the time since the last call.
-    pub fn update(&mut self, terrain: &Terrain, listener: DVec3, seconds: f32) {
-        let mut blocks = Blocks::new(terrain);
-        let all = !self.traced || listener.distance_squared(self.listener) > 36.;
+    pub fn survey(&self) -> &Survey {
+        &self.survey
+    }
+
+    /// Moves the listener without looking around.
+    pub fn stand<G: Ground>(&mut self, ground: &G, listener: DVec3) {
         self.listener = listener;
-        self.submerged = liquid(blocks.at(listener.floor().as_ivec3()).0);
-        for _ in 0..if all { RAYS } else { RAYS_A_CALL } {
-            self.rays[self.turn] = trace(&mut blocks, listener, self.turn);
-            self.turn = (self.turn + 1) % RAYS;
+        self.submerged = liquid(Blocks::new(ground).at(listener.floor().as_ivec3()).0);
+    }
+
+    /// Looks at the surroundings from where the listener now is.
+    pub fn look(&mut self, view: &View, listener: DVec3) {
+        self.stand(view, listener);
+        self.survey.take(view, listener);
+        #[cfg(test)]
+        {
+            (self.surveyed, self.since) = (listener, 0.);
         }
-        let (mut hits, mut ends, mut travelled, mut reflected) = (0, 0, 0., 0.);
-        for ray in &self.rays {
-            hits += ray.hits;
-            ends += usize::from(ray.escaped);
-            travelled += ray.travelled;
-            reflected += ray.reflected;
-        }
-        let reflection = reflected / (hits + ends).max(1) as f32;
-        let free_path = if hits > 0 {
-            travelled / hits as f32
-        } else {
-            REACH as f32
-        };
-        let ease = if all {
-            1.
-        } else {
-            1. - (-seconds.max(0.) / 0.25).exp()
-        };
-        self.reflection += (reflection - self.reflection) * ease;
-        self.free_path += (free_path - self.free_path) * ease;
+        self.room = Room::of(&self.survey.space());
         self.traced = true;
     }
 
-    /// The listener's space as a reverb's settings: Eyring's reverberation time from the
-    /// mean free path (a block is a metre), and louder the more the faces throw back.
-    pub fn room(&self) -> Room {
-        if !self.traced {
-            return Room::NONE;
+    /// Looks at the surroundings when it is time to, as `Effects::trace` has it done: at once the first time and after a
+    /// jump. `seconds` is the time since the last call.
+    #[cfg(test)]
+    pub fn update(&mut self, terrain: &Terrain, listener: DVec3, seconds: f32) {
+        let all = !self.traced || listener.distance_squared(self.listener) > 36.;
+        self.since += seconds;
+        let moved = listener.distance_squared(self.surveyed) > 0.25;
+        let before = self.room;
+        if all || self.since > if moved { SURVEY_SOONEST } else { SURVEY_LATEST } {
+            self.look(&View::new(terrain, listener), listener);
+        } else {
+            self.stand(terrain, listener);
         }
-        let reflection = self.reflection.clamp(0.01, 0.97);
-        Room {
-            wet: 0.4 * reflection.powf(1.5),
-            decay: (0.04 * self.free_path / -reflection.ln()).clamp(0.05, 3.5),
-            size: (self.free_path / 12.).clamp(0.2, 1.5),
+        if !all {
+            let found = Room::of(&self.survey.space());
+            self.room = before;
+            let ease = 1. - (-seconds.max(0.) / 0.25).exp();
+            self.room.wet += (found.wet - self.room.wet) * ease;
+            self.room.decay += (found.decay - self.room.decay) * ease;
+            self.room.size += (found.size - self.room.size) * ease;
         }
     }
 
+    /// The listener's space as a lone sound's own reverb has it (`acoustic_filter`).
+    pub fn room(&self) -> Room {
+        if self.traced { self.room } else { Room::NONE }
+    }
+
     /// How a sound at `source` reaches the listener.
-    pub fn hear(&mut self, terrain: &Terrain, source: DVec3) -> Heard {
-        let mut blocks = Blocks::new(terrain);
+    pub fn hear<G: Ground>(&mut self, ground: &G, source: DVec3) -> Heard {
+        let mut blocks = Blocks::new(ground);
         let listener = self.listener;
         let offset = source - listener;
         let distance = offset.length();
-        let mut open = openness(blocks.muffling(listener, source));
+        let muffling = blocks.muffling_by_band(listener, source);
+        let straight = openness(muffling[1]);
+        let mut open = straight;
         let mut from = source;
+        if open < 0.97 && distance > 0.5 {
+            // Nearly in view is nearly unmuffled, so that going behind a corner or under a
+            // roof dulls a sound by degrees and not at a step.
+            open += (0.97 - open).max(0.) * blocks.glimpse(listener, source);
+        }
         if open < 0.9
             && distance > 0.5
             && distance < PATH_RANGE
@@ -727,11 +793,19 @@ impl Probe {
             }
             open = open.max(way.open);
         }
+        // What comes straight through takes on the colour of what it came through; what
+        // comes round it does not.
+        let through = (straight / open.max(1e-6)).min(1.);
+        let tone = std::array::from_fn(|band| {
+            let colour = (muffling[1] - muffling[band]).clamp(-1.5, 1.5).exp();
+            1. + (colour.sqrt() - 1.) * through
+        });
         // The water's surface lets little through, either way.
         if self.submerged != liquid(blocks.at(source.floor().as_ivec3()).0) {
             open *= 0.5;
         }
-        let mut gain = open.powf(0.6);
+        let clear = open.powf(0.6);
+        let mut gain = clear;
         let mut cutoff = if open >= 0.98 {
             OPEN
         } else {
@@ -745,6 +819,8 @@ impl Probe {
         Heard {
             gain,
             cutoff,
+            tone,
+            clear,
             from,
             // The ringing is the same wherever the sound is; the sound itself fades with
             // distance, so a far one is more ringing than sound.
@@ -754,5 +830,7 @@ impl Probe {
     }
 }
 
+#[cfg(test)]
+mod quality;
 #[cfg(test)]
 mod tests;

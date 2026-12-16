@@ -156,6 +156,8 @@ pub struct ModHost {
     weather_dirty: bool,
     sky_dirty: bool,
     loop_commands: Vec<LoopCommand>,
+    /// The mods' looping sounds that are rain.
+    rain_loops: std::collections::BTreeSet<u32>,
     particles: Vec<ModParticle>,
     sounds: Vec<SoundRequest>,
 }
@@ -199,6 +201,7 @@ impl ModHost {
             weather_dirty: false,
             sky_dirty: false,
             loop_commands: Vec::new(),
+            rain_loops: Default::default(),
             particles: Vec::new(),
             sounds: Vec::new(),
         }
@@ -632,6 +635,7 @@ impl ModHost {
             self.weather_dirty |= std::mem::take(&mut state.weather_changed);
             self.sky_dirty |= std::mem::take(&mut state.sky_changed);
             self.loop_commands.append(&mut state.loop_commands);
+            self.rain_loops.extend(state.rain_loops.drain(..));
             let room = PARTICLES_WAITING.saturating_sub(self.particles.len());
             self.particles.extend(state.particles.drain(..).take(room));
             state.particles.clear();
@@ -972,6 +976,11 @@ impl ModHost {
     /// What the mods asked of their looping sounds, in the order they asked.
     pub fn take_loop_commands(&mut self) -> Vec<LoopCommand> {
         std::mem::take(&mut self.loop_commands)
+    }
+
+    /// Whether a looping sound is rain: its file's name begins with that.
+    pub fn loop_is_rain(&self, id: u32) -> bool {
+        self.rain_loops.contains(&id)
     }
 
     /// The particles and the sounds the mods asked for.

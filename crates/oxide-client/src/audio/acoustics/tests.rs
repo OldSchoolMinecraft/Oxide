@@ -453,3 +453,184 @@ fn a_way_round_is_pulled_straight() {
     let far = hear(&terrain, LISTENER, LISTENER + DVec3::X * 40.);
     assert!(far.gain < 1.);
 }
+
+/// A walk in steps of a twentieth of a block: how loud, in decibels, and how dull, in
+/// octaves, a sound is heard at each.
+fn walk_by(
+    terrain: &Terrain,
+    from: DVec3,
+    along: DVec3,
+    blocks: f64,
+    source: DVec3,
+) -> Vec<(f32, f32)> {
+    let mut probe = Probe::default();
+    probe.update(terrain, from, 0.);
+    (0..=(blocks * 20.) as usize)
+        .map(|step| {
+            let listener = from + along * (step as f64 / 20.);
+            probe.update(terrain, listener, 0.);
+            let heard = probe.hear(terrain, source);
+            (20. * heard.gain.log10(), heard.cutoff.log2())
+        })
+        .collect()
+}
+
+/// The most a walk changes from one step to the next, and from its first to its last.
+fn changes(walk: &[(f32, f32)]) -> [(f32, f32); 2] {
+    let most = walk.windows(2).fold((0_f32, 0_f32), |most, pair| {
+        (
+            most.0.max((pair[1].0 - pair[0].0).abs()),
+            most.1.max((pair[1].1 - pair[0].1).abs()),
+        )
+    });
+    let (first, last) = (walk[0], walk[walk.len() - 1]);
+    [most, ((last.0 - first.0).abs(), (last.1 - first.1).abs())]
+}
+
+/// Out of a sound's sight behind the corner of a long wall, and in under a roof it is on.
+fn walks() -> [Vec<(f32, f32)>; 2] {
+    let mut corner = world();
+    fill(&mut corner, [-40, 60, -40], [40, 63, 40], GRASS, 0);
+    fill(&mut corner, [5, 64, -30], [5, 75, 0], STONE, 0);
+    let mut roof = world();
+    fill(&mut roof, [-40, 60, -40], [40, 63, 40], GRASS, 0);
+    fill(&mut roof, [0, 68, -12], [20, 68, 12], WOOD, 0);
+    [
+        walk_by(
+            &corner,
+            DVec3::new(0.5, 65.6, 6.),
+            DVec3::NEG_Z,
+            10.,
+            DVec3::new(10.5, 65.2, 0.5),
+        ),
+        walk_by(
+            &roof,
+            DVec3::new(-9., 65.6, 0.5),
+            DVec3::X,
+            14.,
+            DVec3::new(1.5, 69.1, 1.2),
+        ),
+    ]
+}
+
+#[test]
+fn sounds_are_muffled_by_degrees() {
+    for (name, walk) in ["corner", "roof"].into_iter().zip(walks()) {
+        let [step, all] = changes(&walk);
+        // Out of view it is quieter and duller, and gets there without a jump.
+        assert!(all.0 > 1.5 && all.1 > 1., "{name}: {all:?}");
+        assert!(step.0 < 0.7 && step.1 < 0.5, "{name}: {step:?}");
+    }
+}
+
+/// How rain is heard, by band, from a walk in under the middle of a wide roof of `id`.
+fn rain_walk(id: u8) -> Vec<[f32; BANDS]> {
+    let mut terrain = world();
+    fill(&mut terrain, [-60, 60, -60], [60, 63, 60], GRASS, 0);
+    fill(&mut terrain, [0, 67, -12], [24, 67, 12], id, 0);
+    let mut survey = Survey::default();
+    (0..=180)
+        .map(|step| {
+            let listener = DVec3::new(-6. + f64::from(step) / 10., 65.6, 0.5);
+            let view = View::new(&terrain, listener);
+            survey.take(&view, listener);
+            survey.rain(&view)
+        })
+        .collect()
+}
+
+#[test]
+fn rain_is_heard_through_each_roof_as_it_is() {
+    let decibels = |loud: f32| 20. * loud.max(1e-4).log10();
+    let under = [WOOD, GLASS, STONE, LEAVES, WOOL].map(|id| {
+        let walk = rain_walk(id);
+        // In the open it is rain on grass, which is what all rain is measured by.
+        for band in walk[0] {
+            assert!(decibels(band).abs() < 1.5, "{id}: {:?}", walk[0]);
+        }
+        // Nowhere on the way in, in steps of a tenth of a block, is there a jump.
+        for pair in walk.windows(2) {
+            let step = (decibels(pair[1][1]) - decibels(pair[0][1])).abs();
+            assert!(step < 1., "{id}: {step} dB, {pair:?}");
+        }
+        walk[walk.len() - 1]
+    });
+    println!("under boards, glass, stone, leaves, wool: {under:.2?}");
+    let [wood, glass, stone, leaves, wool] = under;
+    let bright = |heard: [f32; BANDS]| heard[2] / heard[0];
+    // Boards drum, dull; panes patter, bright; stone and wool keep the most out.
+    assert!(bright(glass) > 1.1 * bright(wood), "{glass:?} {wood:?}");
+    assert!(wood[0] > stone[0] && glass[1] > stone[1]);
+    assert!(wool[1] < stone[1] && wool[1] < leaves[1]);
+    assert!(leaves[1] > stone[1]);
+}
+
+#[test]
+fn rain_is_muffled_indoors_and_comes_in_at_the_door() {
+    let heard = |id: u8, open: bool| {
+        let mut terrain = world();
+        fill(&mut terrain, [-60, 60, -60], [60, 63, 60], GRASS, 0);
+        fill(&mut terrain, [0, 64, 0], [8, 68, 8], id, 0);
+        fill(&mut terrain, [1, 64, 1], [7, 67, 7], AIR, 0);
+        if open {
+            fill(&mut terrain, [0, 64, 4], [0, 65, 4], AIR, 0);
+        }
+        let listener = DVec3::new(4.5, 65.6, 4.5);
+        let view = View::new(&terrain, listener);
+        let mut survey = Survey::default();
+        survey.take(&view, listener);
+        survey.rain(&view)
+    };
+    let shut = [WOOD, GLASS, STONE, WOOL].map(|id| heard(id, false));
+    println!("in a house of boards, glass, stone, wool: {shut:.2?}");
+    let [wood, glass, stone, wool] = shut;
+    assert!(stone[1] < 0.5 && wool[1] < stone[1]);
+    assert!(stone[1] < wood[1] && wood[1] < glass[1]);
+    // What comes through is duller than what comes in.
+    assert!(stone[2] / stone[0] < 0.6, "{stone:?}");
+    let ajar = heard(STONE, true);
+    assert!(
+        ajar[1] > stone[1] && ajar[2] > stone[2],
+        "{ajar:?} {stone:?}"
+    );
+}
+
+#[test]
+fn rain_is_heard_from_under_water_and_dull() {
+    let heard = |eye: f64, roofed: bool| {
+        let mut terrain = world();
+        fill(&mut terrain, [-60, 50, -60], [60, 63, 60], SAND, 0);
+        fill(&mut terrain, [-30, 54, -30], [30, 62, 30], WATER_STILL, 0);
+        fill(&mut terrain, [-30, 63, -30], [30, 63, 30], AIR, 0);
+        if roofed {
+            fill(&mut terrain, [-60, 66, -60], [60, 68, 60], STONE, 0);
+        }
+        let listener = DVec3::new(0.5, eye, 0.5);
+        let view = View::new(&terrain, listener);
+        let mut survey = Survey::default();
+        survey.take(&view, listener);
+        survey.rain(&view)
+    };
+    let (over, under, deep) = (heard(64.6, false), heard(62.2, false), heard(56., false));
+    println!("over water {over:.2?}, under {under:.2?}, deep {deep:.2?}");
+    for under in [under, deep] {
+        // It is there, quieter than above, and its highs are all but gone.
+        assert!(under[0] > 0.3 && under[0] < over[0], "{under:?}");
+        assert!(under[1] > 0.05 && under[1] < 0.35 * over[1], "{under:?}");
+        assert!(under[2] < 0.05 * over[2], "{under:?}");
+    }
+    // Not where a roof keeps it off the water.
+    assert!(heard(62.2, true)[0] < 0.1, "{:?}", heard(62.2, true));
+}
+
+#[test]
+fn rain_is_not_heard_deep_underground() {
+    let mut terrain = world();
+    fill(&mut terrain, [-60, 30, -60], [60, 63, 60], STONE, 0);
+    fill(&mut terrain, [0, 40, 0], [6, 44, 6], AIR, 0);
+    let listener = DVec3::new(3.5, 42., 3.5);
+    let view = View::new(&terrain, listener);
+    let mut survey = Survey::default();
+    survey.take(&view, listener);
+    assert_eq!(survey.rain(&view), [0.; BANDS]);
+}

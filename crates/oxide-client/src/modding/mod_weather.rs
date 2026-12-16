@@ -276,6 +276,43 @@ impl WeatherField {
         self.cloud_density(x, height, z, front) > Self::coverage(front)
     }
 
+    /// How far from the camera rain is drawn each way: every fourth column, this many times.
+    const fn columns_drawn(fancy: bool) -> i32 {
+        if fancy { 10 } else { 5 }
+    }
+
+    /// The same in blocks: rain further off is not to be seen.
+    pub const fn rain_reach(fancy: bool) -> i32 {
+        Self::columns_drawn(fancy) * 4
+    }
+
+    /// The height rain falls from.
+    fn rain_top(&self) -> i32 {
+        self.height
+            + if self.spec.vanilla_clouds.is_some() {
+                2
+            } else {
+                8
+            }
+    }
+
+    /// Whether what falls on a column can be seen from a height: not from far over the
+    /// clouds, nor where the ground is far overhead or stands above them.
+    fn in_sight(&self, ground: i32, eye: i32) -> bool {
+        eye - self.rain_top() <= 40 && ground - eye <= 40 && ground < self.rain_top()
+    }
+
+    /// Whether rain, and not snow, is drawn falling on a column that is near enough, for an
+    /// eye at this height.
+    pub fn rain_seen(&self, terrain: &Terrain, x: i32, z: i32, eye: i32) -> bool {
+        terrain.lighting.dimension == 0
+            && self.raining_over(x, z)
+            && !snows(terrain, x, z)
+            && self
+                .rain_height(terrain, x, z)
+                .is_some_and(|ground| self.in_sight(ground, eye))
+    }
+
     /// WeatherAPI.isRaining.
     pub fn raining(&self, terrain: &Terrain, x: i32, y: i32, z: i32) -> bool {
         if terrain.lighting.dimension != 0 || y > self.height + 8 {
@@ -875,14 +912,9 @@ pub fn precipitation(
         return mesh;
     }
     let center = viewer.floor().as_ivec3();
-    let radius: i32 = if fancy { 10 } else { 5 };
+    let radius = WeatherField::columns_drawn(fancy);
     let middle = radius / 2 - 1;
-    let top = field.height
-        + if field.spec.vanilla_clouds.is_some() {
-            2
-        } else {
-            8
-        };
+    let top = field.rain_top();
     if center.y - top > 40 {
         return mesh;
     }
@@ -900,7 +932,7 @@ pub fn precipitation(
         .filter_map(|(x, z)| {
             let column = columns.wet(field, terrain, x, z)?;
             let ground = field.rain_height(terrain, x, z)?;
-            (ground - center.y <= 40 && ground < top).then_some((column, ground))
+            field.in_sight(ground, center.y).then_some((column, ground))
         })
         .collect();
     let (offsets, indices) = rain_tables();

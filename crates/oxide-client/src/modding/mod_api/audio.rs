@@ -137,6 +137,11 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
             let id = next_loop();
             state.loops.push(id);
+            // Rain is heard through roofs and walls where audio is raytraced.
+            let file = name.rsplit('/').next().unwrap_or_default();
+            if file.starts_with("rain") {
+                state.rain_loops.push(id);
+            }
             state.loop_commands.push(LoopCommand::Start {
                 id,
                 clip: clip.clone(),

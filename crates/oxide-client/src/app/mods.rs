@@ -409,6 +409,18 @@ impl App {
         Some(move |x, z| field.raining_over(x, z))
     }
 
+    /// Has rain heard from as far as a mod's weather draws it, and from no further.
+    pub(super) fn look_for_rain(&mut self) {
+        let eye = self.camera.precise_position();
+        let field = self.mod_draw.weather_field.as_ref();
+        let falls = field.zip(self.remote.as_ref()).map(|(field, session)| {
+            let height = eye.y.floor() as i32;
+            move |x, z| field.rain_seen(&session.terrain, x, z, height)
+        });
+        let reach = crate::modding::mod_weather::WeatherField::rain_reach(self.gui.options.fancy);
+        self.effects.look_for_rain(eye, f64::from(reach), falls);
+    }
+
     /// The weather a mod has put in the game's place, for the frame drawn from `camera`:
     /// its clouds as their builder has them, its rain where it falls, and the sky and the
     /// fog dimmed under it.
@@ -898,7 +910,12 @@ impl App {
         }
         for command in self.mods.take_loop_commands() {
             match command {
-                mod_events::LoopCommand::Start { id, clip } => self.effects.loop_start(id, clip),
+                mod_events::LoopCommand::Start { id, clip } => {
+                    if self.mods.loop_is_rain(id) {
+                        self.effects.loop_rains(id);
+                    }
+                    self.effects.loop_start(id, clip);
+                }
                 mod_events::LoopCommand::Set { id, volume, pitch } => {
                     self.effects.loop_set(id, volume, pitch);
                 }

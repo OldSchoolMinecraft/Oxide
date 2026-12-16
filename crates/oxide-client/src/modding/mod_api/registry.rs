@@ -384,7 +384,7 @@ pub const API: &[Entry] = &[
         "audio.loop",
         "(path: string) -> Loop",
         "audio",
-        "A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4.",
+        "A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4. A file whose name begins with `rain` is rain: with Raytraced Audio on, it plays at its own speed, as loud as the rain drawn around the player, and is heard through the roofs and walls there are.",
     ),
     entry(
         "weather.set",

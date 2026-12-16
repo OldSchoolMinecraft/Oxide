@@ -357,14 +357,22 @@ blocks around you:
   all. Six blocks of stone leave next to nothing.
 - **Sound finds the way round.** Through an open door, a window with no glass in it or round
   the bend of a tunnel a sound comes clearer than through the wall, and from the side the
-  opening is on. A shut door keeps it out; opening it lets it in.
+  opening is on. A shut door keeps it out; opening it lets it in. Going behind a corner or in
+  under a roof dulls a sound by degrees, not all at once.
 - **Rooms ring.** A cave or a stone hall echoes, longer the bigger it is; a wooden house rings
-  less, a room lined with wool not at all, and neither does the open.
-- **Under water** everything is dull, and little passes the surface either way.
+  less, a room lined with wool not at all, and neither does the open. Each sound's first
+  echoes come as soon as the nearest walls would send them back, and the highs die away
+  before the lows.
+- **Rain is heard through the roof you stand under.** Boards drum, glass patters, stone dulls
+  it and wool all but silences it; it comes in at doors and windows, and not at all deep
+  underground. Under a mod's weather, as BetterWeather's, rain is heard from as far off as it
+  is drawn, fainter the further away.
+- **Under water** everything is dull, and little passes the surface either way. Rain on the
+  water over your head is heard as a low patter.
 
 It applies to the sounds that have a place: blocks, footsteps, mobs, doors, rain, note blocks
-and the record in a jukebox. Music, the menus' clicks and the mods' own looping sounds are
-left as they are. The setting takes effect for the sounds that start after you change it.
+and the record in a jukebox. Music, the menus' clicks and the mods' own looping sounds other
+than rain are left as they are. The setting takes effect for the sounds that start after you change it.
 
 ## Voice chat
 

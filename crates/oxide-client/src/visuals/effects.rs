@@ -21,34 +21,142 @@ struct ActiveSound {
 }
 /// A sound that is heard as the blocks around leave it (`acoustics`).
 struct Traced {
+    id: u64,
     controls: crate::acoustic_filter::Shared,
+    /// How it is thrown back (`hall`).
+    echoes: std::sync::Arc<crate::hall::Echoes>,
+    /// It is rain, which is not traced by itself but heard as all the rain around is.
+    rain: bool,
+    /// It has been asked after, and has not been moved since.
+    asked: bool,
+    /// Where `from` is on its way to: a sound must not jump from one side to the other.
+    toward: DVec3,
     /// Where it seems to come from; `None` until it is first traced, and silent until then.
     from: Option<DVec3>,
     /// Where the listener was, and which frame it was, when it was last traced.
     listener: DVec3,
     frame: u32,
+    /// The same of its echoes, which change less with a step.
+    echoed: (DVec3, u32),
 }
 impl Traced {
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            echoes: crate::hall::Echoes::new(),
+            rain: false,
+            asked: false,
+            toward: DVec3::ZERO,
             controls: crate::acoustic_filter::controls(),
             from: None,
             listener: DVec3::ZERO,
             frame: 0,
+            echoed: (DVec3::INFINITY, 0),
         }
     }
-    /// Whether to trace it again: it never was, the listener has moved half a block, or a
+    /// Whether to trace it again: it never was, the listener has moved a quarter of a block, or a
     /// second has gone by, in which a door may have opened.
     fn stale(&self, listener: DVec3, frame: u32) -> bool {
-        self.from.is_none()
-            || listener.distance_squared(self.listener) > 0.25
+        !self.asked
+            || listener.distance_squared(self.listener) > 0.0625
             || frame.wrapping_sub(self.frame) > 60
     }
-    fn set(&mut self, heard: crate::acoustics::Heard, listener: DVec3, frame: u32) {
-        self.controls
-            .set(heard.gain, heard.cutoff, heard.wet, heard.decay);
-        self.from = Some(heard.from);
+    /// What to ask of it, now that the listener is here.
+    fn ask(&mut self, position: DVec3, listener: DVec3, frame: u32) -> crate::surveyor::Ask {
+        let (from, then) = self.echoed;
+        let echo =
+            !self.asked || listener.distance_squared(from) > 0.5 || frame.wrapping_sub(then) > 60;
+        if echo {
+            self.echoed = (listener, frame);
+        }
+        self.asked = true;
         (self.listener, self.frame) = (listener, frame);
+        crate::surveyor::Ask {
+            id: self.id,
+            position,
+            controls: self.controls.clone(),
+            echoes: self.echoes.clone(),
+            echo,
+        }
+    }
+    /// Takes in where it was found to come from.
+    fn answer(&mut self, heard: &[(u64, DVec3)]) {
+        if let Some((_, from)) = heard.iter().find(|(id, _)| *id == self.id) {
+            self.toward = *from;
+            self.from.get_or_insert(*from);
+        }
+    }
+    /// Comes a share of the way nearer to where it was found to come from.
+    fn turn(&mut self, share: f64) {
+        if let Some(from) = &mut self.from {
+            *from += (self.toward - *from) * share;
+        }
+    }
+    /// Is heard as the rain around is.
+    fn pour(&mut self, rain: crate::echoes::Rain, position: DVec3, submerged: bool) {
+        pour(&self.controls, rain, submerged);
+        self.from = Some(position);
+        self.toward = position;
+    }
+}
+/// The low-pass corner, in Hz, of rain to one under water: a low patter and no hiss.
+const RAIN_UNDER_WATER: f32 = 450.;
+/// Sets a sound's controls to how rain is heard, by one whose head is under water or not.
+fn pour(controls: &crate::acoustic_filter::Controls, rain: crate::echoes::Rain, submerged: bool) {
+    let gain = rain[1];
+    controls.set_tone(rain.map(|band| band / gain.max(1e-4)));
+    let cutoff = if submerged {
+        RAIN_UNDER_WATER
+    } else {
+        crate::acoustics::OPEN
+    };
+    controls.set(gain, cutoff, 0., 0.1);
+}
+/// How the rain in sight is heard through what is around the listener.
+fn raining(
+    rain: crate::echoes::Rain,
+    about: Option<&crate::far_rain::FarRain>,
+) -> crate::echoes::Rain {
+    let heard = about.map_or([1.; 3], |about| about.heard());
+    std::array::from_fn(|band| rain[band] * heard[band])
+}
+/// Beta's sound of rain.
+const RAIN: &str = "ambient.weather.rain";
+/// A mod's sound that plays over and over.
+struct ModLoop {
+    sink: Sink,
+    /// How loud the mod has it beside the sound volume, and how fast.
+    volume: f32,
+    pitch: f32,
+    /// How loud the mod has had it at most: with rain all around.
+    full: f32,
+    /// It is rain, and this is what raytraced audio makes of it.
+    rain: Option<crate::acoustic_filter::Shared>,
+}
+impl ModLoop {
+    /// `about` is the rain in sight, where a mod's weather says where it falls.
+    fn apply(&self, sound_volume: f32, raytraced: bool, about: Option<&crate::far_rain::FarRain>) {
+        // A mod can only slow rain down and quiet it for being under a roof. Where the roof
+        // itself is heard, it plays as it is, and as loud as there is rain about.
+        let traced = raytraced && self.rain.is_some();
+        let volume = match about {
+            Some(about) if traced => {
+                if about.heard()[0] > 0. {
+                    self.full
+                } else {
+                    0.
+                }
+            }
+            _ => self.volume,
+        };
+        self.sink.set_volume(volume * sound_volume);
+        self.sink.set_speed(if traced { 1. } else { self.pitch });
+        if volume > 0. {
+            self.sink.play();
+        } else {
+            self.sink.pause();
+        }
     }
 }
 /// A record playing in a jukebox.
@@ -67,8 +175,8 @@ struct VoiceSound {
     position: Option<DVec3>,
     traced: Option<Traced>,
 }
-/// Sounds traced again each frame at most, in turn, beside every new one.
-const TRACED_A_FRAME: usize = 2;
+/// Sounds traced again at a time at most, in turn, beside every new one.
+const TRACED_AT_ONCE: usize = 8;
 pub struct Effects {
     listener_yaw: f32,
     item_random: crate::biome::JavaRandom,
@@ -84,11 +192,12 @@ pub struct Effects {
     /// `pet::sounds::generation` when the pets' own sounds were last read.
     pet_sounds: u64,
     sinks: Vec<ActiveSound>,
-    /// The mods' sounds that play over and over, by the host's name for each: the sink,
-    /// and how loud the mod has it beside the sound volume.
-    loops: BTreeMap<u32, (Sink, f32)>,
+    /// The mods' sounds that play over and over, by the host's name for each.
+    loops: BTreeMap<u32, ModLoop>,
     /// Those still being decoded, and what was asked of them meanwhile.
     loading: Vec<(u32, std::sync::mpsc::Receiver<LoopClip>, f32, f32)>,
+    /// Those of them that are rain.
+    rain_loops: std::collections::BTreeSet<u32>,
     sound_volume: f32,
     music_volume: f32,
     music: Vec<PathBuf>,
@@ -98,7 +207,21 @@ pub struct Effects {
     /// Raytraced audio (Oxide Settings): positioned sounds are muffled by the blocks in the
     /// way and ring in the space around the listener.
     raytraced: bool,
-    probe: crate::acoustics::Probe,
+    /// How hard it rains, from 0 to 1.
+    raining: f32,
+    surveyor: crate::surveyor::Surveyor,
+    /// What all sounds on the game's device ring in, once there is one that does.
+    hall: Option<std::sync::Arc<crate::hall::Hall>>,
+    /// The listener's space and the rain around, as last found.
+    room: crate::acoustics::Room,
+    rain: Option<crate::echoes::Rain>,
+    /// The rain in sight, where a mod's weather says where it falls.
+    rain_about: Option<crate::far_rain::FarRain>,
+    /// Where and how long ago, in seconds, the surroundings were last looked at; `None`
+    /// once they are forgotten.
+    surveyed: Option<(DVec3, f32)>,
+    /// The listener's head is under water or lava.
+    submerged: bool,
     /// The sound to trace again next, and how many times the sounds have been traced.
     trace_turn: usize,
     trace_frame: u32,
@@ -165,6 +288,7 @@ impl Effects {
         } else {
             None
         };
+        let surveyor = crate::surveyor::Surveyor::new(audio.is_some());
         let music = find_music(&roots);
         let seed = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
@@ -180,6 +304,7 @@ impl Effects {
             sinks: Vec::new(),
             loops: BTreeMap::new(),
             loading: Vec::new(),
+            rain_loops: Default::default(),
             sound_volume: 1.,
             music_volume: 1.,
             music,
@@ -194,7 +319,14 @@ impl Effects {
             sounds: BTreeMap::new(),
             pet_sounds: 0,
             raytraced: false,
-            probe: Default::default(),
+            raining: 0.,
+            surveyor,
+            hall: None,
+            room: crate::acoustics::Room::NONE,
+            rain: None,
+            rain_about: None,
+            surveyed: None,
+            submerged: false,
             trace_turn: 0,
             trace_frame: 0,
             voices: BTreeMap::new(),
@@ -211,65 +343,173 @@ impl Effects {
         }
         self.raytraced = on;
         self.untrace();
+        for held in self.loops.values() {
+            held.apply(self.sound_volume, on, self.rain_about.as_ref());
+        }
     }
     /// Leaves every playing sound as it is and forgets the listener's surroundings.
     fn untrace(&mut self) {
         let record = self.record_sink.as_mut().map(|record| &mut record.traced);
         let sounds = self.sinks.iter_mut().map(|active| &mut active.traced);
         let voices = self.voices.values_mut().map(|voice| &mut voice.traced);
-        for traced in sounds.chain(record).chain(voices).flatten() {
-            traced.controls.clear();
-            traced.from = None;
-        }
-        self.probe.clear();
+        let loops = self.loops.values().filter_map(|held| held.rain.as_ref());
+        self.surveyor.leave(|| {
+            for traced in sounds.chain(record).chain(voices).flatten() {
+                traced.controls.clear();
+                traced.echoes.set(&Default::default());
+                traced.from = None;
+                traced.asked = false;
+            }
+            for rain in loops {
+                rain.clear();
+            }
+        });
+        self.surveyed = None;
+        self.rain = None;
     }
-    /// Traces the listener's surroundings, every sound not yet traced, and a few of the
-    /// others in turn where the listener has moved since: no answer lasts.
+    /// Asks for the listener's surroundings to be looked at and the sounds to be traced
+    /// (`surveyor`): every one that is new, and a few of the others in turn where the
+    /// listener has moved since, for no answer lasts. While nothing plays nothing is asked.
     fn trace(&mut self, terrain: &Terrain, listener: DVec3, seconds: f32) {
-        self.probe.update(terrain, listener, seconds);
+        self.take_in(seconds);
         self.trace_frame = self.trace_frame.wrapping_add(1);
         let frame = self.trace_frame;
+        if let Some((_, since)) = &mut self.surveyed {
+            *since += seconds;
+        }
+        // Going under, and coming up, changes everything at once.
+        let submerged = crate::acoustics::liquid(terrain.block(listener.floor().as_ivec3()));
+        if submerged != self.submerged {
+            self.submerged = submerged;
+            self.surveyed = None;
+            let record = (self.record_sink.as_mut()).and_then(|record| record.traced.as_mut());
+            let voices = (self.voices.values_mut()).filter_map(|voice| voice.traced.as_mut());
+            let sounds = (self.sinks.iter_mut()).filter_map(|active| active.traced.as_mut());
+            for traced in sounds.chain(record).chain(voices) {
+                traced.asked = false;
+            }
+        }
+        let busy = self.surveyor.busy();
+        let mut asks = Vec::new();
+        let mut again = if busy { 0 } else { TRACED_AT_ONCE };
+        let mut playing = 0;
         if let Some(record) = &mut self.record_sink
             && let Some(traced) = &mut record.traced
-            && traced.stale(listener, frame)
         {
-            traced.set(self.probe.hear(terrain, record.position), listener, frame);
+            playing += 1;
+            if traced.stale(listener, frame) && (again > 0 || !traced.asked) {
+                asks.push(traced.ask(record.position, listener, frame));
+            }
         }
         let count = self.sinks.len();
-        let mut again = TRACED_A_FRAME;
         let mut next = self.trace_turn;
         for step in 0..count {
             let index = (self.trace_turn + step) % count;
             let active = &mut self.sinks[index];
-            let (Some((source, _, gains)), Some(traced)) = (&active.spatial, &mut active.traced)
-            else {
+            let (Some((source, ..)), Some(traced)) = (&active.spatial, &mut active.traced) else {
                 continue;
             };
-            if !traced.stale(listener, frame) {
+            let over = active.sink.empty();
+            playing += usize::from(!over);
+            if traced.rain || !traced.stale(listener, frame) {
                 continue;
             }
-            if traced.from.is_some() {
-                if again == 0 {
+            if traced.asked {
+                // What has been played out is not worth the trouble.
+                if again == 0 || (over && self.audio.is_some()) {
                     continue;
                 }
                 again -= 1;
                 next = index + 1;
             }
-            let heard = self.probe.hear(terrain, *source);
-            traced.set(heard, listener, frame);
-            crate::spatial_audio::update(gains, heard.from, listener, self.listener_yaw);
+            asks.push(traced.ask(*source, listener, frame));
         }
         self.trace_turn = next;
-        // Voices are few and long: each is traced again as the listener moves or a second goes by.
         for voice in self.voices.values_mut() {
             let (Some(source), Some(traced)) = (voice.position, &mut voice.traced) else {
                 continue;
             };
-            if traced.stale(listener, frame) {
-                let heard = self.probe.hear(terrain, source);
-                traced.set(heard, listener, frame);
-                crate::spatial_audio::update(&voice.gains, heard.from, listener, self.listener_yaw);
+            playing += 1;
+            if traced.stale(listener, frame) && (again > 0 || !traced.asked) {
+                asks.push(traced.ask(source, listener, frame));
             }
+        }
+        let raining = self.raining > 0.
+            || (self.rain_about.as_ref()).is_some_and(|about| about.heard()[0] > 0.)
+            || (self.loops.values()).any(|held| held.rain.is_some() && held.volume > 0.);
+        let survey = !busy
+            && (playing > 0 || raining)
+            && self.surveyed.is_none_or(|(from, since)| {
+                let moved = from.distance_squared(listener);
+                moved > 36.
+                    || since > crate::acoustics::SURVEY_LATEST
+                    || (moved > 0.25 && since > crate::acoustics::SURVEY_SOONEST)
+            });
+        let survey = survey.then(|| {
+            let steady =
+                (self.surveyed).is_some_and(|(from, _)| from.distance_squared(listener) < 0.25);
+            let sounds = if raining { playing.max(4) } else { playing };
+            crate::echoes::Detail::for_sounds(sounds, steady)
+        });
+        if survey.is_some() {
+            self.surveyed = Some((listener, 0.));
+        } else if asks.is_empty() {
+            return;
+        }
+        self.surveyor.ask(crate::surveyor::Job {
+            view: crate::echoes::View::new(terrain, listener),
+            listener,
+            survey,
+            raining,
+            asks,
+            hall: self.hall.clone(),
+        });
+        // Where it is done here it is done by now.
+        if !self.surveyor.busy() {
+            self.take_in(0.);
+        }
+    }
+    /// Takes in what was found of what was asked, and brings the sounds nearer to it.
+    fn take_in(&mut self, seconds: f32) {
+        let found = self.surveyor.found();
+        let share = 1. - (-f64::from(seconds) / 0.12).exp();
+        let rain = found.as_ref().and_then(|found| found.rain).map(|rain| {
+            // A drizzle is thin and bright, a downpour full. A mod's rain is at its hardest
+            // at half the volume.
+            let hard = match &self.rain_about {
+                Some(about) => about.near(),
+                None => (self.loops.values())
+                    .filter(|held| held.rain.is_some())
+                    .fold(self.raining, |hard, held| hard.max(held.volume * 2.)),
+            }
+            .clamp(0., 1.);
+            [
+                rain[0] * (0.6 + 0.4 * hard),
+                rain[1],
+                rain[2] * (1.15 - 0.15 * hard),
+            ]
+        });
+        let record = (self.record_sink.as_mut()).and_then(|record| record.traced.as_mut());
+        let voices = (self.voices.values_mut()).filter_map(|voice| voice.traced.as_mut());
+        let sounds = (self.sinks.iter_mut()).filter_map(|active| active.traced.as_mut());
+        for traced in sounds.chain(record).chain(voices) {
+            if let Some(found) = &found {
+                traced.answer(&found.heard);
+            }
+            traced.turn(share);
+            if let (true, Some(rain)) = (traced.rain, rain) {
+                pour(&traced.controls, rain, self.submerged);
+            }
+        }
+        if let Some(rain) = rain {
+            let heard = raining(rain, self.rain_about.as_ref());
+            for controls in self.loops.values().filter_map(|held| held.rain.as_ref()) {
+                pour(controls, heard, self.submerged);
+            }
+            self.rain = Some(rain);
+        }
+        if let Some(found) = found {
+            self.room = found.room;
         }
     }
     /// Pick up files a running download has finished since the last frame.
@@ -307,8 +547,8 @@ impl Effects {
         for active in &self.sinks {
             active.sink.set_volume(active.volume * self.sound_volume);
         }
-        for (sink, volume) in self.loops.values() {
-            sink.set_volume(volume * self.sound_volume);
+        for held in self.loops.values() {
+            held.apply(self.sound_volume, self.raytraced, self.rain_about.as_ref());
         }
         if let Some(sink) = &self.music_sink {
             sink.set_volume(self.music_volume);
@@ -414,22 +654,51 @@ impl Effects {
     /// How loud a mod's looping sound is beside the sound volume, and how fast it plays.
     /// At no volume it is paused.
     pub fn loop_set(&mut self, id: u32, volume: f32, pitch: f32) {
-        if let Some((sink, held)) = self.loops.get_mut(&id) {
-            *held = volume;
-            sink.set_volume(volume * self.sound_volume);
-            sink.set_speed(pitch);
-            if volume > 0. {
-                sink.play();
-            } else {
-                sink.pause();
-            }
+        if let Some(held) = self.loops.get_mut(&id) {
+            (held.volume, held.pitch) = (volume, pitch);
+            held.full = held.full.max(volume);
+            held.apply(self.sound_volume, self.raytraced, self.rain_about.as_ref());
         } else if let Some(loading) = self.loading.iter_mut().find(|loading| loading.0 == id) {
             (loading.2, loading.3) = (volume, pitch);
         }
     }
 
+    /// Looks for the rain in sight, for raytraced audio: `wet` says whether a mod's weather
+    /// has it fall on a column, and is none where no mod's weather is set.
+    pub fn look_for_rain(
+        &mut self,
+        listener: DVec3,
+        sight: f64,
+        wet: Option<impl Fn(i32, i32) -> bool>,
+    ) {
+        let seconds = self.last_world_audio.elapsed().as_secs_f32();
+        match wet {
+            Some(wet) if self.raytraced && self.loops.values().any(|held| held.rain.is_some()) => {
+                self.rain_about
+                    .get_or_insert_default()
+                    .advance(listener, sight, seconds, wet);
+            }
+            _ if self.rain_about.is_none() => return,
+            _ => self.rain_about = None,
+        }
+        let about = self.rain_about.as_ref();
+        for held in self.loops.values() {
+            held.apply(self.sound_volume, self.raytraced, about);
+            if let (Some(controls), Some(rain), true) = (&held.rain, self.rain, self.raytraced) {
+                pour(controls, raining(rain, about), self.submerged);
+            }
+        }
+    }
+
+    /// A mod's looping sound, yet to be started, is rain: with raytraced audio it is heard as
+    /// the rain around the listener is, through roofs and walls and the openings in them.
+    pub fn loop_rains(&mut self, id: u32) {
+        self.rain_loops.insert(id);
+    }
+
     pub fn loop_stop(&mut self, id: u32) {
         self.loops.remove(&id);
+        self.rain_loops.remove(&id);
         self.loading.retain(|loading| loading.0 != id);
     }
 
@@ -453,8 +722,42 @@ impl Effects {
             };
             let sink = Sink::connect_new(audio.mixer());
             sink.pause();
-            sink.append(clip.repeat_infinite());
-            self.loops.insert(id, (sink, 0.));
+            let rain = self.rain_loops.contains(&id).then(|| {
+                let controls = crate::acoustic_filter::controls();
+                match self.rain {
+                    Some(rain) if self.raytraced => {
+                        pour(
+                            &controls,
+                            raining(rain, self.rain_about.as_ref()),
+                            self.submerged,
+                        );
+                    }
+                    _ => controls.clear(),
+                }
+                controls
+            });
+            match &rain {
+                Some(controls) => {
+                    let rate = clip.sample_rate();
+                    let source = clip.repeat_infinite();
+                    let source = rodio::source::UniformSourceIterator::new(source, 2, rate);
+                    sink.append(crate::acoustic_filter::Filtered::dry(
+                        source,
+                        controls.clone(),
+                    ));
+                }
+                None => sink.append(clip.repeat_infinite()),
+            }
+            self.loops.insert(
+                id,
+                ModLoop {
+                    sink,
+                    volume: 0.,
+                    pitch: 1.,
+                    full: 0.5,
+                    rain,
+                },
+            );
             self.loop_set(id, volume, pitch);
         }
     }
@@ -492,6 +795,7 @@ impl Effects {
             record.sink.set_volume(gain * self.sound_volume);
         }
         if self.raytraced {
+            self.raining = weather.0;
             self.trace(terrain, listener, dt as f32);
         }
         if !paused {
@@ -499,6 +803,12 @@ impl Effects {
                 .world_audio
                 .advance(dt, terrain, Some(entities), listener, weather)
             {
+                let mut sound = sound;
+                // Beta has rain on a roof overhead half as loud and half as fast, from one
+                // step to the next. Traced, the roof itself does what a roof does.
+                if self.raytraced && sound.name == RAIN {
+                    (sound.volume, sound.pitch) = (0.2, 1.);
+                }
                 self.event(sound, listener);
             }
         }
@@ -527,16 +837,10 @@ impl Effects {
             let format = (audio.config().channel_count(), audio.config().sample_rate());
             let traced = self.raytraced.then(Traced::new);
             let sink = match &traced {
-                Some(traced) => start_sound(
-                    audio.mixer(),
-                    crate::acoustic_filter::Filtered::new(
-                        source,
-                        traced.controls.clone(),
-                        self.probe.room().size,
-                    ),
-                    volume,
-                    format,
-                ),
+                Some(traced) => {
+                    let hall = hall(&mut self.hall, audio.mixer(), format.1);
+                    start_traced(audio.mixer(), source, volume, format, traced, hall)
+                }
                 None => start_sound(audio.mixer(), source, volume, format),
             };
             self.record_sink = Some(Record {
@@ -674,18 +978,22 @@ impl Effects {
         let mixer = audio.mixer();
         let format = (audio.config().channel_count(), audio.config().sample_rate());
         let volume_setting = volume * self.sound_volume;
-        let traced = (self.raytraced && spatial.is_some()).then(Traced::new);
+        let mut traced = (self.raytraced && spatial.is_some()).then(Traced::new);
+        if let (Some(traced), Some((position, ..))) = (&mut traced, &spatial)
+            && name == RAIN
+        {
+            traced.rain = true;
+            if let Some(rain) = self.rain {
+                traced.pour(rain, *position, self.submerged);
+            }
+        }
         let sink = match (&spatial, &traced) {
-            (Some((_, _, gains)), Some(traced)) => start_sound(
-                mixer,
-                crate::acoustic_filter::Filtered::new(
-                    crate::spatial_audio::Stereo::new(source, gains.clone()),
-                    traced.controls.clone(),
-                    self.probe.room().size,
-                ),
-                volume_setting,
-                format,
-            ),
+            (Some((_, _, gains)), Some(traced)) => {
+                let source = crate::resample::Resampled::new(source, format.1);
+                let source = crate::spatial_audio::Stereo::new(source, gains.clone());
+                let hall = hall(&mut self.hall, mixer, format.1);
+                start_traced(mixer, source, volume_setting, format, traced, hall)
+            }
             (Some((_, _, gains)), None) => start_sound(
                 mixer,
                 crate::spatial_audio::Stereo::new(source, gains.clone()),
@@ -726,16 +1034,21 @@ impl Effects {
         let traced = (self.raytraced && position.is_some()).then(Traced::new);
         let stereo = crate::spatial_audio::Stereo::new(source, gains.clone());
         let sink = match &traced {
-            Some(traced) => start_sound(
+            // A device of the voices' own has no hall: there each rings by itself.
+            Some(traced) if self.voice_output.is_some() => start_sound(
                 audio.mixer(),
                 crate::acoustic_filter::Filtered::new(
                     stereo,
                     traced.controls.clone(),
-                    self.probe.room().size,
+                    self.room.size,
                 ),
                 0.,
                 format,
             ),
+            Some(traced) => {
+                let hall = hall(&mut self.hall, audio.mixer(), format.1);
+                start_traced(audio.mixer(), stereo, 0., format, traced, hall)
+            }
             None => start_sound(audio.mixer(), stereo, 0., format),
         };
         self.voices.insert(
@@ -762,7 +1075,7 @@ impl Effects {
                     .is_some_and(|(a, b)| a.distance_squared(b) > 0.25))
                 && let Some(traced) = &mut voice.traced
             {
-                traced.from = None;
+                traced.asked = false;
             }
             voice.position = position;
             voice.sink.set_volume(gain.max(0.));
@@ -941,6 +1254,46 @@ fn start_sound<S: Source + Send + 'static>(
     sink
 }
 
+/// The hall of the device `mixer` plays on, built for the first sound that rings there.
+fn hall(
+    hall: &mut Option<std::sync::Arc<crate::hall::Hall>>,
+    mixer: &rodio::mixer::Mixer,
+    rate: u32,
+) -> std::sync::Arc<crate::hall::Hall> {
+    hall.get_or_insert_with(|| {
+        let (hall, ringing) = crate::hall::Hall::new(rate);
+        mixer.add(ringing);
+        hall
+    })
+    .clone()
+}
+
+/// Starts a sound that is heard as the blocks around leave it, and rings in the hall.
+/// `source` is stereo and, but for a record or a voice, already at the rate of `format`.
+fn start_traced<S: Source + Send + 'static>(
+    mixer: &rodio::mixer::Mixer,
+    source: S,
+    volume: f32,
+    format: (u16, u32),
+    traced: &Traced,
+    hall: std::sync::Arc<crate::hall::Hall>,
+) -> Sink {
+    let at_rate = source.sample_rate() == format.1;
+    let source = crate::acoustic_filter::Filtered::dry(source, traced.controls.clone());
+    let (sink, queue) = Sink::new();
+    sink.set_volume(volume);
+    if at_rate {
+        sink.append(source);
+    } else {
+        sink.append(rodio::source::UniformSourceIterator::new(
+            source, 2, format.1,
+        ));
+    }
+    let playing = crate::spatial_audio::Primed::new(queue);
+    mixer.add(crate::hall::Send::new(playing, hall, traced.echoes.clone()));
+    sink
+}
+
 fn quad(
     mesh: &mut Mesh,
     corners: [Vec3; 4],
@@ -1085,5 +1438,7 @@ fn outline(m: &mut Mesh, b: BoundingBox) {
     }
 }
 
+#[cfg(test)]
+mod cost;
 #[cfg(test)]
 mod tests;

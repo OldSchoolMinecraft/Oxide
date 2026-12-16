@@ -532,6 +532,8 @@ pub struct ModState {
     /// asked of them since the host last took it.
     pub loops: Vec<u32>,
     pub loop_commands: Vec<LoopCommand>,
+    /// Those of its sounds that are rain, by their files' names.
+    pub rain_loops: Vec<u32>,
     /// The blocks whose display ticks the mod listens for, by id.
     pub display_blocks: Vec<u8>,
     /// Particles and sounds asked for and not yet handed to the game.

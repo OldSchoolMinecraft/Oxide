@@ -448,3 +448,55 @@ fn raytraced_audio_traces_the_sounds_that_play() {
     effects.world(None, back, false, (0., true));
     assert_eq!(read(effects.sinks[1].traced.as_ref().unwrap()), 0.5);
 }
+
+/// A mod's rain does as the mod says while raytraced audio is off. On, it is not slowed down
+/// for a roof, and is as loud as the rain in sight and not as the mod has it.
+#[test]
+fn a_mods_rain_is_its_own_until_it_is_traced() {
+    let mut effects = Effects::new(None, None, false);
+    for (id, rain) in [(1, true), (2, false)] {
+        effects.loops.insert(
+            id,
+            ModLoop {
+                sink: Sink::new().0,
+                volume: 0.,
+                pitch: 1.,
+                full: 0.5,
+                rain: rain.then(crate::acoustic_filter::controls),
+            },
+        );
+    }
+    let is = |effects: &Effects, id: u32, volume: f32, speed: f32| {
+        let sink = &effects.loops[&id].sink;
+        assert_eq!((sink.volume(), sink.speed()), (volume, speed), "{id}");
+        assert_eq!(sink.is_paused(), volume == 0.);
+    };
+    let here = DVec3::new(0.5, 70., 0.5);
+    let dry = |_: i32, _: i32| false;
+    for id in [1, 2] {
+        effects.loop_set(id, 0.4, 0.25);
+        is(&effects, id, 0.4, 0.25);
+    }
+    effects.look_for_rain(here, 40., Some(dry));
+    is(&effects, 1, 0.4, 0.25);
+    // Traced, only the rain changes.
+    effects.set_raytraced(true);
+    is(&effects, 1, 0.4, 1.);
+    is(&effects, 2, 0.4, 0.25);
+    // With none in sight there is none to hear.
+    effects.look_for_rain(here, 40., Some(dry));
+    is(&effects, 1, 0., 1.);
+    // Some way off there is, though the mod, which looks six blocks about, has it silent.
+    effects.loop_set(1, 0., 1.);
+    effects.last_world_audio = web_time::Instant::now() - std::time::Duration::from_millis(50);
+    for _ in 0..60 {
+        effects.look_for_rain(here, 40., Some(|x: i32, _: i32| x > 25));
+    }
+    is(&effects, 1, 0.5, 1.);
+    let heard = effects.rain_about.as_ref().unwrap().heard();
+    assert!(heard[0] > 0. && heard[0] < 0.3, "{heard:?}");
+    // And off again it is the mod's.
+    effects.loop_set(1, 0.4, 0.25);
+    effects.set_raytraced(false);
+    is(&effects, 1, 0.4, 0.25);
+}

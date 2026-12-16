@@ -332,6 +332,8 @@ impl ApplicationHandler for App {
             self.camera.precise_position(),
             self.camera.network_pose().yaw,
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        self.look_for_rain();
         self.effects.world(
             self.remote.as_ref().map(|s| (&s.terrain, &s.entities)),
             self.camera.precise_position(),
