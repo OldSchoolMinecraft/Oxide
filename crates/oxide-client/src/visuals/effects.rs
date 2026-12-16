@@ -42,6 +42,8 @@ struct Traced {
     echoes: std::sync::Arc<crate::hall::Echoes>,
     /// It is rain, which is not traced by itself but heard as all the rain around is.
     rain: bool,
+    /// It is a splash, which is heard from the water's surface.
+    splash: bool,
     /// It has been asked after, and has not been moved since.
     asked: bool,
     /// Where `from` is on its way to: a sound must not jump from one side to the other.
@@ -61,6 +63,7 @@ impl Traced {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             echoes: crate::hall::Echoes::new(),
             rain: false,
+            splash: false,
             asked: false,
             toward: DVec3::ZERO,
             controls: crate::acoustic_filter::controls(),
@@ -138,6 +141,7 @@ fn raining(
 }
 /// Beta's sound of rain.
 const RAIN: &str = "ambient.weather.rain";
+const SPLASH: &str = "random.splash";
 /// A mod's sound that plays over and over.
 struct ModLoop {
     sink: Sink,
@@ -430,7 +434,8 @@ impl Effects {
             *since += seconds;
         }
         // Going under, and coming up, changes everything at once.
-        let submerged = crate::acoustics::liquid(terrain.block(listener.floor().as_ivec3()));
+        let submerged =
+            crate::acoustics::under(terrain.block_state(listener.floor().as_ivec3()), listener);
         if submerged != self.submerged {
             self.submerged = submerged;
             self.surveyed = None;
@@ -469,7 +474,12 @@ impl Effects {
                 again -= 1;
                 next = index + 1;
             }
-            asks.push(traced.ask(*source, listener, frame));
+            let source = if traced.splash && !submerged {
+                crate::acoustics::surface(terrain, *source)
+            } else {
+                *source
+            };
+            asks.push(traced.ask(source, listener, frame));
         }
         self.trace_turn = next;
         for voice in self.voices.values_mut() {
@@ -1067,6 +1077,9 @@ impl Effects {
         let format = (audio.config().channel_count(), audio.config().sample_rate());
         let volume_setting = volume * level;
         let mut traced = (self.raytraced && spatial.is_some()).then(Traced::new);
+        if let Some(traced) = &mut traced {
+            traced.splash = name == SPLASH;
+        }
         if let (Some(traced), Some((position, ..))) = (&mut traced, &spatial)
             && name == RAIN
         {

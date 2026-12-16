@@ -30,7 +30,50 @@ const AHEAD: f32 = 0.16;
 /// Oxide has always played them, -24 dB.
 const LOUDNESS: f32 = 0.061;
 /// Seconds over which one set of echoes gives way to the next.
-const FADE: f32 = 0.03;
+const FADE: f32 = 0.05;
+/// Seconds each half of a glide from one place to another takes to come most of its way: out
+/// of a cave the ringing dies away over some two seconds, however suddenly the cave ends.
+const GLIDE: f32 = 0.45;
+/// Blocks between one step of the place's own glide and the next.
+const GLIDE_BLOCKS: u32 = 16;
+/// Seconds of stillness after which nothing is left to glide from.
+const FORGOTTEN: f32 = 3.;
+
+/// Numbers on their way to others, gently at both ends: they follow ones that themselves
+/// follow the goal.
+#[derive(Clone, Copy)]
+struct Glide<const N: usize> {
+    now: [f32; N],
+    between: [f32; N],
+    to: [f32; N],
+}
+
+impl<const N: usize> Glide<N> {
+    fn at(values: [f32; N]) -> Self {
+        Self {
+            now: values,
+            between: values,
+            to: values,
+        }
+    }
+    fn there(&self) -> bool {
+        self.now == self.to && self.between == self.to
+    }
+    /// Goes on for `seconds`, and stops once it is too near to tell.
+    fn go(&mut self, seconds: f32) {
+        let share = 1. - (-seconds / GLIDE).exp();
+        let mut far = false;
+        for ((now, between), to) in (self.now.iter_mut()).zip(&mut self.between).zip(&self.to) {
+            *between += (to - *between) * share;
+            *now += (*between - *now) * share;
+            let near = 1e-4 + 1e-3 * to.abs();
+            far |= (to - *now).abs() > near || (to - *between).abs() > near;
+        }
+        if !far {
+            *self = Self::at(self.to);
+        }
+    }
+}
 /// How the two ears share each echo, so that they come from around and not from a point.
 const EARS: [[f32; 2]; TAPS] = [
     [1.36, 0.387],
@@ -183,7 +226,8 @@ pub struct Send<S> {
     /// Those that are giving way, and how much of them is left.
     before: [Tap; TAPS + 1],
     fade: f32,
-    told: bool,
+    /// The echoes as they are and as they are to be; none until they have been set.
+    glide: Option<Glide<ECHO>>,
 }
 
 impl<S: Source> Send<S> {
@@ -203,20 +247,44 @@ impl<S: Source> Send<S> {
             taps: [Tap::default(); TAPS + 1],
             before: [Tap::default(); TAPS + 1],
             fade: 0.,
-            told: false,
+            glide: None,
         }
     }
 
     fn turn(&mut self) {
-        let Some(values) = self.echoes.0.read(&mut self.seen) else {
-            return;
+        let set = self.echoes.0.read(&mut self.seen);
+        let values = match (&mut self.glide, set) {
+            (None, None) => return,
+            // A sound's first echoes are there from its start.
+            (None, Some(values)) => {
+                self.glide = Some(Glide::at(values));
+                values
+            }
+            (Some(glide), set) => {
+                if let Some(mut values) = set {
+                    for index in (0..ECHO).step_by(2) {
+                        // An echo that is not heard is at no time: one that goes stays when
+                        // it was, and one that comes is at once when it is to be.
+                        if values[index + 1] == 0. {
+                            values[index] = glide.to[index];
+                        } else if glide.now[index + 1] == 0. {
+                            glide.now[index] = values[index];
+                            glide.between[index] = values[index];
+                        }
+                    }
+                    glide.to = values;
+                }
+                if glide.there() {
+                    return;
+                }
+                glide.go(FADE);
+                self.fade = 1.;
+                glide.now
+            }
         };
         let rate = self.hall.rate as f32;
         let longest = self.hall.ring.len() - 2 * LAG;
         self.before = self.taps;
-        // A sound's first echoes are there from its start.
-        self.fade = if self.told { 1. } else { 0. };
-        self.told = true;
         for (index, (tap, pair)) in self.taps.iter_mut().zip(values.chunks_exact(2)).enumerate() {
             // The ringing answers some time after it is fed.
             let early = if index == TAPS { ONSET } else { 0. };
@@ -233,12 +301,12 @@ impl<S: Source> Send<S> {
             self.turn();
         }
         let (block, since) = (self.block, self.since);
+        let step = 1. / (FADE * self.hall.rate as f32);
         if block.iter().all(|sample| *sample == 0.) {
-            // Nothing is heard of a change made in silence.
-            self.fade = 0.;
+            // Nothing to send, but a change goes on through a pause in the sound.
+            self.fade = (self.fade - step * BLOCK as f32).max(0.);
             return;
         }
-        let step = 1. / (FADE * self.hall.rate as f32);
         if self.fade > 0. {
             let fade = self.fade;
             self.lay(&self.before, &block, since, |i| {
@@ -410,8 +478,12 @@ const FAINT: f32 = 1e-15;
 pub struct Ringing {
     hall: Arc<Hall>,
     seen: u32,
-    /// The place as last read; none until there has been one.
-    space: Option<[f32; 2 * BANDS]>,
+    /// The place as it rings and as it was last read, the decay as its logarithm; none until
+    /// there has been one.
+    space: Option<Glide<{ 2 * BANDS }>>,
+    /// Blocks since the glide's last step, and for how many frames nothing has rung.
+    stepped: u32,
+    still: u32,
     tuning_seen: u32,
     tuning: [f32; 3],
     split: Split,
@@ -452,6 +524,8 @@ impl Ringing {
         Self {
             seen: 0,
             space: None,
+            stepped: 0,
+            still: 0,
             tuning_seen: 0,
             tuning: [1.; 3],
             split: Split::new(rate),
@@ -476,18 +550,42 @@ impl Ringing {
     fn turn(&mut self) {
         let space = self.hall.space.read(&mut self.seen);
         let tuning = self.hall.tuning.read(&mut self.tuning_seen);
-        if space.is_none() && tuning.is_none() {
-            return;
-        }
-        self.space = space.or(self.space);
+        let mut changed = tuning.is_some();
         self.tuning = tuning.unwrap_or(self.tuning);
-        let Some(values) = self.space else {
+        if let Some(mut values) = space {
+            for decay in &mut values[..BANDS] {
+                *decay = decay.clamp(0.05, 6.).ln();
+            }
+            match &mut self.space {
+                // What rang so long ago is nothing to go from.
+                Some(glide) if (self.still as f32) < FORGOTTEN * self.hall.rate as f32 => {
+                    glide.to = values;
+                }
+                place => {
+                    *place = Some(Glide::at(values));
+                    changed = true;
+                }
+            }
+        }
+        let Some(glide) = &mut self.space else {
             return;
         };
+        self.stepped += 1;
+        if self.stepped >= GLIDE_BLOCKS {
+            self.stepped = 0;
+            if !glide.there() {
+                glide.go((GLIDE_BLOCKS as usize * BLOCK) as f32 / self.hall.rate as f32);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let values = glide.now;
         let [echoes, reverb, length] = self.tuning;
         let rate = self.hall.rate as f32 / 2.;
         let decay: [f32; BANDS] =
-            std::array::from_fn(|band| (values[band].clamp(0.05, 6.) * length).clamp(0.05, 12.));
+            std::array::from_fn(|band| (values[band].exp() * length).clamp(0.05, 12.));
         let tone: [f32; BANDS] = std::array::from_fn(|band| values[BANDS + band].max(0.).sqrt());
         let mut mean = [0.; BANDS];
         for (index, (_, length, _)) in self.lines.iter().enumerate() {
@@ -518,10 +616,12 @@ impl Ringing {
         let clock = self.hall.clock.load(Relaxed);
         let to_come = self.hall.until.load(Relaxed).wrapping_sub(clock) as i32;
         if to_come > 0 {
+            self.still = 0;
             self.awake = (self.longest.max(0.1) * self.hall.rate as f32) as u32 + BLOCK as u32;
         } else if self.awake == 0 {
             // So that it never falls so far behind as to seem ahead.
             self.hall.until.store(clock, Relaxed);
+            self.still = self.still.saturating_add(BLOCK as u32);
             self.out = [[0.; 2]; BLOCK];
             return;
         } else {

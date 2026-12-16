@@ -346,6 +346,40 @@ fn water_muffles_what_is_heard_from_under_it() {
     assert!(dry.gain < 0.8 && dry.cutoff < OPEN, "{dry:?}");
 }
 
+/// Feet in the water and head out of it, a splash is as clear as any sound in the open.
+#[test]
+fn a_splash_is_heard_from_the_surface() {
+    let mut terrain = world();
+    fill(&mut terrain, [-20, 50, -20], [20, 59, 20], STONE, 0);
+    fill(&mut terrain, [-20, 60, -20], [20, 60, 20], WATER_STILL, 0);
+    let (feet, head) = (DVec3::new(0.5, 60., 0.5), DVec3::new(0.5, 61.62, 0.5));
+    let muffled = hear(&terrain, head, feet);
+    let splash = hear(&terrain, head, surface(&terrain, feet));
+    assert!(muffled.cutoff < OPEN, "{muffled:?}");
+    assert!(splash.gain == 1. && splash.cutoff == OPEN, "{splash:?}");
+    // Someone else's, across the water.
+    let across = surface(&terrain, DVec3::new(9.5, 60.2, 0.5));
+    let splash = hear(&terrain, head, across);
+    assert!(splash.gain == 1. && splash.cutoff == OPEN, "{splash:?}");
+    // Under the water it is dull.
+    let under = hear(&terrain, DVec3::new(0.5, 60.5, 0.5), feet);
+    assert!(under.cutoff <= 1200., "{under:?}");
+    // A dry place, and one under a lid, stay where they are.
+    assert_eq!(surface(&terrain, head), head);
+    fill(&mut terrain, [0, 61, 0], [0, 61, 0], STONE, 0);
+    assert_eq!(surface(&terrain, feet), feet);
+}
+
+#[test]
+fn a_head_over_shallow_water_is_not_under_it() {
+    let at = |y| DVec3::new(0.5, y, 0.5);
+    assert!(under((WATER_STILL, 0), at(60.95)));
+    assert!(under((WATER_MOVING, 8), at(60.95)));
+    assert!(!under((WATER_MOVING, 4), at(60.6)));
+    assert!(under((WATER_MOVING, 4), at(60.5)));
+    assert!(!under((AIR, 0), at(60.)));
+}
+
 #[test]
 fn a_far_sound_is_more_ringing_than_sound() {
     let mut terrain = world();

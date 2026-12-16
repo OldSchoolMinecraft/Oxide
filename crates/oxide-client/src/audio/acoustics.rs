@@ -129,6 +129,30 @@ pub fn liquid(id: u8) -> bool {
     matches!(id, WATER_MOVING | WATER_STILL | LAVA_MOVING | LAVA_STILL)
 }
 
+/// Whether a head at `at` is under the liquid of the cell it is in, and not over where that
+/// stands: Entity.isInsideOfMaterial, as what is seen under water goes by.
+pub fn under((id, meta): (u8, u8), at: DVec3) -> bool {
+    let level = if meta >= 8 { 0 } else { meta };
+    liquid(id) && at.y - at.y.floor() < 1. - f64::from(level) / 9.
+}
+
+/// Where a splash at `at` is heard from by one whose head is out of the water: just over the
+/// surface, which is what splashes, and not the feet or whatever else went in.
+pub fn surface(ground: &impl Ground, at: DVec3) -> DVec3 {
+    /// What falls fast is some way down by the time it is found to be in the water.
+    const DEEPEST: i32 = 6;
+    let mut blocks = Blocks::new(ground);
+    let cell = at.floor().as_ivec3();
+    if !liquid(blocks.at(cell).0) {
+        return at;
+    }
+    (1..=DEEPEST)
+        .map(|up| cell + IVec3::Y * up)
+        .find(|&over| !liquid(blocks.at(over).0))
+        .filter(|&over| blocks.solid(over.as_dvec3() + 0.5) < CLEAR)
+        .map_or(at, |over| DVec3::new(at.x, f64::from(over.y) + 0.1, at.z))
+}
+
 fn describe(id: u8) -> Material {
     let Some(block) = crate::registry::block(id) else {
         return Material::default();
@@ -760,7 +784,10 @@ impl Probe {
     /// Moves the listener without looking around.
     pub fn stand<G: Ground>(&mut self, ground: &G, listener: DVec3) {
         self.listener = listener;
-        self.submerged = liquid(Blocks::new(ground).at(listener.floor().as_ivec3()).0);
+        self.submerged = under(
+            Blocks::new(ground).at(listener.floor().as_ivec3()),
+            listener,
+        );
     }
 
     /// Looks at the surroundings from where the listener now is.

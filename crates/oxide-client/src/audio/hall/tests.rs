@@ -231,6 +231,46 @@ fn a_change_of_place_does_not_click() {
     }
 }
 
+/// From a place that rings loud and long into the open and back: the ringing goes and comes
+/// by degrees, as music playing on has it be heard.
+#[test]
+fn a_place_gives_way_to_another_by_degrees() {
+    let cave = Echo {
+        taps: std::array::from_fn(|tap| (0.01 + 0.004 * tap as f32, 2.)),
+        ringing: (0.04, 4.),
+    };
+    let (rings, open) = (space(2.5), space(0.05));
+    let samples = tone(440., 14.);
+    let out = ring(samples.clone(), &rings, &cave, 14., |turn, hall, echoes| {
+        if turn == 400 {
+            hall.set(&open);
+            echoes.set(&Echo::default());
+        } else if turn == 900 {
+            hall.set(&rings);
+            echoes.set(&cave);
+        }
+    });
+    // What was added to the sound, in each tenth of a second.
+    let levels: Vec<f32> = (out.as_flattened().chunks(9600))
+        .zip(samples.chunks(9600))
+        .map(|(out, dry)| {
+            let added = out.iter().zip(dry).map(|(out, dry)| (out - dry).powi(2));
+            (added.sum::<f32>() / 9600.).sqrt()
+        })
+        .collect();
+    let full = levels[38];
+    assert!(full > 0.02, "{full}");
+    for (index, pair) in levels.windows(2).enumerate().skip(30) {
+        let step = (pair[1] - pair[0]).abs() / full;
+        assert!(step < 0.15, "{step} at {index}");
+    }
+    // Still there a little later, gone in the end, and back as it was.
+    assert!(levels[43] > 0.4 * full, "{} {full}", levels[43]);
+    assert!(levels[65] < 0.05 * full, "{} {full}", levels[65]);
+    assert!(levels[88] < 0.001 * full, "{} {full}", levels[88]);
+    assert!((levels[138] / full - 1.).abs() < 0.15, "{}", levels[138]);
+}
+
 #[test]
 fn sounds_ring_in_one_hall_as_they_would_each_alone() {
     let echo = Echo {
