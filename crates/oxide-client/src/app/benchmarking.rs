@@ -114,7 +114,8 @@ impl App {
             in_game: self.remote.is_some() && self.gui.screen == gui::Screen::Game,
             eye: self.player.eye(),
             chunks: self.remote.as_ref().map_or(0, |s| s.terrain.chunks.len()),
-            stream_pending: stats.stream.pending,
+            // The land past the chunks settles with them.
+            stream_pending: stats.stream.pending + self.far_land.backlog() * 9,
             stream_accepted: stats.stream.accepted,
             generated_main: stats.local.generated_main.0,
             world_time: self.remote.as_ref().map_or(0, |s| s.visual_time()),

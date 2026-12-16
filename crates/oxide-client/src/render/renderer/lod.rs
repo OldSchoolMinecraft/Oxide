@@ -1,7 +1,8 @@
-//! The land beyond the chunks, for a mod (`modding::mod_lod`): square tiles of plain
-//! coloured faces, drawn after the chunks and before the sky. A tile is not drawn where
-//! the renderer has a chunk of its own to draw: a small texture, one texel a chunk, says
-//! where that is, and the shader leaves those fragments out. Faces are textured from the
+//! The land beyond the full-detail chunks (`far_land`): square tiles of plain faces, drawn
+//! after the chunks and before the sky. Each column of chunks is drawn either in full or by
+//! a tile, never both and never neither: one mask (`Near`) says which, and the chunks, their
+//! water and the tiles all go by it. The shader has it as a small texture, one texel a chunk,
+//! and leaves a tile's fragments out where a chunk is drawn. Faces are textured from the
 //! terrain atlas as a chunk's are; too far off for its texels to be told apart, a face
 //! takes its tile's average colour instead, from a second small texture.
 //!
@@ -12,12 +13,41 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::modding::mod_lod::{LodChanges, LodVertex, MAX_FACES, TileKey};
+use crate::far_land::{
+    CURTAINS, DOWN, EAST, FACINGS, LodChanges, LodVertex, MAX_FACES, NORTH, PLANTS, SOUTH, TileKey,
+    UP, WEST,
+};
 
 /// The mask is this many chunks a side, wrapped: it tells of the chunks within `REACH` of
 /// the camera's own.
 const MASK: i32 = 64;
-const REACH: i32 = 30;
+const REACH: i32 = 31;
+
+/// How many pixels high a block is where the gaps in its leaves can last be seen through,
+/// and where a plant can last be told from the ground.
+const LEAFY: f64 = 5.;
+const PLANTED: f64 = 3.;
+
+/// Which columns the renderer draws in full while there is land beyond them.
+pub(super) struct Near {
+    center: ChunkPos,
+    /// How many chunks from the camera's they reach.
+    radius: i32,
+    /// `Renderer::columns_changed` when it was worked out.
+    revision: u64,
+    mask: Vec<u8>,
+}
+
+impl Near {
+    fn texel((cx, cz): ChunkPos) -> usize {
+        (cz.rem_euclid(MASK) * MASK + cx.rem_euclid(MASK)) as usize
+    }
+    pub(super) fn holds(&self, key: ChunkPos) -> bool {
+        (key.0 - self.center.0).abs() <= self.radius
+            && (key.1 - self.center.1).abs() <= self.radius
+            && self.mask[Self::texel(key)] != 0
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -25,8 +55,10 @@ struct LodUniform {
     /// The corner of the camera's chunk, less the camera's rounded place: x and z. Then
     /// that chunk's place in the mask.
     chunk: [f32; 4],
-    /// The light of day on the land; the rest is unused.
-    light: [f32; 4],
+    /// How bright each level of light is, from 0 to 15; then the level of open daylight, and
+    /// how far the chunks drawn in full reach, in blocks.
+    light: [[f32; 4]; 4],
+    day: [f32; 4],
 }
 
 /// Corners a shared page holds: some fifteen tiles' worth, 6 MiB.
@@ -78,13 +110,16 @@ struct Tile {
     corners: u32,
     /// Its place in the table of origins.
     slot: u32,
-    indices: u32,
+    /// Where the corners of the faces that look each way begin (`far_land::FACINGS`).
+    starts: [u32; FACINGS + 1],
     /// The lowest and the highest its faces reach.
     heights: (f32, f32),
 }
 
 pub(super) struct Tiles {
-    pipeline: wgpu::RenderPipeline,
+    /// For the tiles some of which is left out, and for those drawn whole.
+    cut: wgpu::RenderPipeline,
+    whole: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     mask: wgpu::Texture,
@@ -104,10 +139,29 @@ pub(super) struct Tiles {
     origin_free: Vec<u32>,
     tiles: HashMap<TileKey, Tile>,
     shown: Vec<TileKey>,
-    /// Of `shown`, the tiles in view this frame.
-    visible: Vec<TileKey>,
-    /// How far a mod has the land drawn, in blocks, while one does.
+    /// Of `shown`, what to draw this frame: whole tiles' faces less those turned away.
+    visible: Vec<Draw>,
+    pub(super) triangles: usize,
+    /// How far the land is drawn, in blocks, and how many chunks from the camera's own are
+    /// drawn in full, while there is land beyond them.
     pub(super) distance: Option<f32>,
+    radius: i32,
+    pub(super) near: Option<Near>,
+    /// What the mask's texture holds is out of date.
+    unsent: bool,
+}
+
+/// A run of a tile's corners to draw.
+#[derive(Clone, Copy)]
+struct Draw {
+    page: usize,
+    first: u32,
+    corners: u32,
+    slot: u32,
+    /// Some of the tile may be left out (`fs_lod`).
+    cut: bool,
+    /// How far off the tile is, for the nearest to be drawn first.
+    distance: f32,
 }
 
 impl Tiles {
@@ -208,7 +262,8 @@ impl Tiles {
             bind_group_layouts: &[Some(scene), Some(&layout)],
             ..Default::default()
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Far land"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -243,7 +298,7 @@ impl Tiles {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: Some("fs_lod"),
+                entry_point: Some(fragment),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -253,7 +308,8 @@ impl Tiles {
             }),
             multiview_mask: None,
             cache: None,
-        });
+        })
+        };
         let order: Vec<u32> = (0..MAX_FACES as u32)
             .flat_map(|face| [0, 1, 2, 0, 2, 3].map(|corner| face * 4 + corner))
             .collect();
@@ -263,7 +319,8 @@ impl Tiles {
             usage: wgpu::BufferUsages::INDEX,
         });
         let tiles = Self {
-            pipeline,
+            cut: pipeline("fs_lod"),
+            whole: pipeline("fs_lod_whole"),
             bindings,
             uniform,
             mask,
@@ -281,7 +338,11 @@ impl Tiles {
             tiles: HashMap::new(),
             shown: Vec::new(),
             visible: Vec::new(),
+            triangles: 0,
             distance: None,
+            radius: 0,
+            near: None,
+            unsent: true,
         };
         tiles.set_atlas(queue, atlas);
         tiles
@@ -336,31 +397,40 @@ impl Tiles {
         if self.distance.is_none() || self.visible.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        let mut cut = !self.visible[0].cut;
         pass.set_bind_group(1, &self.bindings, &[]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         if !self.origin_per_draw {
             pass.set_vertex_buffer(1, self.origins.slice(..));
         }
-        // The tiles in view are in the order of their pages, so each page is bound once.
+        // The nearest first, so that what they hide is not shaded.
         let mut bound = usize::MAX;
-        for key in &self.visible {
-            let tile = &self.tiles[key];
-            let Some(page) = self.pages.get(tile.page).and_then(Option::as_ref) else {
+        for run in &self.visible {
+            let Some(page) = self.pages.get(run.page).and_then(Option::as_ref) else {
                 continue;
             };
-            if tile.page != bound {
+            if run.page != bound {
                 pass.set_vertex_buffer(0, page.vertices.slice(..));
-                bound = tile.page;
+                bound = run.page;
             }
+            if run.cut != cut {
+                cut = run.cut;
+                pass.set_pipeline(if cut { &self.cut } else { &self.whole });
+            }
+            let indices = 0..run.corners / 4 * 6;
             if self.origin_per_draw {
-                let at = u64::from(tile.slot) * ORIGIN;
+                let at = u64::from(run.slot) * ORIGIN;
                 pass.set_vertex_buffer(1, self.origins.slice(at..at + ORIGIN));
-                pass.draw_indexed(0..tile.indices, tile.first as i32, 0..1);
+                pass.draw_indexed(indices, run.first as i32, 0..1);
             } else {
-                pass.draw_indexed(0..tile.indices, tile.first as i32, tile.slot..tile.slot + 1);
+                pass.draw_indexed(indices, run.first as i32, run.slot..run.slot + 1);
             }
         }
+    }
+
+    /// The triangles of what was last found in view, and the draws they take.
+    pub(super) fn drawn(&self) -> (usize, usize) {
+        (self.triangles, self.visible.len())
     }
 
     /// Forgets every tile, and gives their pages up.
@@ -447,12 +517,72 @@ fn origin_table(device: &wgpu::Device, origins: u64) -> wgpu::Buffer {
 }
 
 impl Renderer {
-    /// How far a mod has the land drawn beyond the chunks, in blocks, or `None` for no
-    /// further than the game draws it: the tiles are then forgotten.
-    pub fn set_lod(&mut self, distance: Option<f32>) {
-        self.lod.distance = distance;
-        if distance.is_none() {
+    /// How far the land is drawn beyond the chunks, in blocks, and how many chunks from the
+    /// camera's are drawn in full; or `None` for the chunks alone: the tiles are forgotten.
+    pub fn set_lod(&mut self, land: Option<(f32, i32)>) {
+        let before = (self.lod.distance, self.lod.radius);
+        self.lod.distance = land.map(|(distance, _)| distance);
+        self.lod.radius = land.map_or(0, |(_, radius)| radius.clamp(1, REACH + 1));
+        if land.is_none() {
             self.lod.clear();
+        }
+        if before != (self.lod.distance, self.lod.radius) {
+            self.lod.near = None;
+            self.visibility_settings = None;
+            self.water.touch();
+        }
+    }
+
+    /// The columns drawn in full, if there is land beyond them.
+    pub(super) fn near(&self) -> Option<&Near> {
+        self.lod.near.as_ref()
+    }
+
+    /// Works out which columns are drawn in full, if the camera's chunk or the columns
+    /// there are have changed: those that have their meshes and lie wholly within reach.
+    pub(super) fn update_near(&mut self, eye: glam::DVec3) {
+        if self.lod_reach().is_none() {
+            if self.lod.near.take().is_some() {
+                self.visibility_settings = None;
+                self.water.touch();
+            }
+            return;
+        }
+        let center = ((eye.x / 16.).floor() as i32, (eye.z / 16.).floor() as i32);
+        let revision = self.columns_changed;
+        if self
+            .lod
+            .near
+            .as_ref()
+            .is_some_and(|near| near.center == center && near.revision == revision)
+        {
+            return;
+        }
+        let radius = self.lod.radius - 1;
+        let mut mask = vec![0_u8; (MASK * MASK) as usize];
+        for cx in center.0 - radius..=center.0 + radius {
+            for (&key, _) in self
+                .section_graphs
+                .range((cx, center.1 - radius)..=(cx, center.1 + radius))
+            {
+                mask[Near::texel(key)] = 255;
+            }
+        }
+        let moved = self
+            .lod
+            .near
+            .as_ref()
+            .is_none_or(|near| near.center != center || near.mask != mask);
+        self.lod.near = Some(Near {
+            center,
+            radius,
+            revision,
+            mask,
+        });
+        if moved {
+            self.lod.unsent = true;
+            self.visibility_settings = None;
+            self.water.touch();
         }
     }
 
@@ -493,7 +623,7 @@ impl Renderer {
                     first,
                     corners,
                     slot,
-                    indices: corners / 4 * 6,
+                    starts: mesh.starts,
                     heights: mesh.heights,
                 },
             );
@@ -507,7 +637,9 @@ impl Renderer {
     /// How many of the land's tiles are held, and how many are in view.
     #[cfg(test)]
     pub fn lod_tiles(&self) -> (usize, usize) {
-        (self.lod.tiles.len(), self.lod.visible.len())
+        let slots: std::collections::HashSet<u32> =
+            self.lod.visible.iter().map(|run| run.slot).collect();
+        (self.lod.tiles.len(), slots.len())
     }
 
     /// How many pages the tiles' corners are in.
@@ -521,75 +653,48 @@ impl Renderer {
     #[cfg(test)]
     pub fn set_lod_distance_for_test(&mut self, distance: Option<f32>) {
         self.lod.distance = distance;
+        self.visibility_settings = None;
     }
 
     /// How many corners the tiles in view have between them, by the triangles drawn.
     #[cfg(test)]
     pub fn lod_indices(&self) -> u64 {
-        let lod = &self.lod;
-        lod.visible
-            .iter()
-            .map(|key| u64::from(lod.tiles[key].indices))
-            .sum()
+        self.lod.triangles as u64 * 3
     }
 
-    /// How far the fog reaches while a mod has the land drawn further than the game does.
-    /// The player's render distance then moves only the fog, by the shares Beta's four
-    /// settings have of each other: Far is all of the land, Normal half, Short a quarter
-    /// and Tiny an eighth. The chunks are drawn as at Far (`chunk_distance`), and the far
-    /// land is as detailed as ever.
+    /// How far the land and its fog reach, while there is land beyond the chunks.
     pub(super) fn lod_reach(&self) -> Option<f32> {
-        self.lod
-            .distance
-            .filter(|_| !self.nether)
-            .map(|distance| distance.max(256.) * self.render_distance.min(256.) / 256.)
+        self.lod.distance.filter(|_| !self.nether)
     }
 
-    /// Before a frame: which chunks the renderer draws itself, which tiles are in view,
+    /// How far the chunks drawn in full can reach then.
+    pub(super) fn near_reach(&self) -> Option<f32> {
+        self.lod_reach().map(|_| (self.lod.radius * 16) as f32)
+    }
+
+    /// Before a frame, after `update_near`: which tiles are in view, which of their faces,
     /// and the light on them.
     pub(super) fn prepare_lod(&mut self, camera: &Camera) {
         self.lod.visible.clear();
-        if self.lod.distance.is_none() || self.nether {
+        self.lod.triangles = 0;
+        let Some(near) = self.lod.near.take() else {
             return;
-        }
+        };
         let eye = self.camera_position;
-        let center = ((eye.x / 16.).floor() as i32, (eye.z / 16.).floor() as i32);
-        // A chunk is the renderer's own to draw when it has a mesh for it and all of it is
-        // within the render distance; nearer the edge the octree may leave it out.
-        let reach = f64::from(self.chunk_distance());
+        let center = near.center;
         // Past where the fog is whole nothing shows.
         let fogged = f64::from(
             self.lod_reach().unwrap_or(f32::MAX)
                 * self.weather_fog
                 * self.mod_fog.map_or(1., |(_, far)| far),
         );
-        let mut mask = vec![0_u8; (MASK * MASK) as usize];
-        let mut last = None;
-        for &((cx, cz), _) in self.chunks.keys() {
-            if last == Some((cx, cz)) {
-                continue;
-            }
-            last = Some((cx, cz));
-            if (cx - center.0).abs() > REACH || (cz - center.1).abs() > REACH {
-                continue;
-            }
-            let far = |chunk: i32, eye: f64| {
-                let min = f64::from(chunk) * 16.;
-                (eye - min).abs().max((min + 16. - eye).abs())
-            };
-            if far(cx, eye.x).max(far(cz, eye.z)) <= reach {
-                mask[(cz.rem_euclid(MASK) * MASK + cx.rem_euclid(MASK)) as usize] = 255;
-            }
-        }
-        let masked = |cx: i32, cz: i32| {
-            (cx - center.0).abs() <= REACH
-                && (cz - center.1).abs() <= REACH
-                && mask[(cz.rem_euclid(MASK) * MASK + cx.rem_euclid(MASK)) as usize] != 0
-        };
+        let mut visible = std::mem::take(&mut self.lod.visible);
+        // How many pixels high a block is one block off, zoomed in or not.
+        let pixels_at_one = camera.magnification() * self.size.1 as f32 / 2.;
         let frustum = self.frustum.as_ref().filter(|_| self.frustum_culling);
         for &key in &self.lod.shown {
             let tile = &self.lod.tiles[&key];
-            if tile.indices == 0 {
+            if tile.corners == 0 {
                 continue;
             }
             let (x, z) = key.origin();
@@ -608,21 +713,102 @@ impl Renderer {
                 continue;
             }
             let beside = |min: f64, max: f64| min.max(-max).max(0.);
-            if beside(min.x, max.x).hypot(beside(min.z, max.z)) > fogged {
+            let distance = beside(min.x, max.x).hypot(beside(min.z, max.z));
+            if distance > fogged {
                 continue;
             }
-            // A small tile wholly under the renderer's own chunks has nothing to show.
+            // The furthest of it from the eye, whichever way that is.
+            let furthest = min.abs().max(max.abs()).length();
+            let square = beside(min.x, max.x).max(beside(min.z, max.z));
+            let borders = square <= f64::from(near.radius * 16 + 16);
+            // How far off a block is still so many pixels high.
+            let blocks = |pixels: f64| f64::from(pixels_at_one) / pixels;
+            // Near enough for the gaps in leaves to be seen through, and for plants.
+            let leafy = distance < blocks(LEAFY);
+            let cut = borders || leafy || furthest >= fogged;
+            // A small tile wholly under the chunks drawn in full has nothing to show.
             if key.level <= 2
+                && beside(min.x, max.x).max(beside(min.z, max.z)) < f64::from(near.radius * 16)
                 && (x >> 4..(x + side) >> 4)
-                    .all(|cx| (z >> 4..(z + side) >> 4).all(|cz| masked(cx, cz)))
+                    .all(|cx| (z >> 4..(z + side) >> 4).all(|cz| near.holds((cx, cz))))
             {
                 continue;
             }
-            self.lod.visible.push(key);
+            // The faces that can look at the camera: each way's lie in planes within the
+            // tile, so one it is behind all of shows none. `min` and `max` are from the eye.
+            let mut run: Option<(u32, u32)> = None;
+            let mut draw = |(from, to): (u32, u32)| {
+                for first in (from..to).step_by(MAX_FACES * 4) {
+                    visible.push(Draw {
+                        page: tile.page,
+                        first: tile.first + first,
+                        corners: (to - first).min(MAX_FACES as u32 * 4),
+                        slot: tile.slot,
+                        cut,
+                        distance: distance as f32,
+                    });
+                }
+            };
+            for (way, seen) in [
+                (NORTH, max.z > 0.),
+                (WEST, max.x > 0.),
+                (UP, min.y < 0.),
+                (EAST, min.x < 0.),
+                (SOUTH, min.z < 0.),
+                (DOWN, max.y > 0.),
+                (PLANTS, distance < blocks(PLANTED)),
+                (CURTAINS, borders),
+            ] {
+                let way = usize::from(way);
+                let (from, to) = (tile.starts[way], tile.starts[way + 1]);
+                if !seen || from == to {
+                    continue;
+                }
+                run = match run {
+                    Some((start, end)) if end == from => Some((start, to)),
+                    Some(done) => {
+                        draw(done);
+                        Some((from, to))
+                    }
+                    None => Some((from, to)),
+                };
+            }
+            if let Some(last) = run {
+                draw(last);
+            }
         }
-        let mut visible = std::mem::take(&mut self.lod.visible);
-        visible.sort_unstable_by_key(|key| self.lod.tiles[key].page);
+        visible.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        self.lod.triangles = visible.iter().map(|run| run.corners as usize / 2).sum();
         self.lod.visible = visible;
+        if std::mem::take(&mut self.lod.unsent) {
+            self.send_mask(&near.mask);
+        }
+        // The light of the sky on open ground, as the chunks have it: Beta's table at 15
+        // less what the hour takes, lifted by the Brightness setting.
+        let day = 15 - self.sky_subtracted.min(15);
+        let mut light = [[0.; 4]; 4];
+        for level in 0..16_u8 {
+            light[usize::from(level / 4)][usize::from(level % 4)] =
+                crate::lighting::display_brightness(level, 0);
+        }
+        // The shader's `camera.position` is the camera's place rounded to a float.
+        let rounded = camera.position.as_dvec3();
+        let value = LodUniform {
+            chunk: [
+                (f64::from(center.0) * 16. - rounded.x) as f32,
+                (f64::from(center.1) * 16. - rounded.z) as f32,
+                center.0.rem_euclid(MASK) as f32,
+                center.1.rem_euclid(MASK) as f32,
+            ],
+            light,
+            day: [f32::from(day), (near.radius * 16) as f32, 0., 0.],
+        };
+        self.queue
+            .write_buffer(&self.lod.uniform, 0, bytemuck::bytes_of(&value));
+        self.lod.near = Some(near);
+    }
+
+    fn send_mask(&self, mask: &[u8]) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.lod.mask,
@@ -630,7 +816,7 @@ impl Renderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &mask,
+            mask,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(MASK as u32),
@@ -642,21 +828,5 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        // The light of the sky on open ground, as the chunks have it: Beta's table at 15
-        // less what the hour takes, lifted by the Brightness setting.
-        let light = crate::lighting::display_brightness(15 - self.sky_subtracted.min(15), 0);
-        // The shader's `camera.position` is the camera's place rounded to a float.
-        let rounded = camera.position.as_dvec3();
-        let value = LodUniform {
-            chunk: [
-                (f64::from(center.0) * 16. - rounded.x) as f32,
-                (f64::from(center.1) * 16. - rounded.z) as f32,
-                center.0.rem_euclid(MASK) as f32,
-                center.1.rem_euclid(MASK) as f32,
-            ],
-            light: [light, 0., 0., 0.],
-        };
-        self.queue
-            .write_buffer(&self.lod.uniform, 0, bytemuck::bytes_of(&value));
     }
 }

@@ -111,9 +111,9 @@ export type Weather = {
 }
 
 export type Lod = {
-	-- How far the land is drawn, in blocks: from 128 to 4096, and 1024 if left out. The game's own Far is 256.
+	-- Not used.
 	distance: number?,
-	-- How far each level of detail reaches, beside the default: from 0.25 to 2, and 1 if left out. At 1 the land is drawn block by block out to 512 blocks, in cells of 2 out to 1024, of 4 out to 2048 and of 8 beyond, and chunks are generated for real out to 2048; at 0.5 each reaches half as far, for a quarter of the work.
+	-- Not used.
 	detail: number?,
 }
 
@@ -434,9 +434,9 @@ declare oxide: {
 		set: (near: number?, far: number?) -> (),
 	},
 	lod: {
-		-- Has the land drawn beyond the chunks, out to a distance of the mod's choosing, at less detail only where it is too far off to tell. What the game has had loaded is drawn as it was. The rest is first an estimate from the world's seed, and then, nearest first, the real thing: the game generates and decorates those chunks itself in the background, so hills, lakes and trees are where they will be when the player gets there. It is textured from the terrain atlas as the chunks are, with the texture pack in use and Fancy or Fast leaves; tree crowns and overhangs have the air under them, hillsides their dirt and stone, and water its bed showing through. What is generated is kept in the game's data folder (`lod/`) for the next time the world is played. The fog over the land moves out with it, and the player's Render Distance then moves only the fog: at Far it is whole at the land's edge, at Normal at half that distance, at Short a quarter and at Tiny an eighth, while the chunks are loaded and drawn as at Far and the far land is as detailed as ever. nil draws no further than the game does. Singleplayer only, and only in the Overworld: on a server and in the Nether it does nothing. Where two mods set it, the one loaded last wins. The table's fields are listed below.
+		-- Does nothing: the game draws the land past the full-detail chunks itself, as far as the player's Render Distance says. It had that done, for the Distant Lands mod, and is kept so that mods written for it still load.
 		set: (options: Lod?) -> (),
-		-- How much of the far land is ready: how many of its tiles are built, how many are wanted for where the camera is, and how many squares of 8 by 8 chunks are still to be generated for real. The land is all drawn once the first two are equal, and all exact once the third is 0. Three zeros while none is asked for.
+		-- Three zeros. It told how much of the land `lod.set` asked for was ready.
 		progress: () -> (number, number, number),
 	},
 	camera: {

@@ -414,6 +414,11 @@ pub struct FrameStats {
     pub present_ms: f64,
     pub terrain_draws: usize,
     pub terrain_triangles: usize,
+    /// The land past the full-detail chunks: its triangles, its runs of them, and the time
+    /// its tiles took to bring up to date.
+    pub far_land_triangles: usize,
+    pub far_land_draws: usize,
+    pub far_land_ms: f64,
     pub water_triangles: usize,
     pub scaled_scene_size: Option<(u32, u32)>,
     pub local: crate::frame_metrics::LocalTiming,
@@ -531,7 +536,7 @@ pub struct Renderer {
     atlas_texture: wgpu::Texture,
     sky_pipeline: wgpu::RenderPipeline,
     atmosphere: Atmosphere,
-    /// The land a mod has drawn beyond the chunks (`oxide.lod.set`).
+    /// The land beyond the chunks drawn in full (`far_land`).
     #[cfg(not(target_arch = "wasm32"))]
     lod: lod::Tiles,
     rain_pipeline: wgpu::RenderPipeline,
@@ -559,6 +564,8 @@ pub struct Renderer {
     unbounded: std::collections::BTreeSet<SectionPos>,
     /// Face connectivity of every meshed section, by column.
     section_graphs: BTreeMap<ChunkPos, [Visibility; crate::terrain::SECTIONS]>,
+    /// Counts the columns that came and went from `section_graphs`.
+    columns_changed: u64,
     section_walk: std::cell::RefCell<SectionWalk>,
     visible_chunks: Vec<VisibleChunk>,
     /// Distance, frustum culling and fog culling at `camera_position` and `frustum`.
@@ -1076,15 +1083,19 @@ impl Renderer {
 
     /// What the device has allocated for buffers and textures, where the backend can tell.
     pub fn allocated_bytes(&self) -> Option<u64> {
-        Some(self.device.generate_allocator_report()?.total_allocated_bytes)
+        Some(
+            self.device
+                .generate_allocator_report()?
+                .total_allocated_bytes,
+        )
     }
 
-    /// How far the chunks themselves are drawn: the render distance, or Far's while a mod
-    /// has the land drawn beyond them (`oxide.lod.set`), when the setting moves only the fog.
+    /// How far the chunks themselves are drawn: the render distance, or less where the land
+    /// beyond them goes on at less detail (`set_lod`).
     pub(crate) fn chunk_distance(&self) -> f32 {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.lod_reach().is_some() {
-            return 256.;
+        if let Some(reach) = self.near_reach() {
+            return reach;
         }
         self.render_distance
     }
@@ -1141,6 +1152,7 @@ impl Renderer {
         self.octree.clear();
         self.unbounded.clear();
         self.section_graphs.clear();
+        self.columns_changed += 1;
         self.sky_baked_chunks.clear();
         self.visible_chunks.clear();
         self.visibility_settings = None;

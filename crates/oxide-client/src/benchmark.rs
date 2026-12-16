@@ -211,6 +211,7 @@ struct Pass {
     visible_chunks: u64,
     terrain_draws: u64,
     terrain_triangles: u64,
+    far_land_triangles: u64,
     water_triangles: u64,
     entities: u64,
     visible_entities: u64,
@@ -232,6 +233,7 @@ impl Pass {
             visible_chunks: 0,
             terrain_draws: 0,
             terrain_triangles: 0,
+            far_land_triangles: 0,
             water_triangles: 0,
             entities: 0,
             visible_entities: 0,
@@ -513,6 +515,7 @@ impl Benchmark {
         pass.visible_chunks += stats.visible_chunks as u64;
         pass.terrain_draws += stats.terrain_draws as u64;
         pass.terrain_triangles += stats.terrain_triangles as u64;
+        pass.far_land_triangles += stats.far_land_triangles as u64;
         pass.water_triangles += stats.water_triangles as u64;
         pass.entities += stats.entities as u64;
         pass.visible_entities += stats.visible_entities as u64;

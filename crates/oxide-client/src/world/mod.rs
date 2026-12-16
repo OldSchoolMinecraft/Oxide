@@ -4,6 +4,8 @@
 pub mod biome;
 pub mod block;
 pub mod chunk;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod far_land;
 pub mod geometry;
 pub mod lighting;
 pub mod registry;

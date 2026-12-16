@@ -542,6 +542,7 @@ impl Renderer {
             octree: SectionOctree::default(),
             unbounded: Default::default(),
             section_graphs: BTreeMap::new(),
+            columns_changed: 0,
             section_walk: Default::default(),
             visible_chunks: Vec::new(),
             visibility_settings: None,

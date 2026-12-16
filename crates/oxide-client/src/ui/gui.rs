@@ -1358,8 +1358,12 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
              faster; Integrated saves power. Restart to apply."
         }
         RenderDistance => {
-            "How far terrain is drawn. Longer distances use more memory and can lower \
-             FPS. Set Local Chunks to Auto for the full distance in singleplayer."
+            "How far terrain is drawn. In a singleplayer Overworld what lies past Full \
+             Detail is drawn more simply, up to 128 chunks. Elsewhere it ends at 32."
+        }
+        FullDetail => {
+            "How much of the view is drawn block for block. Past it land is drawn more \
+             simply, for far less work. 32 chunks draws all of a 32 chunk view in full."
         }
         FrameLimit => {
             "Caps the frame rate. It cannot raise FPS, but a cap keeps the machine \

@@ -200,6 +200,8 @@ impl App {
         }
         let closed = std::mem::take(&mut session.closed_window);
         self.minimap.note_changed(&session.dirty);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.far_land.note_changed(&session.dirty);
         let changed = !session.dirty.is_empty();
         if let Some(renderer) = &mut self.renderer {
             renderer.stats.local = session.local_timing;
@@ -737,6 +739,8 @@ impl App {
             if let Some(stream) = &mut self.chunk_stream {
                 // Leave unloads to poll_remote, which also removes their GPU buffers.
                 self.minimap.note_changed(&session.dirty);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.far_land.note_changed(&session.dirty);
                 session.dirty.retain(|&key, sections| {
                     if !session.terrain.chunks.contains_key(&key) {
                         return true;

@@ -11,6 +11,9 @@ impl Renderer {
     }
     /// Installs rebuilt sections of a column; the others keep their meshes.
     pub fn replace_sections(&mut self, key: ChunkPos, sections: Vec<crate::mesh::MeshedSection>) {
+        if !self.section_graphs.contains_key(&key) {
+            self.columns_changed += 1;
+        }
         let graph = self
             .section_graphs
             .entry(key)
@@ -95,7 +98,9 @@ impl Renderer {
     }
 
     pub fn remove_chunk(&mut self, key: ChunkPos) {
-        self.section_graphs.remove(&key);
+        if self.section_graphs.remove(&key).is_some() {
+            self.columns_changed += 1;
+        }
         let sections: Vec<_> = self
             .chunks
             .range((key, 0)..=(key, u8::MAX))
@@ -269,9 +274,21 @@ impl Renderer {
         #[cfg(not(debug_assertions))]
         let prepass = self.atmosphere.fancy;
         self.water.set_nearest_only(prepass);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.update_near(camera.precise_position());
+        let distance = self.chunk_distance();
+        #[cfg(not(target_arch = "wasm32"))]
+        let near = self.lod.near.as_ref();
+        let drawn = |_key: ChunkPos| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(near) = near {
+                return near.holds(_key);
+            }
+            true
+        };
         if self
             .water
-            .prepare(camera.position, &frustum, self.chunk_distance())
+            .prepare_where(camera.position, &frustum, distance, drawn)
         {
             let bytes = bytemuck::cast_slice(&self.water.indices);
             upload_dynamic(
@@ -396,7 +413,14 @@ impl Renderer {
         let settings = self.visibility_options();
         let eye = self.camera_position;
         let far = f64::from(self.render_distance) + 1.;
+        #[cfg(not(target_arch = "wasm32"))]
+        let near = self.near();
         let mut keep = |key: SectionPos| {
+            // Where a column is not drawn in full, the land beyond the chunks has it.
+            #[cfg(not(target_arch = "wasm32"))]
+            if near.is_some_and(|near| !near.holds(key.0)) {
+                return;
+            }
             let gpu = &self.chunks[&key];
             if !walked || !gpu.walked || walk.reached(key) {
                 // The lower sky plane is 16 blocks down and fully fogged at

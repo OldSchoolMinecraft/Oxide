@@ -336,6 +336,19 @@ impl Camera {
             .clamp(i32::from(MIN_ZOOM), i32::from(MAX_ZOOM)) as u8;
         self.zoom = self.zoom_level;
     }
+    /// How many times the view is magnified once the zoom key has been held for a moment:
+    /// 1 when it is not.
+    pub fn zoom_times(&self) -> u8 {
+        if self.zoom > 1 { self.zoom_level } else { 1 }
+    }
+    /// How much of half the window's height something as high as it is far off takes.
+    pub fn magnification(&self) -> f32 {
+        f32::from(self.zoom) / (self.fov.to_radians() / 2.).tan()
+    }
+    /// The view's height in radians, not zoomed in, apart from what speed or water do to it.
+    pub fn field_of_view(&self) -> f32 {
+        self.base_fov.to_radians()
+    }
     pub fn zoomed(&self) -> bool {
         self.zoom > 1
     }

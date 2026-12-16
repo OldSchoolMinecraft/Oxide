@@ -5,7 +5,6 @@ pub mod mod_api;
 pub mod mod_console;
 pub mod mod_events;
 pub mod mod_host;
-pub mod mod_lod;
 pub mod mod_map;
 pub mod mod_pack;
 pub mod mod_sky;

@@ -448,7 +448,20 @@ impl WaterBatch {
         self.dirty = true;
         true
     }
-    fn select_sections(&mut self, position: Vec3, frustum: &Frustum, distance: f32, pad: bool) {
+    /// The sections drawn have changed though the view may not have.
+    pub fn touch(&mut self) {
+        self.last_view = None;
+        self.dirty = true;
+    }
+
+    fn select_sections(
+        &mut self,
+        position: Vec3,
+        frustum: &Frustum,
+        distance: f32,
+        pad: bool,
+        drawn: &impl Fn(ChunkPos) -> bool,
+    ) {
         let fringe = pad.then(|| frustum.padded());
         self.visible_scratch.clear();
         self.visible_scratch
@@ -461,6 +474,7 @@ impl WaterBatch {
                     && b.min.z <= position.z + distance
                     && b.max.z >= position.z - distance;
                 (in_range
+                    && key.is_none_or(|(column, _)| drawn(column))
                     && (frustum.contains(b) || fringe.as_ref().is_some_and(|f| f.contains(b))))
                 .then_some(key)
             }));
@@ -477,14 +491,26 @@ impl WaterBatch {
         }
     }
 
+    #[cfg(test)]
     pub fn prepare(&mut self, position: Vec3, frustum: &Frustum, distance: f32) -> bool {
+        self.prepare_where(position, frustum, distance, |_| true)
+    }
+
+    /// Takes the water in view into `indices`; `drawn` says which columns are drawn at all.
+    pub fn prepare_where(
+        &mut self,
+        position: Vec3,
+        frustum: &Frustum,
+        distance: f32,
+        drawn: impl Fn(ChunkPos) -> bool,
+    ) -> bool {
         let view = (position, *frustum, distance);
         if !self.dirty && self.last_view == Some(view) {
             return false;
         }
         let same_distance = self.last_view.is_some_and(|(_, _, d)| d == distance);
         self.last_view = Some(view);
-        self.select_sections(position, frustum, distance, false);
+        self.select_sections(position, frustum, distance, false, &drawn);
         if !self.dirty
             && self.visible == self.visible_scratch
             && (self.nearest_only
@@ -513,7 +539,7 @@ impl WaterBatch {
                     return false;
                 }
             } else {
-                self.select_sections(position, frustum, distance, true);
+                self.select_sections(position, frustum, distance, true, &drawn);
             }
         }
         std::mem::swap(&mut self.visible, &mut self.visible_scratch);

@@ -1359,9 +1359,8 @@ fn performance_controls_fit() {
             .unwrap()
             .rect;
         assert_eq!(y, performance_grid_top(240.) + (index / 2) as f32 * 24.);
-        if setting == Setting::DebugPerformance {
-            assert_eq!((x, width), (slider.rect[0], slider.rect[2]));
-        }
+        // Two to a row, under one another.
+        assert_eq!((x, width), (5. + (index % 2) as f32 * 160., 150.));
         assert!(y + height <= slider.rect[1]);
         assert_eq!(
             gui.click([x + width / 2., y + height / 2.], (320, 240)),

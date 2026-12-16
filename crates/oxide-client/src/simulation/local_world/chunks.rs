@@ -40,6 +40,32 @@ impl LocalWorld {
         }
     }
 
+    /// Every chunk within `radius` of spawn in a new world of this seed, decorated and lit,
+    /// as a session has them once they have all streamed in.
+    #[cfg(test)]
+    pub(crate) fn surveyed(seed: &str, radius: i32) -> Result<(crate::terrain::Terrain, DVec3)> {
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-survey-{seed}-{radius}-{}",
+            std::process::id()
+        ));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut world = Self::open_seeded(&dir, "Survey", seed, 0, &cancel, 173)?;
+        world.set_view(radius, radius + KEEP_EXTRA_CHUNKS);
+        while world.stream_origin.is_none() || !world.stream_wanted.is_empty() {
+            world.stream(Duration::from_millis(50))?;
+            world.light();
+            std::thread::yield_now();
+        }
+        light_queue::drain(&mut world);
+        let found = (
+            std::mem::replace(&mut world.terrain, crate::terrain::Terrain::empty()),
+            world.player.feet,
+        );
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(found)
+    }
+
     fn in_window(&self, key: ChunkKey) -> bool {
         (key.0 - self.centre.0).abs() <= self.chunk_limit
             && (key.1 - self.centre.1).abs() <= self.chunk_limit

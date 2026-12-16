@@ -15,6 +15,8 @@ impl Renderer {
         let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
         let frustum = Frustum::new(relative);
         let visibility_started = web_time::Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.update_near(position);
         let settings = self.visibility_options();
         // Exact comparisons include zoom, bobbing, portal warp and aspect changes.
         // Keep updating uniforms, animated meshes and water even on a cache hit.
@@ -37,7 +39,10 @@ impl Renderer {
         self.stats.water_triangles = self.water_mesh.count as usize / 3;
         self.stats.visibility_ms = visibility_started.elapsed().as_secs_f64() * 1000.;
         #[cfg(not(target_arch = "wasm32"))]
-        self.prepare_lod(camera);
+        {
+            self.prepare_lod(camera);
+            (self.stats.far_land_triangles, self.stats.far_land_draws) = self.lod.drawn();
+        }
         #[cfg(debug_assertions)]
         if let Some(mut pipeline) = self.prism_terrain.take() {
             if pipeline.dimension == self.debug_dimension && !self.anaglyph {
@@ -57,7 +62,7 @@ impl Renderer {
         // the eye in the Nether; for the sky, from the eye to four fifths (0 for no sky).
         // A mod may move the land's fog (NoFog: from the eye to a thousand far planes);
         // the sky's stays, as it does in NoFog's setupFog.
-        // A mod's far land (`oxide.lod.set`) takes the fog out with it; the sky's stays.
+        // The land beyond the chunks takes the fog out with it; the sky's stays.
         #[cfg(not(target_arch = "wasm32"))]
         let land = self.lod_reach().unwrap_or(self.render_distance);
         #[cfg(target_arch = "wasm32")]
@@ -129,7 +134,7 @@ impl Renderer {
         }
     }
 
-    fn encode_scene(
+    pub(super) fn encode_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
@@ -188,7 +193,7 @@ impl Renderer {
                     .draw(&mut pass, &mut bound, &gpu.storage, range);
             }
         }
-        // The land a mod has drawn beyond the chunks, where there is none of them.
+        // The land beyond the chunks, where there is none of them.
         #[cfg(not(target_arch = "wasm32"))]
         self.lod.draw(&mut pass);
         // Sky draws just past all terrain depth, so opaque terrain rejects its fragments.

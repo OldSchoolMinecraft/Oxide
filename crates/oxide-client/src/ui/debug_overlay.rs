@@ -327,6 +327,17 @@ impl DebugOverlay {
             ),
             TEXT,
         ));
+        if stats.far_land_draws > 0 {
+            panel.push((
+                format!(
+                    "Far land: {} draws, {:.0}k tris, {:.2}ms",
+                    stats.far_land_draws,
+                    stats.far_land_triangles as f64 / 1000.,
+                    stats.far_land_ms
+                ),
+                TEXT,
+            ));
+        }
         let culling = stats.culling;
         panel.push((
             format!(

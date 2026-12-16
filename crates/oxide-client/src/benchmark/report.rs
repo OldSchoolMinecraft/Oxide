@@ -1,7 +1,7 @@
 //! The benchmark's JSON record and the rules that mark a run invalid.
 use super::{
-    Benchmark, HEIGHT, PASSES, Pass, SCHEMA, SCHEMA_VERSION, Summary,
-    WIDTH, Window, spread, system, utc,
+    Benchmark, HEIGHT, PASSES, Pass, SCHEMA, SCHEMA_VERSION, Summary, WIDTH, Window, spread,
+    system, utc,
 };
 use crate::{
     frame_metrics::{PHASE_NAMES, WAIT_PHASES},
@@ -83,6 +83,7 @@ fn pass_json(index: usize, pass: &Pass, summary: Summary, threads: usize) -> Val
             "visible_chunks": average(pass.visible_chunks),
             "terrain_draws": average(pass.terrain_draws),
             "terrain_triangles": average(pass.terrain_triangles),
+            "far_land_triangles": average(pass.far_land_triangles),
             "water_triangles": average(pass.water_triangles),
             "entities": average(pass.entities),
             "visible_entities": average(pass.visible_entities),
@@ -115,6 +116,8 @@ fn settings_json(s: &Settings) -> Value {
         "graphics_backend": s.graphics_backend.label(),
         "render_distance": s.render_distance,
         "local_chunk_budget": s.chunk_budget,
+        "view_chunks": s.view_chunks(),
+        "full_detail_chunks": s.far_land().map(|(_, full)| full),
         "fancy": s.fancy,
         "smooth_lighting": s.smooth_lighting,
         "clouds": s.clouds,

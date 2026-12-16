@@ -90,6 +90,9 @@ struct Options {
     /// Fly the benchmark's route, streaming the world, instead of turning above spawn.
     #[arg(long, requires = "benchmark")]
     benchmark_flight: bool,
+    /// Draw this many chunks in full in the benchmark, and the rest at less detail.
+    #[arg(long, value_name = "CHUNKS", requires = "benchmark")]
+    benchmark_full: Option<i32>,
     /// Local legacy resources or Minecraft/launcher directory for sounds and music.
     #[arg(long)]
     sounds: Option<PathBuf>,
@@ -206,6 +209,9 @@ fn main() -> Result<()> {
         let mut fixed = benchmark::settings(options.graphics_backend);
         if let Some(chunks) = options.benchmark_view {
             fixed.set_view_chunks(chunks);
+        }
+        if let Some(chunks) = options.benchmark_full {
+            fixed.set_full_chunks(chunks);
         }
         fixed
     } else {
@@ -520,6 +526,7 @@ fn main() -> Result<()> {
         mods,
         #[cfg(not(target_arch = "wasm32"))]
         mod_draw: Default::default(),
+        far_land: Default::default(),
         items: item_browser::ItemBrowser::new(&item_config),
         spc,
         wake: event_loop.create_proxy(),
@@ -707,6 +714,7 @@ struct App {
     /// What the mods draw, their maps being drawn, and whether a mod's screen is shown.
     #[cfg(not(target_arch = "wasm32"))]
     mod_draw: app::mods::Drawing,
+    far_land: app::far_land::FarLand,
     wake: EventLoopProxy<()>,
     minimap: minimap::Minimap,
     minimap_palette: minimap::Palette,

@@ -9,6 +9,7 @@ mod creative;
 mod editing;
 mod emotes;
 mod events;
+pub(crate) mod far_land;
 mod frame;
 mod game;
 pub(crate) mod gamepad;

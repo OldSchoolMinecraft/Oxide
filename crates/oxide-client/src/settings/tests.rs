@@ -208,11 +208,19 @@ fn render_distances_cycle_and_preserve_legacy_ids() -> Result<()> {
         assert_eq!(Settings::load(&path).view_chunks(), chunks);
     }
     let mut options = Settings::default();
-    for radius in [16, 20, 24, 28, 32, 2, 4, 8, 12] {
+    for radius in [16, 20, 24, 28, 32, 48, 64, 96, 128, 2, 4, 8, 12] {
         assert_eq!(options.view_chunks(), radius);
-        assert_eq!(options.distance(), (radius * 16) as f32);
-        assert_eq!(options.local_view(false), (radius, (radius + 2).max(9)));
-        assert_eq!(options.local_view(true), (16, 18));
+        // No more than 32 chunks are ever loaded, or drawn where they are all there is.
+        let loaded = radius.min(32);
+        assert_eq!(options.distance(), (loaded * 16) as f32);
+        assert_eq!(options.local_view(false), (loaded, (loaded + 2).max(9)));
+        // With land to draw past them, only those drawn in full are.
+        let full = radius.min(AUTO_FULL_CHUNKS);
+        assert_eq!(options.local_view(true), (full, (full + 2).max(9)));
+        assert_eq!(
+            options.far_land(),
+            (radius > AUTO_FULL_CHUNKS).then_some(((radius * 16) as f32, AUTO_FULL_CHUNKS))
+        );
         assert_eq!(
             options.label(Setting::RenderDistance),
             format!("Render Distance: {radius} chunks")
@@ -224,6 +232,32 @@ fn render_distances_cycle_and_preserve_legacy_ids() -> Result<()> {
     assert_eq!(options.view_chunks(), 16);
     std::fs::write(&path, "render_distance:255\n")?;
     assert_eq!(Settings::load(&path).view_chunks(), 16);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn full_detail_is_kept_and_leaves_no_far_land_where_it_covers_the_view() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-full-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    options.set_view_chunks(32);
+    assert_eq!(options.label(Setting::FullDetail), "Full Detail: Auto");
+    for full in &FULL_CHUNKS[1..] {
+        options.change(Setting::FullDetail);
+        assert_eq!(
+            options.label(Setting::FullDetail),
+            format!("Full Detail: {full} chunks")
+        );
+        assert_eq!(options.far_land(), (*full < 32).then_some((512., *full)));
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path), options);
+    }
+    // Drawn in full to its edge, the view is what it was before there was far land.
+    assert_eq!(options.local_view(true), (32, 34));
+    options.change(Setting::FullDetail);
+    assert_eq!(options.full_detail, 0);
+    std::fs::write(&path, "full_detail:200\n")?;
+    assert!(Settings::load(&path).far_land().is_none());
     std::fs::remove_file(path)?;
     Ok(())
 }

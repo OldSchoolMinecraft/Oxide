@@ -268,7 +268,7 @@ impl ApplicationHandler for App {
             self.remote = None;
             self.gui.active_mesh_threads = None;
         }
-        let far_land = self.far_land_drawn();
+        let far_land = self.far_land_wanted().is_some();
         if let Some(session) = &mut self.remote
             && session.is_local()
         {

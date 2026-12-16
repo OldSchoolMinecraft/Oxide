@@ -937,13 +937,15 @@ fn sample_sheet(layer: u32, uv: vec2<f32>) -> vec4<f32> {
     return textureLoad(skins,pixel,i32(layer),0);
 }
 
-// The land a mod has drawn beyond the chunks (`renderer/lod.rs`): faces in square tiles,
+// The land beyond the full-detail chunks (`renderer/lod.rs`): faces in square tiles,
 // each placed by its instance and textured from the terrain atlas as a chunk's faces are.
 // Not drawn where the mask has a chunk of the renderer's own.
 struct Lod {
     // The camera's chunk: its corner from the camera's rounded place, and its texel in the mask.
     chunk: vec4<f32>,
-    light: vec4<f32>,
+    // How bright each level of light is, and (x) the level of open daylight.
+    light: array<vec4<f32>, 4>,
+    day: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> lod: Lod;
 @group(1) @binding(3) var lod_mask: texture_2d<f32>;
@@ -961,58 +963,124 @@ struct LodVertex {
     // The atlas tile; 1 for the side of a grass block, which has an overlay; and for
     // water how many blocks deep it is, its bed's tile being the tint's red times 255.
     @location(5) @interpolate(flat) tile: vec3<u32>,
+    // As `from_chunk`, on the far side of the face it is on: for a curtain.
+    @location(6) beyond: vec2<f32>,
 }
+const LOD_SKIRT = 253u;
+const LOD_PLANT = 254u;
+const LOD_CURTAIN = 255u;
 @vertex
 fn vs_lod(@location(0) place: vec4<u32>, @location(1) tint: vec4<f32>,
     @location(2) info: vec4<u32>, @location(3) origin: vec4<f32>) -> LodVertex {
     var out: LodVertex;
-    // A corner is so many of its tile's cells along x and z, and so many eighths of a
+    // A corner is so many of its tile's cells along x and z, and so many 72nds of a
     // block high; the origin is the tile's corner, and how wide its cells are.
-    let local = vec3(f32(place.x) * origin.w, f32(place.z + place.w * 256u) / 8.0,
+    let local = vec3(f32(place.x) * origin.w, f32(place.z + place.w * 256u) / 72.0,
         f32(place.y) * origin.w);
     let relative = terrain_relative(vec3(origin.x, 0.0, origin.z), local);
     out.position = camera.relative_view_projection * vec4(relative, 1.0);
-    // A little behind a chunk's own faces where the two meet (depth is reversed).
-    out.position.z *= 0.9995;
     out.tint = tint.rgb;
-    out.shade = f32(info.y) / 255.0 * lod.light.x;
+    // The brighter of daylight and the torches' and lava's on it.
+    let level = max(u32(round(tint.a * 255.0)), u32(lod.day.x));
+    out.shade = f32(info.y) / 255.0 * lod.light[level / 4u][level % 4u];
     out.relative = relative;
     out.from_chunk = (origin.xz - camera.position.xz) - lod.chunk.xy + local.xz;
     // A tile's origin is whole blocks from the world's, so its own places do for the
-    // texture's. A side's texture hangs down from each block's top.
+    // texture's. A side's texture hangs down from each block's top. Which way the face
+    // looks is its place in `far_land::FACINGS`: north, west, up, east, south, down. A side
+    // between two chunks is its own cell's, so it is told apart a little way into that.
     out.uv = local.xz;
-    if info.z == 1u {out.uv = vec2(local.z, -local.y);}
-    if info.z == 2u {out.uv = vec2(local.x, -local.y);}
-    out.tile = vec3(info.x, select(0u, 1u, info.x == 3u && info.z != 0u), info.w);
+    var into = vec2(0.0);
+    switch info.z {
+        case 1u: {out.uv = vec2(local.z, -local.y); into.x = 0.02;}
+        case 3u: {out.uv = vec2(local.z, -local.y); into.x = -0.02;}
+        case 0u: {out.uv = vec2(local.x, -local.y); into.y = 0.02;}
+        case 4u: {out.uv = vec2(local.x, -local.y); into.y = -0.02;}
+        default: {}
+    }
+    // A plant stands in its cell, not on its edge.
+    if info.w == LOD_PLANT {into = vec2(0.0);}
+    out.beyond = out.from_chunk - into;
+    out.from_chunk += into;
+    let side = info.z != 2u && info.z != 5u;
+    out.tile = vec3(info.x, select(0u, 1u, info.x == 3u && side), info.w);
     return out;
 }
 fn lod_average(tile: u32) -> vec4<f32> {
     return textureLoad(lod_averages, vec2<i32>(i32(tile % 16u), i32(tile / 16u)), 0);
 }
+// A tile that reaches under the chunks drawn in full, or past where the fog is whole: the
+// fragments there are left out.
 @fragment
 fn fs_lod(in: LodVertex) -> @location(0) vec4<f32> {
-    // How many texels of the tile one pixel covers: past a few, the texture is noise, and
-    // the tile's average colour is drawn instead, more of it the farther off.
-    let texels = max(fwidth(in.uv.x), fwidth(in.uv.y)) * f32(textureDimensions(atlas, 0).x / 16u);
-    let far = smoothstep(4.0, 16.0, texels);
-    let chunk = floor(in.from_chunk / 16.0);
-    if all(abs(chunk) <= vec2(30.0)) {
-        let texel = (vec2<i32>(chunk) + vec2<i32>(lod.chunk.zw)) & vec2(63);
-        if textureLoad(lod_mask, texel, 0).r > 0.5 {discard;}
+    let color = lod_color(in);
+    if lod_full(in.from_chunk) {discard;}
+    if in.tile.z == LOD_CURTAIN {
+        // Seen only from a chunk drawn in full on the other side of it.
+        if !lod_full(in.beyond) {discard;}
+    } else if in.tile.z == LOD_SKIRT {
+        // And this only where there is none.
+        if lod_full(in.beyond) {discard;}
+    } else if in.tile.z == LOD_PLANT {
+        if sample_tile(in.tile.x, fract(in.uv)).a < 0.5 {discard;}
+    } else if lod_leaves(in.tile.x) {
+        // Where there is a gap in the leaves and one in those behind them.
+        if sample_tile(in.tile.x, fract(in.uv)).a < 0.5 && lod_behind(in).a < 0.5
+            && lod_flatness(in) < 0.5 {discard;}
     }
+    // Where the fog is whole the game's far plane would have cut the land off: the sky
+    // shows there, not a shape of the fog's colour.
+    if color.a >= 1.0 {discard;}
+    return vec4(color.rgb, 1.0);
+}
+// Whether the chunk there is drawn in full.
+fn lod_full(from_chunk: vec2<f32>) -> bool {
+    let chunk = floor(from_chunk / 16.0);
+    if any(abs(chunk) > vec2(31.0)) {return false;}
+    let texel = (vec2<i32>(chunk) + vec2<i32>(lod.chunk.zw)) & vec2(63);
+    return textureLoad(lod_mask, texel, 0).r > 0.5;
+}
+fn lod_leaves(tile: u32) -> bool {
+    return tile == 52u || tile == 132u;
+}
+// The leaves behind those at a place, seen through their gaps: the same picture elsewhere,
+// and behind that once more. A crown's edge is some three leaves thick.
+fn lod_behind(in: LodVertex) -> vec4<f32> {
+    let behind = sample_tile(in.tile.x, fract(in.uv + vec2(0.4375, 0.3125)));
+    if behind.a >= 0.5 {return behind;}
+    return sample_tile(in.tile.x, fract(in.uv + vec2(0.1875, 0.6875)));
+}
+// How many texels of the tile one pixel covers: past a few, the texture is noise, and the
+// tile's average colour is drawn instead, more of it the farther off.
+fn lod_flatness(in: LodVertex) -> f32 {
+    let texels = max(fwidth(in.uv.x), fwidth(in.uv.y)) * f32(textureDimensions(atlas, 0).x / 16u);
+    // The chunks drawn in full never do so: where the land takes over from them it is as
+    // theirs, and only some way on is it smoothed, with no line where that begins.
+    let reach = lod.day.y;
+    return smoothstep(4.0, 16.0, texels) * smoothstep(reach * 1.25, reach * 2.5, length(in.relative));
+}
+// Every other tile is drawn whole. With nothing left out, what lies behind is rejected by
+// its depth before it is shaded.
+@fragment
+fn fs_lod_whole(in: LodVertex) -> @location(0) vec4<f32> {
+    return vec4(lod_color(in).rgb, 1.0);
+}
+// The land's colour with the fog over it, and how much fog that is.
+fn lod_color(in: LodVertex) -> vec4<f32> {
+    let far = lod_flatness(in);
     let uv = fract(in.uv);
     var near: vec3<f32>;
     var flat_color: vec3<f32>;
-    if in.tile.z > 0u {
+    if in.tile.z > 0u && in.tile.z < LOD_SKIRT {
         // Water is blended over its bed, as a chunk's is drawn over what is under it. The
         // bed has what light Beta leaves it: three levels fewer for each block of water.
         let dark = min(f32(in.tile.z) * 3.0, 15.0) / 15.0;
         let light = (1.0 - dark) / (dark * 3.0 + 1.0) * 0.95 + 0.05;
-        let bed = lod_average(u32(round(in.tint.r * 255.0))).rgb * light;
+        let under = u32(round(in.tint.r * 255.0));
         let water = sample_tile(in.tile.x, uv);
         let average = lod_average(in.tile.x);
-        near = mix(bed, water.rgb, water.a);
-        flat_color = mix(bed, average.rgb, average.a);
+        near = mix(sample_tile(under, uv).rgb * light, water.rgb, water.a);
+        flat_color = mix(lod_average(under).rgb * light, average.rgb, average.a);
     } else if in.tile.y == 1u {
         // RenderBlocks' grass side: the dirt and its green edge, with the biome's grass
         // over the edge.
@@ -1022,15 +1090,18 @@ fn fs_lod(in: LodVertex) -> @location(0) vec4<f32> {
         flat_color = mix(lod_average(3u).rgb, average.rgb * in.tint, average.a);
     } else {
         let texel = sample_tile(in.tile.x, uv);
-        // Fancy leaves' holes, while they can be told apart.
-        if texel.a < 0.5 && far < 0.5 {discard;}
+        let average = lod_average(in.tile.x);
         near = texel.rgb * in.tint;
-        flat_color = lod_average(in.tile.x).rgb * in.tint;
+        flat_color = average.rgb * in.tint;
+        if lod_leaves(in.tile.x) {
+            // Through the gaps in Fancy's leaves are the leaves behind them: a crown here
+            // is its outside alone.
+            let behind = lod_behind(in);
+            let filled = mix(average.rgb, behind.rgb, step(0.5, behind.a)) * 0.8;
+            near = mix(filled, texel.rgb, step(0.5, texel.a)) * in.tint;
+        }
     }
     let color = mix(near, flat_color, far) * in.shade;
     let fog = fog_amount(length(in.relative));
-    // Where the fog is whole the game's far plane would have cut the land off: the sky
-    // shows there, not a shape of the fog's colour.
-    if fog >= 1.0 {discard;}
-    return vec4(mix(color, camera.fog.rgb, fog), 1.0);
+    return vec4(mix(color, camera.fog.rgb, fog), fog);
 }

@@ -10,9 +10,30 @@ use winit::keyboard::KeyCode;
 
 static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The first four IDs are the saved Far, Normal, Short and Tiny options.
+/// The most chunks to each side the game loads and draws in full. Past it there is only the
+/// land at less detail (`far_land`), in singleplayer's Overworld.
 pub(crate) const MAX_VIEW_CHUNKS: i32 = 32;
-const VIEW_CHUNKS: [i32; 9] = [16, 8, 4, 2, 12, 20, 24, 28, MAX_VIEW_CHUNKS];
+/// The first four IDs are the saved Far, Normal, Short and Tiny options.
+const VIEW_CHUNKS: [i32; 13] = [
+    16,
+    8,
+    4,
+    2,
+    12,
+    20,
+    24,
+    28,
+    MAX_VIEW_CHUNKS,
+    48,
+    64,
+    96,
+    128,
+];
+/// How much of the view is drawn in full where the rest can be drawn at less detail. The
+/// first is Auto.
+const FULL_CHUNKS: [i32; 7] = [AUTO_FULL_CHUNKS, 8, 12, 16, 20, 24, MAX_VIEW_CHUNKS];
+/// Auto's: see DocOps docs/PERFORMANCE.md, "Far land built in", for what it was chosen by.
+const AUTO_FULL_CHUNKS: i32 = 12;
 pub(crate) const KEEP_EXTRA_CHUNKS: i32 = 2;
 
 /// Offline mode (`--offline`): nothing is downloaded, neither textures nor sounds.
@@ -117,6 +138,7 @@ pub enum Setting {
     GpuPreference,
     Clouds,
     EntityShadows,
+    FullDetail,
     GraphicsQuality,
     CloudHeight,
     Fov,
@@ -299,8 +321,9 @@ impl Setting {
         Self::Fullscreen,
         Self::VSync,
     ];
-    pub const PERFORMANCE: [Self; 13] = [
+    pub const PERFORMANCE: [Self; 14] = [
         Self::RenderDistance,
+        Self::FullDetail,
         Self::MeshThreads,
         Self::ChunkBudget,
         Self::GpuPreference,
@@ -481,6 +504,8 @@ pub struct Settings {
     pub chunk_uploads: u8,
     pub mesh_threads: u8,
     pub chunk_budget: u8,
+    /// How much of the view is drawn in full: its place in `FULL_CHUNKS`.
+    pub full_detail: u8,
     pub prefer_integrated_gpu: bool,
     pub clouds: bool,
     pub entity_shadows: bool,
@@ -713,6 +738,7 @@ impl Default for Settings {
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
+            full_detail: 0,
             prefer_integrated_gpu: false,
             clouds: true,
             entity_shadows: true,
@@ -916,6 +942,13 @@ impl Settings {
             .unwrap_or(16)
     }
 
+    /// Chooses how much is drawn in full, nearest to `chunks`.
+    pub fn set_full_chunks(&mut self, chunks: i32) {
+        self.full_detail = (1..FULL_CHUNKS.len())
+            .min_by_key(|&id| (FULL_CHUNKS[id] - chunks).abs())
+            .unwrap_or(0) as u8;
+    }
+
     /// Chooses the render distance nearest to `chunks`.
     pub fn set_view_chunks(&mut self, chunks: i32) {
         self.render_distance = (0..VIEW_CHUNKS.len())
@@ -923,14 +956,27 @@ impl Settings {
             .unwrap_or(0) as u8;
     }
 
+    /// How far the chunks are drawn, in blocks, where they are all there is.
     pub fn distance(&self) -> f32 {
-        (self.view_chunks() * 16) as f32
+        (self.view_chunks().min(MAX_VIEW_CHUNKS) * 16) as f32
     }
 
-    /// Distant Lands owns terrain past Far. Its fog setting must not shrink
-    /// the full-resolution chunks or their retention window.
+    /// How far the view goes, in blocks, and how many chunks of it to each side are drawn in
+    /// full, if the land past them is to be drawn at less detail. None where the whole view
+    /// is drawn in full.
+    pub fn far_land(&self) -> Option<(f32, i32)> {
+        let full = FULL_CHUNKS[usize::from(self.full_detail).min(FULL_CHUNKS.len() - 1)];
+        let view = self.view_chunks();
+        (view > full).then_some(((view * 16) as f32, full))
+    }
+
+    /// The chunks singleplayer loads to each side of the player's, and those it keeps:
+    /// fewer where `far_land` draws the rest of the view.
     pub fn local_view(&self, far_land: bool) -> (i32, i32) {
-        let view = if far_land { 16 } else { self.view_chunks() };
+        let view = match self.far_land().filter(|_| far_land) {
+            Some((_, full)) => full,
+            None => self.view_chunks().min(MAX_VIEW_CHUNKS),
+        };
         let retention = match self.chunk_budget {
             1 => 9,
             2 => 11,
@@ -1114,6 +1160,10 @@ impl Settings {
             ),
             Graphics => format!("Graphics: {}", if self.fancy { "Fancy" } else { "Fast" }),
             RenderDistance => format!("Render Distance: {} chunks", self.view_chunks()),
+            FullDetail => match self.full_detail {
+                0 => "Full Detail: Auto".into(),
+                id => format!("Full Detail: {} chunks", FULL_CHUNKS[usize::from(id)]),
+            },
             SmoothLighting => format!("Smooth Lighting: {}", on(self.smooth_lighting)),
             Anaglyph => format!("3D Anaglyph: {}", on(self.anaglyph)),
             ViewBobbing => format!("View Bobbing: {}", on(self.view_bobbing)),
@@ -1289,6 +1339,9 @@ impl Settings {
             ChunkUploads => self.chunk_uploads = self.chunk_uploads % 8 + 1,
             MeshThreads => self.mesh_threads = (self.mesh_threads + 1) % 9,
             ChunkBudget => self.chunk_budget = (self.chunk_budget + 1) % 4,
+            FullDetail => {
+                self.full_detail = (self.full_detail + 1) % FULL_CHUNKS.len() as u8;
+            }
             GpuPreference => self.prefer_integrated_gpu = !self.prefer_integrated_gpu,
             Clouds => self.clouds = !self.clouds,
             EntityShadows => self.entity_shadows = !self.entity_shadows,
@@ -1460,6 +1513,7 @@ impl Settings {
         number!(chunk_uploads, 8);
         number!(mesh_threads, 8);
         number!(chunk_budget, 3);
+        number!(full_detail, FULL_CHUNKS.len() as u8 - 1);
         boolean!(prefer_integrated_gpu, "prefer_integrated_gpu");
         boolean!(clouds, "clouds");
         boolean!(entity_shadows, "entity_shadows");
@@ -1740,6 +1794,7 @@ impl Settings {
             chunk_uploads,
             mesh_threads,
             chunk_budget,
+            full_detail,
             prefer_integrated_gpu,
             clouds,
             entity_shadows,

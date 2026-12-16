@@ -32,6 +32,7 @@ impl App {
         self.build_effects(&view, now);
         self.gui.minimap_access = self.multiplayer_minimap_access();
         self.mods_frame(&view, f64::from(dt));
+        self.update_far_land(&view);
         self.build_ui(&view, now);
         // The textures of the emote models this frame's meshes drew for the first time.
         if let Some(renderer) = &mut self.renderer {

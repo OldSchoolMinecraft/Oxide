@@ -300,7 +300,7 @@ impl Vm {
         weather::install(&lua, &oxide, &context)?;
         sky::install(&lua, &oxide, &context)?;
         fog::install(&lua, &oxide, &context)?;
-        lod::install(&lua, &oxide, &context)?;
+        lod::install(&lua, &oxide)?;
         camera::install(&lua, &oxide, &context)?;
         let canvas = ui::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {
