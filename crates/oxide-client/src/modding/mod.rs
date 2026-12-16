@@ -11,3 +11,4 @@ pub mod mod_sky;
 pub mod mod_store;
 pub mod mod_ui;
 pub mod mod_weather;
+pub mod mod_world;

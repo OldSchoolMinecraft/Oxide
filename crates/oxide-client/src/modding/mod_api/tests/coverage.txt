@@ -1,0 +1,110 @@
+has|return oxide.has("ui") and not oxide.has("nonsense")
+blocked|return oxide.blocked("ui") == nil
+events.on|return type(oxide.events.on("tick", function() end)) == "number"
+events.off|return oxide.events.off(oxide.events.on("tick", function() end)) and not oxide.events.off(99999)
+events.emit|return oxide.events.emit("hello", { 1, 2 })
+timer.after|return type(oxide.timer.after(1, function() end)) == "number"
+timer.every|return type(oxide.timer.every(1, function() end)) == "number"
+timer.cancel|return oxide.timer.cancel(oxide.timer.after(1, function() end)) and not oxide.timer.cancel(99999)
+timer.now|return oxide.timer.now() == 12.5
+log.info|oxide.log.info("a", 1) return true
+log.warn|oxide.log.warn("b") return true
+log.error|oxide.log.error("c") return true
+storage.get|return oxide.storage.get("nothing") == nil
+storage.set|oxide.storage.set("k", { a = 1 }) return oxide.storage.get("k").a == 1
+storage.delete|oxide.storage.set("gone", 1) oxide.storage.delete("gone") return oxide.storage.get("gone") == nil
+storage.keys|oxide.storage.set("one", 1) return table.find(oxide.storage.keys(), "one") ~= nil
+client.version|return #oxide.client.version() > 0
+client.platform|return #oxide.client.platform() > 0
+client.username|return oxide.client.username() == "Steve"
+client.window_size|local w, h = oxide.client.window_size() return w == 854 and h == 480
+client.gui_size|local w, h = oxide.client.gui_size() return w == 427 and h == 240
+client.screen|return oxide.client.screen() == nil
+client.in_world|return oxide.client.in_world()
+client.singleplayer|return oxide.client.singleplayer() == false
+client.server|return oxide.client.server() == "play.example"
+client.world|return oxide.client.world() == nil
+client.gui_scale|return oxide.client.gui_scale() == 2
+client.debug_shown|return oxide.client.debug_shown() == false
+input.bind|oxide.input.bind({ id = "k", default = "K" }, function() end) return true
+input.is_down|return oxide.input.is_down("forward") == true and not oxide.input.is_down("jump")
+input.key|oxide.input.bind({ id = "j" }, function() end) return oxide.input.key("j") == nil
+input.set_key|oxide.input.bind({ id = "l" }, function() end) return oxide.input.set_key("l", "L") == true and oxide.input.key("l") == "L"
+player.position|local x, y, z = oxide.player.position() return x == 8.5 and y == 65 and z == 8.5
+player.look|return select("#", oxide.player.look()) == 2
+player.velocity|return select("#", oxide.player.velocity()) == 3
+player.on_ground|return oxide.player.on_ground() == true
+player.health|return oxide.player.health() == 20
+player.dimension|return oxide.player.dimension() == 0
+player.sneaking|return oxide.player.sneaking() == false
+player.set_sneaking|oxide.player.set_sneaking(true) oxide.player.set_sneaking(nil) return true
+player.sprinting|return oxide.player.sprinting() == false
+player.set_sprinting|oxide.player.set_sprinting(true) oxide.player.set_sprinting(nil) return true
+player.flying|return oxide.player.flying() == false
+player.can_fly|return oxide.player.can_fly() == true
+player.set_flying|return oxide.player.set_flying(true)
+player.set_movement|oxide.player.set_movement({ speed = 2, fly = true }) oxide.player.set_movement(nil) return true
+chat.print|oxide.chat.print("hi") return true
+chat.send|return oxide.chat.send("hi") == true
+ui.hud|oxide.ui.hud("layer", function() end) return true
+ui.remove_hud|oxide.ui.hud("gone", function() end) return oxide.ui.remove_hud("gone") and not oxide.ui.remove_hud("gone")
+ui.open|return oxide.ui.open({})
+ui.close|oxide.ui.open({}) return oxide.ui.close() and not oxide.ui.close()
+ui.is_open|return oxide.ui.is_open() == false
+ui.form|return oxide.ui.form({ widgets = { { type = "button", id = "b", text = "B" } } }):get("b").text == "B"
+assets.image|return oxide.assets.image("dot.png").width == 16
+assets.game|return oxide.assets.game("gui").width == 256
+assets.font|return oxide.assets.font("dot.png", { columns = 2, rows = 2, chars = "abcd" }):measure("ab") > 0
+assets.model|return oxide.assets.model("cube.geo.json").faces == 6
+assets.text|return oxide.assets.text("data.json") == "[1, 2]"
+assets.json|return oxide.assets.json("data.json")[2] == 2
+assets.tile|return oxide.assets.tile("dot.png") > 0
+world.block|return oxide.world.block(8, 64, 8) == 1
+world.light|return select("#", oxide.world.light(8, 65, 8)) == 2
+world.brightness|return oxide.world.brightness(8, 65, 8) == 1
+world.weather|return oxide.world.weather() == 0.5
+world.time|return oxide.world.time() == 6000
+world.biome|return type(oxide.world.biome(8, 8)) == "string"
+world.height|return oxide.world.height(8, 8) == 65
+world.raycast|return oxide.world.raycast(8.5, 70, 8.5, 0, -1, 0, 10).y == 64
+world.boxes|return #oxide.world.boxes(8, 64, 8) == 1
+world.collides|return oxide.world.collides(8, 64, 8, 9, 65, 9) == true
+world.map|return oxide.world.map(64):render({ x = 0, y = 64, z = 0 })
+blocks.model|oxide.blocks.model(18, { cross = { size = 0.7 } }) return true
+blocks.shape|oxide.blocks.shape(50, { boxes = { { 0, 0, 0, 1, 0.5, 1, tile = 4 } } }) return true
+blocks.light|oxide.blocks.light(50, 0xFF0000) return true
+blocks.glow|oxide.blocks.glow(50, 0xFF0000, 5) return true
+blocks.shading|oxide.blocks.shading({ bottom = 1 }) oxide.blocks.shading(nil) return true
+blocks.on_display_tick|oxide.blocks.on_display_tick({ 50 }, function() end) return true
+particles.spawn|return oxide.particles.spawn({ x = 8, y = 65, z = 8, tile = 4 }) and oxide.particles.spawn({ x = 8, y = 65, z = 8, image = oxide.assets.image("dot.png") })
+audio.play|return oxide.audio.play("random.click")
+audio.play_file|return oxide.audio.play_file("beep.ogg", { pitch = 2 })
+audio.loop|oxide.audio.loop("beep.ogg"):stop() return true
+weather.set|oxide.weather.set(nil) return true
+weather.here|return oxide.weather.here() == nil
+sky.set|oxide.sky.set(nil) return true
+sky.draw|oxide.sky.draw(nil) return true
+fog.set|oxide.fog.set(0, 10) oxide.fog.set() return true
+lod.set|oxide.lod.set({ distance = 1 }) return true
+lod.progress|return oxide.lod.progress() == 0
+camera.project|return type(oxide.camera.project(18.5, 66, 8.5)) == "number"
+camera.position|local x = oxide.camera.position() return x == 8.5
+camera.direction|local x = oxide.camera.direction() return x > 0.99
+camera.set|oxide.camera.set({ fov = 0.5, perspective = "back" }) oxide.camera.set(nil) return true
+camera.shake|return oxide.camera.shake(1, 0.5)
+render.world|oxide.render.world("marks", function() end) return true
+render.remove|oxide.render.world("gone", function() end) return oxide.render.remove("gone") and not oxide.render.remove("gone")
+entities.list|return oxide.entities.list()[1].name == "Alex"
+inventory.slots|return oxide.inventory.slots()[36].id == 50
+inventory.selected|return oxide.inventory.selected() == 1
+inventory.held|return oxide.inventory.held().name == "Torch"
+inventory.cursor|return oxide.inventory.cursor() == nil
+inventory.window|return oxide.inventory.window() == nil
+inventory.item|return oxide.inventory.item(1).name == "Stone"
+anim.play|return oxide.anim.play("wave") and not oxide.anim.play("no such emote")
+anim.stop|return oxide.anim.stop()
+anim.playing|return oxide.anim.playing() == "bow"
+anim.list|return oxide.anim.list()[1].id == "wave"
+mods.list|return oxide.mods.list()[1].id == "test.mod"
+mods.export|oxide.mods.export("f", function() end) oxide.mods.export("f", nil) return true
+mods.call|return not pcall(oxide.mods.call, "nobody", "f")

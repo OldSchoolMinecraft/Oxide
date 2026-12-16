@@ -6,6 +6,7 @@
 //! source text is ever compiled; and Luau's sandbox mode makes every library read-only. The
 //! API holds no file, network or process access at all, so there is nothing to reach.
 
+mod anim;
 mod assets;
 mod audio;
 mod blocks;
@@ -16,9 +17,13 @@ mod convert;
 mod core;
 mod fog;
 mod input;
+mod inventory;
 mod lod;
+mod models;
+mod mods;
 mod player;
 pub mod registry;
+mod render;
 mod sky;
 mod storage;
 mod ui;
@@ -39,9 +44,11 @@ use mlua::{
 };
 
 use super::{
-    mod_events::{Event, HostView, ModState},
+    mod_events::{Event, HostView, ModState, WorldView},
     mod_pack::Pack,
 };
+use crate::terrain::Terrain;
+pub use mods::Peers;
 
 /// Why a call into a mod failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,10 +111,12 @@ struct Timer {
 #[derive(Default)]
 struct Callbacks {
     next_handle: u32,
-    handlers: Vec<(u32, &'static str, Function)>,
+    handlers: Vec<(u32, String, Function)>,
     timers: Vec<Timer>,
     bindings: Vec<(String, Function)>,
     hud: Vec<(String, Function)>,
+    /// The layers drawn in the world.
+    world: Vec<(String, Function)>,
     screen: Option<Screen>,
     /// The blocks whose display ticks the mod listens for, and what hears of them.
     display: Vec<(Vec<u8>, Function)>,
@@ -158,15 +167,50 @@ struct Context {
     images: Rc<BTreeMap<String, Arc<Vec<u8>>>>,
     /// And its sounds.
     sounds: Rc<BTreeMap<String, Arc<Vec<u8>>>>,
+    /// Its scripts, and after an `@` its texts.
+    scripts: Rc<BTreeMap<String, String>>,
     target: Rc<Cell<Target>>,
+    /// The blocks near the player as a terrain, for the game's own rays and shapes: made
+    /// when one is first asked for, and kept while the view holds the same blocks.
+    terrain: Rc<RefCell<Option<KeptTerrain>>>,
+}
+
+/// The blocks of a view, and the terrain made of them.
+type KeptTerrain = (Arc<WorldView>, Rc<Terrain>);
+
+impl Context {
+    /// A `.json`, `.csv` or `.lang` file of the pack, by its path under `assets/`.
+    fn text(&self, name: &str) -> Option<&str> {
+        self.scripts.get(&format!("@{name}")).map(String::as_str)
+    }
+
+    /// The blocks near the player as the game's rays and collisions read them. `None`
+    /// outside a world and until the game has filled them in.
+    fn terrain(&self) -> Option<Rc<Terrain>> {
+        self.state.borrow_mut().reads_world = true;
+        let view = self.view.borrow();
+        let world = view.blocks.as_ref().filter(|_| view.in_world)?;
+        let mut kept = self.terrain.borrow_mut();
+        if let Some((of, terrain)) = &*kept
+            && Arc::ptr_eq(of, world)
+        {
+            return Some(terrain.clone());
+        }
+        let mut terrain = Terrain::empty();
+        terrain.chunks = world.chunks.clone();
+        let terrain = Rc::new(terrain);
+        *kept = Some((world.clone(), terrain.clone()));
+        Some(terrain)
+    }
 }
 
 pub struct Vm {
     context: Context,
     /// The table the entry script returned: `init` and `shutdown`.
     module: Option<Table>,
-    /// The `d` a draw callback is given.
+    /// The `d` a draw callback is given, and the `w` of one that draws in the world.
     canvas: Table,
+    world_canvas: Table,
     deadline: Rc<Cell<Option<Instant>>>,
     late: Rc<Cell<bool>>,
     /// The turns of loops and calls the script has made in the call it is in.
@@ -177,8 +221,14 @@ pub struct Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        // The registered functions go before the VM they belong to.
+        // The registered functions go before the VM they belong to, and so do those the
+        // other mods could call.
         *self.context.callbacks.borrow_mut() = Callbacks::default();
+        let (id, peers) = {
+            let state = self.context.state.borrow();
+            (state.id.clone(), state.peers.clone())
+        };
+        peers.leave(&id, &self.deadline);
     }
 }
 
@@ -256,7 +306,9 @@ impl Vm {
             callbacks: Rc::default(),
             images: Rc::new(pack.images.clone()),
             sounds: Rc::new(pack.sounds.clone()),
+            scripts: Rc::new(pack.scripts.clone()),
             target: Rc::new(Cell::new(Target::Hud)),
+            terrain: Rc::default(),
         };
         let globals = lua.globals();
         for name in ["loadstring", "getfenv", "setfenv", "newproxy", "gcinfo"] {
@@ -280,10 +332,9 @@ impl Vm {
                 ))),
             })?,
         )?;
-        let scripts: Rc<BTreeMap<String, String>> = Rc::new(pack.scripts.clone());
         globals.raw_set(
             "require",
-            require(&lua, &pack.manifest.id, scripts.clone())?,
+            require(&lua, &pack.manifest.id, context.scripts.clone())?,
         )?;
         let oxide = lua.create_table()?;
         core::install(&lua, &oxide, &context)?;
@@ -302,7 +353,23 @@ impl Vm {
         fog::install(&lua, &oxide, &context)?;
         lod::install(&lua, &oxide)?;
         camera::install(&lua, &oxide, &context)?;
+        inventory::install(&lua, &oxide, &context)?;
+        anim::install(&lua, &oxide, &context)?;
+        {
+            let state = context.state.borrow();
+            let clock = mods::Clock {
+                lua: lua.weak(),
+                deadline: deadline.clone(),
+                late: late.clone(),
+                turns: turns.clone(),
+            };
+            (state.peers).join(&state.id, &state.name, &state.version, clock);
+        }
+        mods::install(&lua, &oxide, &context)?;
+        render::install(&lua, &oxide, &context)?;
+        ui::install_forms(&lua, &oxide)?;
         let canvas = ui::canvas(&lua, &context)?;
+        let world_canvas = render::canvas(&lua, &context)?;
         oxide.for_each(|_: Value, value: Value| {
             if let Value::Table(namespace) = value {
                 namespace.set_readonly(true);
@@ -317,6 +384,7 @@ impl Vm {
             context,
             module: None,
             canvas,
+            world_canvas,
             deadline,
             late,
             turns,
@@ -464,6 +532,38 @@ impl Vm {
                     }
                     self.call(&handler, details, budget, errors);
                 }
+                Event::Respawn => self.call(&handler, (), budget, errors),
+                Event::Dimension(dimension) => self.call(&handler, *dimension, budget, errors),
+                Event::Resize(width, height) => {
+                    self.call(&handler, (*width, *height), budget, errors);
+                }
+                Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) => {
+                    self.call(&handler, (*x, *z), budget, errors);
+                }
+                Event::BlockChanged { at, now, before } => {
+                    let [x, y, z] = *at;
+                    self.call(
+                        &handler,
+                        (x, y, z, now.0, now.1, before.0, before.1),
+                        budget,
+                        errors,
+                    );
+                }
+                Event::EntityAdded(entity) => {
+                    if let Ok(row) = world::entity_row(&self.lua, entity) {
+                        self.call(&handler, row, budget, errors);
+                    }
+                }
+                Event::EntityRemoved(id) => self.call(&handler, *id, budget, errors),
+                Event::EmoteStarted(id) | Event::EmoteEnded(id) => {
+                    self.call(&handler, id.as_str(), budget, errors);
+                }
+                // Each handler has a copy of its own.
+                Event::Message { data, .. } => {
+                    if let Ok(data) = convert::from_json(&self.lua, data) {
+                        self.call(&handler, data, budget, errors);
+                    }
+                }
             }
         }
     }
@@ -537,6 +637,25 @@ impl Vm {
 
     pub fn draws(&self) -> bool {
         !self.context.callbacks.borrow().hud.is_empty()
+    }
+
+    pub fn draws_world(&self) -> bool {
+        !self.context.callbacks.borrow().world.is_empty()
+    }
+
+    /// Runs the mod's layers in the world, which fill its world list.
+    pub fn draw_world(&self, budget: &mut Budget, errors: &mut Vec<CallError>) {
+        let layers: Vec<Function> = self
+            .context
+            .callbacks
+            .borrow()
+            .world
+            .iter()
+            .map(|(_, function)| function.clone())
+            .collect();
+        for layer in layers {
+            self.call(&layer, &self.world_canvas, budget, errors);
+        }
     }
 
     /// Runs the mod's HUD layers, which fill its draw list.

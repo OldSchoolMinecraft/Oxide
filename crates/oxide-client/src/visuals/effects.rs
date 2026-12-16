@@ -183,6 +183,22 @@ impl ModLoop {
         }
     }
 }
+/// A sound of a mod's own, on its way to being played (`oxide.audio.play_file`).
+#[cfg(not(target_arch = "wasm32"))]
+struct ModClip {
+    key: String,
+    ready: std::sync::mpsc::Receiver<LoopClip>,
+    /// How loud, how fast, where, and from where it is heard.
+    plays: Vec<(f32, f32, DVec3, DVec3)>,
+}
+/// Decoded sounds of mods kept at a time, and how long one may last.
+#[cfg(not(target_arch = "wasm32"))]
+const MOD_CLIPS: usize = 64;
+#[cfg(not(target_arch = "wasm32"))]
+const MOD_CLIP_LENGTH: std::time::Duration = std::time::Duration::from_secs(30);
+/// What the names of mods' own sounds begin with; no sound of the game's has a colon.
+#[cfg(not(target_arch = "wasm32"))]
+const MOD_CLIP_PREFIX: &str = "mod:";
 /// A record playing in a jukebox.
 struct Record {
     sink: Sink,
@@ -222,6 +238,9 @@ pub struct Effects {
     loading: Vec<(u32, std::sync::mpsc::Receiver<LoopClip>, f32, f32)>,
     /// Those of them that are rain.
     rain_loops: std::collections::BTreeSet<u32>,
+    /// The mods' own sounds still being decoded, each with the plays that wait for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod_clips: Vec<ModClip>,
     volumes: Volumes,
     music: Vec<PathBuf>,
     music_sink: Option<Sink>,
@@ -333,6 +352,8 @@ impl Effects {
             loops: BTreeMap::new(),
             loading: Vec::new(),
             rain_loops: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            mod_clips: Vec::new(),
             volumes: Volumes([1.; Category::ALL.len()]),
             music,
             music_sink: None,
@@ -718,6 +739,83 @@ impl Effects {
         }
     }
 
+    /// Plays a sound of a mod's own once, among the ambient sounds. `name` is the host's for
+    /// the clip. The first time, it is decoded on a thread and heard when that is done.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn play_clip(
+        &mut self,
+        name: &str,
+        clip: &std::sync::Arc<Vec<u8>>,
+        (volume, pitch): (f32, f32),
+        position: DVec3,
+        listener: DVec3,
+    ) {
+        if self.audio.is_none() {
+            return;
+        }
+        let key = format!("{MOD_CLIP_PREFIX}{name}");
+        if self.sounds.contains_key(&key) {
+            self.sound_of(Category::Ambient, &key, volume, pitch, position, listener);
+            return;
+        }
+        if let Some(waiting) = self.mod_clips.iter_mut().find(|clip| clip.key == key) {
+            if waiting.plays.len() < 8 {
+                waiting.plays.push((volume, pitch, position, listener));
+            }
+            return;
+        }
+        let (send, ready) = std::sync::mpsc::channel();
+        let bytes = clip.clone();
+        let spawned = std::thread::Builder::new()
+            .name("mod-sound".into())
+            .spawn(move || {
+                if let Some(source) = decode_clip(bytes.to_vec()) {
+                    let (channels, rate) = (source.channels(), source.sample_rate());
+                    let _ = send.send(rodio::buffer::SamplesBuffer::new(
+                        channels,
+                        rate,
+                        source.take_duration(MOD_CLIP_LENGTH).collect::<Vec<_>>(),
+                    ));
+                }
+            });
+        if spawned.is_ok() {
+            self.mod_clips.push(ModClip {
+                key,
+                ready,
+                plays: vec![(volume, pitch, position, listener)],
+            });
+        }
+    }
+
+    /// Plays the mods' sounds that have finished decoding.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_clips(&mut self) {
+        for mut waiting in std::mem::take(&mut self.mod_clips) {
+            match waiting.ready.try_recv() {
+                Ok(clip) => {
+                    let held = |name: &String| name.starts_with(MOD_CLIP_PREFIX);
+                    if self.sounds.keys().filter(|name| held(name)).count() >= MOD_CLIPS {
+                        self.sounds.retain(|name, _| !held(name));
+                    }
+                    self.sounds.insert(waiting.key.clone(), vec![clip]);
+                    for (volume, pitch, position, listener) in std::mem::take(&mut waiting.plays) {
+                        self.sound_of(
+                            Category::Ambient,
+                            &waiting.key,
+                            volume,
+                            pitch,
+                            position,
+                            listener,
+                        );
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.mod_clips.push(waiting),
+                // It could not be decoded.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+    }
+
     /// How loud a mod's looping sound is beside the volume of its category (the weather for
     /// rain, the ambient sounds for any other), and how fast it plays.
     /// At no volume it is paused.
@@ -833,6 +931,8 @@ impl Effects {
     pub fn advance(&mut self, _dt: f32) {
         self.poll_download();
         self.poll_loops();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_clips();
         self.sinks.retain(|active| !active.sink.empty());
     }
     pub fn world(

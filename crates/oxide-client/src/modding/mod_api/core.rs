@@ -3,11 +3,22 @@
 
 use mlua::{Function, Lua, Table, Value, Variadic};
 
-use super::{Context, Timer, registry};
+use super::{Context, Timer, convert, registry};
 use crate::modding::{
-    mod_events::{EVENTS, LOG_RATE, Level, MAX_SUBSCRIPTIONS, MAX_TIMERS},
-    mod_pack::API_VERSION,
+    mod_events::{
+        EVENTS, LOG_RATE, Level, MAX_COMMANDS, MAX_SUBSCRIPTIONS, MAX_TIMERS, ModCommand,
+    },
+    mod_pack::{API_VERSION, valid_id},
 };
+
+/// Whether `name` is the part of a mod's own event after its id.
+fn event_word(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
 
 pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
     let api = lua.create_table()?;
@@ -40,12 +51,16 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     events.raw_set(
         "on",
         lua.create_function(move |_, (name, function): (String, Function)| {
-            let Some(name) = EVENTS.iter().copied().find(|event| *event == name) else {
+            // Another mod's events are its id, a colon and a name: it need not be running.
+            let theirs = name
+                .split_once(':')
+                .is_some_and(|(id, name)| valid_id(id) && event_word(name));
+            if !theirs && !EVENTS.contains(&name.as_str()) {
                 return Err(mlua::Error::runtime(format!(
-                    "there is no event \"{name}\"; the events are {}",
+                    "there is no event \"{name}\"; the events are {}, and other mods' as \"their.id:event\"",
                     EVENTS.join(", ")
                 )));
-            };
+            }
             let mut callbacks = callbacks.borrow_mut();
             if callbacks.handlers.len() >= MAX_SUBSCRIPTIONS {
                 return Err(mlua::Error::runtime(format!(
@@ -65,6 +80,25 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             let before = callbacks.handlers.len();
             callbacks.handlers.retain(|(other, _, _)| *other != handle);
             Ok(callbacks.handlers.len() != before)
+        })?,
+    )?;
+    let telling = context.clone();
+    events.raw_set(
+        "emit",
+        lua.create_function(move |_, (name, data): (String, Value)| {
+            if !event_word(&name) {
+                return Err(mlua::Error::runtime(
+                    "a mod's event has a name of 1 to 64 letters, digits, _, - and dots; its id is put before it",
+                ));
+            }
+            let data = convert::to_json(&data)?;
+            let mut state = telling.state.borrow_mut();
+            if state.commands.len() >= MAX_COMMANDS {
+                return Ok(false);
+            }
+            let name = format!("{}:{name}", state.id);
+            state.commands.push(ModCommand::Emit(name, data));
+            Ok(true)
         })?,
     )?;
     oxide.raw_set("events", events)?;

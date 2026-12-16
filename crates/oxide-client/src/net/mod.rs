@@ -5,6 +5,7 @@ pub mod auto_login;
 pub mod discord;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hydra;
+pub mod hydra_flags;
 pub mod network;
 pub mod protocol;
 pub mod server_directory;

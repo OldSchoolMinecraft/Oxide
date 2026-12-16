@@ -5,7 +5,10 @@
 
 use mlua::{AnyUserData, Function, Lua, Table, Value};
 
-use super::{Context, Screen, Target, assets::Handle};
+use super::{
+    Context, Screen, Target,
+    assets::{FontHandle, Handle},
+};
 use crate::modding::{
     mod_events::{MAX_COMMANDS, MAX_HUD_LAYERS, ModCommand},
     mod_ui::{self, DrawList},
@@ -100,6 +103,28 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     oxide.raw_set("ui", ui)
 }
 
+/// `oxide.ui.form`: a screen of buttons, fields and lists. It is written in Luau over the
+/// same functions every mod has, and runs in the mod's own VM.
+pub(super) fn install_forms(lua: &Lua, oxide: &Table) -> mlua::Result<()> {
+    let forms: Function = lua
+        .load(include_str!("forms.luau"))
+        .set_name("=oxide/forms")
+        .set_mode(mlua::chunk::ChunkMode::Text)
+        .eval()?;
+    let ui: Table = oxide.raw_get("ui")?;
+    ui.raw_set("form", forms.call::<Function>(oxide)?)
+}
+
+fn font(value: Option<AnyUserData>) -> mlua::Result<Option<std::rc::Rc<mod_ui::Font>>> {
+    value
+        .map(|data| {
+            data.borrow::<FontHandle>()
+                .map(|handle| handle.font.clone())
+                .map_err(|_| mlua::Error::runtime("a font is what oxide.assets.font returned"))
+        })
+        .transpose()
+}
+
 /// The list a draw call goes to: the open screen's while it draws, the HUD's otherwise.
 fn with_list<R>(context: &Context, draw: impl FnOnce(&mut DrawList) -> R) -> R {
     let mut state = context.state.borrow_mut();
@@ -144,13 +169,27 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                 Option<u32>,
                 Option<Table>,
             )| {
-                let (shadow, alpha) = match options {
+                let (shadow, alpha, own) = match options {
                     Some(options) => (
                         options.get::<Option<bool>>("shadow")?.unwrap_or(true),
                         options.get::<Option<f32>>("alpha")?.unwrap_or(1.),
+                        font(options.get("font")?)?,
                     ),
-                    None => (true, 1.),
+                    None => (true, 1., None),
                 };
+                if let Some(own) = own {
+                    with_list(&drawing, |list| {
+                        list.text_in(
+                            &own,
+                            &text,
+                            [x, y],
+                            color.unwrap_or(0xFFFFFF),
+                            alpha,
+                            shadow,
+                        );
+                    });
+                    return Ok(());
+                }
                 let widths = drawing.view.borrow().glyph_widths;
                 with_list(&drawing, |list| {
                     list.text(
@@ -351,13 +390,45 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
             Ok(())
         })?,
     )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "clip",
+        lua.create_function(
+            move |_, (_, x, y, width, height): (Value, f32, f32, f32, f32)| {
+                if with_list(&drawing, |list| list.clip([x, y, width, height])) {
+                    Ok(())
+                } else {
+                    Err(mlua::Error::runtime(format!(
+                        "d:clip is nested more than {} deep",
+                        mod_ui::MAX_CLIPS
+                    )))
+                }
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "unclip",
+        lua.create_function(move |_, _: Value| {
+            if with_list(&drawing, DrawList::unclip) {
+                Ok(())
+            } else {
+                Err(mlua::Error::runtime("d:unclip without a d:clip"))
+            }
+        })?,
+    )?;
     let view = context.view.clone();
     canvas.raw_set(
         "measure",
-        lua.create_function(move |_, (_, text): (Value, String)| {
-            let text: String = text.chars().take(mod_ui::MAX_TEXT).collect();
-            Ok(mod_ui::measure(&text, &view.borrow().glyph_widths))
-        })?,
+        lua.create_function(
+            move |_, (_, text, own): (Value, String, Option<AnyUserData>)| {
+                if let Some(own) = font(own)? {
+                    return Ok(own.measure(&text));
+                }
+                let text: String = text.chars().take(mod_ui::MAX_TEXT).collect();
+                Ok(mod_ui::measure(&text, &view.borrow().glyph_widths))
+            },
+        )?,
     )?;
     canvas.raw_set("width", 0.)?;
     canvas.raw_set("height", 0.)?;

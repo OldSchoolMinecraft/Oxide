@@ -2075,6 +2075,8 @@ mod ghast;
 mod models;
 mod parrot;
 mod props;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use props::rest_faces;
 mod upright;
 use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};
 #[cfg(test)]

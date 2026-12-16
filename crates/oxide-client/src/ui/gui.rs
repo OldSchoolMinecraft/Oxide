@@ -58,6 +58,8 @@ pub enum Screen {
     SaveLogin,
     Performance,
     Controls,
+    /// The Controls screen's page of the mods' keys.
+    ModControls,
     TexturePacks,
     /// The Lua mods: which are installed, and which are on.
     Mods,
@@ -244,6 +246,12 @@ pub enum Action {
     Performance,
     Controls,
     Rebind(usize),
+    /// The mods' keys: their page, a key to choose anew, the next or the last of them, and
+    /// back to the Controls screen.
+    ModControls,
+    RebindMod(usize),
+    ModKeysPage(bool),
+    ModControlsDone,
     TexturePacks,
     PackDone,
     OpenPackFolder,
@@ -385,6 +393,10 @@ pub struct Gui {
     /// The Mods screen's rows, and the line under them when something needs saying.
     pub mods: Vec<crate::menus::ModRow>,
     pub mods_notice: String,
+    /// The mods' keys, the page of them shown, and the one waiting for a key.
+    pub mod_keys: Vec<crate::menus::ModKey>,
+    pub mod_keys_page: usize,
+    pub pending_mod_key: Option<usize>,
     /// Discord Status is on but this build has no Discord application to show it as
     /// (`discord::Presence::needs_application`): Oxide Settings says so.
     pub discord_unconfigured: bool,
@@ -462,6 +474,7 @@ impl Gui {
             | Screen::Language
             | Screen::VoiceChat
             | Screen::VoicePlayers
+            | Screen::ModControls
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
         }
@@ -489,6 +502,10 @@ impl Gui {
             }
             Screen::VoicePlayers => {
                 self.screen = Screen::VoiceChat;
+                return;
+            }
+            Screen::ModControls => {
+                self.screen = Screen::Controls;
                 return;
             }
             _ => {}
@@ -630,6 +647,9 @@ impl Gui {
             settings_error: String::new(),
             mods: Vec::new(),
             mods_notice: String::new(),
+            mod_keys: Vec::new(),
+            mod_keys_page: 0,
+            pending_mod_key: None,
             discord_unconfigured: false,
             pet_unpermitted: false,
             textures_problem: String::new(),
@@ -1295,6 +1315,8 @@ const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
     crate::settings::ZOOM_BINDING,
     crate::settings::EMOTE_BINDING,
 ];
+/// The mods' keys shown at a time: as many rows as the Controls screen has.
+pub(crate) const MOD_KEYS_SHOWN: usize = 14;
 fn control_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
     [
         (w / 2.).floor() - 155. + (row % 2) as f32 * 160.,

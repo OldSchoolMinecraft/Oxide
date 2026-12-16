@@ -1,0 +1,258 @@
+//! `oxide.render`: drawing in the world. A layer is a function the game calls each frame
+//! with a canvas `w` whose places are the world's own; what it draws stands among the
+//! blocks, behind what is nearer, unless it is asked to show through.
+
+use glam::{DVec3, EulerRot, Mat3};
+use mlua::{AnyUserData, Function, Lua, Table, Value};
+
+use super::{Context, assets::Handle, models::ModelHandle};
+use crate::modding::{
+    mod_events::MAX_HUD_LAYERS,
+    mod_ui::Source,
+    mod_world::{Corner, Look, WorldList},
+};
+
+pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
+    let render = lua.create_table()?;
+    let callbacks = context.callbacks.clone();
+    render.raw_set(
+        "world",
+        lua.create_function(move |_, (name, function): (String, Function)| {
+            if name.is_empty() || name.len() > 32 {
+                return Err(mlua::Error::runtime("a layer's name is 1 to 32 bytes"));
+            }
+            let mut callbacks = callbacks.borrow_mut();
+            if let Some(layer) = callbacks.world.iter_mut().find(|(other, _)| *other == name) {
+                layer.1 = function;
+                return Ok(());
+            }
+            if callbacks.world.len() >= MAX_HUD_LAYERS {
+                return Err(mlua::Error::runtime(format!(
+                    "a mod draws at most {MAX_HUD_LAYERS} layers in the world"
+                )));
+            }
+            callbacks.world.push((name, function));
+            Ok(())
+        })?,
+    )?;
+    let callbacks = context.callbacks.clone();
+    render.raw_set(
+        "remove",
+        lua.create_function(move |_, name: String| {
+            let mut callbacks = callbacks.borrow_mut();
+            let before = callbacks.world.len();
+            callbacks.world.retain(|(other, _)| *other != name);
+            Ok(callbacks.world.len() != before)
+        })?,
+    )?;
+    oxide.raw_set("render", render)
+}
+
+fn with_list<R>(context: &Context, draw: impl FnOnce(&mut WorldList) -> R) -> R {
+    draw(&mut context.state.borrow_mut().world_draw)
+}
+
+/// What every shape takes last: a table of how it is drawn.
+struct Options(Option<Table>);
+
+impl Options {
+    fn get<T: mlua::FromLua>(&self, key: &str) -> mlua::Result<Option<T>> {
+        match &self.0 {
+            Some(table) => table.get(key),
+            None => Ok(None),
+        }
+    }
+
+    /// A number, as it was if it is left out or no number at all.
+    fn number(&self, key: &str, usual: f32) -> mlua::Result<f32> {
+        Ok(self
+            .get::<f32>(key)?
+            .filter(|number| number.is_finite())
+            .unwrap_or(usual))
+    }
+
+    fn look(&self) -> mlua::Result<Look> {
+        let light = self.number("light", 1.)?.clamp(0., 1.);
+        let rgb = self.get::<u32>("color")?.unwrap_or(0xFFFFFF);
+        let dim = |shift: u32| ((rgb >> shift & 255) as f32 * light) as u32;
+        Ok(Look {
+            rgb: dim(16) << 16 | dim(8) << 8 | dim(0),
+            alpha: self.number("alpha", 1.)?.clamp(0., 1.),
+            through: self.get::<bool>("through")?.unwrap_or(false),
+        })
+    }
+
+    fn part(&self) -> mlua::Result<[f32; 4]> {
+        Ok([
+            self.number("u0", 0.)?,
+            self.number("v0", 0.)?,
+            self.number("u1", 1.)?,
+            self.number("v1", 1.)?,
+        ])
+    }
+}
+
+fn picture(data: &AnyUserData) -> mlua::Result<crate::modding::mod_ui::Image> {
+    data.borrow::<Handle>()
+        .map(|handle| handle.image())
+        .map_err(|_| {
+            mlua::Error::runtime("an image is what oxide.assets.image or oxide.world.map returned")
+        })
+}
+
+/// The canvas a layer is given. Places are the world's, in blocks.
+pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
+    type Six = (Value, f64, f64, f64, f64, f64, f64, Option<Table>);
+    let canvas = lua.create_table()?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "line",
+        lua.create_function(move |_, (_, x0, y0, z0, x1, y1, z1, options): Six| {
+            let options = Options(options);
+            let (look, width) = (options.look()?, options.number("width", 0.03)?);
+            with_list(&drawing, |list| {
+                list.line(
+                    DVec3::new(x0, y0, z0),
+                    DVec3::new(x1, y1, z1),
+                    width.clamp(0.001, 16.),
+                    look,
+                );
+            });
+            Ok(())
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "box",
+        lua.create_function(move |_, (_, x0, y0, z0, x1, y1, z1, options): Six| {
+            let options = Options(options);
+            let look = options.look()?;
+            let width = options.number("width", 0.03)?.clamp(0.001, 16.);
+            let edges = options.get::<bool>("edges")?.unwrap_or(false);
+            with_list(&drawing, |list| {
+                list.cuboid(
+                    DVec3::new(x0, y0, z0),
+                    DVec3::new(x1, y1, z1),
+                    edges.then_some(width),
+                    look,
+                );
+            });
+            Ok(())
+        })?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "quad",
+        lua.create_function(
+            move |_, (_, image, corners, options): (Value, Value, Table, Option<Table>)| {
+                let (source, linear) = match &image {
+                    Value::Nil => (Source::White, false),
+                    Value::UserData(data) => {
+                        let image = picture(data)?;
+                        (Source::Texture(image.texture), image.linear)
+                    }
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "a shape is drawn from an image, or from nil for a plain colour",
+                        ));
+                    }
+                };
+                let mut numbers = [0_f64; 20];
+                for (at, number) in numbers.iter_mut().enumerate() {
+                    *number = corners.raw_get::<f64>(at + 1).map_err(|_| {
+                        mlua::Error::runtime(
+                            "a shape's corners are 20 numbers: x, y, z, u, v for each of four",
+                        )
+                    })?;
+                }
+                let corners: [Corner; 4] = std::array::from_fn(|corner| {
+                    let at = &numbers[corner * 5..];
+                    (
+                        DVec3::new(at[0], at[1], at[2]),
+                        [at[3] as f32, at[4] as f32],
+                    )
+                });
+                let look = Options(options).look()?;
+                with_list(&drawing, |list| list.quad(source, linear, corners, look));
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "image",
+        lua.create_function(
+            move |_,
+                  (_, image, x, y, z, width, height, options): (
+                Value,
+                AnyUserData,
+                f64,
+                f64,
+                f64,
+                f32,
+                f32,
+                Option<Table>,
+            )| {
+                let image = picture(&image)?;
+                let options = Options(options);
+                let (look, part) = (options.look()?, options.part()?);
+                with_list(&drawing, |list| {
+                    list.billboard(image, DVec3::new(x, y, z), [width, height], part, look);
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "text",
+        lua.create_function(
+            move |_, (_, x, y, z, text, options): (Value, f64, f64, f64, String, Option<Table>)| {
+                let options = Options(options);
+                let look = options.look()?;
+                // A player's name is drawn at this many blocks to the GUI unit.
+                let scale = options.number("scale", 1.)?.clamp(0.01, 100.) * 1.6 / 60.;
+                let shadow = options.get::<bool>("shadow")?.unwrap_or(false);
+                let widths = drawing.view.borrow().glyph_widths;
+                with_list(&drawing, |list| {
+                    list.text(&text, DVec3::new(x, y, z), scale, shadow, look, &widths);
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
+        "model",
+        lua.create_function(
+            move |_,
+                  (_, model, x, y, z, options): (
+                Value,
+                AnyUserData,
+                f64,
+                f64,
+                f64,
+                Option<Table>,
+            )| {
+                let model = model
+                    .borrow::<ModelHandle>()
+                    .map(|handle| handle.model.clone())
+                    .map_err(|_| {
+                        mlua::Error::runtime("a model is what oxide.assets.model returned")
+                    })?;
+                let options = Options(options);
+                let look = options.look()?;
+                let turn = |key: &str| options.number(key, 0.).map(f32::to_radians);
+                // As an entity stands: yaw clockwise from above, then its tilt.
+                let place =
+                    Mat3::from_euler(EulerRot::YXZ, -turn("yaw")?, turn("pitch")?, turn("roll")?)
+                        * options.number("scale", 1.)?.clamp(0., 64.);
+                with_list(&drawing, |list| {
+                    list.model(&model, DVec3::new(x, y, z), place, look);
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    Ok(canvas)
+}

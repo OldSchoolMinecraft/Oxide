@@ -64,6 +64,40 @@ impl Cheats {
     }
 }
 
+/// What mods change of the player's movement (`oxide.player.set_movement`), all of them
+/// together. The default changes nothing: every factor is one, and multiplying by one is
+/// exact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Movement {
+    /// How many times harder the player pushes themselves along, walking and in the air.
+    pub speed: f64,
+    /// The same of Creative flight, its rising and sinking included.
+    pub fly_speed: f64,
+    pub jump: f64,
+    /// What is taken from the upward speed every tick, beside Beta's 0.08.
+    pub gravity: f64,
+    /// Entity.stepHeight in place of the game's.
+    pub step: Option<f32>,
+    /// Creative flight, on a second press of jump: allowed or not, whatever the game mode.
+    pub fly: Option<bool>,
+    /// Falls hurt, in singleplayer. A server counts falls for itself.
+    pub fall_damage: bool,
+}
+
+impl Default for Movement {
+    fn default() -> Self {
+        Self {
+            speed: 1.,
+            fly_speed: 1.,
+            jump: 1.,
+            gravity: 1.,
+            step: None,
+            fly: None,
+            fall_damage: true,
+        }
+    }
+}
+
 pub struct Player {
     pub feet: DVec3,
     /// A dead singleplayer body, which moves in EntityPlayer.onDeath's 0.2 block box.
@@ -72,6 +106,15 @@ pub struct Player {
     /// Release 1.6.4's PlayerCapabilities in Creative mode: allowFlying, and isFlying.
     pub can_fly: bool,
     pub flying: bool,
+    /// What the mods make of the player's movement, and whether one has them sprint
+    /// wherever they can.
+    pub movement: Movement,
+    pub sprint: bool,
+    /// Release 1.6.4's isSprinting, as of the last tick. Beta has no sprinting: only a mod
+    /// starts it.
+    pub sprinting: bool,
+    /// Entity.isCollidedHorizontally after the last tick.
+    blocked: bool,
     /// EntityPlayerSP.flyToggleTimer: the ticks left for a second press of jump to start or
     /// stop flying, and whether jump was held on the last tick.
     fly_toggle: u8,
@@ -154,6 +197,10 @@ impl Player {
             flight_speed: None,
             can_fly: false,
             flying: false,
+            movement: Movement::default(),
+            sprint: false,
+            sprinting: false,
+            blocked: false,
             fly_toggle: 0,
             was_jumping: false,
             previous: feet,
@@ -357,6 +404,15 @@ impl Player {
         self.was_jumping = input.jump;
         // The other ways of flying have their own rules.
         let flying = self.flying && self.flight_speed.is_none() && !spc_fly;
+        let changed = self.movement;
+        // EntityPlayerSP.onLivingUpdate: sprinting takes running forward, upright, with
+        // nothing in the way.
+        self.sprinting =
+            self.sprint && !self.dead && !input.sneak && !self.blocked && input.forward >= 0.8;
+        // A mod's flight in Survival: what was flown down is not fallen.
+        if flying && changed.fly == Some(true) {
+            self.fall_distance = 0.;
+        }
         if spc_fly {
             self.on_ground = true;
             let horizontal = |velocity: &mut DVec3, pitch: f32| {
@@ -425,10 +481,10 @@ impl Player {
         // Release 1.6.4's Creative flying: sneak sinks and jump rises, 0.15 a tick each.
         if flying {
             if input.sneak {
-                self.velocity.y -= 0.15;
+                self.velocity.y -= 0.15 * changed.fly_speed;
             }
             if input.jump {
-                self.velocity.y += 0.15;
+                self.velocity.y += 0.15 * changed.fly_speed;
             }
         }
         let in_lava = cheats.fluids
@@ -478,7 +534,13 @@ impl Player {
             if in_fluid {
                 self.velocity.y += f64::from(0.04_f32);
             } else if self.on_ground {
-                self.velocity.y = cheats.jump();
+                self.velocity.y = cheats.jump() * changed.jump;
+                // EntityLivingBase.jump: a sprinter leaps forward.
+                if self.sprinting {
+                    let (sin, cos) = crate::geometry::mc_sin_cos(yaw * std::f32::consts::PI / 180.);
+                    self.velocity.x -= f64::from(sin * 0.2);
+                    self.velocity.z += f64::from(cos * 0.2);
+                }
             }
         }
         // EntityPlayer.moveEntityWithHeading while flying: the move leaves motionY at six
@@ -494,7 +556,17 @@ impl Player {
             strafe *= scale;
             let (sin, cos) = crate::geometry::mc_sin_cos(yaw * std::f32::consts::PI / 180.);
             // SinglePlayerCommands' setspeed: EntityPlayerSP.moveFlying's push times the speed.
-            let boost = if cheats.speed > 1. { cheats.speed } else { 1. };
+            let boost = if cheats.speed > 1. { cheats.speed } else { 1. }
+                * if flying {
+                    changed.fly_speed
+                } else if self.flight_speed.is_some() {
+                    1.
+                } else if self.sprinting && !in_fluid {
+                    // The sprinting speed boost is 0.3 of the speed, on the ground and off it.
+                    changed.speed * f64::from(1.3_f32)
+                } else {
+                    changed.speed
+                };
             self.velocity.x += f64::from(strafe * cos - forward * sin) * boost;
             self.velocity.z += f64::from(forward * cos + strafe * sin) * boost;
         }
@@ -519,7 +591,10 @@ impl Player {
                     f64::from(speed),
                 )
             });
-        let swept = initial.expand(motion).expand(DVec3::Y * 0.5);
+        let step_height = changed.step.unwrap_or(cheats.step);
+        let swept = initial
+            .expand(motion)
+            .expand(DVec3::Y * changed.step.map_or(0.5, |step| f64::from(step).max(0.5)));
         self.waiting_for_chunks = !terrain.area_loaded(swept.min, swept.max);
         if self.waiting_for_chunks {
             self.velocity = DVec3::ZERO;
@@ -574,7 +649,7 @@ impl Player {
             && (self.on_ground || (desired.y < 0. && moved.y != desired.y))
             && settled
         {
-            let height = f64::from(cheats.step);
+            let height = f64::from(step_height);
             let (raised, step) = clip(
                 initial,
                 DVec3::new(desired.x, height, desired.z),
@@ -598,6 +673,7 @@ impl Player {
             }
         }
         let horizontal_collision = moved.x != desired.x || moved.z != desired.z;
+        self.blocked = horizontal_collision;
         self.feet = DVec3::new(
             (result.min.x + result.max.x) * 0.5,
             result.min.y,
@@ -606,7 +682,7 @@ impl Player {
         self.on_ground = desired.y < 0. && moved.y != desired.y;
         if self.on_ground {
             let damage = (self.fall_distance - 3.).ceil() as i32;
-            if damage > 0 && self.harm.len() < 64 {
+            if damage > 0 && changed.fall_damage && self.harm.len() < 64 {
                 self.harm.push((damage, true));
             }
             if self.fall_distance > 3. {
@@ -670,7 +746,7 @@ impl Player {
                 - if self.flight_speed.is_some() {
                     0.
                 } else {
-                    0.08
+                    0.08 * changed.gravity
                 })
                 * f64::from(0.98_f32);
             self.velocity.x *= f64::from(friction);

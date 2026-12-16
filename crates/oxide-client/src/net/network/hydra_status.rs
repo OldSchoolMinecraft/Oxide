@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::Session;
-use crate::{entities::Kind, pet::sync};
+use crate::{entities::Kind, hydra_flags::*, pet::sync};
 
 #[derive(Default)]
 pub struct HydraStatus {
@@ -25,22 +25,13 @@ pub struct HydraStatus {
 
 /// What a Hydra server says of another player.
 struct PlayerStatus {
-    /// The status flags (`hydra::channel::FLAG_*`).
+    /// The status flags (`hydra_flags::FLAG_*`).
     flags: u32,
     /// Their pet's name as they typed it; empty for none.
     pet_name: String,
     /// Where their client says that pet is, once it has said.
     pet_told: Option<sync::Told>,
 }
-
-/// `hydra::channel`'s `FLAG_CLASSIC_WALK`, `FLAG_PET_YOUNG`, `FLAG_OXIDE`, `PET_MASK` and
-/// `PET_SHIFT`, which the browser build has no channel module for.
-const FLAG_CLASSIC_WALK: u32 = 1;
-const FLAG_PET_YOUNG: u32 = 2;
-const FLAG_OXIDE: u32 = 4;
-const FLAG_VOICE: u32 = 8;
-const PET_MASK: u32 = 0xFF00;
-const PET_SHIFT: u32 = 8;
 
 /// The pet a Hydra server says another player has with them.
 #[derive(Clone, Debug, PartialEq, Eq)]

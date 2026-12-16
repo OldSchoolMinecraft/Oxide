@@ -521,16 +521,50 @@ pub fn sample_brightness(samples: [u8; 4], sky_subtracted: u8, dimension: i8) ->
 /// Directional face factors that terrain vertices index on the GPU.
 pub const FACE_FACTORS: [f32; 4] = [1.0, 0.8, 0.6, 0.5];
 pub const LIGHT_TABLE_SIZE: u32 = 512;
+/// How a mod would have the faces of blocks shaded (`oxide.blocks.shading`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shading {
+    /// In place of `FACE_FACTORS`: the top, the sides to the north and south, those to the
+    /// east and west, and the bottom.
+    pub faces: [f32; 4],
+    /// How dark smooth lighting makes the corners: 1 as Beta has them, 0 not at all.
+    pub corners: f32,
+}
+static SHADING: std::sync::RwLock<Option<Shading>> = std::sync::RwLock::new(None);
+/// Sets the mods' shading; `None` for the game's. The renderer writes its table again.
+pub fn set_shading(shading: Option<Shading>) {
+    *SHADING
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = shading;
+}
+pub fn shading() -> Option<Shading> {
+    *SHADING
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Shade for every face factor and four light levels: index
 /// `factor << 16 | level0 | level1 << 4 | level2 << 8 | level3 << 12`.
 /// Values match the CPU-baked `factor * sample_brightness`.
 pub fn light_table(dimension: i8) -> Vec<f32> {
+    shaded_table(dimension, shading())
+}
+
+/// `light_table` with a mod's shading, if one is given.
+fn shaded_table(dimension: i8, shading: Option<Shading>) -> Vec<f32> {
     let curve: [f32; 16] = std::array::from_fn(|level| display_brightness(level as u8, dimension));
     let mut table = Vec::with_capacity((LIGHT_TABLE_SIZE * LIGHT_TABLE_SIZE) as usize);
-    for factor in FACE_FACTORS {
+    for (face, factor) in FACE_FACTORS.into_iter().enumerate() {
         for levels in 0..1_usize << 16 {
             let [a, b, c, d] = [0, 4, 8, 12].map(|shift| curve[levels >> shift & 15]);
-            table.push(factor * ((a + b + c + d) / 4.));
+            let light = (a + b + c + d) / 4.;
+            table.push(match shading {
+                None => factor * light,
+                Some(shading) => {
+                    let open = a.max(b).max(c).max(d);
+                    shading.faces[face] * (open + (light - open) * shading.corners)
+                }
+            });
         }
     }
     table

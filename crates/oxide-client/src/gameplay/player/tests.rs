@@ -992,3 +992,156 @@ fn creative_flight_toggles_on_double_jump() {
     step(&mut player, idle);
     assert!(!player.flying);
 }
+
+/// Walks (or flies) for `ticks` and gives how far the last tick went.
+fn pace(player: &mut Player, terrain: &Terrain, input: Input, ticks: usize) -> f64 {
+    let mut last = 0.;
+    for _ in 0..ticks {
+        let before = player.feet;
+        player.advance(TICK, terrain, input, 0.);
+        last = (player.feet - before).with_y(0.).length();
+    }
+    last
+}
+
+#[test]
+fn a_mod_lets_a_survival_player_fly_and_takes_it_back() {
+    let terrain = floor();
+    let idle = Input::default();
+    let jump = Input { jump: true, ..idle };
+    let sneak = Input {
+        sneak: true,
+        ..idle
+    };
+    let mut player = Player::new(DVec3::new(8.5, 1., 8.5));
+    player.on_ground = true;
+    // What the app does of a mod's word: the flight is allowed, the mode is not asked.
+    player.movement.fly = Some(true);
+    player.can_fly = true;
+    for input in [jump, idle, jump] {
+        player.advance(TICK, &terrain, input, 0.);
+    }
+    assert!(player.flying);
+    for _ in 0..40 {
+        player.advance(TICK, &terrain, jump, 0.);
+    }
+    assert!(player.feet.y > 10., "{}", player.feet);
+    // Flown down to the ground, nothing hurts, however high it was.
+    while player.flying {
+        player.advance(TICK, &terrain, sneak, 0.);
+    }
+    assert!(player.on_ground && player.harm.is_empty());
+    // Taken back in the air, it is a fall like any other.
+    for input in [jump, idle, jump] {
+        player.advance(TICK, &terrain, input, 0.);
+    }
+    for _ in 0..40 {
+        player.advance(TICK, &terrain, jump, 0.);
+    }
+    player.movement = Movement::default();
+    player.can_fly = false;
+    for _ in 0..80 {
+        player.advance(TICK, &terrain, idle, 0.);
+    }
+    assert!(player.on_ground && !player.flying);
+    assert!(matches!(player.harm[..], [(hurt, true)] if hurt > 5));
+}
+
+#[test]
+fn sprinting_is_three_tenths_faster_and_needs_room_to_run() {
+    let terrain = floor();
+    let forward = Input {
+        forward: 1.,
+        ..Input::default()
+    };
+    let walk = |sprint: bool, input: Input| {
+        let mut player = Player::new(DVec3::new(8.5, 1., 1.5));
+        player.on_ground = true;
+        player.sprint = sprint;
+        let pace = pace(&mut player, &terrain, input, 20);
+        (pace, player.sprinting)
+    };
+    let (walked, sprinting) = walk(false, forward);
+    assert!(!sprinting);
+    let (ran, sprinting) = walk(true, forward);
+    assert!(sprinting);
+    assert!((ran / walked - 1.3).abs() < 1e-3, "{ran} against {walked}");
+    // Not backwards, sideways, or sneaking.
+    for input in [
+        Input {
+            forward: -1.,
+            ..forward
+        },
+        Input {
+            forward: 0.,
+            strafe: 1.,
+            ..forward
+        },
+        Input {
+            sneak: true,
+            ..forward
+        },
+    ] {
+        assert_eq!(walk(true, input), walk(false, input));
+    }
+}
+
+#[test]
+fn movement_changes_do_what_they_say() {
+    let terrain = floor();
+    let forward = Input {
+        forward: 1.,
+        ..Input::default()
+    };
+    let jump = Input {
+        jump: true,
+        ..Input::default()
+    };
+    let with = |movement: Movement| {
+        let mut player = Player::new(DVec3::new(8.5, 1., 1.5));
+        player.on_ground = true;
+        player.movement = movement;
+        player
+    };
+    let normal = Movement::default();
+    let usual = pace(&mut with(normal), &terrain, forward, 10);
+    let double = pace(
+        &mut with(Movement {
+            speed: 2.,
+            ..normal
+        }),
+        &terrain,
+        forward,
+        10,
+    );
+    assert!((double / usual - 2.).abs() < 1e-3, "{double} for {usual}");
+    let top = |movement| {
+        let mut player = with(movement);
+        player.advance(TICK, &terrain, jump, 0.);
+        let mut top = player.feet.y;
+        for _ in 0..60 {
+            player.advance(TICK, &terrain, Input::default(), 0.);
+            top = top.max(player.feet.y);
+        }
+        top - 1.
+    };
+    let usual = top(normal);
+    assert!((1.2..1.3).contains(&usual), "{usual}");
+    assert!(top(Movement { jump: 2., ..normal }) > usual * 2.5);
+    assert!(
+        top(Movement {
+            gravity: 0.25,
+            ..normal
+        }) > usual * 2.
+    );
+    let mut faller = with(Movement {
+        fall_damage: false,
+        ..normal
+    });
+    faller.feet.y = 30.;
+    faller.on_ground = false;
+    for _ in 0..80 {
+        faller.advance(TICK, &terrain, Input::default(), 0.);
+    }
+    assert!(faller.on_ground && faller.harm.is_empty());
+}

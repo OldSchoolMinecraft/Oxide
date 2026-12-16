@@ -18,8 +18,13 @@ pub const MAX_VERTICES: usize = 20_000;
 pub const MAX_TEXT: usize = 256;
 /// The batches (changes of image, filter or mask) one mod may draw in a frame.
 pub const MAX_BATCHES: usize = 256;
-/// How deep `push` may go.
+/// How deep `push` may go, and clips one inside another.
 pub const MAX_TRANSFORMS: usize = 32;
+pub const MAX_CLIPS: usize = 16;
+/// The game's own sheets are known by the host texture ids from here up: `GAME_SHEET` plus a
+/// layer of its GUI sheets, or the terrain atlas, `TERRAIN_SHEET`.
+pub const GAME_SHEET: u32 = u32::MAX - 63;
+pub const TERRAIN_SHEET: u32 = u32::MAX;
 /// The game's font is this layer of its GUI sheets.
 const FONT_LAYER: u32 = 3;
 /// Far enough off any screen is the same as off it.
@@ -153,6 +158,54 @@ pub struct Image {
     pub linear: bool,
 }
 
+/// A font of a mod's own: a sheet of letters in cells of one size, each as wide as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Font {
+    pub image: Image,
+    /// How high a line of it is, in GUI units.
+    pub height: f32,
+    /// Each letter's part of the sheet (left, top, right, bottom, from 0 to 1), how wide
+    /// that is in GUI units, and how far on the next one begins.
+    pub letters: std::collections::BTreeMap<char, ([f32; 4], f32, f32)>,
+}
+
+impl Font {
+    /// The letters of `text` as they are drawn, and the colour a `§` code before each gave.
+    /// A letter the font lacks is its `?`, or nothing.
+    fn lay(&self, text: &str, mut each: impl FnMut(f32, [f32; 4], f32, Option<u32>)) -> f32 {
+        let (mut x, mut color) = (0., None);
+        let mut letters = text.chars().filter(|c| !c.is_control()).take(MAX_TEXT);
+        while let Some(letter) = letters.next() {
+            if letter == '§' {
+                if let Some(code) = letters.next().and_then(|code| code.to_digit(16)) {
+                    color = Some(code_color(code));
+                }
+                continue;
+            }
+            let Some((part, width, step)) =
+                self.letters.get(&letter).or_else(|| self.letters.get(&'?'))
+            else {
+                continue;
+            };
+            each(x, *part, *width, color);
+            x += step;
+        }
+        x
+    }
+
+    pub fn measure(&self, text: &str) -> f32 {
+        self.lay(text, |_, _, _, _| {})
+    }
+}
+
+/// FontRenderer's sixteen colours.
+fn code_color(code: u32) -> u32 {
+    let bright = (code >> 3 & 1) * 85;
+    let channel = |bit: u32| (code >> bit & 1) * 170 + bright;
+    let red = channel(2) + if code == 6 { 85 } else { 0 };
+    red << 16 | channel(1) << 8 | channel(0)
+}
+
 #[derive(Debug)]
 pub struct DrawList {
     pub vertices: Vec<Vertex>,
@@ -161,6 +214,9 @@ pub struct DrawList {
     transform: Affine,
     stack: Vec<Affine>,
     mask: Option<Mask>,
+    /// The sides of the areas drawing is held to: what lies where `a x + b y + c` is below 0
+    /// for any of them is cut off. Four to an area, one area inside another.
+    clips: Vec<[f32; 3]>,
     /// A call was left out this frame because the list was full.
     pub overflowed: bool,
 }
@@ -174,6 +230,7 @@ impl Default for DrawList {
             transform: Affine::IDENTITY,
             stack: Vec::new(),
             mask: None,
+            clips: Vec::new(),
             overflowed: false,
         }
     }
@@ -213,7 +270,50 @@ impl DrawList {
         self.transform = Affine::IDENTITY;
         self.stack.clear();
         self.mask = None;
+        self.clips.clear();
         self.overflowed = false;
+    }
+
+    /// Holds what is drawn next to a rectangle, as the transform places it now, inside the
+    /// area it is held to already. False if they are nested too deeply.
+    pub fn clip(&mut self, [x, y, width, height]: [f32; 4]) -> bool {
+        if self.clips.len() >= MAX_CLIPS * 4 {
+            return false;
+        }
+        let corners = [
+            [x, y],
+            [x + width, y],
+            [x + width, y + height],
+            [x, y + height],
+        ]
+        .map(|corner| self.transform.apply(corner));
+        // Round the shape one way or the other, by how the transform turns it.
+        let area: f32 = (0..4)
+            .map(|at| {
+                let ([ax, ay], [bx, by]) = (corners[at], corners[(at + 1) % 4]);
+                ax * by - bx * ay
+            })
+            .sum();
+        if !area.is_finite() || area.abs() < 1e-6 {
+            // Nothing is inside it.
+            self.clips.extend([[0., 0., -1.]; 4]);
+            return true;
+        }
+        let way = area.signum();
+        for at in 0..4 {
+            let ([ax, ay], [bx, by]) = (corners[at], corners[(at + 1) % 4]);
+            let (nx, ny) = ((ay - by) * way, (bx - ax) * way);
+            self.clips.push([nx, ny, -(nx * ax + ny * ay)]);
+        }
+        true
+    }
+
+    /// Ends the innermost area. False if there is none.
+    pub fn unclip(&mut self) -> bool {
+        let left = self.clips.len().saturating_sub(4);
+        let had = !self.clips.is_empty();
+        self.clips.truncate(left);
+        had
     }
 
     #[cfg(test)]
@@ -347,8 +447,44 @@ impl DrawList {
         let (place, flags) = self
             .mask
             .map_or((Affine::IDENTITY, 0), |mask| (mask.place, mask.flag));
-        for (position, uv) in corners {
-            let position = self.transform.apply(position).map(|v| v.clamp(-FAR, FAR));
+        let placed = corners.map(|(position, uv)| {
+            (
+                self.transform.apply(position).map(|v| v.clamp(-FAR, FAR)),
+                uv,
+            )
+        });
+        if !self.clips.is_empty() {
+            let shape = cut(&placed, &self.clips);
+            if shape.len() < 3 {
+                return;
+            }
+            if self.vertices.len() + shape.len() > MAX_VERTICES {
+                self.overflowed = true;
+                return;
+            }
+            for (position, uv) in &shape {
+                self.vertices.push(Vertex {
+                    position: *position,
+                    uv: *uv,
+                    mask: if flags == 0 {
+                        [0.; 2]
+                    } else {
+                        place.apply(*position)
+                    },
+                    color,
+                    flags,
+                });
+            }
+            for corner in 1..shape.len() as u32 - 1 {
+                self.indices
+                    .extend([base, base + corner, base + corner + 1]);
+            }
+            if let Some(batch) = self.batches.last_mut() {
+                batch.indices.end = self.indices.len() as u32;
+            }
+            return;
+        }
+        for (position, uv) in placed {
             self.vertices.push(Vertex {
                 position,
                 uv,
@@ -424,6 +560,35 @@ impl DrawList {
         );
     }
 
+    /// A line of text in a font of the mod's own.
+    pub fn text_in(
+        &mut self,
+        font: &Font,
+        text: &str,
+        [x, y]: [f32; 2],
+        rgb: u32,
+        alpha: f32,
+        shadow: bool,
+    ) {
+        for (offset, dark) in [(1., true), (0., false)] {
+            if dark && !shadow {
+                continue;
+            }
+            font.lay(text, |at, part, width, color| {
+                let color = color.unwrap_or(rgb);
+                // FontRenderer's shadow: a quarter of each channel.
+                let color = if dark { (color & 0xFCFCFC) >> 2 } else { color };
+                self.image(
+                    font.image,
+                    [x + at + offset, y + offset, width, font.height],
+                    part,
+                    color,
+                    alpha,
+                );
+            });
+        }
+    }
+
     /// A line of text in the game's font, `§` colour codes included.
     pub fn text(
         &mut self,
@@ -477,6 +642,76 @@ impl DrawList {
                 [r, g, b, alpha],
             );
         }
+    }
+}
+
+/// What is left of a shape inside every one of `sides`, its places on the image with it.
+fn cut(shape: &[([f32; 2], [f32; 2])], sides: &[[f32; 3]]) -> Vec<([f32; 2], [f32; 2])> {
+    let mut shape = shape.to_vec();
+    for [a, b, c] in sides {
+        let inside = |[x, y]: [f32; 2]| a * x + b * y + c;
+        let mut kept = Vec::with_capacity(shape.len() + 1);
+        for at in 0..shape.len() {
+            let (from, to) = (shape[at], shape[(at + 1) % shape.len()]);
+            let (here, there) = (inside(from.0), inside(to.0));
+            if here >= 0. {
+                kept.push(from);
+            }
+            if (here >= 0.) != (there >= 0.) {
+                let share = here / (here - there);
+                let between = |from: [f32; 2], to: [f32; 2]| {
+                    [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * share)
+                };
+                kept.push((between(from.0, to.0), between(from.1, to.1)));
+            }
+        }
+        shape = kept;
+        if shape.len() < 3 {
+            break;
+        }
+    }
+    shape
+}
+
+/// The game's font as flat quads: each letter's corners in GUI units with their places on
+/// its sheet, the sheet's layer, and its colour with the shadow's and the `§` codes' in it.
+pub fn letters(
+    text: &str,
+    rgb: u32,
+    shadow: bool,
+    glyph_widths: &[u8; 256],
+    mut each: impl FnMut([([f32; 2], [f32; 2]); 4], u32, [u8; 3]),
+) {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TEXT)
+        .collect();
+    let mut builder = Builder {
+        mesh: Mesh::default(),
+        scale: 1.,
+        glyph_widths,
+    };
+    let tint = [16, 8, 0].map(|shift| f32::from((rgb >> shift) as u8) / 255.);
+    if shadow {
+        builder.text(&text, 0., 0., tint);
+    } else {
+        builder.text_plain(&text, 0., 0., tint);
+    }
+    for glyph in builder.mesh.vertices.chunks_exact(4) {
+        let layer = if glyph[0].mode == 55. {
+            glyph[0].tile
+        } else {
+            FONT_LAYER
+        };
+        let corner = |i: usize| ([glyph[i].position[0], glyph[i].position[1]], glyph[i].uv);
+        each(
+            [corner(0), corner(1), corner(2), corner(3)],
+            layer,
+            glyph[0]
+                .tint
+                .map(|v| (v.clamp(0., 1.) * 255.).round() as u8),
+        );
     }
 }
 

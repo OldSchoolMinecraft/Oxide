@@ -1867,4 +1867,5 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     cleanup(&root);
 }
 
+mod play;
 mod sky;

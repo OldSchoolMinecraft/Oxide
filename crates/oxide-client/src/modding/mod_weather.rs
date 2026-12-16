@@ -25,9 +25,6 @@ use crate::{
     terrain::Terrain,
 };
 
-/// Dimension.getCloudHeight: where the clouds' floor is unless the mod or the player's
-/// Cloud Height setting says otherwise.
-pub const CLOUD_HEIGHT: i32 = 108;
 /// Cloud chunks out from the one over the camera, each 32 blocks square and 64 high.
 const RADIUS: i32 = 9;
 /// A chunk is 16 cells by 32 by 16; a cell is two blocks.

@@ -33,6 +33,18 @@ pub struct ModParticle {
     pub collide: bool,
 }
 
+/// A particle drawn from an image of a mod's own rather than a tile of the atlas.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PictureParticle {
+    pub motion: ModParticle,
+    pub image: crate::modding::mod_ui::Image,
+    /// The part of the image shown: left, top, right and bottom, from 0 to 1.
+    pub part: [f32; 4],
+    /// It shines: the dark does not dim it.
+    pub bright: bool,
+}
+
 struct LiveModParticle {
     spec: ModParticle,
     previous: DVec3,
@@ -40,6 +52,18 @@ struct LiveModParticle {
 }
 
 impl LiveModParticle {
+    /// What is left of its size in its last ticks.
+    fn scale(&self, partial: f32) -> f32 {
+        let spec = &self.spec;
+        let age = self.age as f32 + partial;
+        let fading = spec.lifetime.saturating_sub(spec.fade) as f32;
+        if spec.fade > 0 && age > fading {
+            (1. - (age - fading) / spec.fade as f32).max(0.)
+        } else {
+            1.
+        }
+    }
+
     /// EntityFX.onUpdate.
     fn tick(&mut self, terrain: &Terrain) {
         let spec = &mut self.spec;
@@ -250,6 +274,8 @@ pub struct Ambient {
     pub reduced: bool,
     thinning: u32,
     mod_particles: Vec<LiveModParticle>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pictures: Vec<(LiveModParticle, PictureParticle)>,
     /// The blocks whose display ticks the mods asked to be told of, by id.
     watched: Option<Box<[bool; 256]>>,
     /// The watched blocks the display ticks came to since they were last taken: where,
@@ -270,6 +296,8 @@ impl Default for Ambient {
             rain_tick: 0,
             tnt_accumulator: 0.,
             mod_particles: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pictures: Vec::new(),
             watched: None,
             display_hits: Vec::new(),
         }
@@ -774,7 +802,7 @@ impl Ambient {
     }
     /// A mod's particle. False if the mods already have as many as they may.
     pub fn spawn_mod(&mut self, spec: ModParticle) -> bool {
-        if self.mod_particles.len() >= MAX_MOD_PARTICLES {
+        if self.mod_particles_alive() >= MAX_MOD_PARTICLES {
             return false;
         }
         self.mod_particles.push(LiveModParticle {
@@ -783,6 +811,62 @@ impl Ambient {
             age: 0,
         });
         true
+    }
+    fn mod_particles_alive(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.mod_particles.len() + self.pictures.len();
+        #[cfg(target_arch = "wasm32")]
+        self.mod_particles.len()
+    }
+    /// The same of one with a picture of the mod's own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_picture(&mut self, spec: PictureParticle) -> bool {
+        if self.mod_particles_alive() >= MAX_MOD_PARTICLES {
+            return false;
+        }
+        let live = LiveModParticle {
+            previous: spec.motion.position,
+            spec: spec.motion,
+            age: 0,
+        };
+        self.pictures.push((live, spec));
+        true
+    }
+    /// Adds the particles with pictures of the mods' own to what they draw in the world.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn draw_pictures(
+        &self,
+        terrain: &Terrain,
+        list: &mut crate::modding::mod_world::WorldList,
+    ) {
+        let partial = (self.accumulator / 0.05) as f32;
+        for (live, picture) in &self.pictures {
+            let spec = &live.spec;
+            let light = if picture.bright {
+                1.
+            } else {
+                terrain.brightness(spec.position.floor().as_ivec3(), 0)
+            };
+            let channel = |v: f32| (v * light * 255.).clamp(0., 255.) as u32;
+            let [r, g, b] = spec.tint.map(channel);
+            let [u0, v0, u1, v1] = picture.part;
+            let side = 0.2 * spec.size * live.scale(partial);
+            list.billboard(
+                picture.image,
+                live.previous.lerp(spec.position, f64::from(partial)),
+                [side; 2],
+                if spec.flip {
+                    [u1, v0, u0, v1]
+                } else {
+                    [u0, v0, u1, v1]
+                },
+                crate::modding::mod_world::Look {
+                    rgb: r << 16 | g << 8 | b,
+                    alpha: 1.,
+                    through: false,
+                },
+            );
+        }
     }
     /// The blocks whose display ticks are kept for the mods; `None` when no mod asks.
     pub fn watch_blocks(&mut self, ids: Option<Box<[bool; 256]>>) {
@@ -798,6 +882,8 @@ impl Ambient {
     pub fn clear(&mut self) {
         self.particles.clear();
         self.mod_particles.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pictures.clear();
         self.display_hits.clear();
         self.accumulator = 0.;
         self.rain_accumulator = 0.;
@@ -1239,16 +1325,24 @@ impl Ambient {
                         (p.position.z.floor() as i32).div_euclid(16),
                     ))
             });
-            for particle in &mut self.mod_particles {
-                particle.tick(terrain);
-            }
-            self.mod_particles.retain(|p| {
+            let lives = |p: &LiveModParticle| {
                 p.age < p.spec.lifetime
                     && terrain.chunks.contains_key(&(
                         (p.spec.position.x.floor() as i32).div_euclid(16),
                         (p.spec.position.z.floor() as i32).div_euclid(16),
                     ))
-            });
+            };
+            for particle in &mut self.mod_particles {
+                particle.tick(terrain);
+            }
+            self.mod_particles.retain(lives);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                for (particle, _) in &mut self.pictures {
+                    particle.tick(terrain);
+                }
+                self.pictures.retain(|(particle, _)| lives(particle));
+            }
             let center = viewer.floor().as_ivec3();
             // TileEntityMobSpawner ticks once per simulation tick, not randomly
             // through Block.randomDisplayTick. The multiplayer default is Pig.
@@ -1279,13 +1373,7 @@ impl Ambient {
         let mut mesh = Mesh::default();
         for p in &self.mod_particles {
             let spec = &p.spec;
-            let age = p.age as f32 + partial;
-            let fading = spec.lifetime.saturating_sub(spec.fade) as f32;
-            let scale = if spec.fade > 0 && age > fading {
-                (1. - (age - fading) / spec.fade as f32).max(0.)
-            } else {
-                1.
-            };
+            let scale = p.scale(partial);
             let position = p.previous.lerp(spec.position, f64::from(partial));
             let light = terrain.brightness(spec.position.floor().as_ivec3(), 0);
             let start = mesh.vertices.len();

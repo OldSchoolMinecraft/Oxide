@@ -16,11 +16,11 @@ use std::{
 use winit::keyboard::KeyCode;
 
 use super::{
-    mod_api::{Budget, CallError, Failure, Pointer, Vm},
+    mod_api::{Budget, CallError, Failure, Peers, Pointer, Vm},
     mod_console::Console,
     mod_events::{
-        Event, HostView, Level, LoopCommand, MAX_DISPLAY_TICKS, MapRequest, ModCommand, ModState,
-        SoundRequest, TextureUpload, TileSlot,
+        ClipRequest, EmoteRequest, Event, HostView, Level, LoopCommand, MAX_DISPLAY_TICKS,
+        MapRequest, ModCommand, ModState, SoundRequest, TextureUpload, TileSlot, WorldView,
     },
     mod_pack::{self, Pack},
     mod_store::{Choices, Storage},
@@ -50,6 +50,11 @@ const WORLD_KEPT: f64 = 2.;
 /// Particles and sounds waiting for the game; more than this and the rest are left out.
 const PARTICLES_WAITING: usize = 1024;
 const SOUNDS_WAITING: usize = 64;
+/// Events waiting for the mods to have time for them; past this the newest are left out.
+const EVENTS_WAITING: usize = 8192;
+/// Blocks told of as changed in one chunk at a time: more than this is another chunk in its
+/// place, and is told of as that.
+const CHUNK_CHANGES: usize = 512;
 /// Escape pressed again within this long closes a screen whatever the screen says.
 const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 const NOTICE: &str = "§e[Mods]§f ";
@@ -160,6 +165,67 @@ pub struct ModHost {
     rain_loops: std::collections::BTreeSet<u32>,
     particles: Vec<ModParticle>,
     sounds: Vec<SoundRequest>,
+    /// Creative flight a mod started or ended, for the game to see to.
+    flight: Option<bool>,
+    emotes: Vec<EmoteRequest>,
+    clips: Vec<ClipRequest>,
+    pictures: Vec<crate::ambient_particles::PictureParticle>,
+    looks_dirty: bool,
+    /// The running mods, as each reaches the others.
+    peers: Peers,
+    /// What happened and the mods have not all been told of yet, oldest first.
+    events: VecDeque<Event>,
+    seen: Seen,
+}
+
+/// The game as the mods were last told of it: what is different now is an event.
+#[derive(Default)]
+struct Seen {
+    dimension: i8,
+    alive: bool,
+    gui: (f32, f32),
+    emote: Option<String>,
+    /// Held only while a mod listens for what is told from them.
+    world: Option<std::sync::Arc<WorldView>>,
+    entities: Option<std::collections::BTreeSet<i32>>,
+}
+
+/// The blocks that are not what they were, in a chunk that was written to.
+fn changed_blocks(
+    (cx, cz): (i32, i32),
+    before: &crate::chunk::Chunk,
+    now: &crate::chunk::Chunk,
+) -> Vec<Event> {
+    use crate::chunk::CHUNK_HEIGHT;
+    let mut changes = Vec::new();
+    if before.block == now.block && before.metadata.inner == now.metadata.inner {
+        return changes;
+    }
+    for column in 0..256 {
+        let ids = column * CHUNK_HEIGHT..(column + 1) * CHUNK_HEIGHT;
+        let kinds = ids.start / 2..ids.end / 2;
+        if before.block[ids.clone()] == now.block[ids.clone()]
+            && before.metadata.inner[kinds.clone()] == now.metadata.inner[kinds]
+        {
+            continue;
+        }
+        for at in ids {
+            let was = (before.block[at], before.metadata.get(at));
+            let is = (now.block[at], now.metadata.get(at));
+            if was != is {
+                changes.push(Event::BlockChanged {
+                    at: [
+                        cx * 16 + (column / 16) as i32,
+                        (at % CHUNK_HEIGHT) as i32,
+                        cz * 16 + (column % 16) as i32,
+                    ],
+                    now: is,
+                    before: was,
+                });
+            }
+        }
+    }
+    changes
 }
 
 fn first_line(text: &str) -> &str {
@@ -204,6 +270,14 @@ impl ModHost {
             rain_loops: Default::default(),
             particles: Vec::new(),
             sounds: Vec::new(),
+            flight: None,
+            emotes: Vec::new(),
+            clips: Vec::new(),
+            pictures: Vec::new(),
+            looks_dirty: false,
+            peers: Peers::default(),
+            events: VecDeque::new(),
+            seen: Seen::default(),
         }
     }
 
@@ -359,6 +433,7 @@ impl ModHost {
                 self.tiles_dirty = true;
                 self.models_dirty = true;
                 self.lights_dirty = true;
+                self.looks_dirty = true;
                 self.weather_dirty = true;
                 self.sky_dirty = true;
                 // What the VMs hold may be half changed: they are left as they are, not
@@ -516,6 +591,7 @@ impl ModHost {
             name: pack.manifest.name.clone(),
             version: pack.manifest.version.to_string(),
             storage: Storage::open(self.storage_path(&pack.manifest.id)),
+            peers: self.peers.clone(),
             ..ModState::default()
         }));
         let slot = &mut self.slots[index];
@@ -575,6 +651,7 @@ impl ModHost {
         self.tiles_dirty |= !state.tiles.is_empty();
         self.models_dirty |= !state.models.is_empty();
         self.lights_dirty |= !state.light_colors.is_empty();
+        self.looks_dirty |= !state.shapes.is_empty() || !state.glows.is_empty();
         self.weather_dirty |= state.weather.is_some();
         self.sky_dirty |= state.sky.is_some();
         // Its looping sounds end with it; what it had still to ask of them is not needed.
@@ -632,6 +709,10 @@ impl ModHost {
             self.tiles_dirty |= std::mem::take(&mut state.tiles_changed);
             self.models_dirty |= std::mem::take(&mut state.models_changed);
             self.lights_dirty |= std::mem::take(&mut state.lights_changed);
+            self.looks_dirty |= std::mem::take(&mut state.looks_changed);
+            let room = PARTICLES_WAITING.saturating_sub(self.pictures.len());
+            self.pictures.extend(state.pictures.drain(..).take(room));
+            state.pictures.clear();
             self.weather_dirty |= std::mem::take(&mut state.weather_changed);
             self.sky_dirty |= std::mem::take(&mut state.sky_changed);
             self.loop_commands.append(&mut state.loop_commands);
@@ -642,10 +723,15 @@ impl ModHost {
             let room = SOUNDS_WAITING.saturating_sub(self.sounds.len());
             self.sounds.extend(state.sounds.drain(..).take(room));
             state.sounds.clear();
+            let room = SOUNDS_WAITING.saturating_sub(self.clips.len());
+            self.clips.extend(state.clips.drain(..).take(room));
+            state.clips.clear();
             (
                 std::mem::take(&mut state.log),
                 std::mem::take(&mut state.commands),
-                state.draw.overflowed || state.screen_draw.overflowed,
+                state.draw.overflowed
+                    || state.screen_draw.overflowed
+                    || state.world_draw.overflowed,
                 std::mem::take(&mut state.rebinds),
             )
         };
@@ -675,6 +761,14 @@ impl ModHost {
                     }
                 }
                 ModCommand::RenderMap(request) => self.map_requests.push(request),
+                ModCommand::Fly(flying) => self.flight = Some(flying),
+                ModCommand::Emote(request) => self.emotes.push(request),
+                ModCommand::Emit(name, data) => {
+                    let event = Event::Message { name, data };
+                    if self.listened(event.name()) {
+                        self.tell(event);
+                    }
+                }
             }
         }
         if overflowed && !self.slots[index].warned_draw {
@@ -863,12 +957,139 @@ impl ModHost {
     /// Whether a mod read the entities lately: the game's view should hold them.
     pub fn wants_entities(&self) -> bool {
         self.clock < self.entities_until
+            || self.listened("entity_added")
+            || self.listened("entity_removed")
     }
 
     /// Whether a mod read the blocks or the weather lately: the game's view should hold
     /// them.
     pub fn wants_world(&self) -> bool {
         self.clock < self.world_until
+            || ["block_changed", "chunk_loaded", "chunk_unloaded"]
+                .iter()
+                .any(|event| self.listened(event))
+    }
+
+    /// Whether a running mod listens for this event.
+    fn listened(&self, event: &str) -> bool {
+        self.active
+            && self
+                .slots
+                .iter()
+                .any(|slot| slot.vm.as_ref().is_some_and(|vm| vm.listens(event)))
+    }
+
+    /// An event for the mods, when there is time for it: in the order they happened.
+    fn tell(&mut self, event: Event) {
+        if self.events.len() < EVENTS_WAITING {
+            self.events.push_back(event);
+        }
+    }
+
+    /// Works out from the view what happened since it was last looked at.
+    fn notice(&mut self, joined: bool) {
+        let view = self.view.clone();
+        let view = view.borrow();
+        let seen = std::mem::take(&mut self.seen);
+        let alive = view.player.health > 0;
+        let mut now = Seen {
+            dimension: view.player.dimension,
+            alive,
+            gui: view.gui,
+            emote: view.emote.clone(),
+            world: None,
+            entities: None,
+        };
+        if view.gui != seen.gui && seen.gui != (0., 0.) {
+            self.tell(Event::Resize(view.gui.0, view.gui.1));
+        }
+        // What was true of one world is not compared with the next.
+        let same = view.in_world && !joined;
+        let moved = same && view.player.dimension != seen.dimension;
+        if moved {
+            self.tell(Event::Dimension(view.player.dimension));
+        }
+        if same && alive && !seen.alive {
+            self.tell(Event::Respawn);
+        }
+        if view.emote != seen.emote {
+            if let Some(id) = seen.emote {
+                self.tell(Event::EmoteEnded(id));
+            }
+            if let Some(id) = &view.emote {
+                self.tell(Event::EmoteStarted(id.clone()));
+            }
+        }
+        let blocks = self.listened("block_changed");
+        let chunks = self.listened("chunk_loaded") || self.listened("chunk_unloaded");
+        if view.in_world && (blocks || chunks) {
+            let before = seen.world.filter(|_| same);
+            match &view.blocks {
+                // Not filled in yet, or not just now: what was seen still stands.
+                None => now.world = before,
+                Some(world) => {
+                    if !before
+                        .as_ref()
+                        .is_some_and(|before| std::sync::Arc::ptr_eq(before, world))
+                    {
+                        self.compare(before.as_deref(), world, moved, blocks);
+                    }
+                    now.world = Some(world.clone());
+                }
+            }
+        }
+        if view.in_world && (self.listened("entity_added") || self.listened("entity_removed")) {
+            let before = seen.entities.filter(|_| same && !moved).unwrap_or_default();
+            if view.entities_known {
+                let ids: std::collections::BTreeSet<i32> =
+                    view.entities.iter().map(|entity| entity.id).collect();
+                for gone in before.difference(&ids) {
+                    self.tell(Event::EntityRemoved(*gone));
+                }
+                for entity in &view.entities {
+                    if !before.contains(&entity.id) {
+                        self.tell(Event::EntityAdded(entity.clone()));
+                    }
+                }
+                now.entities = Some(ids);
+            } else {
+                now.entities = Some(before);
+            }
+        }
+        self.seen = now;
+    }
+
+    /// Tells of the chunks that came and went between two looks at the world, and of the
+    /// blocks that changed in those that stayed. `other` is set where the world is another
+    /// dimension: its chunks are all new, whatever was at their places.
+    fn compare(&mut self, before: Option<&WorldView>, now: &WorldView, other: bool, blocks: bool) {
+        if let Some(before) = before {
+            for (x, z) in before.chunks.keys() {
+                if other || !now.chunks.contains_key(&(*x, *z)) {
+                    self.tell(Event::ChunkUnloaded(*x, *z));
+                }
+            }
+        }
+        for (at, chunk) in &now.chunks {
+            let was = before
+                .filter(|_| !other)
+                .and_then(|before| before.chunks.get(at));
+            match was {
+                None => self.tell(Event::ChunkLoaded(at.0, at.1)),
+                Some(was) if blocks && !std::sync::Arc::ptr_eq(was, chunk) => {
+                    let changes = changed_blocks(*at, was, chunk);
+                    if changes.len() > CHUNK_CHANGES {
+                        self.tell(Event::ChunkUnloaded(at.0, at.1));
+                        self.tell(Event::ChunkLoaded(at.0, at.1));
+                    } else {
+                        for change in changes {
+                            self.tell(change);
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     /// Every atlas tile the running mods have filled, if they changed since this was last
@@ -906,6 +1127,38 @@ impl ModHost {
                 .flat_map(|slot| slot.state.borrow().light_colors.clone())
                 .collect()
         })
+    }
+
+    /// The shapes the running mods give blocks and the colours they have light spread, if
+    /// they changed since this was last asked: `Some(None)` when there are none any more.
+    /// Where two mods speak of one block, the one loaded later wins.
+    pub fn take_looks(&mut self) -> Option<Option<crate::mesh::Looks>> {
+        std::mem::take(&mut self.looks_dirty).then(|| {
+            let (mut shapes, mut glows) = (BTreeMap::new(), BTreeMap::new());
+            for state in self.running() {
+                shapes.extend(state.shapes.clone());
+                glows.extend(state.glows.clone());
+            }
+            crate::mesh::Looks::new(
+                shapes,
+                glows
+                    .into_iter()
+                    .map(|(block, color)| (block, crate::biome::rgb(color))),
+            )
+        })
+    }
+
+    /// How the mods have the faces of blocks shaded: as the one that spoke last says.
+    pub fn shading(&self) -> Option<crate::lighting::Shading> {
+        self.running()
+            .filter_map(|state| state.shading)
+            .max_by_key(|(sequence, _)| *sequence)
+            .map(|(_, shading)| shading)
+    }
+
+    /// The particles with pictures of their own the mods asked for.
+    pub fn take_pictures(&mut self) -> Vec<crate::ambient_particles::PictureParticle> {
+        std::mem::take(&mut self.pictures)
     }
 
     /// The weather a running mod puts in the game's place, if that changed since this was
@@ -1150,9 +1403,12 @@ impl ModHost {
             *host.view.borrow_mut() = view;
             host.rotation = host.rotation.wrapping_add(1);
             host.reload_changed();
-            if in_world != host.in_world {
+            let joined = in_world != host.in_world;
+            if joined {
                 host.in_world = in_world;
                 host.tick_debt = 0.;
+                // What was left to tell was of the world before.
+                host.events.clear();
                 let event = if in_world {
                     Event::Join {
                         server,
@@ -1173,6 +1429,16 @@ impl ModHost {
                     vm.run_timers(clock, budget, errors);
                 }
             });
+            host.notice(joined);
+            while !budget.left.is_zero()
+                && let Some(event) = host.events.pop_front()
+            {
+                host.each(&mut budget, |vm, budget, errors| {
+                    if vm.listens(event.name()) {
+                        vm.emit(&event, budget, errors);
+                    }
+                });
+            }
             for line in chat {
                 let event = Event::Chat(line);
                 host.each(&mut budget, |vm, budget, errors| {
@@ -1275,16 +1541,24 @@ impl ModHost {
                 host.fill_keys(&mut view);
                 *host.view.borrow_mut() = view;
             }
+            let camera = {
+                let view = host.view.borrow();
+                view.camera.filter(|_| view.in_world)
+            };
             for slot in &host.slots {
                 let mut state = slot.state.borrow_mut();
                 state.draw.clear();
                 state.screen_draw.clear();
+                state.world_draw.begin(camera);
             }
             let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
             let event = Event::Frame(seconds);
             host.each(&mut budget, |vm, budget, errors| {
                 if vm.listens("frame") {
                     vm.emit(&event, budget, errors);
+                }
+                if camera.is_some() && vm.draws_world() {
+                    vm.draw_world(budget, errors);
                 }
                 if hud && vm.draws() {
                     vm.draw_hud(budget, errors);
@@ -1312,6 +1586,14 @@ impl ModHost {
         }
         if let Some(index) = self.screen_slot() {
             screen.append(&self.slots[index].state.borrow().screen_draw);
+        }
+    }
+
+    /// What the mods drew in the world this frame, into `world`.
+    pub fn compose_world(&self, world: &mut super::mod_world::WorldComposite) {
+        world.clear();
+        for state in self.running() {
+            world.append(&state.world_draw);
         }
     }
 
@@ -1365,6 +1647,93 @@ impl ModHost {
             .filter_map(|slot| slot.state.borrow().sneak)
             .max_by_key(|(sequence, _)| *sequence)
             .map(|(_, sneaking)| sneaking)
+    }
+
+    /// Whether a mod has the player sprint: the latest to say wins.
+    pub fn sprint_held(&self) -> bool {
+        self.running()
+            .filter_map(|state| state.sprint)
+            .max_by_key(|(sequence, _)| *sequence)
+            .is_some_and(|(_, sprinting)| sprinting)
+    }
+
+    /// What the mods make of the player's movement. Each part of it is as the mod that
+    /// spoke of it last has it, so one mod may change the speed and another the jump.
+    pub fn movement(&self) -> crate::player::Movement {
+        let mut changes: Vec<_> = self.running().filter_map(|state| state.movement).collect();
+        changes.sort_by_key(|(sequence, _)| *sequence);
+        let mut movement = crate::player::Movement::default();
+        for (_, change) in changes {
+            change.over(&mut movement);
+        }
+        movement
+    }
+
+    /// Creative flight a mod started or ended since this was last asked.
+    pub fn take_flight(&mut self) -> Option<bool> {
+        self.flight.take()
+    }
+
+    /// What the mods make of the view, put together: widths multiply, turns and steps add
+    /// up, and so do the shakes. Also whether its width is to glide, and the perspective
+    /// the mod that spoke last sets, if one does.
+    pub fn view_change(
+        &self,
+    ) -> (
+        crate::camera::ViewChange,
+        bool,
+        Option<crate::camera::Perspective>,
+    ) {
+        let mut whole = crate::camera::ViewChange::default();
+        let (mut smooth, mut perspective) = (false, None);
+        for state in self.running() {
+            for shake in &state.shakes {
+                let age = self.clock - shake.started;
+                if age < 0. || age >= shake.seconds {
+                    continue;
+                }
+                // Two beats that do not fall together, dying away.
+                let left = (1. - age / shake.seconds) as f32 * shake.strength;
+                whole.yaw += left * ((age * 47.).sin() as f32) * 0.5;
+                whole.pitch += left * ((age * 61. + 1.).sin() as f32) * 0.5;
+                whole.roll += left * ((age * 53. + 2.).sin() as f32);
+            }
+            let Some((sequence, view)) = state.view else {
+                continue;
+            };
+            whole.fov *= view.change.fov;
+            whole.yaw += view.change.yaw;
+            whole.pitch += view.change.pitch;
+            whole.roll += view.change.roll;
+            for (sum, part) in whole.offset.iter_mut().zip(view.change.offset) {
+                *sum += part;
+            }
+            smooth |= view.smooth;
+            if let Some(set) = view.perspective
+                && perspective.is_none_or(|(latest, _)| sequence > latest)
+            {
+                perspective = Some((sequence, set));
+            }
+        }
+        (whole, smooth, perspective.map(|(_, set)| set))
+    }
+
+    /// What the mods asked of the player's animation, in the order they asked.
+    pub fn take_emotes(&mut self) -> Vec<EmoteRequest> {
+        std::mem::take(&mut self.emotes)
+    }
+
+    /// The sounds from their packs the mods asked to be played once.
+    pub fn take_clips(&mut self) -> Vec<ClipRequest> {
+        std::mem::take(&mut self.clips)
+    }
+
+    /// The state of each running mod; none when the host is off.
+    fn running(&self) -> impl Iterator<Item = std::cell::Ref<'_, ModState>> {
+        self.slots
+            .iter()
+            .filter(|slot| self.active && slot.vm.is_some())
+            .map(|slot| slot.state.borrow())
     }
 
     /// The lines waiting for the player's chat.

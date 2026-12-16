@@ -79,6 +79,7 @@ impl JavaRandom {
     }
 }
 
+#[derive(Debug)]
 struct Simplex {
     offset: [f64; 2],
     permutation: [usize; 512],
@@ -152,6 +153,7 @@ impl Simplex {
     }
 }
 
+#[derive(Debug)]
 struct Octaves(Vec<Simplex>);
 impl Octaves {
     fn new(seed: i64, count: usize) -> Self {
@@ -172,6 +174,7 @@ impl Octaves {
     }
 }
 
+#[derive(Debug)]
 pub struct Climate {
     temperature: Octaves,
     humidity: Octaves,

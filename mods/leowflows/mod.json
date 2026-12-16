@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "leowflows",
+  "name": "LeowFlows",
+  "version": "1.0.0",
+  "authors": ["Leo Hennessy"],
+  "description": "Press jump twice to fly as in Creative, in any game mode, and sprint: run forward with two taps or hold the sprint key.",
+  "api": "0.7",
+  "entry": "scripts/main.luau",
+  "uses": ["input", "player.read", "player.move", "camera"]
+}

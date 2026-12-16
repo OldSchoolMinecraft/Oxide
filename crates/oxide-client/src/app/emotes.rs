@@ -140,18 +140,37 @@ impl App {
         }
     }
 
+    /// Ends the local player's emote, as doing something else does.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn stop_emote(&mut self) {
+        self.emote_next = None;
+        if let Some(playing) = self
+            .local_entities
+            .tracked
+            .get_mut(&0)
+            .and_then(|local| local.emote.as_mut())
+        {
+            playing.stop(Instant::now());
+        }
+    }
+
+    /// The perspective the world is drawn in: the player's own, unless a mod sets one.
+    pub(super) fn viewed(&self) -> camera::Perspective {
+        self.mod_perspective().unwrap_or(self.perspective)
+    }
+
     /// Each frame: opens and shuts the wheel with its key, ends the emote when the player does
     /// something else, and gives the view back once it is over.
     /// The view the world is drawn from: the camera's, with the eyes of a player who sees
     /// their emote's body in first person taken down as far as it has gone (sitting).
     pub(super) fn emote_view(&self, terrain: Option<&crate::terrain::Terrain>) -> Camera {
-        let mut view = self.camera.view(self.perspective, terrain);
+        let mut view = self.camera.view(self.viewed(), terrain);
         let drop = self
             .local_entities
             .tracked
             .get(&0)
             .and_then(|local| local.emote.as_ref())
-            .filter(|_| self.perspective == camera::Perspective::FirstPerson)
+            .filter(|_| self.viewed() == camera::Perspective::FirstPerson)
             .map_or(0., |playing| playing.eye_drop(Instant::now()));
         if drop != 0. {
             view.set_position(view.precise_position() - glam::DVec3::Y * f64::from(drop));
@@ -181,7 +200,7 @@ impl App {
         let mut given = Vec::new();
         // In first person the player's own would be smoke in their eyes: they are left out,
         // but for an emote that is seen there.
-        let own_shown = self.perspective != camera::Perspective::FirstPerson
+        let own_shown = self.viewed() != camera::Perspective::FirstPerson
             || self
                 .local_entities
                 .tracked
@@ -190,7 +209,7 @@ impl App {
                 .is_some_and(|playing| playing.clip.first_person != emote::FirstPerson::No);
         // Seen in first person, the player's own come from where the emote is drawn: turned
         // about the eyes with the view.
-        let first_person = self.perspective == camera::Perspective::FirstPerson;
+        let first_person = self.viewed() == camera::Perspective::FirstPerson;
         let (eyes, view) = (self.camera.precise_position(), self.camera.forward());
         let local = self
             .local_entities

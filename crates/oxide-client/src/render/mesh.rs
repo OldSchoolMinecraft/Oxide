@@ -9,6 +9,10 @@ use crate::terrain::{ChunkPos, Terrain};
 
 mod greedy;
 pub use greedy::GreedyStats;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no mods
+mod looks;
+#[cfg(not(target_arch = "wasm32"))]
+pub use looks::{BlockShape, Looks, ShapeBox, set_looks};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -623,6 +627,7 @@ pub fn same_look(terrain: &Terrain, before: (u8, u8), after: (u8, u8)) -> bool {
     // Nearly every change is one that shows: it is turned away before the mods' tables
     // are asked for.
     plain_look(before) == plain_look(after)
+        && looks::looks().is_none_or(|looks| looks.alike(before, after))
         && same_look_with(
             block_models().as_deref(),
             light_colors().as_deref(),
@@ -985,7 +990,12 @@ impl Mesh {
             (ys.start / 16..ys.end.div_ceil(16))
                 .any(|section| colors.near_section(terrain, (cx, cz), section))
         });
-        let greedy = terrain.lighting.greedy && climate.1.is_none();
+        // So it is where a light's own colour spreads.
+        let looks = looks::looks();
+        let glow = (looks.as_deref())
+            .and_then(|looks| looks::Glow::spread(looks, terrain, (cx, cz), ys.clone()));
+        let shaped = |id: u8| looks.as_deref().and_then(|looks| looks.shape(id));
+        let greedy = terrain.lighting.greedy && climate.1.is_none() && glow.is_none();
         let models = block_models();
         let modelled = |id: u8| models.as_deref().and_then(|models| models.get(id));
         let mut rects = Vec::new();
@@ -1075,7 +1085,10 @@ impl Mesh {
                     let state = chunk.metadata.get(index);
                     #[cfg(debug_assertions)]
                     let start = (mesh.vertices.len(), mesh.indices.len());
-                    if let Some(model) = modelled(id) {
+                    let first = mesh.vertices.len();
+                    if let Some(shape) = shaped(id) {
+                        mesh.shaped_block(terrain, climate, pos, (id, state), shape);
+                    } else if let Some(model) = modelled(id) {
                         mesh.modelled_block(terrain, climate, pos, id, state, model);
                     } else if !crate::special_blocks::append(mesh, terrain, pos, id, state) {
                         if matches!(id, 63 | 68) {
@@ -1149,6 +1162,9 @@ impl Mesh {
                         ) {
                             mesh.liquid_block(terrain, pos);
                         }
+                    }
+                    if let Some(glow) = &glow {
+                        glow.tint(terrain, &mut mesh.vertices[first..]);
                     }
                     #[cfg(debug_assertions)]
                     mesh.set_prism_attributes(terrain, pos, id, start);

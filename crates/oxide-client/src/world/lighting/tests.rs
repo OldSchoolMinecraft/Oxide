@@ -382,3 +382,31 @@ fn model_light_is_two_lamps_and_ambient() {
     assert_eq!(model_light(-Vec3::Y), 0.4);
     assert!(model_light(Vec3::Y) > 1.3);
 }
+
+#[test]
+fn a_mods_shading_changes_the_table_and_the_games_own_is_exact() {
+    let plain = shaded_table(0, None);
+    // The shading Beta has, said by a mod, is Beta's.
+    let same = shaded_table(
+        0,
+        Some(Shading {
+            faces: FACE_FACTORS,
+            corners: 1.,
+        }),
+    );
+    assert!(plain.iter().zip(&same).all(|(a, b)| (a - b).abs() < 1e-6));
+    let flat = shaded_table(
+        0,
+        Some(Shading {
+            faces: [1.; 4],
+            corners: 0.,
+        }),
+    );
+    // Three dark corners and a bright one: as bright as the bright one, on every face.
+    let levels = 15;
+    for face in 0..4 {
+        let at = face << 16 | levels;
+        assert!((flat[at] - display_brightness(15, 0)).abs() < 1e-6);
+        assert!(plain[at] < flat[at]);
+    }
+}

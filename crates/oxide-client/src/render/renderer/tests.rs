@@ -5,6 +5,7 @@ mod blocks;
 mod device;
 mod entities;
 mod lod;
+mod mod_world;
 mod night_sky;
 mod sky;
 mod terrain;

@@ -332,10 +332,20 @@ impl App {
         }
         self.player.flight_speed = self.flight.active.then_some(self.gui.options.flight_speed);
         // Creative mode lets the player fly, off a mount.
-        self.player.can_fly = self
-            .remote
-            .as_ref()
-            .is_some_and(|s| s.creative() && s.vehicle.is_none());
+        // A mod may let them fly in any mode, or not at all.
+        self.player.movement = self.mod_movement();
+        self.player.sprint = self.mod_sprint();
+        self.player.can_fly = self.remote.as_ref().is_some_and(|s| {
+            s.vehicle.is_none() && self.player.movement.fly.unwrap_or_else(|| s.creative())
+        });
+        if let Some(flying) = self.take_mod_flight()
+            && self.player.can_fly
+            && self.player.flying != flying
+        {
+            self.player.flying = flying;
+            // At rest, so that flight started on the ground is not over at once.
+            self.player.velocity.y = 0.;
+        }
         self.player.alpha = self
             .remote
             .as_ref()

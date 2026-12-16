@@ -9,7 +9,9 @@ use std::{
 use mlua::{Lua, Table, UserData, UserDataMethods};
 
 use super::Context;
-use crate::modding::mod_events::{LoopCommand, MAX_LOOPS, ModState, SOUND_RATE, SoundRequest};
+use crate::modding::mod_events::{
+    ClipRequest, LoopCommand, MAX_LOOPS, ModState, SOUND_RATE, SoundRequest,
+};
 
 /// A sound of the mod's that plays over and over, as its script holds it.
 struct Loop {
@@ -75,36 +77,44 @@ fn sound_name(name: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+/// How a sound is to be played: its volume, its pitch and its place.
+fn options(options: Option<&Table>) -> mlua::Result<(f32, f32, Option<[f64; 3]>)> {
+    let number = |key: &str| -> mlua::Result<Option<f64>> {
+        match options {
+            Some(options) => Ok(options
+                .get::<Option<f64>>(key)?
+                .filter(|value| value.is_finite())),
+            None => Ok(None),
+        }
+    };
+    let position = match (number("x")?, number("y")?, number("z")?) {
+        (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+        (None, None, None) => None,
+        _ => {
+            return Err(mlua::Error::runtime(
+                "a sound's place is all of x, y and z, or none of them",
+            ));
+        }
+    };
+    Ok((
+        number("volume")?.unwrap_or(1.).clamp(0., 4.) as f32,
+        number("pitch")?.unwrap_or(1.).clamp(0.5, 2.) as f32,
+        position,
+    ))
+}
+
 pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
     let audio = lua.create_table()?;
     let playing = context.clone();
     audio.raw_set(
         "play",
-        lua.create_function(move |_, (name, options): (String, Option<Table>)| {
+        lua.create_function(move |_, (name, how): (String, Option<Table>)| {
             if !sound_name(&name) {
                 return Err(mlua::Error::runtime(format!(
                     "\"{name}\" is not a sound's name, such as \"random.click\""
                 )));
             }
-            let number = |key: &str| -> mlua::Result<Option<f64>> {
-                match &options {
-                    Some(options) => Ok(options
-                        .get::<Option<f64>>(key)?
-                        .filter(|value| value.is_finite())),
-                    None => Ok(None),
-                }
-            };
-            let position = match (number("x")?, number("y")?, number("z")?) {
-                (Some(x), Some(y), Some(z)) => Some([x, y, z]),
-                (None, None, None) => None,
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "a sound's place is all of x, y and z, or none of them",
-                    ));
-                }
-            };
-            let volume = number("volume")?.unwrap_or(1.).clamp(0., 4.) as f32;
-            let pitch = number("pitch")?.unwrap_or(1.).clamp(0.5, 2.) as f32;
+            let (volume, pitch, position) = options(how.as_ref())?;
             let view = playing.view.borrow();
             let mut state = playing.state.borrow_mut();
             if !view.in_world || !state.sound_rate.allow(view.now, 1., SOUND_RATE) {
@@ -112,6 +122,34 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
             state.sounds.push(SoundRequest {
                 name,
+                volume,
+                pitch,
+                position,
+            });
+            Ok(true)
+        })?,
+    )?;
+    let own = context.clone();
+    audio.raw_set(
+        "play_file",
+        lua.create_function(move |_, (path, how): (String, Option<Table>)| {
+            let name = path.trim_start_matches("assets/").replace('\\', "/");
+            let Some(clip) = own.sounds.get(&name) else {
+                return Err(mlua::Error::runtime(format!(
+                    "the pack has no sound assets/{name}: a sound is an .ogg file under assets/"
+                )));
+            };
+            let (volume, pitch, position) = options(how.as_ref())?;
+            let view = own.view.borrow();
+            let mut state = own.state.borrow_mut();
+            if !view.in_world || !state.sound_rate.allow(view.now, 1., SOUND_RATE) {
+                return Ok(false);
+            }
+            // The mod loaded again may have another sound under the name.
+            let name = format!("{}/{:p}/{name}", state.id, Rc::as_ptr(&own.sounds));
+            state.clips.push(ClipRequest {
+                name,
+                clip: clip.clone(),
                 volume,
                 pitch,
                 position,

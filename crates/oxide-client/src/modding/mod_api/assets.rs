@@ -10,7 +10,7 @@ use std::{
 
 use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods};
 
-use super::Context;
+use super::{Context, models::ModelHandle};
 use crate::modding::{
     mod_events::{
         HostView, MAX_COMMANDS, MAX_TEXTURE_BYTES, MAX_TEXTURE_SIDE, MAX_TEXTURES, MAX_TILE_SIDE,
@@ -18,6 +18,7 @@ use crate::modding::{
         TileSlot, next_texture,
     },
     mod_ui,
+    mod_world::StillModel,
 };
 
 /// A texture of the mod's as its script holds it: an image, or a map (`oxide.world.map`).
@@ -196,6 +197,132 @@ pub(super) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     Ok(image)
 }
 
+/// A font of the mod's, as its script holds it.
+pub(super) struct FontHandle {
+    pub font: Rc<mod_ui::Font>,
+}
+
+impl UserData for FontHandle {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("height", |_, this| Ok(this.font.height));
+    }
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("measure", |_, this, text: String| {
+            Ok(this.font.measure(&text))
+        });
+    }
+}
+
+/// Makes a font of a sheet of letters: cells of one size in rows, each letter as wide as
+/// what is drawn in its cell.
+fn font(context: &Context, name: &str, options: Option<&Table>) -> mlua::Result<FontHandle> {
+    let wrong = |problem: &str| mlua::Error::runtime(format!("the font assets/{name}: {problem}"));
+    let count = |key: &str, usual: u32, most: u32| -> mlua::Result<u32> {
+        let given = match options {
+            Some(options) => options.get::<Option<f64>>(key)?,
+            None => None,
+        };
+        match given {
+            None => Ok(usual),
+            Some(value) if value.fract() == 0. && (1. ..=f64::from(most)).contains(&value) => {
+                Ok(value as u32)
+            }
+            Some(_) => Err(wrong(&format!("{key} is a whole number from 1 to {most}"))),
+        }
+    };
+    let size = |key: &str, usual: f32| -> mlua::Result<f32> {
+        let given = match options {
+            Some(options) => options.get::<Option<f32>>(key)?,
+            None => None,
+        };
+        match given {
+            None => Ok(usual),
+            Some(value) if value.is_finite() && (0. ..=256.).contains(&value) => Ok(value),
+            Some(_) => Err(wrong(&format!("{key} is a number from 0 to 256"))),
+        }
+    };
+    let (columns, rows) = (count("columns", 16, 64)?, count("rows", 16, 64)?);
+    let (height, spacing) = (size("height", 8.)?, size("spacing", 1.)?);
+    let linear = match options {
+        Some(options) => filter(options.get::<Option<String>>("filter")?.as_deref(), false)?,
+        None => false,
+    };
+    let chars: Vec<char> = match options {
+        Some(options) => options.get::<Option<String>>("chars")?,
+        None => None,
+    }
+    .map_or_else(
+        // The letters by their own numbers, as Beta's sheet has the first of them.
+        || (0..columns * rows).filter_map(char::from_u32).collect(),
+        |chars| chars.chars().collect(),
+    );
+    let bytes = (context.images)
+        .get(name)
+        .ok_or_else(|| wrong("the pack has no such image"))?;
+    let sheet = decode(bytes).map_err(|problem| wrong(&problem))?;
+    let (wide, high) = (sheet.width() / columns, sheet.height() / rows);
+    if wide == 0 || high == 0 {
+        return Err(wrong("the image is smaller than its cells"));
+    }
+    let scale = height / high as f32;
+    let mut letters = BTreeMap::new();
+    for (cell, letter) in chars
+        .into_iter()
+        .enumerate()
+        .take((columns * rows) as usize)
+    {
+        let (left, top) = (cell as u32 % columns * wide, cell as u32 / columns * high);
+        let inked = (0..wide)
+            .rev()
+            .find(|x| (0..high).any(|y| sheet.get_pixel(left + x, top + y)[3] > 0));
+        // A space is as wide as Beta's: half a cell.
+        let width = inked.map_or(0, |x| x + 1);
+        let step = match inked {
+            Some(_) => width as f32 * scale + spacing,
+            None => height * 0.5,
+        };
+        let (w, h) = (sheet.width() as f32, sheet.height() as f32);
+        letters.insert(
+            letter,
+            (
+                [
+                    left as f32 / w,
+                    top as f32 / h,
+                    (left + width) as f32 / w,
+                    (top + high) as f32 / h,
+                ],
+                width as f32 * scale,
+                step,
+            ),
+        );
+    }
+    let mut state = context.state.borrow_mut();
+    reserve(&state, sheet.width(), sheet.height())?;
+    let slot = TextureSlot {
+        id: next_texture(),
+        width: sheet.width(),
+        height: sheet.height(),
+        linear,
+    };
+    state.textures.push(slot);
+    state.uploads.push(TextureUpload {
+        id: slot.id,
+        width: slot.width,
+        height: slot.height,
+        rgba: sheet.into_raw(),
+    });
+    Ok(FontHandle {
+        font: Rc::new(mod_ui::Font {
+            image: mod_ui::Image {
+                texture: slot.id,
+                linear,
+            },
+            height,
+            letters,
+        }),
+    })
+}
+
 pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
     let assets = lua.create_table()?;
     let loading = context.clone();
@@ -247,6 +374,88 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             });
             loaded.borrow_mut().insert(name, slot);
             Ok(handle(slot))
+        })?,
+    )?;
+    let game = context.clone();
+    assets.raw_set(
+        "game",
+        lua.create_function(move |_, name: String| {
+            let texture = match name.as_str() {
+                "gui" => mod_ui::GAME_SHEET,
+                "icons" => mod_ui::GAME_SHEET + 1,
+                "items" => mod_ui::GAME_SHEET + 2,
+                "terrain" => mod_ui::TERRAIN_SHEET,
+                _ => {
+                    return Err(mlua::Error::runtime(format!(
+                        "the game's sheets are gui, icons, items and terrain, not \"{name}\""
+                    )));
+                }
+            };
+            Ok(Handle {
+                texture,
+                // As Beta's own are; a texture pack's may be finer, which changes nothing
+                // counted in shares of the sheet.
+                width: 256,
+                height: 256,
+                linear: Cell::new(false),
+                map: None,
+                state: game.state.clone(),
+                view: game.view.clone(),
+            })
+        })?,
+    )?;
+    let lettering = context.clone();
+    assets.raw_set(
+        "font",
+        lua.create_function(move |_, (path, options): (String, Option<Table>)| {
+            let name = path.trim_start_matches("assets/").replace('\\', "/");
+            font(&lettering, &name, options.as_ref())
+        })?,
+    )?;
+    let modelling = context.clone();
+    let models: Rc<RefCell<BTreeMap<String, Rc<StillModel>>>> = Rc::default();
+    assets.raw_set(
+        "model",
+        lua.create_function(move |_, (path, texture): (String, Option<String>)| {
+            let clean = |path: &str| path.trim_start_matches("assets/").replace('\\', "/");
+            let (name, texture) = (clean(&path), texture.as_deref().map(clean));
+            let key = format!("{name}|{}", texture.as_deref().unwrap_or_default());
+            if let Some(model) = models.borrow().get(&key) {
+                return Ok(ModelHandle {
+                    model: model.clone(),
+                });
+            }
+            let model =
+                super::models::load(&modelling, &name, texture.as_deref()).map_err(|error| {
+                    mlua::Error::runtime(format!("the model assets/{name}: {error:#}"))
+                })?;
+            let model = Rc::new(model);
+            models.borrow_mut().insert(key, model.clone());
+            Ok(ModelHandle { model })
+        })?,
+    )?;
+    let reading = context.clone();
+    let text = move |path: &str| -> mlua::Result<(String, String)> {
+        let name = path.trim_start_matches("assets/").replace('\\', "/");
+        match reading.text(&name).map(str::to_owned) {
+            Some(text) => Ok((name, text)),
+            None => Err(mlua::Error::runtime(format!(
+                "the pack has no text assets/{name}: text is a .json, .csv or .lang file under assets/, in UTF-8 and 1 MiB at most"
+            ))),
+        }
+    };
+    let plain = text.clone();
+    assets.raw_set(
+        "text",
+        lua.create_function(move |_, path: String| Ok(plain(&path)?.1))?,
+    )?;
+    assets.raw_set(
+        "json",
+        lua.create_function(move |lua, path: String| {
+            let (name, text) = text(&path)?;
+            let value = serde_json::from_str(&text)
+                .map_err(|error| mlua::Error::runtime(format!("assets/{name}: {error}")))?;
+            super::convert::from_json(lua, &value)
         })?,
     )?;
     let tiling = context.clone();

@@ -9,11 +9,117 @@ use mlua::{Function, Lua, Table, Value};
 use super::Context;
 use crate::{
     ambient_particles::ModParticle,
-    mesh::{BlockModel, Cross},
+    ambient_particles::PictureParticle,
+    lighting::Shading,
+    mesh::{BlockModel, BlockShape, Cross, ShapeBox},
     modding::mod_events::{
-        MAX_BLOCK_MODELS, MAX_LIGHT_COLORS, MAX_PARTICLE_SPAWNS, MAX_SUBSCRIPTIONS,
+        MAX_BLOCK_MODELS, MAX_BLOCK_SHAPES, MAX_LIGHT_COLORS, MAX_PARTICLE_SPAWNS, MAX_SHAPE_BOXES,
+        MAX_SUBSCRIPTIONS, next_sequence,
     },
 };
+
+/// The faces of a block as a mod names them, in the mesher's order.
+const FACE_NAMES: [&str; 6] = ["east", "west", "top", "bottom", "south", "north"];
+
+/// The boxes of a shape: each six numbers, the least x, y and z and then the greatest, with
+/// `tile` for all its faces or `tiles` by their names.
+fn boxes(list: &Table) -> mlua::Result<Vec<ShapeBox>> {
+    let count = list.raw_len();
+    if count > MAX_SHAPE_BOXES {
+        return Err(mlua::Error::runtime(format!(
+            "a block's shape has at most {MAX_SHAPE_BOXES} boxes"
+        )));
+    }
+    let mut boxes = Vec::with_capacity(count);
+    for at in 1..=count {
+        let part: Table = list.raw_get(at)?;
+        let mut numbers = [0_f32; 6];
+        for (at, number) in numbers.iter_mut().enumerate() {
+            *number = part
+                .raw_get::<f32>(at + 1)
+                .ok()
+                .filter(|number| (-1. ..=2.).contains(number))
+                .ok_or_else(|| {
+                    mlua::Error::runtime(
+                        "a box is six numbers from -1 to 2: the least x, y and z, then the greatest",
+                    )
+                })?;
+        }
+        let [x0, y0, z0, x1, y1, z1] = numbers;
+        if x0 > x1 || y0 > y1 || z0 > z1 {
+            return Err(mlua::Error::runtime(
+                "a box's least corner comes first, then its greatest",
+            ));
+        }
+        let every = part.get::<Option<f64>>("tile")?.map(tile).transpose()?;
+        let mut tiles = [every; 6];
+        if let Some(named) = part.get::<Option<Table>>("tiles")? {
+            for (slot, name) in tiles.iter_mut().zip(FACE_NAMES) {
+                if let Some(given) = named.get::<Option<f64>>(name)? {
+                    *slot = Some(tile(given)?);
+                }
+            }
+        }
+        boxes.push(ShapeBox {
+            low: [x0, y0, z0],
+            high: [x1, y1, z1],
+            tiles,
+        });
+    }
+    Ok(boxes)
+}
+
+fn shape(id: u8, table: &Table) -> mlua::Result<BlockShape> {
+    // The blocks beside an opaque cube draw no face against it: drawn smaller, it would
+    // leave holes to see through the ground by.
+    if crate::block::material::is_opaque_cube(id) {
+        return Err(mlua::Error::runtime(format!(
+            "block {id} is a whole, opaque cube, which keeps its faces: give it a model instead"
+        )));
+    }
+    if crate::movement_environment::water(id) || crate::movement_environment::lava(id) {
+        return Err(mlua::Error::runtime("a liquid has the shape it flows in"));
+    }
+    let mut shape = BlockShape {
+        boxes: match table.get::<Option<Table>>("boxes")? {
+            Some(list) => boxes(&list)?,
+            None => Vec::new(),
+        },
+        ..BlockShape::default()
+    };
+    if let Some(states) = table.get::<Option<Table>>("states")? {
+        for pair in states.pairs::<f64, Table>() {
+            let (state, list) = pair?;
+            if state.fract() != 0. || !(0. ..=15.).contains(&state) {
+                return Err(mlua::Error::runtime("a block's metadata is from 0 to 15"));
+            }
+            shape.states.insert(state as u8, boxes(&list)?);
+        }
+    }
+    Ok(shape)
+}
+
+fn shading(table: &Table) -> mlua::Result<Shading> {
+    let share = |key: &str, usual: f32| -> mlua::Result<f32> {
+        match table.get::<Option<f32>>(key)? {
+            None => Ok(usual),
+            Some(value) if value.is_finite() => Ok(value.clamp(0., 1.)),
+            Some(_) => Err(mlua::Error::runtime(format!(
+                "{key} is a number from 0 to 1"
+            ))),
+        }
+    };
+    let [top, north, east, bottom] = crate::lighting::FACE_FACTORS;
+    Ok(Shading {
+        faces: [
+            share("top", top)?,
+            share("north_south", north)?,
+            share("east_west", east)?,
+            share("bottom", bottom)?,
+        ],
+        corners: share("corners", 1.)?,
+    })
+}
 
 /// A block's id from a script's number: a block Beta has, not air.
 fn block_id(value: f64) -> mlua::Result<u8> {
@@ -123,7 +229,43 @@ fn model(id: u8, table: &Table) -> mlua::Result<BlockModel> {
     })
 }
 
+/// A particle drawn from an image of the mod's, or the part of one.
+fn picture(table: &Table, image: &mlua::AnyUserData) -> mlua::Result<PictureParticle> {
+    let image = image
+        .borrow::<super::assets::Handle>()
+        .map(|handle| handle.image())
+        .map_err(|_| {
+            mlua::Error::runtime("a particle's image is what oxide.assets.image returned")
+        })?;
+    let share = |key: &str, usual: f32| -> mlua::Result<f32> {
+        Ok(table
+            .get::<Option<f32>>(key)?
+            .filter(|value| value.is_finite())
+            .unwrap_or(usual))
+    };
+    Ok(PictureParticle {
+        motion: motion(table, 0)?,
+        image,
+        part: [
+            share("u0", 0.)?,
+            share("v0", 0.)?,
+            share("u1", 1.)?,
+            share("v1", 1.)?,
+        ],
+        bright: table.get::<Option<bool>>("bright")?.unwrap_or(false),
+    })
+}
+
 fn particle(table: &Table) -> mlua::Result<ModParticle> {
+    let number = table
+        .get::<Option<f64>>("tile")?
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| mlua::Error::runtime("a particle needs its tile"))?;
+    motion(table, tile(number)?)
+}
+
+/// Where a particle starts, how it moves and how long it lasts.
+fn motion(table: &Table, tile: u8) -> mlua::Result<ModParticle> {
     let number = |key: &str| -> mlua::Result<Option<f64>> {
         Ok(table
             .get::<Option<f64>>(key)?
@@ -135,9 +277,6 @@ fn particle(table: &Table) -> mlua::Result<ModParticle> {
             .ok_or_else(|| mlua::Error::runtime(format!("a particle needs its {key}")))
     };
     let speed = |key: &str| -> mlua::Result<f64> { Ok(number(key)?.unwrap_or(0.).clamp(-4., 4.)) };
-    let Some(tile_number) = number("tile")? else {
-        return Err(mlua::Error::runtime("a particle needs its tile"));
-    };
     let color = number("color")?
         .unwrap_or(16_777_215.)
         .clamp(0., 16_777_215.) as u32;
@@ -145,7 +284,7 @@ fn particle(table: &Table) -> mlua::Result<ModParticle> {
     Ok(ModParticle {
         position: glam::DVec3::new(place("x")?, place("y")?, place("z")?),
         velocity: glam::DVec3::new(speed("vx")?, speed("vy")?, speed("vz")?),
-        tile: tile(tile_number)?,
+        tile,
         size: number("size")?.unwrap_or(1.).clamp(0.05, 8.) as f32,
         lifetime,
         gravity: number("gravity")?.unwrap_or(0.).clamp(-1., 1.),
@@ -239,6 +378,83 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             },
         )?,
     )?;
+    let shaping = context.clone();
+    blocks.raw_set(
+        "shape",
+        lua.create_function(move |_, (id, spec): (f64, Option<Table>)| {
+            let id = block_id(id)?;
+            let spec = spec.map(|spec| shape(id, &spec)).transpose()?;
+            let mut state = shaping.state.borrow_mut();
+            match spec {
+                None => state.looks_changed |= state.shapes.remove(&id).is_some(),
+                Some(shape) => {
+                    if !state.shapes.contains_key(&id) && state.shapes.len() >= MAX_BLOCK_SHAPES {
+                        return Err(mlua::Error::runtime(format!(
+                            "a mod gives at most {MAX_BLOCK_SHAPES} blocks a shape"
+                        )));
+                    }
+                    if state.shapes.get(&id).is_none_or(|old| **old != shape) {
+                        state.shapes.insert(id, std::sync::Arc::new(shape));
+                        state.looks_changed = true;
+                    }
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    let glowing = context.clone();
+    blocks.raw_set(
+        "glow",
+        lua.create_function(
+            move |_, (id, color, metadata): (f64, Option<f64>, Option<f64>)| {
+                let id = block_id(id)?;
+                if crate::lighting::properties(id).emission == 0 {
+                    return Err(mlua::Error::runtime(format!(
+                        "block {id} gives no light: only a block that does can have its light coloured"
+                    )));
+                }
+                let whole = |value: f64, most: f64| {
+                    (value.fract() == 0. && (0. ..=most).contains(&value)).then_some(value as u32)
+                };
+                let metadata = match metadata {
+                    None => None,
+                    Some(value) => Some(whole(value, 15.).ok_or_else(|| {
+                        mlua::Error::runtime("a block's metadata is from 0 to 15")
+                    })? as u8),
+                };
+                let color = match color {
+                    None => None,
+                    Some(value) => Some(whole(value, 16_777_215.).ok_or_else(|| {
+                        mlua::Error::runtime("a light's colour is 0xRRGGBB, or nil for none")
+                    })?),
+                };
+                let key = (id, metadata);
+                let mut state = glowing.state.borrow_mut();
+                match color {
+                    None => state.looks_changed |= state.glows.remove(&key).is_some(),
+                    Some(color) => {
+                        if !state.glows.contains_key(&key) && state.glows.len() >= MAX_LIGHT_COLORS
+                        {
+                            return Err(mlua::Error::runtime(format!(
+                                "a mod colours the light of at most {MAX_LIGHT_COLORS} blocks"
+                            )));
+                        }
+                        state.looks_changed |= state.glows.insert(key, color) != Some(color);
+                    }
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    let shades = context.state.clone();
+    blocks.raw_set(
+        "shading",
+        lua.create_function(move |_, spec: Option<Table>| {
+            let spec = spec.as_ref().map(shading).transpose()?;
+            shades.borrow_mut().shading = spec.map(|spec| (next_sequence(), spec));
+            Ok(())
+        })?,
+    )?;
     let watching = context.clone();
     blocks.raw_set(
         "on_display_tick",
@@ -275,6 +491,15 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     particles.raw_set(
         "spawn",
         lua.create_function(move |_, spec: Table| {
+            if let Some(image) = spec.get::<Option<mlua::AnyUserData>>("image")? {
+                let spec = picture(&spec, &image)?;
+                let mut state = spawning.state.borrow_mut();
+                if !spawning.view.borrow().in_world || state.pictures.len() >= MAX_PARTICLE_SPAWNS {
+                    return Ok(false);
+                }
+                state.pictures.push(spec);
+                return Ok(true);
+            }
             let spec = particle(&spec)?;
             let mut state = spawning.state.borrow_mut();
             if !spawning.view.borrow().in_world || state.particles.len() >= MAX_PARTICLE_SPAWNS {

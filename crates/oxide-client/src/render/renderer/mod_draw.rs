@@ -7,7 +7,10 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::*;
-use crate::modding::mod_ui::{Composite, Material, Source, Vertex};
+use crate::modding::{
+    mod_ui::{self, Composite, Material, Source, Vertex},
+    mod_world::{Pass, WorldComposite, WorldVertex},
+};
 
 struct Texture {
     texture: wgpu::Texture,
@@ -38,6 +41,88 @@ pub(super) struct ModDraw {
     groups: HashMap<Material, wgpu::BindGroup>,
     /// The HUD layers, then the open screen.
     layers: [Layer; 2],
+    /// What they draw in the world, and the pipeline of each `Pass`.
+    world: WorldLayer,
+    world_pipelines: [wgpu::RenderPipeline; 3],
+}
+
+#[derive(Default)]
+struct WorldLayer {
+    vertices: Option<wgpu::Buffer>,
+    indices: Option<wgpu::Buffer>,
+    batches: Vec<(Pass, wgpu::BindGroup, Range<u32>)>,
+}
+
+/// The pipelines of what mods draw in the world. `scene` is the layout of the scene's own
+/// bindings, which hold the camera.
+fn world_pipelines(
+    device: &wgpu::Device,
+    scene: &wgpu::BindGroupLayout,
+    batch: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> [wgpu::RenderPipeline; 3] {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Mod world"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("mod_world.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Mod world"),
+        bind_group_layouts: &[Some(scene), Some(batch)],
+        ..Default::default()
+    });
+    [Pass::Solid, Pass::Clear, Pass::Through].map(|pass| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mod world"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_world"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<WorldVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x2,
+                        2 => Unorm8x4
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(pass == Pass::Solid),
+                // The depth runs from 1 near to 0 far.
+                depth_compare: Some(if pass == Pass::Through {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::GreaterEqual
+                }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(if pass == Pass::Through {
+                    "fs_through"
+                } else {
+                    "fs_world"
+                }),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    })
 }
 
 fn texel(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) -> wgpu::TextureView {
@@ -68,6 +153,7 @@ impl ModDraw {
     pub(super) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        scene: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -175,6 +261,8 @@ impl ModDraw {
             })
         };
         Self {
+            world_pipelines: world_pipelines(device, scene, &layout, format),
+            world: WorldLayer::default(),
             pipeline,
             layout,
             screen,
@@ -192,6 +280,30 @@ impl ModDraw {
 
     fn has_batches(&self) -> bool {
         self.layers.iter().any(|layer| !layer.batches.is_empty())
+    }
+
+    /// Draws what the mods have in the world that belongs to `pass`. The scene's bindings
+    /// are in place.
+    pub(super) fn draw_world(&self, pass: &mut wgpu::RenderPass<'_>, part: Pass) {
+        let world = &self.world;
+        let (Some(vertices), Some(indices)) = (&world.vertices, &world.indices) else {
+            return;
+        };
+        let mut batches = world
+            .batches
+            .iter()
+            .filter(|batch| batch.0 == part)
+            .peekable();
+        if batches.peek().is_none() {
+            return;
+        }
+        pass.set_pipeline(&self.world_pipelines[part as usize]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (_, group, range) in batches {
+            pass.set_bind_group(1, group, &[]);
+            pass.draw_indexed(range.clone(), 0, 0..1);
+        }
     }
 
     /// Draws one of the two layers' batches.
@@ -289,8 +401,11 @@ impl Renderer {
     pub(super) fn reset_mod_fonts(&mut self) {
         let draw = &mut self.mod_draw;
         draw.fonts.clear();
-        draw.groups
-            .retain(|material, _| !matches!(material.source, Source::Font(_)));
+        draw.groups.retain(|material, _| match material.source {
+            Source::Font(_) => false,
+            Source::Texture(id) => id < mod_ui::GAME_SHEET,
+            Source::White => true,
+        });
     }
 
     fn mod_group(&mut self, material: Material) -> Option<wgpu::BindGroup> {
@@ -298,7 +413,15 @@ impl Renderer {
         if let Some(group) = draw.groups.get(&material) {
             return Some(group.clone());
         }
-        if let Source::Font(layer) = material.source
+        // The game's own sheets: a layer of the GUI's, as its font is, or the terrain's.
+        let sheet = match material.source {
+            Source::Font(layer) => Some(layer),
+            Source::Texture(id) if (mod_ui::GAME_SHEET..mod_ui::TERRAIN_SHEET).contains(&id) => {
+                Some(id - mod_ui::GAME_SHEET)
+            }
+            _ => None,
+        };
+        if let Some(layer) = sheet
             && !draw.fonts.contains_key(&layer)
         {
             if layer >= self.ui_texture.depth_or_array_layers() {
@@ -315,7 +438,11 @@ impl Renderer {
         }
         let picture = match material.source {
             Source::White => &draw.white,
-            Source::Font(layer) => draw.fonts.get(&layer)?,
+            Source::Texture(mod_ui::TERRAIN_SHEET) => {
+                &self.atlas_texture.create_view(&Default::default())
+            }
+            Source::Font(_) | Source::Texture(_) if sheet.is_some() => draw.fonts.get(&sheet?)?,
+            Source::Font(_) => return None,
             Source::Texture(id) => &draw.textures.get(&id)?.view,
         };
         let mask = match material.mask {
@@ -391,6 +518,35 @@ impl Renderer {
                 wgpu::BufferUsages::INDEX,
             );
         }
+    }
+
+    /// This frame's drawing by the mods in the world, about the frame's eye.
+    pub fn replace_mod_world(&mut self, world: &WorldComposite) {
+        let mut batches = Vec::with_capacity(world.batches.len());
+        for batch in &world.batches {
+            if let Some(group) = self.mod_group(batch.material) {
+                batches.push((batch.pass, group, batch.indices.clone()));
+            }
+        }
+        let target = &mut self.mod_draw.world;
+        target.batches = batches;
+        if world.indices.is_empty() {
+            return;
+        }
+        upload_dynamic(
+            &self.device,
+            &self.queue,
+            &mut target.vertices,
+            bytemuck::cast_slice(&world.vertices),
+            wgpu::BufferUsages::VERTEX,
+        );
+        upload_dynamic(
+            &self.device,
+            &self.queue,
+            &mut target.indices,
+            bytemuck::cast_slice(&world.indices),
+            wgpu::BufferUsages::INDEX,
+        );
     }
 
     pub(super) fn mods_drawn(&self) -> bool {

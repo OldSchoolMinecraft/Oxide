@@ -83,20 +83,7 @@ pub const VOICE_MAY_SPEAK: u8 = 2;
 /// VOICE_STATE's flags: this player has voice chat on and hears the others.
 pub const VOICE_LISTENING: u8 = 1;
 
-/// Status flag: the player walks with the classic animation.
-pub const FLAG_CLASSIC_WALK: u32 = 1;
-/// Status flag: the player's pet is a young one.
-pub const FLAG_PET_YOUNG: u32 = 2;
-/// Status flag, set by the server alone: the player's client is Oxide.
-pub const FLAG_OXIDE: u32 = 4;
-/// Status flag, set by the server alone: that Oxide player has voice chat on. `hydra_status`
-/// reads it with a copy of its own, which the browser has too.
-#[allow(dead_code)]
-pub const FLAG_VOICE: u32 = 8;
-/// The status flags' bits that hold the player's pet (`pet::Pet::number`; 0 is none), and how
-/// far up they are.
-pub const PET_MASK: u32 = 0xFF00;
-pub const PET_SHIFT: u32 = 8;
+pub use crate::hydra_flags::*;
 
 /// Longest token, in bytes.
 pub const MAX_TOKEN: usize = 64;

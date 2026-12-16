@@ -2319,3 +2319,50 @@ fn voice_devices_go_round() {
     assert_eq!(next_device(&devices, "Unplugged"), "");
     assert_eq!(next_device(&[], ""), "");
 }
+
+#[test]
+fn mod_keys_have_a_page_of_the_controls_screen() {
+    use super::*;
+    let mut gui = Gui::new(true);
+    let size = (640, 480);
+    let (_, (w, h)) = gui_size(size);
+    gui.screen = Screen::Controls;
+    // With no mods that have keys the screen is as it always was.
+    let plain = buttons(&gui, w, h);
+    assert!(!plain.iter().any(|b| b.action == Action::ModControls));
+    gui.mod_keys = (0..20)
+        .map(|n| crate::menus::ModKey {
+            owner: format!("mod{}", n / 5),
+            id: format!("key{n}"),
+            label: format!("Does thing number {n}"),
+            from: "A mod with rather a long name".into(),
+            key: "NONE".into(),
+        })
+        .collect();
+    let with = buttons(&gui, w, h);
+    assert_eq!(with.len(), plain.len() + 1);
+    assert!(with.iter().any(|b| b.action == Action::ModControls));
+    gui.screen = Screen::ModControls;
+    let first = buttons(&gui, w, h);
+    assert!(first.iter().any(|b| b.action == Action::RebindMod(0)));
+    assert!(
+        !first
+            .iter()
+            .any(|b| b.action == Action::RebindMod(MOD_KEYS_SHOWN))
+    );
+    assert!(first.iter().all(|b| b.rect[1] + b.rect[3] <= h));
+    gui.mod_keys_page = 1;
+    gui.pending_mod_key = Some(15);
+    let second = buttons(&gui, w, h);
+    assert_eq!(
+        second
+            .iter()
+            .find(|b| b.action == Action::RebindMod(15))
+            .unwrap()
+            .label,
+        "> NONE <"
+    );
+    // Back goes to the Controls screen, not past it.
+    gui.settings_back();
+    assert_eq!(gui.screen, Screen::Controls);
+}

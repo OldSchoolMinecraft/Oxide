@@ -223,6 +223,54 @@ pub(super) fn cube_faces(
     uv_size: [f32; 2],
     layer: u32,
 ) {
+    each_face(transform, cube, uv_size, |corners, shade| {
+        let base = b.mesh.vertices.len() as u32;
+        for (position, uv) in corners {
+            b.mesh.vertices.push(Vertex {
+                #[cfg(debug_assertions)]
+                prism: Default::default(),
+                position_low: [0.; 3],
+                position: position.to_array(),
+                uv,
+                tint: b.tint,
+                shade,
+                mode: 15.,
+                tile: layer,
+            });
+        }
+        b.mesh
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    });
+}
+
+/// A model as it was made, standing by itself: each face's corners with their places on the
+/// texture, and its shade. In blocks, Y up, with the model's own origin at the foot.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn rest_faces(
+    model: &crate::emote::model::Model,
+    mut each: impl FnMut([(Vec3, [f32; 2]); 4], f32),
+) {
+    // Java's model space, as RenderLiving takes it to the world: pixels, Y down from 24.
+    let frame = Mat4::from_scale(Vec3::new(-1., -1., 1.) / 16.) * at([0., -24., 0.]);
+    let mut placed: Vec<Mat4> = Vec::with_capacity(model.bones.len());
+    for bone in &model.bones {
+        let own = at(bone.pivot) * turn(bone.rotation) * at(-Vec3::from(bone.pivot));
+        let matrix = bone.parent.map_or(frame, |parent| placed[parent]) * own;
+        placed.push(matrix);
+        for cube in &bone.cubes {
+            each_face(matrix, cube, model.uv_size, &mut each);
+        }
+    }
+}
+
+/// The faces of one cube, each its corners with their places on the texture, and its shade.
+fn each_face(
+    transform: Mat4,
+    cube: &Cube,
+    uv_size: [f32; 2],
+    mut each: impl FnMut([(Vec3, [f32; 2]); 4], f32),
+) {
     let transform = if cube.rotation == [0.; 3] {
         transform
     } else {
@@ -292,31 +340,24 @@ pub(super) fn cube_faces(
             continue;
         }
         let shade = crate::lighting::model_light(normal.normalize());
-        let base = b.mesh.vertices.len() as u32;
-        for (position, [s, t]) in quad.into_iter().zip(spread) {
-            let along = |start: f32, extent: f32, share: f32, side: f32| {
-                let edge = (start + extent * share) / side;
-                let middle = (start + extent * 0.5) / side;
-                edge + (middle - edge).signum() * inset * f32::from(extent != 0.)
-            };
-            b.mesh.vertices.push(Vertex {
-                #[cfg(debug_assertions)]
-                prism: Default::default(),
-                position_low: [0.; 3],
-                position: position.to_array(),
-                uv: [
-                    along(u, width, s, uv_size[0]),
-                    along(v, height, t, uv_size[1]),
-                ],
-                tint: b.tint,
-                shade,
-                mode: 15.,
-                tile: layer,
-            });
-        }
-        b.mesh
-            .indices
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        let along = |start: f32, extent: f32, share: f32, side: f32| {
+            let edge = (start + extent * share) / side;
+            let middle = (start + extent * 0.5) / side;
+            edge + (middle - edge).signum() * inset * f32::from(extent != 0.)
+        };
+        each(
+            std::array::from_fn(|corner| {
+                let [s, t] = spread[corner];
+                (
+                    quad[corner],
+                    [
+                        along(u, width, s, uv_size[0]),
+                        along(v, height, t, uv_size[1]),
+                    ],
+                )
+            }),
+            shade,
+        );
     }
 }
 

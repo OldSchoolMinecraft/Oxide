@@ -47,6 +47,8 @@ pub(crate) struct Drawing {
     /// This frame's HUD layers and screen, as the renderer takes them.
     hud: mod_ui::Composite,
     screen: mod_ui::Composite,
+    /// What they draw in the world this frame.
+    scene: mod_world::WorldComposite,
     /// The maps being drawn for mods.
     maps: mod_map::Maps,
     /// A mod's screen is the one the game is showing.
@@ -68,6 +70,11 @@ pub(crate) struct Drawing {
     weather_field: Option<crate::modding::mod_weather::WeatherField>,
     /// How much of its light a mod's sky takes from the land under it: an eclipse.
     sky_darkness: f32,
+    /// How wide the mods have the view just now, beside the player's field of view, while
+    /// it glides to where they want it.
+    fov: Option<f32>,
+    /// The emotes the client knows, as the mods are given them.
+    emotes: Arc<Vec<(String, String)>>,
 }
 
 /// How far from the player's chunk the mods can read blocks, in chunks, and how old what
@@ -161,6 +168,28 @@ impl Drawing {
     }
 }
 
+/// What the player carries and has open, as a mod reads it.
+#[cfg(not(target_arch = "wasm32"))]
+fn mod_inventory(inventory: &inventory::Inventory) -> mod_events::InventoryView {
+    mod_events::InventoryView {
+        slots: inventory.slots,
+        selected: inventory.selected,
+        cursor: inventory.cursor,
+        window: (inventory.window.as_ref()).map(|window| mod_events::WindowView {
+            kind: match (window.id, window.kind) {
+                (0, _) => "player",
+                (_, 0) => "chest",
+                (_, 1) => "workbench",
+                (_, 2) => "furnace",
+                (_, 3) => "dispenser",
+                _ => "other",
+            },
+            title: window.title.clone(),
+            slots: window.slots[..window.top_slots.min(window.slots.len())].to_vec(),
+        }),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl App {
     /// The name mods know the open screen by; `None` while the player has control.
@@ -245,6 +274,9 @@ impl App {
                 health: self.remote.as_ref().map_or(0, |s| s.health),
                 dimension: self.remote.as_ref().map_or(0, |s| s.dimension),
                 sneaking: self.sneaking(),
+                sprinting: self.player.sprinting,
+                flying: self.player.flying,
+                can_fly: self.player.can_fly,
             },
             // In the order of `mod_events::CONTROLS`.
             controls: [
@@ -261,7 +293,78 @@ impl App {
                 Vec::new()
             },
             glyph_widths: self.atlas.ui.glyph_widths,
+            inventory: self
+                .remote
+                .as_ref()
+                .map(|session| mod_inventory(&session.inventory))
+                .unwrap_or_default(),
+            entities_known: self.mods.wants_entities(),
+            climate: self
+                .remote
+                .as_ref()
+                .map(|session| session.terrain.lighting.climate.clone()),
+            darkness: self
+                .remote
+                .as_ref()
+                .map_or(0, |session| session.terrain.lighting.sky_subtracted),
+            emote: self
+                .local_entities
+                .tracked
+                .get(&0)
+                .and_then(|local| local.emote.as_ref())
+                .filter(|playing| !playing.stopping())
+                .map(|playing| playing.clip.id.clone()),
+            emotes: self.mod_draw.emotes.clone(),
         }
+    }
+
+    /// The emotes the client knows, for the mods, when the library is not the one last seen.
+    fn refresh_mod_emotes(&mut self) {
+        let same = self.emotes.clips.len() == self.mod_draw.emotes.len()
+            && (self.emotes.clips.iter())
+                .zip(self.mod_draw.emotes.iter())
+                .all(|(clip, (id, _))| clip.id == *id);
+        if !same {
+            self.mod_draw.emotes = Arc::new(
+                self.emotes
+                    .clips
+                    .iter()
+                    .map(|clip| (clip.id.clone(), clip.name.clone()))
+                    .collect(),
+            );
+        }
+    }
+
+    /// Has the frame's view as the mods would have it. The emote editor and a bed keep
+    /// views of their own.
+    pub(super) fn mod_camera(&mut self, view: &mut Camera, seconds: f32) {
+        let (mut change, smooth, _) = self.mods.view_change();
+        // Release 1.6.4's EntityRenderer.updateFovModifierHand: half the way each tick.
+        let fov = match self.mod_draw.fov {
+            Some(fov) if smooth => {
+                change.fov + (fov - change.fov) * 0.5_f32.powf(seconds.max(0.) * 20.)
+            }
+            None if smooth => 1. + (change.fov - 1.) * (1. - 0.5_f32.powf(seconds.max(0.) * 20.)),
+            _ => change.fov,
+        };
+        self.mod_draw.fov = smooth.then_some(fov);
+        change.fov = fov;
+        if self.emote_editor.is_some() || self.remote.as_ref().is_none_or(|s| s.sleeping.is_some())
+        {
+            return;
+        }
+        view.change(
+            &change,
+            self.remote.as_ref().map(|session| &session.terrain),
+        );
+    }
+
+    /// The perspective a mod sets, if one does.
+    pub(super) fn mod_perspective(&self) -> Option<camera::Perspective> {
+        self.mods
+            .view_change()
+            .2
+            .filter(|_| self.remote.is_some() && self.emote_editor.is_none())
     }
 
     /// The other entities, as a mod reads them.
@@ -345,8 +448,13 @@ impl App {
         let tiles = self.mods.take_tiles();
         let models = self.mods.take_models();
         let lights = self.mods.take_light_colors();
-        if tiles.is_none() && models.is_none() && lights.is_none() {
+        let looks = self.mods.take_looks();
+        crate::lighting::set_shading(self.mods.shading());
+        if tiles.is_none() && models.is_none() && lights.is_none() && looks.is_none() {
             return;
+        }
+        if let Some(looks) = looks {
+            mesh::set_looks(looks);
         }
         if let Some(lights) = lights {
             mesh::set_light_colors((!lights.is_empty()).then(|| {
@@ -567,6 +675,7 @@ impl App {
         }
         self.sync_mod_screen();
         self.refresh_mod_world();
+        self.refresh_mod_emotes();
         let view = self.mod_view(None);
         let taken = taken_keys(&self.gui.options);
         self.mods.set_freed_keys(freed_keys(&self.gui.options));
@@ -632,6 +741,20 @@ impl App {
         }
         self.mods
             .compose(&mut self.mod_draw.hud, &mut self.mod_draw.screen);
+        self.mods.compose_world(&mut self.mod_draw.scene);
+        if let Some(session) = &self.remote {
+            let mut particles = mod_world::WorldList::default();
+            particles.begin(Some(mod_events::CameraView {
+                matrix: camera
+                    .relative_matrix(self.window_size.0 as f32 / self.window_size.1.max(1) as f32),
+                eye: camera.precise_position(),
+            }));
+            self.ambient.draw_pictures(&session.terrain, &mut particles);
+            self.mod_draw.scene.append(&particles);
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.replace_mod_world(&self.mod_draw.scene);
+        }
     }
 
     /// Hands the renderer what the mods drew this frame. `split` is how much of the UI's
@@ -721,6 +844,53 @@ impl App {
     /// What a mod holds the sneak control at, if one does.
     pub(super) fn mod_sneak(&self) -> Option<bool> {
         self.mods.sneak_override()
+    }
+
+    /// What the mods make of the player's movement, and whether they have them sprint.
+    pub(super) fn mod_movement(&self) -> player::Movement {
+        self.mods.movement()
+    }
+
+    pub(super) fn mod_sprint(&self) -> bool {
+        self.mods.sprint_held()
+    }
+
+    /// Creative flight a mod started (true) or ended, since this was last asked.
+    pub(super) fn take_mod_flight(&mut self) -> Option<bool> {
+        self.mods.take_flight()
+    }
+
+    /// The mods' keys as they are now, for the Controls screen's page of them.
+    pub(super) fn sync_mod_keys(&mut self) {
+        self.gui.mod_keys = self
+            .mods
+            .rows()
+            .into_iter()
+            .flat_map(|row| {
+                let (owner, name) = (row.id, row.name);
+                row.bindings
+                    .into_iter()
+                    .map(move |(id, label, key)| menus::ModKey {
+                        label,
+                        from: name.clone(),
+                        owner: owner.clone(),
+                        id,
+                        key: key_names::name(key).to_owned(),
+                    })
+            })
+            .collect();
+    }
+
+    /// Gives a key on that page another, or none. What keeps it from having it is said.
+    pub(super) fn rebind_mod_key(&mut self, index: usize, key: Option<KeyCode>) {
+        self.gui.settings_error.clear();
+        let Some(chosen) = self.gui.mod_keys.get(index).cloned() else {
+            return;
+        };
+        if let Err(problem) = self.mods.rebind(&chosen.owner, &chosen.id, key) {
+            self.gui.settings_error = problem;
+        }
+        self.sync_mod_keys();
     }
 
     /// The title screen's Mods button: the folder is read again, so the list is as it is now.
@@ -870,6 +1040,11 @@ impl App {
         // Particles and sounds are for the world the player is in, and are not kept for
         // the next one.
         let particles = self.mods.take_particles();
+        for picture in self.mods.take_pictures() {
+            if self.remote.is_some() && self.gui.options.particles != 2 {
+                self.ambient.spawn_picture(picture);
+            }
+        }
         let sounds = self.mods.take_sounds();
         if self.remote.is_some() {
             if self.gui.options.particles != 2 {
@@ -882,6 +1057,29 @@ impl App {
                 let position = sound.position.map_or(listener, glam::DVec3::from_array);
                 self.effects
                     .sound(&sound.name, sound.volume, sound.pitch, position, listener);
+            }
+        }
+        for request in self.mods.take_clips() {
+            if self.remote.is_some() {
+                let listener = self.camera.precise_position();
+                self.effects.play_clip(
+                    &request.name,
+                    &request.clip,
+                    (request.volume, request.pitch),
+                    (request.position).map_or(listener, glam::DVec3::from_array),
+                    listener,
+                );
+            }
+        }
+        for request in self.mods.take_emotes() {
+            match request {
+                mod_events::EmoteRequest::Known(id) => {
+                    if let Some(clip) = self.emotes.find(&id).cloned() {
+                        self.play_emote(clip);
+                    }
+                }
+                mod_events::EmoteRequest::Own(clip) => self.play_emote(clip),
+                mod_events::EmoteRequest::Stop => self.stop_emote(),
             }
         }
         // Outside a world there is no chat to show them in: they wait for one.
@@ -932,10 +1130,25 @@ impl App {
     pub(super) fn mod_sneak(&self) -> Option<bool> {
         None
     }
+    pub(super) fn mod_movement(&self) -> player::Movement {
+        player::Movement::default()
+    }
+    pub(super) fn mod_camera(&mut self, _view: &mut Camera, _seconds: f32) {}
+    pub(super) fn mod_perspective(&self) -> Option<camera::Perspective> {
+        None
+    }
+    pub(super) fn mod_sprint(&self) -> bool {
+        false
+    }
+    pub(super) fn take_mod_flight(&mut self) -> Option<bool> {
+        None
+    }
     pub(super) fn mods_command(&mut self, _line: &str) -> bool {
         false
     }
     pub(super) fn open_mods_screen(&mut self) {}
+    pub(super) fn sync_mod_keys(&mut self) {}
+    pub(super) fn rebind_mod_key(&mut self, _index: usize, _key: Option<KeyCode>) {}
     pub(super) fn refresh_mods_screen(&mut self) {}
     pub(super) fn switch_checked_mods(&mut self, _enable: bool) {}
     pub(super) fn open_mods_folder(&mut self) -> Result<()> {

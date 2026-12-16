@@ -23,7 +23,8 @@ impl App {
         self.update_local_player(now, dt);
         self.update_pet(now);
         self.update_emote(now, dt);
-        let view = self.frame_view(now);
+        let mut view = self.frame_view(now);
+        self.mod_camera(&mut view, dt);
         self.update_surroundings(&view);
         self.build_entities(&view, now);
         self.update_signs_and_instruments(&view, dt);
@@ -181,7 +182,7 @@ impl App {
         }
         self.hud.advance(dt.min(0.1), health);
         self.hud.cursor = self.cursor;
-        self.hud.third_person = self.perspective != camera::Perspective::FirstPerson;
+        self.hud.third_person = self.viewed() != camera::Perspective::FirstPerson;
         // An emote whose body is seen in first person has the player's own arms in it.
         self.hud.hand_hidden = self
             .local_entities
@@ -300,6 +301,7 @@ impl App {
             self.hud.look = self.appearances.look(&self.options.username);
             renderer.set_local_look(self.hud.look);
         }
+        let viewed = self.viewed();
         // A mod's weather stands in for the game's rain and storm.
         let mod_weather = self.mod_weather_on();
         if let Some(renderer) = &mut self.renderer {
@@ -346,7 +348,7 @@ impl App {
             };
             renderer.update_view_overlays(
                 overlays,
-                self.perspective == camera::Perspective::FirstPerson
+                viewed == camera::Perspective::FirstPerson
                     && !self.hud.sleeping
                     && self.gui.shows_world(),
             );

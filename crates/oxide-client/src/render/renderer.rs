@@ -529,6 +529,7 @@ pub struct Renderer {
     light_table: wgpu::Texture,
     light_table_dimension: i8,
     light_table_gamma: u8,
+    light_table_shading: Option<crate::lighting::Shading>,
     sky_subtracted: u8,
     /// Chunks whose meshes bake sky darkening on the CPU (sign models).
     sky_baked_chunks: std::collections::BTreeSet<SectionPos>,
@@ -818,10 +819,14 @@ impl Renderer {
         // Terrain vertices keep stored light; the shader applies this darkening.
         self.sky_subtracted = lighting.sky_subtracted;
         let gamma = crate::lighting::display_gamma();
-        if (self.light_table_dimension, self.light_table_gamma) != (lighting.dimension, gamma) {
+        let shading = crate::lighting::shading();
+        if (self.light_table_dimension, self.light_table_gamma) != (lighting.dimension, gamma)
+            || self.light_table_shading != shading
+        {
             write_light_table(&self.queue, &self.light_table, lighting.dimension);
             self.light_table_dimension = lighting.dimension;
             self.light_table_gamma = gamma;
+            self.light_table_shading = shading;
         }
         #[cfg(debug_assertions)]
         {

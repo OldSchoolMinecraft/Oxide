@@ -1,5 +1,8 @@
 use super::*;
 
+/// Dimension.getCloudHeight: the clouds' floor in these tests, as BetterWeather has it.
+const CLOUD_HEIGHT: i32 = 108;
+
 /// The rain with nothing kept from a frame before.
 fn precipitation(field: &WeatherField, terrain: &Terrain, viewer: DVec3, fancy: bool) -> Mesh {
     super::precipitation(field, terrain, viewer, fancy, &mut RainColumns::default())

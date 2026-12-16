@@ -27,6 +27,37 @@ pub struct PlayerView {
     pub dimension: i8,
     /// Sneaking as the game has it now, a mod's override included.
     pub sneaking: bool,
+    /// Sprinting, which only a mod starts, as of the last tick.
+    pub sprinting: bool,
+    /// In Creative flight, and whether a second press of jump would start it.
+    pub flying: bool,
+    pub can_fly: bool,
+}
+
+/// What one mod changes of the player's movement (`oxide.player.set_movement`). What it
+/// leaves out is left to the other mods, and then to the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MovementChange {
+    pub speed: Option<f64>,
+    pub fly_speed: Option<f64>,
+    pub jump: Option<f64>,
+    pub gravity: Option<f64>,
+    pub step: Option<f32>,
+    pub fly: Option<bool>,
+    pub fall_damage: Option<bool>,
+}
+
+impl MovementChange {
+    /// Puts what this mod says over what was said before.
+    pub fn over(self, movement: &mut crate::player::Movement) {
+        movement.speed = self.speed.unwrap_or(movement.speed);
+        movement.fly_speed = self.fly_speed.unwrap_or(movement.fly_speed);
+        movement.jump = self.jump.unwrap_or(movement.jump);
+        movement.gravity = self.gravity.unwrap_or(movement.gravity);
+        movement.step = self.step.or(movement.step);
+        movement.fly = self.fly.or(movement.fly);
+        movement.fall_damage = self.fall_damage.unwrap_or(movement.fall_damage);
+    }
 }
 
 /// Another entity in the world, as a mod may read it.
@@ -50,6 +81,77 @@ pub struct CameraView {
     /// From a place relative to `eye` to clip space.
     pub matrix: glam::Mat4,
     pub eye: glam::DVec3,
+}
+
+/// What one mod makes of the view (`oxide.camera.set`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewSpec {
+    pub change: crate::camera::ViewChange,
+    /// The field of view glides to what is asked for, rather than jumping.
+    pub smooth: bool,
+    pub perspective: Option<crate::camera::Perspective>,
+}
+
+/// A shake of the view that dies away (`oxide.camera.shake`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shake {
+    /// The mods' clock when it began.
+    pub started: f64,
+    pub seconds: f64,
+    /// Degrees, at its start.
+    pub strength: f32,
+}
+
+/// What a mod asks of the player's own animation (`oxide.anim`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EmoteRequest {
+    /// One the client knows, by its id.
+    Known(String),
+    /// One from the mod's pack.
+    Own(Arc<crate::emote::Clip>),
+    Stop,
+}
+
+/// A sound from a mod's pack to be played once (`oxide.audio.play_file`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipRequest {
+    /// The host's name for it: no other clip has it while this one is held.
+    pub name: String,
+    pub clip: Arc<Vec<u8>>,
+    pub volume: f32,
+    pub pitch: f32,
+    pub position: Option<[f64; 3]>,
+}
+
+/// What the player carries and has open, as a mod may read it (`oxide.inventory`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InventoryView {
+    /// Window 0's: crafting 0 to 4, armour 5 to 8, storage 9 to 35, hotbar 36 to 44.
+    pub slots: [Option<crate::inventory::ItemStack>; 45],
+    /// The hotbar slot in hand, from 0.
+    pub selected: u8,
+    pub cursor: Option<crate::inventory::ItemStack>,
+    pub window: Option<WindowView>,
+}
+
+impl Default for InventoryView {
+    fn default() -> Self {
+        Self {
+            slots: [None; 45],
+            selected: 0,
+            cursor: None,
+            window: None,
+        }
+    }
+}
+
+/// The container that is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowView {
+    pub kind: &'static str,
+    pub title: String,
+    /// Its own slots, the player's left out.
+    pub slots: Vec<Option<crate::inventory::ItemStack>>,
 }
 
 /// The blocks near the player, as a mod may read them, and the weather. The chunks are the
@@ -176,6 +278,17 @@ pub struct HostView {
     pub mod_keys: Vec<(String, KeyCode)>,
     /// The font's widths, to measure text with.
     pub glyph_widths: [u8; 256],
+    pub inventory: InventoryView,
+    /// `entities` is filled in: an entity that is not there is not in the world.
+    pub entities_known: bool,
+    /// The climate the world's biomes come from; `None` outside a world.
+    pub climate: Option<Arc<crate::biome::Climate>>,
+    /// How far the hour and the weather darken the sky's light, from 0 to 11.
+    pub darkness: u8,
+    /// The emote the player is playing, by its id, and those the client knows: each its id
+    /// and its name.
+    pub emote: Option<String>,
+    pub emotes: Arc<Vec<(String, String)>>,
 }
 
 impl Default for HostView {
@@ -204,6 +317,12 @@ impl Default for HostView {
             taken: Vec::new(),
             mod_keys: Vec::new(),
             glyph_widths: [6; 256],
+            inventory: InventoryView::default(),
+            entities_known: false,
+            climate: None,
+            darkness: 0,
+            emote: None,
+            emotes: Arc::default(),
         }
     }
 }
@@ -216,27 +335,81 @@ pub enum Event {
     /// A frame is about to be drawn, this many seconds after the last.
     Frame(f64),
     /// The player entered a world.
-    Join { server: String, singleplayer: bool },
+    Join {
+        server: String,
+        singleplayer: bool,
+    },
     /// The player left it.
     Leave,
     /// A line of chat from the server, passwords already blanked.
     Chat(String),
+    /// The player is in another dimension, or back from the dead.
+    Dimension(i8),
+    Respawn,
+    /// The GUI is another size, in its units.
+    Resize(f32, f32),
+    /// A chunk came within the reach of a mod's reads, or left it.
+    ChunkLoaded(i32, i32),
+    ChunkUnloaded(i32, i32),
+    /// A block in that reach is another than it was: each an id and its metadata.
+    BlockChanged {
+        at: [i32; 3],
+        now: (u8, u8),
+        before: (u8, u8),
+    },
+    EntityAdded(EntityView),
+    EntityRemoved(i32),
+    /// The player's own emote, by its id.
+    EmoteStarted(String),
+    EmoteEnded(String),
+    /// What a mod told the others (`oxide.events.emit`): `name` begins with its id.
+    Message {
+        name: String,
+        data: serde_json::Value,
+    },
 }
 
 impl Event {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Tick => "tick",
             Self::Frame(_) => "frame",
             Self::Join { .. } => "join",
             Self::Leave => "leave",
             Self::Chat(_) => "chat",
+            Self::Dimension(_) => "dimension",
+            Self::Respawn => "respawn",
+            Self::Resize(..) => "resize",
+            Self::ChunkLoaded(..) => "chunk_loaded",
+            Self::ChunkUnloaded(..) => "chunk_unloaded",
+            Self::BlockChanged { .. } => "block_changed",
+            Self::EntityAdded(_) => "entity_added",
+            Self::EntityRemoved(_) => "entity_removed",
+            Self::EmoteStarted(_) => "emote_started",
+            Self::EmoteEnded(_) => "emote_ended",
+            Self::Message { name, .. } => name,
         }
     }
 }
 
 /// The names `oxide.events.on` accepts.
-pub const EVENTS: [&str; 5] = ["tick", "frame", "join", "leave", "chat"];
+pub const EVENTS: [&str; 15] = [
+    "tick",
+    "frame",
+    "join",
+    "leave",
+    "chat",
+    "dimension",
+    "respawn",
+    "resize",
+    "chunk_loaded",
+    "chunk_unloaded",
+    "block_changed",
+    "entity_added",
+    "entity_removed",
+    "emote_started",
+    "emote_ended",
+];
 
 /// A change a mod asked for. The game applies them in one place, after the callbacks return.
 #[derive(Clone, Debug, PartialEq)]
@@ -250,6 +423,11 @@ pub enum ModCommand {
     CloseScreen,
     /// A map of the terrain is to be drawn into one of the mod's textures.
     RenderMap(MapRequest),
+    /// Creative flight is to start or end.
+    Fly(bool),
+    Emote(EmoteRequest),
+    /// The other mods are to be told something: the event's full name, and its data.
+    Emit(String, serde_json::Value),
 }
 
 /// One of the game's sounds a mod asked to be played (`oxide.audio.play`).
@@ -430,10 +608,17 @@ pub const MAX_MAPS: usize = 4;
 pub const MAX_TILES: usize = 32;
 pub const MAX_TILE_SIDE: u32 = 256;
 pub const MAX_BLOCK_MODELS: usize = 32;
+/// The blocks a mod may give shapes of its own, and the boxes of one.
+pub const MAX_BLOCK_SHAPES: usize = 32;
+pub const MAX_SHAPE_BOXES: usize = 64;
 /// The blocks, or kinds of a block, whose light a mod may colour.
 pub const MAX_LIGHT_COLORS: usize = 64;
 /// Sounds of its own a mod may have playing over and over.
 pub const MAX_LOOPS: usize = 4;
+/// Shakes of the view a mod may have going at once.
+pub const MAX_SHAKES: usize = 8;
+/// Functions a mod may offer the others.
+pub const MAX_EXPORTS: usize = 64;
 /// Particles a mod may ask for between two of the game's turns, sounds a second, and the
 /// blocks' display ticks it is told of in one tick.
 pub const MAX_PARTICLE_SPAWNS: usize = 256;
@@ -485,6 +670,26 @@ pub struct ModState {
     /// What the mod holds the sneak control at, and when it said so: the latest of all the
     /// mods' wins.
     pub sneak: Option<(u64, bool)>,
+    /// The same for sprinting, and for the player's movement.
+    pub sprint: Option<(u64, bool)>,
+    pub movement: Option<(u64, MovementChange)>,
+    /// What the mod makes of the view, and the shakes it gave it that are not over.
+    pub view: Option<(u64, ViewSpec)>,
+    pub shakes: Vec<Shake>,
+    /// This frame's drawing in the world.
+    pub world_draw: super::mod_world::WorldList,
+    /// The blocks the mod gives shapes of its own, by id, and the colours it has the light
+    /// of blocks spread, by id and, for one kind of a block alone, metadata.
+    pub shapes: BTreeMap<u8, Arc<crate::mesh::BlockShape>>,
+    pub glows: BTreeMap<(u8, Option<u8>), u32>,
+    pub looks_changed: bool,
+    pub shading: Option<(u64, crate::lighting::Shading)>,
+    /// Particles with pictures of the mod's own, asked for as `particles` are.
+    pub pictures: Vec<crate::ambient_particles::PictureParticle>,
+    /// Sounds of the mod's own asked for and not yet handed to the game.
+    pub clips: Vec<ClipRequest>,
+    /// The other running mods, and what each lets the rest call.
+    pub peers: super::mod_api::Peers,
     pub storage: Storage,
     /// This frame's drawing, layer after layer.
     pub draw: DrawList,

@@ -1,0 +1,19 @@
+[package]
+name = "oxide-modkit"
+description = "Checks and packs Lua mods for the Oxide client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "oxide-modkit"
+path = "src/main.rs"
+# The modules shared with the client are tested there; this crate's own tests are in tests/.
+test = false
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
+# The client's own Luau, so that a script compiles here exactly if it does there.
+mlua = { version = "=0.12.3", default-features = false, features = ["luau"] }

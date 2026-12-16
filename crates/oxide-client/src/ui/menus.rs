@@ -371,6 +371,18 @@ pub fn texture_packs(
     });
 }
 
+/// A key of a mod's, as the Controls screen's page of mod keys lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModKey {
+    /// The mod and its binding, by their ids.
+    pub owner: String,
+    pub id: String,
+    /// What the player reads: what the key does, and the mod's name under it.
+    pub label: String,
+    pub from: String,
+    pub key: String,
+}
+
 /// A mod in the Mods screen's list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModRow {

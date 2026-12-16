@@ -222,6 +222,7 @@ impl Gui {
                     | Screen::Dogs
                     | Screen::Performance
                     | Screen::Controls
+                    | Screen::ModControls
                     | Screen::VoiceChat
                     | Screen::VoicePlayers
             ) && self.options_parent == Screen::Main)
@@ -253,6 +254,7 @@ impl Gui {
                 | Screen::Dogs
                 | Screen::Performance
                 | Screen::Controls
+                | Screen::ModControls
                 | Screen::VoiceChat
                 | Screen::VoicePlayers
                 | Screen::Statistics
@@ -332,6 +334,7 @@ impl Gui {
             Screen::Singleplayer => self.draw_world_list(b, w, h),
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
             Screen::Mods => self.draw_mods(b, w, h),
+            Screen::ModControls => self.draw_mod_controls(b, w, h),
             Screen::Language => self.draw_languages(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
             Screen::DeleteWorld => self.draw_delete_world(b, w),
@@ -982,6 +985,30 @@ impl Gui {
                 b.text(crate::settings::CONTROLS[index].0, x + 76., y + 7., [1.; 3]);
             }
         }
+    }
+
+    /// The mods' keys: what each does beside its button, as the Controls screen has it.
+    fn draw_mod_controls(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        b.center("Mod Keys", w / 2., 20., [1.; 3]);
+        let first = self.mod_keys_page * MOD_KEYS_SHOWN;
+        let shown = self.mod_keys.iter().skip(first).take(MOD_KEYS_SHOWN);
+        for (row, key) in shown.enumerate() {
+            let [x, y, _, _] = control_rect(row, w, h);
+            for (text, down, shade) in [(&key.label, 1., 1.), (&key.from, 11., 0.6)] {
+                let mut text = text.clone();
+                // Two to a row: a long name is cut short of the next one's button.
+                while b.width(&text) > 82. {
+                    text.pop();
+                }
+                b.text(&text, x + 76., y + down, [shade; 3]);
+            }
+        }
+        let hint = if self.settings_error.is_empty() {
+            "Press Delete for no key"
+        } else {
+            &self.settings_error
+        };
+        b.center(hint, w / 2., (h / 6.).floor() + 194., [0.75; 3]);
     }
 
     /// GuiTabOrder's arrows on its rows' buttons, and GuiOptionsHMI's tooltip once the

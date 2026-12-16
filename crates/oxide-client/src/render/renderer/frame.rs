@@ -220,6 +220,8 @@ impl Renderer {
             }
         }
         self.draw_entities(&mut pass);
+        #[cfg(not(target_arch = "wasm32"))]
+        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Solid);
         if self.shadows.count > 0 {
             pass.set_pipeline(&self.shadow_pipeline);
             draw_dynamic(&mut pass, &self.shadows);
@@ -271,6 +273,8 @@ impl Renderer {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Clear);
         if self.atmosphere.enabled && self.atmosphere.show_clouds && self.atmosphere.volume.shows()
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
@@ -296,6 +300,8 @@ impl Renderer {
             pass.set_pipeline(&self.rain_pipeline);
             draw_dynamic(&mut pass, &self.rain_mesh);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Through);
         drop(pass);
         self.encode_first_person_hand(encoder, view, bindings, depth);
         if self.view_overlays.count > 0 {

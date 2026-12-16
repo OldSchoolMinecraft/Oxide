@@ -500,7 +500,30 @@ impl App {
             Action::Performance => self.gui.screen = Screen::Performance,
             Action::Controls => {
                 self.gui.pending_binding = None;
+                self.sync_mod_keys();
                 self.gui.screen = Screen::Controls;
+            }
+            Action::ModControls => {
+                self.gui.pending_binding = None;
+                self.gui.pending_mod_key = None;
+                self.gui.mod_keys_page = 0;
+                self.sync_mod_keys();
+                self.gui.screen = Screen::ModControls;
+            }
+            Action::RebindMod(index) => self.gui.pending_mod_key = Some(index),
+            Action::ModKeysPage(next) => {
+                self.gui.pending_mod_key = None;
+                let last = self.gui.mod_keys.len().saturating_sub(1) / gui::MOD_KEYS_SHOWN;
+                let page = self.gui.mod_keys_page;
+                self.gui.mod_keys_page = if next {
+                    (page + 1).min(last)
+                } else {
+                    page.saturating_sub(1)
+                };
+            }
+            Action::ModControlsDone => {
+                self.gui.pending_mod_key = None;
+                self.gui.settings_back();
             }
             Action::LoginSettings(i) => {
                 let address = self
@@ -1011,6 +1034,14 @@ impl App {
         if self.gui.screen == Screen::ItemsControls && self.item_bind_key(key) {
             return;
         }
+        if self.gui.screen == Screen::ModControls
+            && let Some(index) = self.gui.pending_mod_key.take()
+        {
+            if key != KeyCode::Escape {
+                self.rebind_mod_key(index, (key != KeyCode::Delete).then_some(key));
+            }
+            return;
+        }
         if let Some(i) = self.gui.pending_binding {
             if key == KeyCode::Escape {
                 self.gui.pending_binding = None;
@@ -1160,6 +1191,7 @@ impl App {
                 | Screen::VideoSettings
                 | Screen::OxideSettings
                 | Screen::Performance
+                | Screen::ModControls
                 | Screen::Controls => {
                     let title = self.gui.options_parent == Screen::Main;
                     self.menu_action(

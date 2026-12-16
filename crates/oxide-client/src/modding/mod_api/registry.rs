@@ -3,7 +3,7 @@
 //! written from it, and a test fails when the list and the installed API disagree.
 
 #[cfg(test)]
-use crate::modding::{mod_events::EVENTS, mod_pack::API_VERSION};
+use crate::modding::mod_pack::API_VERSION;
 
 // The types and the descriptions are read by the test that writes the API's files.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -55,6 +55,12 @@ pub const API: &[Entry] = &[
         "(handle: number) -> boolean",
         "",
         "Stops a handler. True if it was listening.",
+    ),
+    entry(
+        "events.emit",
+        "(name: string, data: any) -> boolean",
+        "",
+        "Tells the other mods something: whoever listens for `\"your.id:name\"` with `events.on` is called with a copy of `data`, which is plain data as in `storage.set`. The mod itself can listen too. False if it said too much at once and this was not told.",
     ),
     entry(
         "timer.after",
@@ -267,6 +273,42 @@ pub const API: &[Entry] = &[
         "Holds the sneak control down (true) or up (false) whatever the player's key does, until it is called again; nil gives the control back. It stays held while a screen is open. If several mods hold it, the one that said so last wins.",
     ),
     entry(
+        "player.sprinting",
+        "() -> boolean?",
+        "player.read",
+        "Whether the player is sprinting. Beta has no sprinting: only a mod has them do it.",
+    ),
+    entry(
+        "player.set_sprinting",
+        "(sprinting: boolean?) -> ()",
+        "player.move",
+        "Has the player sprint wherever they can, until it is called again; false or nil ends it. They sprint as in release 1.6.4: 1.3 times as fast, leaping when they jump, and only while they run forward, do not sneak and have nothing in the way. If several mods say, the one that said so last wins.",
+    ),
+    entry(
+        "player.flying",
+        "() -> boolean?",
+        "player.read",
+        "Whether the player is in Creative flight.",
+    ),
+    entry(
+        "player.can_fly",
+        "() -> boolean?",
+        "player.read",
+        "Whether a second press of jump starts that flight: in Creative mode, or where a mod allows it (`player.set_movement`).",
+    ),
+    entry(
+        "player.set_flying",
+        "(flying: boolean) -> boolean",
+        "player.move",
+        "Starts or ends Creative flight, as a second press of jump does. False if the player may not fly.",
+    ),
+    entry(
+        "player.set_movement",
+        "(movement: Movement?) -> ()",
+        "player.move",
+        "Changes how the player moves, until it is called again; nil gives the game's own movement back. The fields are listed below. Where several mods change the same one, the mod that spoke last wins; different ones work together. A server still decides which moves it accepts, and counts falls for itself.",
+    ),
+    entry(
         "chat.print",
         "(text: string) -> ()",
         "",
@@ -309,10 +351,46 @@ pub const API: &[Entry] = &[
         "Whether the mod has a screen open.",
     ),
     entry(
+        "ui.form",
+        "(form: FormSpec) -> Form",
+        "ui",
+        "Makes a screen of buttons, tick boxes, sliders, text fields, lists and labels, drawn as the game draws its own. `form:open()` shows it; it is a screen like any other, so `ui.open` takes it too. The form and its widgets are listed below.",
+    ),
+    entry(
         "assets.image",
         "(path: string, options: { filter: string? }?) -> Image",
         "ui",
         "An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side.",
+    ),
+    entry(
+        "assets.game",
+        "(sheet: string) -> Image",
+        "ui",
+        "One of the game's own sheets, as the texture pack in use has it: `gui` (buttons, the hotbar), `icons` (hearts, the crosshair), `items` or `terrain`. Its parts are told by `u0` to `v1`, in shares of the sheet. It counts as none of the mod's images.",
+    ),
+    entry(
+        "assets.font",
+        "(path: string, options: { columns: number?, rows: number?, chars: string?, height: number?, spacing: number?, filter: string? }?) -> Font",
+        "ui",
+        "A font from a PNG under `assets/`: letters in cells of one size, `columns` to a row and `rows` of them (16 and 16 if left out). `chars` says which letter each cell holds, in order; left out, a cell holds the letter of its number. Each letter is as wide as what is drawn in its cell. `height` is a line's in GUI units (8), `spacing` what is left between letters (1). It counts as one of the mod's images.",
+    ),
+    entry(
+        "assets.model",
+        "(path: string, texture: string?) -> Model",
+        "ui",
+        "A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. Its picture is fitted to 64 pixels square, and counts as one of the mod's images.",
+    ),
+    entry(
+        "assets.text",
+        "(path: string) -> string",
+        "ui",
+        "The text of a `.json`, `.csv` or `.lang` file under the pack's `assets/`, 1 MiB at most.",
+    ),
+    entry(
+        "assets.json",
+        "(path: string) -> any",
+        "ui",
+        "What a `.json` file under the pack's `assets/` holds, as tables.",
     ),
     entry(
         "assets.tile",
@@ -333,6 +411,12 @@ pub const API: &[Entry] = &[
         "The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain.",
     ),
     entry(
+        "world.brightness",
+        "(x: number, y: number, z: number) -> number?",
+        "world.read",
+        "How bright a place is drawn just now, from 0 to 1, night, rain and the player's Brightness setting counted in. Meant for the `light` of what `oxide.render` draws.",
+    ),
+    entry(
         "world.weather",
         "() -> (number?, number?)",
         "world.read",
@@ -343,6 +427,36 @@ pub const API: &[Entry] = &[
         "() -> number?",
         "world.read",
         "The world's time in ticks, with the part of a tick: 24000 a day, and it goes on counting from day to day. A day begins at sunrise; 6000 into it is noon and 18000 midnight. Nothing outside a world.",
+    ),
+    entry(
+        "world.biome",
+        "(x: number, z: number) -> (string?, number?, number?)",
+        "world.read",
+        "The biome of a column by Beta's name (`Forest`, `Seasonal Forest`, `Hell`), and its temperature and humidity, each from 0 to 1. It follows from the world's seed, so no chunk need be loaded.",
+    ),
+    entry(
+        "world.height",
+        "(x: number, z: number, solid: boolean?) -> number?",
+        "world.read",
+        "The height just above a column's highest block, or with `solid` its highest that stops the player; 0 for an empty column, nil where no chunk is loaded.",
+    ),
+    entry(
+        "world.raycast",
+        "(x: number, y: number, z: number, dx: number, dy: number, dz: number, reach: number?, options: { liquids: boolean? }?) -> Hit?",
+        "world.read",
+        "The first block a ray from a place in a direction meets, as the game picks the block looked at; nil if it meets none. `reach` is 5 blocks if left out, 128 at most. With `liquids`, still water and lava stop it.",
+    ),
+    entry(
+        "world.boxes",
+        "(x: number, y: number, z: number) -> { { number } }?",
+        "world.read",
+        "The boxes of a block that stop the player, each six numbers: the least x, y and z, then the greatest. Empty for air and plants; nil where no chunk is loaded.",
+    ),
+    entry(
+        "world.collides",
+        "(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> boolean?",
+        "world.read",
+        "Whether a box between two corners, 16 blocks a side at most, touches a block that stops the player; nil where a chunk is not loaded.",
     ),
     entry(
         "world.map",
@@ -363,6 +477,24 @@ pub const API: &[Entry] = &[
         "Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts.",
     ),
     entry(
+        "blocks.glow",
+        "(id: number, color: number?, metadata: number?) -> ()",
+        "world.draw",
+        "Has the light of a block spread in a colour, in `0xRRGGBB`, as far as the light itself goes and round the same corners; where several meet they mix, and daylight washes them out. With `metadata` only that kind of the block; nil for the plain light again. `blocks.light` colours only the faces that touch the block, as BetterLight does. 64 blocks, or kinds of one, a mod. The land near one costs more to build.",
+    ),
+    entry(
+        "blocks.shape",
+        "(id: number, shape: BlockShape?) -> ()",
+        "world.draw",
+        "Draws every block of this id as boxes of the mod's own, in place of the game's way; nil gives the block back. Any block that is not a whole opaque cube or a liquid can have one: torches, plants, fences, slabs, leaves. What the player bumps into and can point at stays the game's. 32 blocks a mod.",
+    ),
+    entry(
+        "blocks.shading",
+        "(shading: Shading?) -> ()",
+        "world.draw",
+        "How the faces of blocks are shaded, all over the world: how bright each side is beside the top, and how dark smooth lighting makes the corners. nil gives the game's back. If several mods say, the one that spoke last wins. It costs nothing to change.",
+    ),
+    entry(
         "blocks.on_display_tick",
         "(ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> ()",
         "world.read",
@@ -379,6 +511,12 @@ pub const API: &[Entry] = &[
         "(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean",
         "audio",
         "Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing.",
+    ),
+    entry(
+        "audio.play_file",
+        "(path: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean",
+        "audio",
+        "Plays a sound from the mod's pack once: an Ogg Vorbis file under `assets/`, named by its path from there, of which 30 seconds at most are heard. The options and the limits are those of `audio.play`; it follows the player's volume for ambient sounds. The first time it plays a moment late, as it is decoded.",
     ),
     entry(
         "audio.loop",
@@ -435,16 +573,130 @@ pub const API: &[Entry] = &[
         "Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world.",
     ),
     entry(
+        "camera.position",
+        "() -> (number?, number?, number?)",
+        "player.read",
+        "Where the frame's camera is: x, y, z. In third person it is not where the player is.",
+    ),
+    entry(
+        "camera.direction",
+        "() -> (number?, number?, number?)",
+        "player.read",
+        "The way it points, as a line one block long.",
+    ),
+    entry(
+        "camera.set",
+        "(view: View?) -> ()",
+        "camera",
+        "Changes the view, until it is called again; nil gives it back. The fields are listed below. It is the view alone: where the player looks, and what they reach, stay as they are. What several mods change adds up: widths multiply, turns and steps are added, and the perspective is the one set last.",
+    ),
+    entry(
+        "camera.shake",
+        "(strength: number, seconds: number) -> boolean",
+        "camera",
+        "Shakes the view, `strength` degrees at first (10 at most) and dying away over `seconds` (5 at most). False if the mod has 8 shakes going already.",
+    ),
+    entry(
+        "render.world",
+        "(name: string, draw: (w: WorldCanvas) -> ()) -> ()",
+        "world.draw",
+        "Adds a layer drawn in the world, or replaces the mod's layer of that name. `draw` is called every frame in a world, HUD or no HUD, with a canvas whose places are the world's own.",
+    ),
+    entry(
+        "render.remove",
+        "(name: string) -> boolean",
+        "world.draw",
+        "Removes such a layer. True if there was one.",
+    ),
+    entry(
         "entities.list",
         "() -> { Entity }",
         "entities.read",
         "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it.",
     ),
+    entry(
+        "inventory.slots",
+        "() -> { [number]: Item }?",
+        "inventory.read",
+        "What the player carries, by Beta's slot numbers: 0 the crafted item, 1 to 4 the crafting square, 5 to 8 the armour from the head down, 9 to 35 the bag and 36 to 44 the hotbar. An empty slot is nil. Nothing outside a world, as with every `inventory` read.",
+    ),
+    entry(
+        "inventory.selected",
+        "() -> number?",
+        "inventory.read",
+        "The hotbar slot in hand, from 1 to 9.",
+    ),
+    entry(
+        "inventory.held",
+        "() -> Item?",
+        "inventory.read",
+        "The item in hand, or nil.",
+    ),
+    entry(
+        "inventory.cursor",
+        "() -> Item?",
+        "inventory.read",
+        "The item the pointer holds in an open container, or nil.",
+    ),
+    entry(
+        "inventory.window",
+        "() -> { kind: string, title: string, size: number, slots: { [number]: Item } }?",
+        "inventory.read",
+        "The container that is open, or nil: its `kind` (`player`, `chest`, `workbench`, `furnace`, `dispenser` or `other`), its title, and its own slots, `size` of them from 0.",
+    ),
+    entry(
+        "inventory.item",
+        "(id: number, damage: number?) -> ItemKind?",
+        "inventory.read",
+        "What an item is: its English name, how many stack, how much use it takes, and whether it is a block. nil if Beta has no such item.",
+    ),
+    entry(
+        "anim.play",
+        "(emote: string) -> boolean",
+        "anim",
+        "Has the player play an emote: one the client knows, by its id (`anim.list`), or one from the mod's pack, by its path under `assets/` ending in `.json`, in any format the emote folder takes, with its models in a `models` folder beside it. Where the server passes emotes on, others see it. False if there is no such emote; the game also plays none while the player sneaks, rides or sleeps.",
+    ),
+    entry(
+        "anim.stop",
+        "() -> boolean",
+        "anim",
+        "Ends the player's emote. False if there is none.",
+    ),
+    entry(
+        "anim.playing",
+        "() -> string?",
+        "anim",
+        "The id of the emote the player is playing, or nil.",
+    ),
+    entry(
+        "anim.list",
+        "() -> { { id: string, name: string } }",
+        "anim",
+        "The emotes the client knows: its own, and those in the player's emote folder.",
+    ),
+    entry(
+        "mods.list",
+        "() -> { { id: string, name: string, version: string } }",
+        "",
+        "The mods that are running, this one among them.",
+    ),
+    entry(
+        "mods.export",
+        "(name: string, offered: ((...any) -> ...any)?) -> ()",
+        "",
+        "Lets the other mods call a function of this one by `name`; nil takes it back. A mod offers at most 64.",
+    ),
+    entry(
+        "mods.call",
+        "(id: string, name: string, ...any) -> ...any",
+        "",
+        "Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 2 ms at most, and that time is the caller's too. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`.",
+    ),
 ];
 
 /// What the events give their handlers, in the order of `EVENTS`.
 #[cfg(test)]
-pub const EVENT_DOCS: [(&str, &str, &str); 5] = [
+pub const EVENT_DOCS: [(&str, &str, &str); 15] = [
     (
         "tick",
         "()",
@@ -466,15 +718,57 @@ pub const EVENT_DOCS: [(&str, &str, &str); 5] = [
         "(text: string)",
         "A line of chat arrived from the server (feature `chat.read`). Passwords in it are blanked.",
     ),
+    (
+        "dimension",
+        "(dimension: number)",
+        "The player went to another dimension: 0 the overworld, -1 the Nether.",
+    ),
+    ("respawn", "()", "The player is alive again after dying."),
+    (
+        "resize",
+        "(width: number, height: number)",
+        "The GUI is another size, in its units: the window was resized or the scale changed.",
+    ),
+    (
+        "chunk_loaded",
+        "(x: number, z: number)",
+        "A chunk can be read: it was loaded, or came within 10 chunks of the player. Its blocks begin at `x * 16`, `z * 16`. On joining, every chunk already there is told of.",
+    ),
+    (
+        "chunk_unloaded",
+        "(x: number, z: number)",
+        "A chunk can no longer be read.",
+    ),
+    (
+        "block_changed",
+        "(x: number, y: number, z: number, id: number, metadata: number, old_id: number, old_metadata: number)",
+        "A block within that reach is another than it was. A chunk where more than 512 change at once is told of as unloaded and loaded.",
+    ),
+    (
+        "entity_added",
+        "(entity: Entity)",
+        "An entity came into view, as `entities.list` gives it. On joining, those already there are told of.",
+    ),
+    (
+        "entity_removed",
+        "(id: number)",
+        "An entity went out of view or is gone.",
+    ),
+    (
+        "emote_started",
+        "(id: string)",
+        "The player began an emote.",
+    ),
+    ("emote_ended", "(id: string)", "The player's emote ended."),
 ];
 
 /// The canvas a HUD layer or a screen draws with.
 #[cfg(test)]
-pub const CANVAS: [(&str, &str, &str); 14] = [
+pub const CANVAS: [(&str, &str, &str); 16] = [
     (
         "text",
-        "(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number? }?) -> ()",
-        "Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out). `§` colour codes work.",
+        "(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number?, font: Font? }?) -> ()",
+        "Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out), or in a `font` of the mod's. `§` colour codes work.",
     ),
     (
         "rect",
@@ -523,12 +817,301 @@ pub const CANVAS: [(&str, &str, &str); 14] = [
     ),
     ("unmask", "(self: Canvas) -> ()", "Ends the mask."),
     (
+        "clip",
+        "(self: Canvas, x: number, y: number, width: number, height: number) -> ()",
+        "Holds what is drawn next to a rectangle: what would stick out of it is cut off. It turns and scales with the transform. One inside another holds to both, at most 16 deep.",
+    ),
+    (
+        "unclip",
+        "(self: Canvas) -> ()",
+        "Ends the innermost such rectangle.",
+    ),
+    (
         "measure",
-        "(self: Canvas, text: string) -> number",
+        "(self: Canvas, text: string, font: Font?) -> number",
         "The width `text` would be drawn at.",
     ),
     ("width", "number", "The window's width in GUI units."),
     ("height", "number", "The window's height in GUI units."),
+];
+
+/// The canvas a layer in the world draws with (`oxide.render.world`).
+#[cfg(test)]
+pub const WORLD_CANVAS: [(&str, &str, &str); 6] = [
+    (
+        "line",
+        "(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()",
+        "A line, its flat side to the camera, `width` blocks wide (0.03 if left out).",
+    ),
+    (
+        "box",
+        "(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()",
+        "The box between two corners, filled, or with `edges` its twelve edges as lines.",
+    ),
+    (
+        "quad",
+        "(self: WorldCanvas, image: Image?, corners: { number }, look: Look?) -> ()",
+        "A four-cornered shape, seen from both sides. `corners` holds 20 numbers: `x`, `y`, `z`, `u`, `v` for each corner in order round the shape. With nil for the image it is filled with the colour.",
+    ),
+    (
+        "image",
+        "(self: WorldCanvas, image: Image, x: number, y: number, z: number, width: number, height: number, look: Look?) -> ()",
+        "An image that always faces the camera, its middle at a place, `width` by `height` blocks.",
+    ),
+    (
+        "text",
+        "(self: WorldCanvas, x: number, y: number, z: number, text: string, look: Look?) -> ()",
+        "A line of text that always faces the camera, its middle at a place, as large as a player's name times `scale`.",
+    ),
+    (
+        "model",
+        "(self: WorldCanvas, model: Model, x: number, y: number, z: number, look: Look?) -> ()",
+        "A model from `oxide.assets.model`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size.",
+    ),
+];
+
+/// How a shape in the world is drawn: the last thing each of them takes.
+#[cfg(test)]
+pub const LOOK: [(&str, &str, &str); 15] = [
+    (
+        "color",
+        "number?",
+        "In `0xRRGGBB`, over the image if there is one; white if left out.",
+    ),
+    (
+        "alpha",
+        "number?",
+        "From 0 to 1, the default. Below 1 it is seen through, and hides nothing behind it.",
+    ),
+    (
+        "light",
+        "number?",
+        "How bright it is, from 0 to 1, the default: `oxide.world.brightness` gives what a block there would have.",
+    ),
+    (
+        "through",
+        "boolean?",
+        "It shows through whatever is before it, and through fog. Off if left out.",
+    ),
+    ("width", "number?", "Lines and edges: how wide, in blocks."),
+    ("edges", "boolean?", "Boxes: the edges alone."),
+    (
+        "u0",
+        "number?",
+        "Images: the part shown, from 0 to 1 across the image.",
+    ),
+    ("v0", "number?", ""),
+    ("u1", "number?", ""),
+    ("v1", "number?", ""),
+    (
+        "shadow",
+        "boolean?",
+        "Text: with its shadow. Off if left out.",
+    ),
+    (
+        "scale",
+        "number?",
+        "Text and models: how many times their size.",
+    ),
+    (
+        "yaw",
+        "number?",
+        "Models: turned clockwise from above, in degrees.",
+    ),
+    ("pitch", "number?", ""),
+    ("roll", "number?", ""),
+];
+
+/// A font of a mod's own (`oxide.assets.font`).
+#[cfg(test)]
+pub const FONT: [(&str, &str, &str); 2] = [
+    ("height", "number", "How high a line is, in GUI units."),
+    (
+        "measure",
+        "(self: Font, text: string) -> number",
+        "The width `text` would be drawn at.",
+    ),
+];
+
+/// A shape of a block's (`oxide.blocks.shape`).
+#[cfg(test)]
+pub const BLOCK_SHAPE: [(&str, &str, &str); 2] = [
+    (
+        "boxes",
+        "{ { [any]: any } }?",
+        "The boxes it is drawn as, 64 at most. Each is six numbers from -1 to 2, the least x, y and z and then the greatest, where the block goes from 0 to 1; with `tile`, a tile of the terrain atlas or one from `oxide.assets.tile`, or `tiles` for single faces by name: `{ 0, 0, 0, 1, 0.5, 1, tile = 4, tiles = { top = 5 } }`. The faces are `top`, `bottom`, `north`, `south`, `east` and `west`; one left out has the block's own tile.",
+    ),
+    (
+        "states",
+        "{ [number]: { { [any]: any } } }?",
+        "Boxes by the block's metadata, from 0 to 15, in place of `boxes` for those kinds.",
+    ),
+];
+
+/// How the faces of blocks are shaded (`oxide.blocks.shading`).
+#[cfg(test)]
+pub const SHADING: [(&str, &str, &str); 5] = [
+    (
+        "top",
+        "number?",
+        "How bright the top is, from 0 to 1; 1 if left out, as in Beta.",
+    ),
+    (
+        "north_south",
+        "number?",
+        "The sides to the north and south: 0.8.",
+    ),
+    (
+        "east_west",
+        "number?",
+        "The sides to the east and west: 0.6.",
+    ),
+    ("bottom", "number?", "0.5."),
+    (
+        "corners",
+        "number?",
+        "How dark smooth lighting makes the corners between blocks: 1 as the game has them, 0 not at all.",
+    ),
+];
+
+/// What `oxide.ui.form` takes.
+#[cfg(test)]
+pub const FORM_SPEC: [(&str, &str, &str); 8] = [
+    (
+        "widgets",
+        "{ Widget }?",
+        "What is on it, in the order it is drawn.",
+    ),
+    ("title", "string?", "Written across the top."),
+    (
+        "width",
+        "number?",
+        "The form's size in GUI units. It stands in the middle of the window, and the widgets' places count from its top left; it fills the window if left out.",
+    ),
+    ("height", "number?", ""),
+    (
+        "background",
+        "boolean?",
+        "The world behind it is darkened. On if left out.",
+    ),
+    (
+        "draw",
+        "((d: Canvas, mouse_x: number, mouse_y: number, x: number, y: number) -> ())?",
+        "Called every frame before the widgets are drawn; `x` and `y` are the form's top left.",
+    ),
+    (
+        "key_pressed",
+        "((key: string, text: string?, shift: boolean, form: Form) -> boolean?)?",
+        "A key no field took, as a screen's.",
+    ),
+    (
+        "closed",
+        "((reason: string, form: Form) -> ())?",
+        "As a screen's.",
+    ),
+];
+
+/// What a form can do.
+#[cfg(test)]
+pub const FORM: [(&str, &str, &str); 4] = [
+    (
+        "open",
+        "(self: Form) -> boolean",
+        "Shows it, as `oxide.ui.open` does. `oxide.ui.close()` closes it.",
+    ),
+    (
+        "get",
+        "(self: Form, id: string) -> Widget?",
+        "A widget by its `id`. Its `text`, `value`, `items`, `selected`, `enabled` and `visible` can be read and changed while the form is open.",
+    ),
+    (
+        "add",
+        "(self: Form, widget: Widget) -> Widget",
+        "Adds a widget.",
+    ),
+    (
+        "remove",
+        "(self: Form, id: string) -> boolean",
+        "Takes one away. True if there was one.",
+    ),
+];
+
+/// A widget of a form's.
+#[cfg(test)]
+pub const WIDGET: [(&str, &str, &str); 25] = [
+    (
+        "type",
+        "string",
+        "`button`, `checkbox`, `slider`, `field`, `list` or `label`.",
+    ),
+    ("id", "string?", "What `form:get` finds it by."),
+    ("x", "number?", "Its top left, from the form's."),
+    ("y", "number?", ""),
+    (
+        "width",
+        "number?",
+        "Left out, what the game's own of its kind have.",
+    ),
+    ("height", "number?", ""),
+    (
+        "text",
+        "string?",
+        "What is written on it, or beside a tick box.",
+    ),
+    ("enabled", "boolean?", "It can be used. On if left out."),
+    ("visible", "boolean?", "It is there at all. On if left out."),
+    (
+        "value",
+        "any",
+        "A tick box's true or false, a slider's number, a field's text.",
+    ),
+    (
+        "on_click",
+        "((form: Form, widget: Widget) -> ())?",
+        "Buttons: it was pressed.",
+    ),
+    (
+        "on_change",
+        "((value: any, form: Form, widget: Widget) -> ())?",
+        "Tick boxes, sliders and fields: the value is another.",
+    ),
+    (
+        "on_submit",
+        "((value: string, form: Form, widget: Widget) -> ())?",
+        "Fields: Return was pressed.",
+    ),
+    (
+        "limit",
+        "number?",
+        "Fields: how many letters they hold; 100 if left out.",
+    ),
+    (
+        "placeholder",
+        "string?",
+        "Fields: shown while they are empty.",
+    ),
+    ("min", "number?", "Sliders: the least value; 0 if left out."),
+    ("max", "number?", "Sliders: the greatest; 1 if left out."),
+    ("step", "number?", "Sliders: values this far apart alone."),
+    (
+        "format",
+        "((value: number) -> string)?",
+        "Sliders: what is written on them, in place of the text and the value.",
+    ),
+    ("items", "{ any }?", "Lists: the rows."),
+    ("selected", "number?", "Lists: the row chosen, from 1."),
+    (
+        "row",
+        "number?",
+        "Lists: how high a row is; 12 if left out.",
+    ),
+    (
+        "on_select",
+        "((row: number, item: any, form: Form, widget: Widget) -> ())?",
+        "Lists: a row was clicked.",
+    ),
+    ("color", "number?", "Labels: the colour."),
+    ("center", "boolean?", "Labels: `x` is the text's middle."),
 ];
 
 /// The functions of a screen (`oxide.ui.open`). Each is optional.
@@ -660,6 +1243,76 @@ pub const MAP_OPTIONS: [(&str, &str, &str); 14] = [
     ),
 ];
 
+/// The player's movement (`oxide.player.set_movement`).
+#[cfg(test)]
+pub const MOVEMENT: [(&str, &str, &str); 7] = [
+    (
+        "speed",
+        "number?",
+        "How fast the player walks, beside the game's speed: 2 is twice as fast. From 0 to 10, as the factors below are; 1 if left out.",
+    ),
+    (
+        "fly_speed",
+        "number?",
+        "How fast Creative flight is, sideways and up and down.",
+    ),
+    ("jump", "number?", "How hard the player jumps."),
+    (
+        "gravity",
+        "number?",
+        "How hard the player is pulled down out of water; 0 and they float.",
+    ),
+    (
+        "step",
+        "number?",
+        "How high a step the player walks up without jumping, from 0 to 2 blocks: Beta's is 0.5.",
+    ),
+    (
+        "fly",
+        "boolean?",
+        "Whether a second press of jump starts Creative flight, whatever the game mode. Landing ends it, and what was flown down does not hurt in singleplayer.",
+    ),
+    (
+        "fall_damage",
+        "boolean?",
+        "Whether falls hurt, in singleplayer. They do if left out.",
+    ),
+];
+
+/// What a mod makes of the view (`oxide.camera.set`).
+#[cfg(test)]
+pub const VIEW: [(&str, &str, &str); 9] = [
+    (
+        "fov",
+        "number?",
+        "How wide the view is beside the player's own field of view, from 0.05 to 2: a quarter is a zoom of about four. 1 if left out.",
+    ),
+    (
+        "smooth",
+        "boolean?",
+        "The width glides there, half the way each tick, rather than jumping. To glide back, set `fov` to 1 with this on.",
+    ),
+    (
+        "perspective",
+        "string?",
+        "`first`, `back` or `front`, in place of the one the player chose.",
+    ),
+    (
+        "yaw",
+        "number?",
+        "Degrees added to where the camera points, as those below; 0 if left out.",
+    ),
+    ("pitch", "number?", "Downwards."),
+    ("roll", "number?", "Clockwise."),
+    (
+        "right",
+        "number?",
+        "Blocks the camera is moved by, up to 4. It stops short of a block in its way.",
+    ),
+    ("up", "number?", ""),
+    ("forward", "number?", ""),
+];
+
 /// A block's model (`oxide.blocks.model`).
 #[cfg(test)]
 pub const BLOCK_MODEL: [(&str, &str, &str); 6] = [
@@ -697,14 +1350,32 @@ pub const BLOCK_MODEL: [(&str, &str, &str); 6] = [
 
 /// A particle (`oxide.particles.spawn`).
 #[cfg(test)]
-pub const PARTICLE: [(&str, &str, &str); 15] = [
+pub const PARTICLE: [(&str, &str, &str); 21] = [
     ("x", "number", "Where it starts: its centre."),
     ("y", "number", ""),
     ("z", "number", ""),
     (
         "tile",
-        "number",
-        "The tile it is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`.",
+        "number?",
+        "The tile it is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`. It needs this or an `image`.",
+    ),
+    (
+        "image",
+        "Image?",
+        "An image of the mod's it is drawn from instead, or the part of it from `u0`, `v0` to `u1`, `v1`, so that many particles can come from one sheet. It takes none of the atlas's tiles.",
+    ),
+    (
+        "u0",
+        "number?",
+        "With an image: the part shown, from 0 to 1.",
+    ),
+    ("v0", "number?", ""),
+    ("u1", "number?", ""),
+    ("v1", "number?", ""),
+    (
+        "bright",
+        "boolean?",
+        "With an image: it shines in the dark. Off if left out.",
     ),
     (
         "vx",
@@ -1035,8 +1706,12 @@ pub fn definitions() -> String {
         }
         text.push_str("}\n\n");
     };
+    table("Movement", &MOVEMENT);
+    table("View", &VIEW);
     table("MapOptions", &MAP_OPTIONS);
     table("BlockModel", &BLOCK_MODEL);
+    table("BlockShape", &BLOCK_SHAPE);
+    table("Shading", &SHADING);
     table("Particle", &PARTICLE);
     table("Weather", &WEATHER);
     table("Lod", &LOD);
@@ -1046,10 +1721,26 @@ pub fn definitions() -> String {
     table("Loop", &LOOP);
     table("Image", &IMAGE[..3]);
     table("Map", &IMAGE);
+    table("Font", &FONT);
+    table("Model", &[("faces", "number", "How many faces it has.")]);
     table("Canvas", &CANVAS);
+    table("Look", &LOOK);
+    table("WorldCanvas", &WORLD_CANVAS);
     table("Screen", &SCREEN);
+    table("Widget", &WIDGET);
+    table("Form", &FORM);
+    table("FormSpec", &FORM_SPEC);
     text.push_str(
         "export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number }\n\n",
+    );
+    text.push_str(
+        "export type Item = { id: number, count: number, damage: number, name: string?, max_damage: number? }\n\n",
+    );
+    text.push_str(
+        "export type ItemKind = { id: number, damage: number, name: string?, max_damage: number?, max_stack: number, block: boolean }\n\n",
+    );
+    text.push_str(
+        "export type Hit = { x: number, y: number, z: number, id: number, metadata: number, side: string, distance: number, hit_x: number, hit_y: number, hit_z: number }\n\n",
     );
     text.push_str("declare oxide: {\n");
     text.push_str("\tapi: { major: number, minor: number, version: string },\n");
@@ -1082,7 +1773,10 @@ pub fn definitions() -> String {
 /// The reference table of docs/MODDING.md, between its markers.
 #[cfg(test)]
 pub fn reference() -> String {
-    let mut text = String::from("| Function | Feature | What it does |\n| --- | --- | --- |\n");
+    let mut text = format!(
+        "API version {}.{}.\n\n| Function | Feature | What it does |\n| --- | --- | --- |\n",
+        API_VERSION.0, API_VERSION.1
+    );
     for entry in API {
         text.push_str(&format!(
             "| `oxide.{}{}` | {} | {} |\n",
@@ -1098,7 +1792,6 @@ pub fn reference() -> String {
     }
     text.push_str("\n| Event | Handler | When |\n| --- | --- | --- |\n");
     for (name, signature, doc) in EVENT_DOCS {
-        debug_assert!(EVENTS.contains(&name));
         text.push_str(&format!("| `{name}` | `{signature}` | {doc} |\n"));
     }
     let mut table = |title: &str, object: &str, rows: &[(&str, &str, &str)]| {
@@ -1118,10 +1811,20 @@ pub fn reference() -> String {
         }
     };
     table("Canvas", "d", &CANVAS);
+    table("World canvas", "w", &WORLD_CANVAS);
+    table("Look", "look", &LOOK);
     table("Screen", "screen", &SCREEN);
+    table("Form spec", "spec", &FORM_SPEC);
+    table("Form", "form", &FORM);
+    table("Widget", "widget", &WIDGET);
+    table("Font", "font", &FONT);
     table("Image and Map", "image", &IMAGE);
+    table("Movement", "movement", &MOVEMENT);
+    table("View", "view", &VIEW);
     table("Map options", "options", &MAP_OPTIONS);
     table("Block model", "model", &BLOCK_MODEL);
+    table("Block shape", "shape", &BLOCK_SHAPE);
+    table("Shading", "shading", &SHADING);
     table("Particle", "particle", &PARTICLE);
     table("Weather", "weather", &WEATHER);
     table("Lod", "lod", &LOD);

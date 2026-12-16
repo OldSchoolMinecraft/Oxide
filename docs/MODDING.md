@@ -4,16 +4,22 @@ Oxide runs mods written in [Luau](https://luau.org), each in its own sandboxed V
 a folder (or a zip of one) with a `mod.json` and scripts; it is not compiled into the
 client, and the client runs the same with or without it.
 
-This is the mod API as it stands: **version 0.5, not frozen**. It covers events, timers, key
-bindings, storage, the player and client, chat, the other entities, drawing on the HUD with
-text, shapes and the mod's own images, screens of the mod's own, maps of the terrain
-drawn by the game, and, since 0.3, the world itself: reading blocks, light and weather,
-playing the game's sounds, particles, and how blocks are drawn; since 0.4, the sky; and,
-since 0.5, how far the fog reaches; and, since 0.6, the land drawn beyond the chunks. What
-is still to come is listed at the end. Native builds only: the browser build has no mods.
+This is the mod API as it stands, not frozen; its version is given with the list of its
+functions below. It covers events, timers, key bindings, storage, the player and how they
+move, the client, chat, the other entities, the inventory, drawing on the HUD and in the
+world, screens and forms, maps of the terrain, reading blocks, light, biomes and weather,
+how blocks are drawn and lit, particles, sounds, the sky, the fog, the camera, the player's
+emotes, and mods calling each other. What is still to come is listed at the end. Native
+builds only: the browser build has no mods.
 
-Eight mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
-small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
+**Every mod has all of it.** There are no hooks kept for some mods: what the mods below do is
+done with the functions listed here, which any mod can call on the same terms, and nothing in
+the client looks at which mod is asking. Where two mods want the same thing, the function's
+description says what comes of it.
+
+Nine mods are in this repository's `mods/` folder, to install or to read: `leowflows`, which
+lets the player fly as in Creative by pressing jump twice, in any game mode, and sprint;
+`toggle-sneak`, a small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
 API; `cave-sounds`, which reads blocks and light and plays a sound; `falling-leaves`,
 which gives leaf blocks a model of its own and drops particles from them; `better-light`,
 which colours the light of torches and lava; `better-weather`, which puts clouds with
@@ -47,7 +53,7 @@ In a world, `/mods` in chat does the same and more:
 | `/mods disable <id>`, `/mods enable <id>` | Switches a mod off or on. Remembered |
 | `/mods reload [id]` | Reads a mod's files again and restarts it; all of them without an id |
 | `/mods keys` | Lists every mod's key bindings |
-| `/mods bind <id> <binding> <key>` | Gives a binding a key by Beta's name (`R`, `LCONTROL`, `F6`); `none` for no key |
+| `/mods bind <id> <binding> <key>` | Gives a binding a key by Beta's name (`R`, `LCONTROL`, `F6`); `none` for no key. **Options > Controls > Mod Keys** does the same with a click and a key press |
 | `/mods log [id]` | The last lines mods logged, and their errors |
 
 `/mods` lines are answered by the client and sent to no server. `--no-mods` starts the
@@ -63,10 +69,11 @@ sneak-toggle/
     lib/helper.luau    require("lib/helper")
   assets/
     icon.png           oxide.assets.image("icon.png")
+    prices.json        oxide.assets.json("prices.json")
   README.md
 ```
 
-An `.oxmod` is a zip of the same, with `mod.json` at its top.
+An `.oxmod` is a zip of the same, with `mod.json` at its top: `oxide-modkit pack` writes one.
 
 ### mod.json
 
@@ -133,9 +140,10 @@ return mod
 - Everything goes through one global, `oxide`. `print` writes to the mod's log.
 - `require("lib/helper")` loads `scripts/lib/helper.luau` from the same pack, once. A mod
   cannot require anything outside its own `scripts/` folder.
-- Whatever a mod registers (handlers, timers, bindings, HUD layers, an open screen, images,
-  maps, a held sneak control) belongs to it and is taken back when it stops. There is
-  nothing to clean up by hand.
+- Whatever a mod registers or changes (handlers, timers, bindings, layers, an open screen,
+  images, maps, a held sneak control, the player's movement, the view, how blocks look)
+  belongs to it and is taken back when it stops, however it stops. There is nothing to
+  clean up by hand.
 - Only `oxide.storage` survives a reload or a restart.
 
 ### Working on a mod
@@ -151,6 +159,50 @@ line, under `/mods log`.
 `mods/oxide.d.luau` in this repository holds the API's types for
 [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp): completion and type checking in an
 editor.
+
+`oxide-modkit` looks a mod over without starting the game, and packs it:
+
+```
+cargo run -p oxide-modkit -- check path/to/my-mod
+cargo run -p oxide-modkit -- pack path/to/my-mod
+```
+
+It reads the pack with the client's own reader, compiles every script with the client's
+Luau, and names each call of an `oxide` function that is not there, by file and line; it
+also says where `uses` and the scripts disagree. `pack` writes `<id>-<version>.oxmod`, the
+same bytes for the same files, and nothing if the mod is not sound.
+
+### How the player moves
+
+A mod says how the player is to move and the game's own physics does the rest; a mod never
+moves the player itself. So several mods can each change their part, and all of it is taken
+back when they stop.
+
+```lua
+-- Creative flight in any game mode, on a second press of jump, and a higher jump.
+oxide.player.set_movement({ fly = true, jump = 1.5 })
+
+oxide.input.bind({ id = "run", name = "Run", default = "LMENU" }, function() end)
+oxide.events.on("frame", function()
+	oxide.player.set_sprinting(oxide.input.is_down("run"))
+	-- The game decides whether they really do: not into a wall, nor sneaking.
+	local running = oxide.player.sprinting()
+	oxide.camera.set({ fov = if running then 1.15 else 1, smooth = true })
+end)
+```
+
+- Flight is the game's own Creative flight and sprinting is release 1.6.4's. In singleplayer
+  what is flown down does not hurt; a fall after the flight does, as any fall.
+- **A server decides for itself.** It is sent the same movement packets as ever, and one that
+  does not allow flight can put the player back, kick them, or count the way down as a
+  fall, which Beta's own server does: it hurts the player by how far they came down, flown or
+  fallen. Nothing in the API hides a flight from a server, or is meant to.
+
+### The view
+
+`oxide.camera.set` changes what is seen and nothing else: the player looks where they looked
+and reaches what they reached. Widths multiply and turns add up over all the mods, so a zoom
+and a lean go together; the camera stops short of a block it would be moved into.
 
 ### Drawing
 
@@ -187,6 +239,36 @@ end)
 A map is a texture the game draws for the mod, one texel a block, on a worker thread: the
 mod says where and how (`map:render`) and never reads the blocks itself. The picture is
 Rei's Minimap's, block for block: its colours, its shading and its cave view.
+
+`d:clip` holds what is drawn next to a rectangle, for a list that scrolls or a long name.
+`oxide.assets.font` makes a font of a sheet of letters in the pack, which `d:text` takes as
+`{ font = font }`, and `oxide.assets.game("gui")` gives the game's own sheets, so that what a
+mod draws can look like the game and follow the player's texture pack.
+
+### Forms
+
+A screen of buttons and fields need not be drawn by hand:
+
+```lua
+local form = oxide.ui.form({
+	title = "Waypoint", width = 220, height = 110,
+	widgets = {
+		{ type = "field", id = "name", x = 10, y = 30, placeholder = "Its name" },
+		{ type = "checkbox", id = "shown", x = 10, y = 58, text = "Shown on the map", value = true },
+		{ type = "button", x = 10, y = 80, width = 98, text = "Add", on_click = function(form)
+			oxide.storage.set(form:get("name").value, form:get("shown").value)
+			oxide.ui.close()
+		end },
+		{ type = "button", x = 112, y = 80, width = 98, text = "Cancel", on_click = function()
+			oxide.ui.close()
+		end },
+	},
+})
+oxide.input.bind({ id = "add", name = "Add a waypoint", default = "J" }, function() form:open() end)
+```
+
+The widgets are buttons, tick boxes, sliders, fields, lists and labels. Tab goes from field to
+field. A form is an ordinary screen, so everything below is true of it.
 
 ### Screens
 
@@ -269,11 +351,67 @@ end)
   called: the game shares the chunks near the player with the mods only while one of them
   reads. Write `if oxide.world.block(x, y, z) == 0` rather than `~= 0`-style tests that take
   nothing for air.
-- `oxide.audio.play` plays the game's own sounds, by Beta's names. A mod's own sound, an
-  `.ogg` under `assets/`, can only be played over and over (`oxide.audio.loop`), as rain or
-  wind is; one-shot sounds of a mod's own are still to come.
-- `oxide.blocks.light(50, 0xFFD249)` colours a torch's light: the corners of the cube faces
-  that touch a torch are drawn in that colour, fading out a block away.
+- `oxide.audio.play` plays the game's own sounds, by Beta's names. A sound of the mod's own,
+  an `.ogg` under `assets/`, is played once by `oxide.audio.play_file` and over and over, as
+  rain or wind is, by `oxide.audio.loop`.
+- `oxide.blocks.light(50, 0xFFD249)` colours a torch's light as BetterLight does: the corners
+  of the cube faces that touch a torch are drawn in that colour, fading out a block away.
+  `oxide.blocks.glow(50, 0xFFD249)` has the light itself in that colour, as far as it reaches.
+- `oxide.blocks.model` is for whole cubes. Any other block can be drawn as boxes instead
+  (`oxide.blocks.shape`): a lantern for a torch, a table for a fence. How the faces of all
+  blocks are shaded is `oxide.blocks.shading`'s.
+- A particle comes from one of the atlas's tiles or, with `image`, from any part of an image of
+  the mod's, which takes none of the seventy.
+
+A mod can also draw in the world, on a canvas `w` whose places are the world's:
+
+```lua
+local marker = oxide.assets.model("marker.geo.json") -- from Blockbench, marker.png beside it
+
+oxide.render.world("look", function(w)
+	local x, y, z = oxide.camera.position()
+	local dx, dy, dz = oxide.camera.direction()
+	local hit = oxide.world.raycast(x, y, z, dx, dy, dz, 60)
+	if hit then
+		w:box(hit.x, hit.y, hit.z, hit.x + 1, hit.y + 1, hit.z + 1, { edges = true, color = 0xFFFF00 })
+		w:text(hit.x + 0.5, hit.y + 1.6, hit.z + 0.5, `{math.floor(hit.distance)} m`, { through = true })
+	end
+	w:model(marker, 8, 70, 8, { yaw = oxide.timer.now() * 45, light = oxide.world.brightness(8, 70, 8) })
+end)
+```
+
+What is nearer hides it and the fog takes it, unless it is asked to show `through`. It is
+drawn anew each frame and is in no one's way: the player walks through it and cannot point
+at it.
+
+What happens in the world comes as events (`block_changed`, `chunk_loaded`, `entity_added` and
+the rest). They are told in the order they happened, when the mods have time: at a join, when
+hundreds of chunks come at once, they are spread over the next ticks.
+
+### Emotes
+
+`oxide.anim.play("wave")` has the player play an emote the client knows, and
+`oxide.anim.play("emotes/bow.json")` one from the mod's pack, in any format the emote folder
+takes. The game poses the body and ends the emote as it would one from the wheel, and tells
+the mods by `emote_started` and `emote_ended`.
+
+### Mods talking to each other
+
+```lua
+-- In a mod with the id "shop":
+oxide.mods.export("price", function(item) return 12 end)
+oxide.events.emit("opened", { by = oxide.client.username() })
+
+-- In any other. `depends` in its mod.json has the shop start first.
+oxide.events.on("shop:opened", function(data) print(data.by, "opened the shop") end)
+oxide.events.on("join", function()
+	local there, price = pcall(oxide.mods.call, "shop", "price", "cake")
+	if there then print("a cake is", price) end
+end)
+```
+
+What passes is copied as plain data, so neither mod can reach into the other. A call runs in the
+other mod, for at most 2 ms, on the caller's time.
 
 ### Weather
 
@@ -374,17 +512,20 @@ Distance says. They are kept so that a mod that calls them still loads.
 
 ## The API
 
-Version 0.5. A function's feature is the name a server will be able to block it by; today
+A function's feature is the name a server will be able to block it by; today
 nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `version`) and
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
 <!-- api:begin -->
+API version 0.7.
+
 | Function | Feature | What it does |
 | --- | --- | --- |
 | `oxide.has(name: string) -> boolean` | none | Whether this client has a feature (`"ui"`) or a function (`"player.set_sneaking"`). Lets a mod do without what an older client lacks. |
 | `oxide.blocked(feature: string) -> string?` | none | The server's reason for blocking a feature, or nil when it is not blocked. Nothing is blocked yet: servers cannot send blocks until the mod protocol exists. |
 | `oxide.events.on(event: string, handler: (...any) -> ()) -> number` | none | Calls `handler` at each `event`. Returns a handle for `events.off`. The events are listed below. |
 | `oxide.events.off(handle: number) -> boolean` | none | Stops a handler. True if it was listening. |
+| `oxide.events.emit(name: string, data: any) -> boolean` | none | Tells the other mods something: whoever listens for `"your.id:name"` with `events.on` is called with a copy of `data`, which is plain data as in `storage.set`. The mod itself can listen too. False if it said too much at once and this was not told. |
 | `oxide.timer.after(seconds: number, callback: () -> ()) -> number` | none | Calls `callback` once, `seconds` from now. Returns a handle for `timer.cancel`. |
 | `oxide.timer.every(seconds: number, callback: () -> ()) -> number` | none | Calls `callback` every `seconds`, at most twenty times a second. Returns a handle for `timer.cancel`. |
 | `oxide.timer.cancel(handle: number) -> boolean` | none | Stops a timer. True if it was waiting. |
@@ -420,6 +561,12 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.player.dimension() -> number?` | `player.read` | 0 in the overworld, -1 in the Nether. |
 | `oxide.player.sneaking() -> boolean?` | `player.read` | Whether the player is sneaking, a mod's override included. |
 | `oxide.player.set_sneaking(sneaking: boolean?) -> ()` | `player.move` | Holds the sneak control down (true) or up (false) whatever the player's key does, until it is called again; nil gives the control back. It stays held while a screen is open. If several mods hold it, the one that said so last wins. |
+| `oxide.player.sprinting() -> boolean?` | `player.read` | Whether the player is sprinting. Beta has no sprinting: only a mod has them do it. |
+| `oxide.player.set_sprinting(sprinting: boolean?) -> ()` | `player.move` | Has the player sprint wherever they can, until it is called again; false or nil ends it. They sprint as in release 1.6.4: 1.3 times as fast, leaping when they jump, and only while they run forward, do not sneak and have nothing in the way. If several mods say, the one that said so last wins. |
+| `oxide.player.flying() -> boolean?` | `player.read` | Whether the player is in Creative flight. |
+| `oxide.player.can_fly() -> boolean?` | `player.read` | Whether a second press of jump starts that flight: in Creative mode, or where a mod allows it (`player.set_movement`). |
+| `oxide.player.set_flying(flying: boolean) -> boolean` | `player.move` | Starts or ends Creative flight, as a second press of jump does. False if the player may not fly. |
+| `oxide.player.set_movement(movement: Movement?) -> ()` | `player.move` | Changes how the player moves, until it is called again; nil gives the game's own movement back. The fields are listed below. Where several mods change the same one, the mod that spoke last wins; different ones work together. A server still decides which moves it accepts, and counts falls for itself. |
 | `oxide.chat.print(text: string) -> ()` | none | Adds a line to the player's own chat. Nothing is sent. `§` colour codes work. |
 | `oxide.chat.send(text: string) -> boolean` | `chat.send` | Sends a line of chat as the player: at most 100 characters, 5 lines in 10 seconds. The player sees which mod sent it. False if it was not sent. |
 | `oxide.ui.hud(name: string, draw: (d: Canvas) -> ()) -> ()` | `ui` | Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called every frame the HUD is shown. |
@@ -427,18 +574,34 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.ui.open(screen: Screen) -> boolean` | `ui` | Shows a screen of the mod's over the game and gives it the pointer and the keys; the mod's open screen, if it has one, is replaced. `screen` is a table of the functions listed below, each optional. False if a menu of the game's is open or the player is in no world. |
 | `oxide.ui.close() -> boolean` | `ui` | Closes the mod's screen and gives the player control again. True if one was open. |
 | `oxide.ui.is_open() -> boolean` | `ui` | Whether the mod has a screen open. |
+| `oxide.ui.form(form: FormSpec) -> Form` | `ui` | Makes a screen of buttons, tick boxes, sliders, text fields, lists and labels, drawn as the game draws its own. `form:open()` shows it; it is a screen like any other, so `ui.open` takes it too. The form and its widgets are listed below. |
 | `oxide.assets.image(path: string, options: { filter: string? }?) -> Image` | `ui` | An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side. |
+| `oxide.assets.game(sheet: string) -> Image` | `ui` | One of the game's own sheets, as the texture pack in use has it: `gui` (buttons, the hotbar), `icons` (hearts, the crosshair), `items` or `terrain`. Its parts are told by `u0` to `v1`, in shares of the sheet. It counts as none of the mod's images. |
+| `oxide.assets.font(path: string, options: { columns: number?, rows: number?, chars: string?, height: number?, spacing: number?, filter: string? }?) -> Font` | `ui` | A font from a PNG under `assets/`: letters in cells of one size, `columns` to a row and `rows` of them (16 and 16 if left out). `chars` says which letter each cell holds, in order; left out, a cell holds the letter of its number. Each letter is as wide as what is drawn in its cell. `height` is a line's in GUI units (8), `spacing` what is left between letters (1). It counts as one of the mod's images. |
+| `oxide.assets.model(path: string, texture: string?) -> Model` | `ui` | A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. Its picture is fitted to 64 pixels square, and counts as one of the mod's images. |
+| `oxide.assets.text(path: string) -> string` | `ui` | The text of a `.json`, `.csv` or `.lang` file under the pack's `assets/`, 1 MiB at most. |
+| `oxide.assets.json(path: string) -> any` | `ui` | What a `.json` file under the pack's `assets/` holds, as tables. |
 | `oxide.assets.tile(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number` | `world.draw` | Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops. |
 | `oxide.world.block(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The block at a place and its metadata: 0 for air. Nothing where no chunk is loaded or outside a world. The first call may give nothing: the game fills the blocks in while a mod reads them, as it does for `light` and `weather`. They are a tick old at most, and reach 10 chunks from the player. |
 | `oxide.world.light(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain. |
+| `oxide.world.brightness(x: number, y: number, z: number) -> number?` | `world.read` | How bright a place is drawn just now, from 0 to 1, night, rain and the player's Brightness setting counted in. Meant for the `light` of what `oxide.render` draws. |
 | `oxide.world.weather() -> (number?, number?)` | `world.read` | How hard it is raining and thundering, each from 0 to 1. Beta counts it as raining above 0.2 and as thundering above 0.9. A Beta server tells its players of rain and never of thunder. |
 | `oxide.world.time() -> number?` | `world.read` | The world's time in ticks, with the part of a tick: 24000 a day, and it goes on counting from day to day. A day begins at sunrise; 6000 into it is noon and 18000 midnight. Nothing outside a world. |
+| `oxide.world.biome(x: number, z: number) -> (string?, number?, number?)` | `world.read` | The biome of a column by Beta's name (`Forest`, `Seasonal Forest`, `Hell`), and its temperature and humidity, each from 0 to 1. It follows from the world's seed, so no chunk need be loaded. |
+| `oxide.world.height(x: number, z: number, solid: boolean?) -> number?` | `world.read` | The height just above a column's highest block, or with `solid` its highest that stops the player; 0 for an empty column, nil where no chunk is loaded. |
+| `oxide.world.raycast(x: number, y: number, z: number, dx: number, dy: number, dz: number, reach: number?, options: { liquids: boolean? }?) -> Hit?` | `world.read` | The first block a ray from a place in a direction meets, as the game picks the block looked at; nil if it meets none. `reach` is 5 blocks if left out, 128 at most. With `liquids`, still water and lava stop it. |
+| `oxide.world.boxes(x: number, y: number, z: number) -> { { number } }?` | `world.read` | The boxes of a block that stop the player, each six numbers: the least x, y and z, then the greatest. Empty for air and plants; nil where no chunk is loaded. |
+| `oxide.world.collides(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> boolean?` | `world.read` | Whether a box between two corners, 16 blocks a side at most, touches a block that stops the player; nil where a chunk is not loaded. |
 | `oxide.world.map(side: number?) -> Map` | `world.read` | A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4. |
 | `oxide.blocks.model(id: number, model: BlockModel?) -> ()` | `world.draw` | Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below. |
 | `oxide.blocks.light(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts. |
+| `oxide.blocks.glow(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Has the light of a block spread in a colour, in `0xRRGGBB`, as far as the light itself goes and round the same corners; where several meet they mix, and daylight washes them out. With `metadata` only that kind of the block; nil for the plain light again. `blocks.light` colours only the faces that touch the block, as BetterLight does. 64 blocks, or kinds of one, a mod. The land near one costs more to build. |
+| `oxide.blocks.shape(id: number, shape: BlockShape?) -> ()` | `world.draw` | Draws every block of this id as boxes of the mod's own, in place of the game's way; nil gives the block back. Any block that is not a whole opaque cube or a liquid can have one: torches, plants, fences, slabs, leaves. What the player bumps into and can point at stays the game's. 32 blocks a mod. |
+| `oxide.blocks.shading(shading: Shading?) -> ()` | `world.draw` | How the faces of blocks are shaded, all over the world: how bright each side is beside the top, and how dark smooth lighting makes the corners. nil gives the game's back. If several mods say, the one that spoke last wins. It costs nothing to change. |
 | `oxide.blocks.on_display_tick(ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> ()` | `world.read` | Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options. |
 | `oxide.particles.spawn(particle: Particle) -> boolean` | `world.draw` | Adds a particle to the world: a tile of the terrain atlas that faces the camera, lit by where it is, and moves as Beta's particles do. False outside a world or when the mod has asked for 256 since the game's last turn; all the mods together have at most 1000 in the air, and none while particles are off in the options. The particle's fields are listed below. |
 | `oxide.audio.play(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean` | `audio` | Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing. |
+| `oxide.audio.play_file(path: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean` | `audio` | Plays a sound from the mod's pack once: an Ogg Vorbis file under `assets/`, named by its path from there, of which 30 seconds at most are heard. The options and the limits are those of `audio.play`; it follows the player's volume for ambient sounds. The first time it plays a moment late, as it is decoded. |
 | `oxide.audio.loop(path: string) -> Loop` | `audio` | A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's volume for the weather if it is rain and for ambient sounds if not, and ends when the mod stops. A mod has at most 4. A file whose name begins with `rain` is rain: with Raytraced Audio on, it plays at its own speed, as loud as the rain drawn around the player, and is heard through the roofs and walls there are. |
 | `oxide.weather.set(weather: Weather?) -> ()` | `world.draw` | Puts weather of the mod's own in the game's place, as BetterWeather has it: clouds with depth that drift across the sky, and rain and snow that fall only under the clouds of a rain front. The world's own rain brings such a front over everything (`storm_front` says how strong), and the ground is splashed only where rain falls. The game builds and draws it from the maps the mod names; nil gives the game's own weather back. While it is set, the game's own clouds and rain are not drawn. The table's fields are listed below. |
 | `oxide.weather.here() -> (number?, boolean?, number?)` | `world.read` | The weather of the mod's making where the camera is: how much of the ground within six blocks is rained on, from 0 to 1 (snow is not rain); whether something overhead keeps the rain off; and how far inside a cloud the camera is, from 0 to 1. Nothing while no mod's weather is set, or outside a world. |
@@ -448,7 +611,26 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `oxide.lod.set(options: Lod?) -> ()` | `world.draw` | Does nothing: the game draws the land past the full-detail chunks itself, as far as the player's Render Distance says. It had that done, for the Distant Lands mod, and is kept so that mods written for it still load. |
 | `oxide.lod.progress() -> (number, number, number)` | `world.draw` | Three zeros. It told how much of the land `lod.set` asked for was ready. |
 | `oxide.camera.project(x: number, y: number, z: number) -> (number?, number?, number?)` | `player.read` | Where a point of the world is on the screen, in GUI units, as the frame being drawn sees it, and how far it is from the camera. The place may be off the screen's edge. Nothing if the point is behind the camera, or outside a world. |
+| `oxide.camera.position() -> (number?, number?, number?)` | `player.read` | Where the frame's camera is: x, y, z. In third person it is not where the player is. |
+| `oxide.camera.direction() -> (number?, number?, number?)` | `player.read` | The way it points, as a line one block long. |
+| `oxide.camera.set(view: View?) -> ()` | `camera` | Changes the view, until it is called again; nil gives it back. The fields are listed below. It is the view alone: where the player looks, and what they reach, stay as they are. What several mods change adds up: widths multiply, turns and steps are added, and the perspective is the one set last. |
+| `oxide.camera.shake(strength: number, seconds: number) -> boolean` | `camera` | Shakes the view, `strength` degrees at first (10 at most) and dying away over `seconds` (5 at most). False if the mod has 8 shakes going already. |
+| `oxide.render.world(name: string, draw: (w: WorldCanvas) -> ()) -> ()` | `world.draw` | Adds a layer drawn in the world, or replaces the mod's layer of that name. `draw` is called every frame in a world, HUD or no HUD, with a canvas whose places are the world's own. |
+| `oxide.render.remove(name: string) -> boolean` | `world.draw` | Removes such a layer. True if there was one. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it. |
+| `oxide.inventory.slots() -> { [number]: Item }?` | `inventory.read` | What the player carries, by Beta's slot numbers: 0 the crafted item, 1 to 4 the crafting square, 5 to 8 the armour from the head down, 9 to 35 the bag and 36 to 44 the hotbar. An empty slot is nil. Nothing outside a world, as with every `inventory` read. |
+| `oxide.inventory.selected() -> number?` | `inventory.read` | The hotbar slot in hand, from 1 to 9. |
+| `oxide.inventory.held() -> Item?` | `inventory.read` | The item in hand, or nil. |
+| `oxide.inventory.cursor() -> Item?` | `inventory.read` | The item the pointer holds in an open container, or nil. |
+| `oxide.inventory.window() -> { kind: string, title: string, size: number, slots: { [number]: Item } }?` | `inventory.read` | The container that is open, or nil: its `kind` (`player`, `chest`, `workbench`, `furnace`, `dispenser` or `other`), its title, and its own slots, `size` of them from 0. |
+| `oxide.inventory.item(id: number, damage: number?) -> ItemKind?` | `inventory.read` | What an item is: its English name, how many stack, how much use it takes, and whether it is a block. nil if Beta has no such item. |
+| `oxide.anim.play(emote: string) -> boolean` | `anim` | Has the player play an emote: one the client knows, by its id (`anim.list`), or one from the mod's pack, by its path under `assets/` ending in `.json`, in any format the emote folder takes, with its models in a `models` folder beside it. Where the server passes emotes on, others see it. False if there is no such emote; the game also plays none while the player sneaks, rides or sleeps. |
+| `oxide.anim.stop() -> boolean` | `anim` | Ends the player's emote. False if there is none. |
+| `oxide.anim.playing() -> string?` | `anim` | The id of the emote the player is playing, or nil. |
+| `oxide.anim.list() -> { { id: string, name: string } }` | `anim` | The emotes the client knows: its own, and those in the player's emote folder. |
+| `oxide.mods.list() -> { { id: string, name: string, version: string } }` | none | The mods that are running, this one among them. |
+| `oxide.mods.export(name: string, offered: ((...any) -> ...any)?) -> ()` | none | Lets the other mods call a function of this one by `name`; nil takes it back. A mod offers at most 64. |
+| `oxide.mods.call(id: string, name: string, ...any) -> ...any` | none | Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 2 ms at most, and that time is the caller's too. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`. |
 
 | Event | Handler | When |
 | --- | --- | --- |
@@ -457,10 +639,20 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `join` | `(world: { singleplayer: boolean, server: string? })` | The player entered a world. |
 | `leave` | `()` | The player left the world. |
 | `chat` | `(text: string)` | A line of chat arrived from the server (feature `chat.read`). Passwords in it are blanked. |
+| `dimension` | `(dimension: number)` | The player went to another dimension: 0 the overworld, -1 the Nether. |
+| `respawn` | `()` | The player is alive again after dying. |
+| `resize` | `(width: number, height: number)` | The GUI is another size, in its units: the window was resized or the scale changed. |
+| `chunk_loaded` | `(x: number, z: number)` | A chunk can be read: it was loaded, or came within 10 chunks of the player. Its blocks begin at `x * 16`, `z * 16`. On joining, every chunk already there is told of. |
+| `chunk_unloaded` | `(x: number, z: number)` | A chunk can no longer be read. |
+| `block_changed` | `(x: number, y: number, z: number, id: number, metadata: number, old_id: number, old_metadata: number)` | A block within that reach is another than it was. A chunk where more than 512 change at once is told of as unloaded and loaded. |
+| `entity_added` | `(entity: Entity)` | An entity came into view, as `entities.list` gives it. On joining, those already there are told of. |
+| `entity_removed` | `(id: number)` | An entity went out of view or is gone. |
+| `emote_started` | `(id: string)` | The player began an emote. |
+| `emote_ended` | `(id: string)` | The player's emote ended. |
 
 | Canvas | Type | What it does |
 | --- | --- | --- |
-| `d:text` | `(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number? }?) -> ()` | Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out). `§` colour codes work. |
+| `d:text` | `(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number?, font: Font? }?) -> ()` | Draws text in the game's font with its shadow, in `0xRRGGBB` (white if left out), or in a `font` of the mod's. `§` colour codes work. |
 | `d:rect` | `(self: Canvas, x: number, y: number, width: number, height: number, color: number?, alpha: number?) -> ()` | Fills a rectangle; `alpha` from 0 to 1. |
 | `d:image` | `(self: Canvas, image: Image, x: number, y: number, width: number, height: number, options: { u0: number?, v0: number?, u1: number?, v1: number?, color: number?, alpha: number?, filter: string? }?) -> ()` | Draws an image or a map over a rectangle. `u0`, `v0`, `u1`, `v1` choose the part shown, from 0 to 1 across the image; `color` tints it. |
 | `d:quad` | `(self: Canvas, image: Image?, corners: { number }, color: number?, alpha: number?) -> ()` | Draws a four-cornered shape. `corners` holds 16 numbers: `x`, `y`, `u`, `v` for each corner in order round the shape. With nil for the image the shape is filled with the colour. |
@@ -471,9 +663,38 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `d:scale` | `(self: Canvas, x: number, y: number?) -> ()` | Scales what is drawn next from the origin; `y` is `x` if left out. |
 | `d:mask` | `(self: Canvas, image: Image, x: number, y: number, width: number, height: number, keep: string?) -> ()` | Hides what is drawn next by an image placed over a rectangle: with `clear` (the default) it shows only where the image is clear, with `solid` only where it is solid. Outside the rectangle counts as clear. One mask at a time. |
 | `d:unmask` | `(self: Canvas) -> ()` | Ends the mask. |
-| `d:measure` | `(self: Canvas, text: string) -> number` | The width `text` would be drawn at. |
+| `d:clip` | `(self: Canvas, x: number, y: number, width: number, height: number) -> ()` | Holds what is drawn next to a rectangle: what would stick out of it is cut off. It turns and scales with the transform. One inside another holds to both, at most 16 deep. |
+| `d:unclip` | `(self: Canvas) -> ()` | Ends the innermost such rectangle. |
+| `d:measure` | `(self: Canvas, text: string, font: Font?) -> number` | The width `text` would be drawn at. |
 | `d.width` | `number` | The window's width in GUI units. |
 | `d.height` | `number` | The window's height in GUI units. |
+
+| World canvas | Type | What it does |
+| --- | --- | --- |
+| `w:line` | `(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()` | A line, its flat side to the camera, `width` blocks wide (0.03 if left out). |
+| `w:box` | `(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()` | The box between two corners, filled, or with `edges` its twelve edges as lines. |
+| `w:quad` | `(self: WorldCanvas, image: Image?, corners: { number }, look: Look?) -> ()` | A four-cornered shape, seen from both sides. `corners` holds 20 numbers: `x`, `y`, `z`, `u`, `v` for each corner in order round the shape. With nil for the image it is filled with the colour. |
+| `w:image` | `(self: WorldCanvas, image: Image, x: number, y: number, z: number, width: number, height: number, look: Look?) -> ()` | An image that always faces the camera, its middle at a place, `width` by `height` blocks. |
+| `w:text` | `(self: WorldCanvas, x: number, y: number, z: number, text: string, look: Look?) -> ()` | A line of text that always faces the camera, its middle at a place, as large as a player's name times `scale`. |
+| `w:model` | `(self: WorldCanvas, model: Model, x: number, y: number, z: number, look: Look?) -> ()` | A model from `oxide.assets.model`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size. |
+
+| Look | Type | What it does |
+| --- | --- | --- |
+| `look.color` | `number?` | In `0xRRGGBB`, over the image if there is one; white if left out. |
+| `look.alpha` | `number?` | From 0 to 1, the default. Below 1 it is seen through, and hides nothing behind it. |
+| `look.light` | `number?` | How bright it is, from 0 to 1, the default: `oxide.world.brightness` gives what a block there would have. |
+| `look.through` | `boolean?` | It shows through whatever is before it, and through fog. Off if left out. |
+| `look.width` | `number?` | Lines and edges: how wide, in blocks. |
+| `look.edges` | `boolean?` | Boxes: the edges alone. |
+| `look.u0` | `number?` | Images: the part shown, from 0 to 1 across the image. |
+| `look.v0` | `number?` |  |
+| `look.u1` | `number?` |  |
+| `look.v1` | `number?` |  |
+| `look.shadow` | `boolean?` | Text: with its shadow. Off if left out. |
+| `look.scale` | `number?` | Text and models: how many times their size. |
+| `look.yaw` | `number?` | Models: turned clockwise from above, in degrees. |
+| `look.pitch` | `number?` |  |
+| `look.roll` | `number?` |  |
 
 | Screen | Type | What it does |
 | --- | --- | --- |
@@ -484,6 +705,57 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `screen.key_pressed` | `((key: string, text: string?, shift: boolean) -> boolean?)?` | A key went down or repeated, by Beta's name (`ESCAPE`, `RETURN`, `BACK`, `A`), with the text it typed and whether Shift is held. Returning true for `ESCAPE` keeps the screen open; pressing Escape twice in a row always closes it. |
 | `screen.closed` | `((reason: string) -> ())?` | The game closed the screen: `escape`, `game` (another screen took its place, or the world was left) or `replaced` (another mod opened one). Not called when the mod closes or replaces it itself. It may open another screen. |
 
+| Form spec | Type | What it does |
+| --- | --- | --- |
+| `spec.widgets` | `{ Widget }?` | What is on it, in the order it is drawn. |
+| `spec.title` | `string?` | Written across the top. |
+| `spec.width` | `number?` | The form's size in GUI units. It stands in the middle of the window, and the widgets' places count from its top left; it fills the window if left out. |
+| `spec.height` | `number?` |  |
+| `spec.background` | `boolean?` | The world behind it is darkened. On if left out. |
+| `spec.draw` | `((d: Canvas, mouse_x: number, mouse_y: number, x: number, y: number) -> ())?` | Called every frame before the widgets are drawn; `x` and `y` are the form's top left. |
+| `spec.key_pressed` | `((key: string, text: string?, shift: boolean, form: Form) -> boolean?)?` | A key no field took, as a screen's. |
+| `spec.closed` | `((reason: string, form: Form) -> ())?` | As a screen's. |
+
+| Form | Type | What it does |
+| --- | --- | --- |
+| `form:open` | `(self: Form) -> boolean` | Shows it, as `oxide.ui.open` does. `oxide.ui.close()` closes it. |
+| `form:get` | `(self: Form, id: string) -> Widget?` | A widget by its `id`. Its `text`, `value`, `items`, `selected`, `enabled` and `visible` can be read and changed while the form is open. |
+| `form:add` | `(self: Form, widget: Widget) -> Widget` | Adds a widget. |
+| `form:remove` | `(self: Form, id: string) -> boolean` | Takes one away. True if there was one. |
+
+| Widget | Type | What it does |
+| --- | --- | --- |
+| `widget.type` | `string` | `button`, `checkbox`, `slider`, `field`, `list` or `label`. |
+| `widget.id` | `string?` | What `form:get` finds it by. |
+| `widget.x` | `number?` | Its top left, from the form's. |
+| `widget.y` | `number?` |  |
+| `widget.width` | `number?` | Left out, what the game's own of its kind have. |
+| `widget.height` | `number?` |  |
+| `widget.text` | `string?` | What is written on it, or beside a tick box. |
+| `widget.enabled` | `boolean?` | It can be used. On if left out. |
+| `widget.visible` | `boolean?` | It is there at all. On if left out. |
+| `widget.value` | `any` | A tick box's true or false, a slider's number, a field's text. |
+| `widget.on_click` | `((form: Form, widget: Widget) -> ())?` | Buttons: it was pressed. |
+| `widget.on_change` | `((value: any, form: Form, widget: Widget) -> ())?` | Tick boxes, sliders and fields: the value is another. |
+| `widget.on_submit` | `((value: string, form: Form, widget: Widget) -> ())?` | Fields: Return was pressed. |
+| `widget.limit` | `number?` | Fields: how many letters they hold; 100 if left out. |
+| `widget.placeholder` | `string?` | Fields: shown while they are empty. |
+| `widget.min` | `number?` | Sliders: the least value; 0 if left out. |
+| `widget.max` | `number?` | Sliders: the greatest; 1 if left out. |
+| `widget.step` | `number?` | Sliders: values this far apart alone. |
+| `widget.format` | `((value: number) -> string)?` | Sliders: what is written on them, in place of the text and the value. |
+| `widget.items` | `{ any }?` | Lists: the rows. |
+| `widget.selected` | `number?` | Lists: the row chosen, from 1. |
+| `widget.row` | `number?` | Lists: how high a row is; 12 if left out. |
+| `widget.on_select` | `((row: number, item: any, form: Form, widget: Widget) -> ())?` | Lists: a row was clicked. |
+| `widget.color` | `number?` | Labels: the colour. |
+| `widget.center` | `boolean?` | Labels: `x` is the text's middle. |
+
+| Font | Type | What it does |
+| --- | --- | --- |
+| `font.height` | `number` | How high a line is, in GUI units. |
+| `font:measure` | `(self: Font, text: string) -> number` | The width `text` would be drawn at. |
+
 | Image and Map | Type | What it does |
 | --- | --- | --- |
 | `image.width` | `number` | The image's width in pixels. |
@@ -492,6 +764,28 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `image:render` | `(self: Map, options: MapOptions) -> boolean` | Maps only. Asks for a picture of the terrain, centred on the block `x`, `z`; it is drawn on a worker and takes the texture's place when done. False while the last one is still being drawn, or outside a world. The options are listed below. |
 | `image:busy` | `(self: Map) -> boolean` | Maps only. Whether a picture is still being drawn. |
 | `image:drawn` | `(self: Map) -> (number?, number?, number?)` | Maps only. The `x` and `z` at the centre of the picture the texture holds, and how many pictures it has held; nothing before the first. |
+
+| Movement | Type | What it does |
+| --- | --- | --- |
+| `movement.speed` | `number?` | How fast the player walks, beside the game's speed: 2 is twice as fast. From 0 to 10, as the factors below are; 1 if left out. |
+| `movement.fly_speed` | `number?` | How fast Creative flight is, sideways and up and down. |
+| `movement.jump` | `number?` | How hard the player jumps. |
+| `movement.gravity` | `number?` | How hard the player is pulled down out of water; 0 and they float. |
+| `movement.step` | `number?` | How high a step the player walks up without jumping, from 0 to 2 blocks: Beta's is 0.5. |
+| `movement.fly` | `boolean?` | Whether a second press of jump starts Creative flight, whatever the game mode. Landing ends it, and what was flown down does not hurt in singleplayer. |
+| `movement.fall_damage` | `boolean?` | Whether falls hurt, in singleplayer. They do if left out. |
+
+| View | Type | What it does |
+| --- | --- | --- |
+| `view.fov` | `number?` | How wide the view is beside the player's own field of view, from 0.05 to 2: a quarter is a zoom of about four. 1 if left out. |
+| `view.smooth` | `boolean?` | The width glides there, half the way each tick, rather than jumping. To glide back, set `fov` to 1 with this on. |
+| `view.perspective` | `string?` | `first`, `back` or `front`, in place of the one the player chose. |
+| `view.yaw` | `number?` | Degrees added to where the camera points, as those below; 0 if left out. |
+| `view.pitch` | `number?` | Downwards. |
+| `view.roll` | `number?` | Clockwise. |
+| `view.right` | `number?` | Blocks the camera is moved by, up to 4. It stops short of a block in its way. |
+| `view.up` | `number?` |  |
+| `view.forward` | `number?` |  |
 
 | Map options | Type | What it does |
 | --- | --- | --- |
@@ -519,12 +813,31 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 | `model.cross` | `{ size: number?, jitter: { number }?, shade: number? }?` | Two upright planes crossing on the block's diagonals, drawn from the same tile and tinted as the block is. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1. |
 | `model.hide_enclosed` | `boolean?` | A block with one of its own kind or an opaque cube on all six sides is not drawn at all. Off if left out. |
 
+| Block shape | Type | What it does |
+| --- | --- | --- |
+| `shape.boxes` | `{ { [any]: any } }?` | The boxes it is drawn as, 64 at most. Each is six numbers from -1 to 2, the least x, y and z and then the greatest, where the block goes from 0 to 1; with `tile`, a tile of the terrain atlas or one from `oxide.assets.tile`, or `tiles` for single faces by name: `{ 0, 0, 0, 1, 0.5, 1, tile = 4, tiles = { top = 5 } }`. The faces are `top`, `bottom`, `north`, `south`, `east` and `west`; one left out has the block's own tile. |
+| `shape.states` | `{ [number]: { { [any]: any } } }?` | Boxes by the block's metadata, from 0 to 15, in place of `boxes` for those kinds. |
+
+| Shading | Type | What it does |
+| --- | --- | --- |
+| `shading.top` | `number?` | How bright the top is, from 0 to 1; 1 if left out, as in Beta. |
+| `shading.north_south` | `number?` | The sides to the north and south: 0.8. |
+| `shading.east_west` | `number?` | The sides to the east and west: 0.6. |
+| `shading.bottom` | `number?` | 0.5. |
+| `shading.corners` | `number?` | How dark smooth lighting makes the corners between blocks: 1 as the game has them, 0 not at all. |
+
 | Particle | Type | What it does |
 | --- | --- | --- |
 | `particle.x` | `number` | Where it starts: its centre. |
 | `particle.y` | `number` |  |
 | `particle.z` | `number` |  |
-| `particle.tile` | `number` | The tile it is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`. |
+| `particle.tile` | `number?` | The tile it is drawn from: one of the terrain atlas's, or one from `oxide.assets.tile`. It needs this or an `image`. |
+| `particle.image` | `Image?` | An image of the mod's it is drawn from instead, or the part of it from `u0`, `v0` to `u1`, `v1`, so that many particles can come from one sheet. It takes none of the atlas's tiles. |
+| `particle.u0` | `number?` | With an image: the part shown, from 0 to 1. |
+| `particle.v0` | `number?` |  |
+| `particle.u1` | `number?` |  |
+| `particle.v1` | `number?` |  |
+| `particle.bright` | `boolean?` | With an image: it shines in the dark. Off if left out. |
 | `particle.vx` | `number?` | Its speed in blocks a tick, 4 at most; 0 if left out. |
 | `particle.vy` | `number?` |  |
 | `particle.vz` | `number?` |  |
@@ -624,9 +937,17 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 | Atlas tiles | 32 a mod, 70 for all the mods together; a picture 256 pixels a side | `assets.tile` raises an error |
 | Block models | 32 blocks a mod; whole cubes only | `blocks.model` raises an error |
 | Particles | 256 asked for between two of the game's turns; 1000 in the air for all the mods together | `particles.spawn` returns false; the rest are left out |
-| Sounds | 20 a second | `audio.play` returns false |
+| Block shapes | 32 blocks a mod, 64 boxes each; no whole opaque cube and no liquid | `blocks.shape` raises an error |
+| Sounds | 20 a second, of the game's and the mod's own together; 30 seconds of one of its own | `audio.play` and `audio.play_file` return false; the rest of a longer one is not heard |
 | Looping sounds | 4 a mod; a file 4 MiB | `audio.loop` raises an error; a larger file is not in the pack |
-| Light colours | 64 blocks, or kinds of a block, a mod | `blocks.light` raises an error |
+| Light colours | 64 blocks, or kinds of a block, a mod, for each of the two ways | `blocks.light` and `blocks.glow` raise an error |
+| Drawing in the world | 20,000 vertices a frame, 256 changes of image or pass, 32 layers, 4096 blocks from the eye | The rest is left out; a layer too many raises an error |
+| The view | Widths from 0.05 to 2 times, 4 blocks each way; 8 shakes at once, 10 degrees and 5 seconds each | Kept within them; `camera.shake` returns false |
+| The player's movement | Factors from 0 to 10, steps of 0 to 2 blocks | Kept within them |
+| Rays and boxes | 128 blocks; 16 blocks a side | The ray ends; `world.collides` raises an error |
+| Calls between mods | 2 ms, 16 values each way; 64 functions offered | The call raises an error |
+| Events told | 8192 waiting | The newest are left out |
+| Data files | 1 MiB each: `.json`, `.csv`, `.lang` | A larger one is not in the pack |
 | Weather | One for all the mods: the last loaded that set one | The others' are not drawn |
 | Sky | 8192 stars, 1024 patches of haze and 1024 lines fixed; 256 sprites a frame. One sky for all the mods: the last loaded that set or drew one | `sky.set` raises an error past its limits; sprites past 256 are left out; the others' skies are not drawn |
 | Display ticks | 256 a tick, of the blocks listened for | The rest are not told |
@@ -643,18 +964,20 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 
 There is no file, network, process or clipboard access in the API, for any mod; no way to
 send game packets or to click for the player; and no access to other mods' values or
-storage. A mod reads its own pack's images and nothing else from the disk. A mod's screen
+storage but by the functions they offer. A mod reads its own pack and nothing else from the
+disk. A mod's screen
 hears the keys only while it is open, and the player can always close it. The VM has no `io`, `package` or `debug` library, no `loadstring`, `getfenv` or
 `setfenv`, and only source text is ever compiled. Luau's own libraries and the `oxide`
 tables are read-only.
 
-A mod can make the player sneak and can send chat as the player (which the player is shown,
-with the mod's name). It can read where the other entities the client knows of are, read
+A mod can make the player sneak, sprint and fly, change how fast and high they move, have
+them play an emote, and send chat as the player (which the player is shown, with the mod's
+name). It can read what the player carries and has open, where the other entities the client knows of are, read
 the blocks and the light within 10 chunks of the player, and have a map drawn of the
 terrain the client has loaded, caves included. It can change how whole cubes look to the
 player, as a texture pack can (their tiles, and for leaves, glass and ice their shape;
-never what is there, and an opaque block always keeps its faces), add particles, and play
-the game's sounds. It can draw a sky of its own behind the land, and with it dim the sky
+never what is there, and an opaque block always keeps its faces), draw shapes among the
+blocks or through them, change the view, add particles, and play sounds. It can draw a sky of its own behind the land, and with it dim the sky
 and the land as an eclipse would, and move the fog on the land nearer or out of sight. None of that is sent to a server or seen by anyone else. A server that minds
 any of these has to check on its own side: nothing in the client restricts a local mod yet.
 The Rei's Minimap mod keeps to the rule its original kept: on a server it shows the cave
@@ -663,19 +986,14 @@ own doing, not the API's.
 
 ## Not yet
 
-The design this follows (DocOps `docs/LUA_MODDING.md`) goes much further. Still to come:
+What a mod can do by itself in the client is here. What is left needs a server's part, or a
+decision that has not been made:
 
-- Mod keys on the Controls screen. Until then: `/mods bind`, or a screen of the mod's own
-  with `oxide.input.set_key`.
-- Fonts of a mod's own, scissor clipping, and widgets made by the game (buttons, lists,
-  text fields): a mod draws and handles its own for now, as `rei-minimap` does.
-- Inventory reads; biomes, heights, raycasts and collisions; block changes and chunk loads
-  as events; shapes and models of a mod's own drawn in the world; models for blocks that
-  are not whole cubes; particles from a mod's own sheet rather than the atlas's free tiles.
-- One-shot sounds of a mod's own; the camera; animations; a movement profile.
-- Light colours that spread as light does, rather than a block from their source; a say
-  for mods in smooth lighting's shading.
-- Mods sent by servers, signed and downloaded over the Hydra channel; feature blocks;
-  messages between a mod and a server's plugins.
-- Mods talking to each other. `depends` only orders them for now.
-- `oxide-modkit` to check and pack mods.
+- Mods sent by servers, signed and downloaded over the Hydra channel; features a server
+  blocks, with its reasons; messages between a mod and a server's plugins. These need the
+  HydraProtocol plugin as well as the client, and answers on their frames, their signing and
+  what counts as one server (DocOps `docs/LUA_MODDING_TODO.txt`, A1, A2, A6 and A7).
+  `oxide.blocked` says nil until then.
+- The game's own zoom and staff flight as mods that come with the client, and reading the
+  permissions a server gave (the same list, A3).
+- Entities of a mod's own that the game moves and animates, beyond what `w:model` draws.

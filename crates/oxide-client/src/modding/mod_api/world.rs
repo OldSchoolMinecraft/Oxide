@@ -5,15 +5,51 @@
 
 use std::cell::Cell;
 
+use glam::{DVec3, IVec3};
 use mlua::{IntoLuaMulti, Lua, MultiValue, Table};
 
 use super::{
     Context,
     assets::{Handle, reserve},
 };
-use crate::modding::mod_events::{
-    MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView, next_texture,
+use crate::{
+    generation::Biome,
+    geometry::BoundingBox,
+    modding::mod_events::{
+        EntityView, MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView, next_texture,
+    },
 };
+
+/// The longest ray a mod may send, and the longest side of a box it may ask about.
+const MAX_RAY: f64 = 128.;
+const MAX_BOX: f64 = 16.;
+
+/// The side of a block a ray met, by the order the protocol counts them in.
+const SIDES: [&str; 6] = ["bottom", "top", "north", "south", "west", "east"];
+
+/// An entity as a mod reads it.
+pub(super) fn entity_row(lua: &Lua, entity: &EntityView) -> mlua::Result<Table> {
+    let row = lua.create_table_with_capacity(0, 7)?;
+    row.raw_set("id", entity.id)?;
+    row.raw_set("kind", entity.kind)?;
+    if entity.species != 0 {
+        row.raw_set("species", entity.species)?;
+    }
+    if !entity.name.is_empty() {
+        row.raw_set("name", entity.name.as_str())?;
+    }
+    row.raw_set("x", entity.position[0])?;
+    row.raw_set("y", entity.position[1])?;
+    row.raw_set("z", entity.position[2])?;
+    row.raw_set("yaw", entity.yaw)?;
+    Ok(row)
+}
+
+/// A place in the world from a script's numbers.
+fn place([x, y, z]: [f64; 3]) -> Option<DVec3> {
+    let place = DVec3::new(x, y, z);
+    (place.is_finite() && place.abs().max_element() <= 32_000_000.).then_some(place)
+}
 
 /// A block coordinate from a script's number.
 fn coordinate(value: f64) -> Option<i32> {
@@ -69,6 +105,201 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 None => Ok(MultiValue::new()),
             }
         })?,
+    )?;
+    let bright = context.clone();
+    world.raw_set(
+        "brightness",
+        lua.create_function(move |_, (x, y, z): (f64, f64, f64)| {
+            bright.state.borrow_mut().reads_world = true;
+            let view = bright.view.borrow();
+            let (Some(world), true) = (&view.blocks, view.in_world) else {
+                return Ok(None);
+            };
+            let (Some(x), Some(y), Some(z)) = (coordinate(x), coordinate(y), coordinate(z)) else {
+                return Ok(None);
+            };
+            Ok(world.light(x, y, z).map(|(block, sky)| {
+                crate::lighting::display_brightness(
+                    block.max(sky.saturating_sub(view.darkness)),
+                    view.player.dimension,
+                )
+            }))
+        })?,
+    )?;
+    let climate = context.clone();
+    world.raw_set(
+        "biome",
+        lua.create_function(move |lua, (x, z): (f64, f64)| {
+            let view = climate.view.borrow();
+            let (Some(x), Some(z), Some(climate), true) =
+                (coordinate(x), coordinate(z), &view.climate, view.in_world)
+            else {
+                return Ok(MultiValue::new());
+            };
+            if view.player.dimension < 0 {
+                // BiomeGenHell, the same everywhere.
+                return ("Hell", 1., 0.).into_lua_multi(lua);
+            }
+            let (temperature, humidity) = climate.at(x, z);
+            (
+                Biome::at(temperature, humidity).name(),
+                temperature,
+                humidity,
+            )
+                .into_lua_multi(lua)
+        })?,
+    )?;
+    let heights = context.clone();
+    world.raw_set(
+        "height",
+        lua.create_function(move |_, (x, z, solid): (f64, f64, Option<bool>)| {
+            heights.state.borrow_mut().reads_world = true;
+            let view = heights.view.borrow();
+            let (Some(x), Some(z), Some(world), true) =
+                (coordinate(x), coordinate(z), &view.blocks, view.in_world)
+            else {
+                return Ok(None);
+            };
+            let Some(chunk) = world.chunks.get(&(x >> 4, z >> 4)) else {
+                return Ok(None);
+            };
+            let counts = |id: u8| {
+                id != 0
+                    && (!solid.unwrap_or(false)
+                        || crate::registry::block(id).is_some_and(|block| block.solid))
+            };
+            let top = chunk
+                .column(x & 15, z & 15)
+                .iter()
+                .rposition(|id| counts(*id));
+            Ok(Some(top.map_or(0, |y| y + 1)))
+        })?,
+    )?;
+    let rays = context.clone();
+    world.raw_set(
+        "raycast",
+        lua.create_function(
+            move |lua,
+                  (x, y, z, dx, dy, dz, reach, options): (
+                f64,
+                f64,
+                f64,
+                f64,
+                f64,
+                f64,
+                Option<f64>,
+                Option<Table>,
+            )| {
+                let liquids = match &options {
+                    Some(options) => options.get::<Option<bool>>("liquids")?.unwrap_or(false),
+                    None => false,
+                };
+                let direction = DVec3::new(dx, dy, dz);
+                let reach = reach.unwrap_or(5.);
+                if !reach.is_finite() {
+                    return Err(mlua::Error::runtime("a ray reaches from 0 to 128 blocks"));
+                }
+                let reach = reach.clamp(0., MAX_RAY);
+                let (Some(from), Some(direction), Some(terrain)) =
+                    (place([x, y, z]), direction.try_normalize(), rays.terrain())
+                else {
+                    return Ok(None);
+                };
+                let Some(hit) =
+                    crate::targeting::trace(&terrain, from, from + direction * reach, liquids)
+                else {
+                    return Ok(None);
+                };
+                let row = lua.create_table_with_capacity(0, 10)?;
+                row.raw_set("x", hit.pos.x)?;
+                row.raw_set("y", hit.pos.y)?;
+                row.raw_set("z", hit.pos.z)?;
+                row.raw_set("id", hit.state.0)?;
+                row.raw_set("metadata", hit.state.1)?;
+                row.raw_set("side", SIDES[usize::from(hit.face.min(5))])?;
+                row.raw_set("distance", hit.distance)?;
+                let at = from + direction * hit.distance;
+                row.raw_set("hit_x", at.x)?;
+                row.raw_set("hit_y", at.y)?;
+                row.raw_set("hit_z", at.z)?;
+                Ok(Some(row))
+            },
+        )?,
+    )?;
+    let shapes = context.clone();
+    world.raw_set(
+        "boxes",
+        lua.create_function(move |lua, (x, y, z): (f64, f64, f64)| {
+            let (Some(x), Some(y), Some(z), Some(terrain)) = (
+                coordinate(x),
+                coordinate(y),
+                coordinate(z),
+                shapes.terrain(),
+            ) else {
+                return Ok(None);
+            };
+            if !terrain.chunks.contains_key(&(x >> 4, z >> 4)) {
+                return Ok(None);
+            }
+            let list = lua.create_table()?;
+            for bounds in terrain.collision(IVec3::new(x, y, z)) {
+                let row = lua.create_table_with_capacity(6, 0)?;
+                for number in bounds
+                    .min
+                    .to_array()
+                    .into_iter()
+                    .chain(bounds.max.to_array())
+                {
+                    row.raw_push(number)?;
+                }
+                list.raw_push(row)?;
+            }
+            Ok(Some(list))
+        })?,
+    )?;
+    let touching = context.clone();
+    world.raw_set(
+        "collides",
+        lua.create_function(
+            move |_, (x0, y0, z0, x1, y1, z1): (f64, f64, f64, f64, f64, f64)| {
+                let (Some(a), Some(b)) = (place([x0, y0, z0]), place([x1, y1, z1])) else {
+                    return Ok(None);
+                };
+                let body = BoundingBox {
+                    min: a.min(b),
+                    max: a.max(b),
+                };
+                if body.size().max_element() > MAX_BOX {
+                    return Err(mlua::Error::runtime(
+                        "a box to ask about is at most 16 blocks a side",
+                    ));
+                }
+                let Some(terrain) = touching.terrain() else {
+                    return Ok(None);
+                };
+                if !terrain.area_loaded(body.min, body.max) {
+                    return Ok(None);
+                }
+                // A fence's box reaches half a block over its own.
+                let (low, high) = (
+                    body.min.floor().as_ivec3() - IVec3::Y,
+                    body.max.floor().as_ivec3(),
+                );
+                for x in low.x..=high.x {
+                    for y in low.y.max(0)..=high.y.min(127) {
+                        for z in low.z..=high.z {
+                            if terrain
+                                .collision(IVec3::new(x, y, z))
+                                .any(|bounds| bounds.intersects(body))
+                            {
+                                return Ok(Some(true));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(false))
+            },
+        )?,
     )?;
     let mapping = context.clone();
     world.raw_set(
@@ -132,20 +363,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 return Ok(list);
             }
             for entity in &view.entities {
-                let row = lua.create_table_with_capacity(0, 7)?;
-                row.raw_set("id", entity.id)?;
-                row.raw_set("kind", entity.kind)?;
-                if entity.species != 0 {
-                    row.raw_set("species", entity.species)?;
-                }
-                if !entity.name.is_empty() {
-                    row.raw_set("name", entity.name.as_str())?;
-                }
-                row.raw_set("x", entity.position[0])?;
-                row.raw_set("y", entity.position[1])?;
-                row.raw_set("z", entity.position[2])?;
-                row.raw_set("yaw", entity.yaw)?;
-                list.raw_push(row)?;
+                list.raw_push(entity_row(lua, entity)?)?;
             }
             Ok(list)
         })?,

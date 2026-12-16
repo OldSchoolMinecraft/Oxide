@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub const FORMAT: u64 = 1;
 /// The API this client implements, as major and minor. Major 0 is not frozen: a minor step
 /// may still change what a function does.
-pub const API_VERSION: (u32, u32) = (0, 6);
+pub const API_VERSION: (u32, u32) = (0, 7);
 /// The API's features: the names a manifest may list under `uses`, and the names a server
 /// will be able to block.
 pub const FEATURES: [&str; 18] = [
@@ -349,6 +349,17 @@ fn image_name(name: &str) -> Option<String> {
     (path.len() > 4 && path.to_ascii_lowercase().ends_with(".png")).then(|| path.to_owned())
 }
 
+/// What a file of data under `assets/` (JSON, a table, a language) is kept under, among the scripts. It
+/// begins with `@`, which no module `require` takes can hold, so a text is never run.
+fn text_name(name: &str) -> Option<String> {
+    let path = name.strip_prefix("assets/")?;
+    let lower = path.to_ascii_lowercase();
+    [".json", ".csv", ".lang"]
+        .iter()
+        .any(|end| lower.len() > end.len() && lower.ends_with(end))
+        .then(|| format!("@{path}"))
+}
+
 /// The path under `assets/` a sound is known by, if `name` is one a mod may play.
 fn sound_name(name: &str) -> Option<String> {
     let path = name.strip_prefix("assets/")?;
@@ -370,7 +381,8 @@ pub struct Files {
 #[derive(Clone, Debug)]
 pub struct Pack {
     pub manifest: Manifest,
-    /// The Luau sources by module name (`main`, `shop/window`).
+    /// The Luau sources by module name (`main`, `shop/window`), and the data under
+    /// `assets/` by their path from there after an `@`.
     pub scripts: BTreeMap<String, String>,
     /// The PNG files under `assets/`, by their path from there, still encoded: a mod asks
     /// for the ones it draws.
@@ -455,6 +467,20 @@ fn read_folder(root: &Path) -> Result<Files> {
                     "the pack's folders are nested too deeply"
                 );
                 pending.push((entry.path(), name, depth + 1));
+            } else if let Some(text) = text_name(&name) {
+                // One too large or in another encoding is left out, as any file no mod reads
+                // is: the pack is none the worse for it.
+                let Ok(bytes) = read_capped(&entry.path(), MAX_SCRIPT) else {
+                    continue;
+                };
+                total += bytes.len() as u64;
+                ensure!(
+                    total <= MAX_TOTAL,
+                    "the pack is larger than {MAX_TOTAL} bytes"
+                );
+                if let Ok(bytes) = script_text(&name, bytes) {
+                    scripts.insert(text, bytes);
+                }
             } else if let Some(module) = module_name(&name) {
                 let bytes = read_capped(&entry.path(), MAX_SCRIPT)
                     .with_context(|| format!("reading {name}"))?;
@@ -540,7 +566,9 @@ pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
         }
         let limit = if name == "mod.json" {
             MAX_MANIFEST
-        } else if module_name(&name).is_some() {
+        } else if module_name(&name).is_some()
+            || text_name(&name).is_some() && entry.size() <= MAX_SCRIPT
+        {
             MAX_SCRIPT
         } else if image_name(&name).is_some() {
             MAX_IMAGE
@@ -580,6 +608,10 @@ pub fn read_archive(reader: impl Read + std::io::Seek) -> Result<Files> {
         );
         if let Some(module) = module_name(&name) {
             scripts.insert(module, script_text(&name, bytes)?);
+        } else if let Some(text) = text_name(&name) {
+            if let Ok(bytes) = script_text(&name, bytes) {
+                scripts.insert(text, bytes);
+            }
         } else if let Some(image) = image_name(&name) {
             images.insert(image, Arc::new(bytes));
         } else if let Some(sound) = sound_name(&name) {
@@ -631,5 +663,7 @@ pub fn fingerprint(root: &Path) -> u64 {
     hasher.finish()
 }
 
+// Its path is spelled out for `oxide-modkit`, which reads this file too.
 #[cfg(test)]
+#[path = "mod_pack/tests.rs"]
 pub(crate) mod tests;

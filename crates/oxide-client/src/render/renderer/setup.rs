@@ -419,7 +419,7 @@ impl Renderer {
         });
         let (depth, depth_view) = depth_texture(&device, size);
         #[cfg(not(target_arch = "wasm32"))]
-        let mod_draw = mod_draw::ModDraw::new(&device, &queue, format);
+        let mod_draw = mod_draw::ModDraw::new(&device, &queue, &layout, format);
         let mut renderer = Self {
             #[cfg(debug_assertions)]
             prism_final: None,
@@ -513,6 +513,7 @@ impl Renderer {
             light_table,
             light_table_dimension: 0,
             light_table_gamma: crate::lighting::display_gamma(),
+            light_table_shading: crate::lighting::shading(),
             sky_subtracted: 0,
             sky_baked_chunks: Default::default(),
             water_last_tick: web_time::Instant::now(),

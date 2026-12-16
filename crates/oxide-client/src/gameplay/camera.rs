@@ -49,6 +49,34 @@ impl MouseSmoothing {
     }
 }
 
+/// What mods make of the view (`oxide.camera.set` and `shake`), all of them together.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewChange {
+    /// How wide the view is beside the player's own field of view.
+    pub fov: f32,
+    /// Degrees added to where the camera looks, as the server counts them.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Degrees the view is tilted by, clockwise.
+    pub roll: f32,
+    /// Blocks to the right, up and forward of where the camera would be.
+    pub offset: [f32; 3],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for ViewChange {
+    fn default() -> Self {
+        Self {
+            fov: 1.,
+            yaw: 0.,
+            pitch: 0.,
+            roll: 0.,
+            offset: [0.; 3],
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Camera {
     pub position: Vec3,
@@ -68,6 +96,8 @@ pub struct Camera {
     sneak_offset: f32,
     /// The far plane: `WORLD_FAR`, or further while a mod has far land drawn.
     far: f32,
+    /// The tilt mods give the view, in radians.
+    roll: f32,
 }
 
 impl Camera {
@@ -93,7 +123,45 @@ impl Camera {
             zoom_level: MAX_ZOOM,
             sneak_offset: 0.,
             far: WORLD_FAR,
+            roll: 0.,
         }
+    }
+
+    /// Has this frame's view as the mods would have it. It is the view alone: where the
+    /// player looks and what they reach stay as they are. The camera is not moved into a
+    /// block, so it sees no more than from where it was.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn change(&mut self, change: &ViewChange, terrain: Option<&Terrain>) {
+        if *change == ViewChange::default() {
+            return;
+        }
+        if change.fov != 1. {
+            self.fov = (self.fov * change.fov).clamp(5., 160.);
+        }
+        self.yaw += change.yaw.to_radians();
+        let limit = std::f32::consts::FRAC_PI_2;
+        self.pitch = (self.pitch - change.pitch.to_radians()).clamp(-limit, limit);
+        self.roll = change.roll.to_radians();
+        let [right, up, ahead] = change.offset;
+        if change.offset == [0.; 3] {
+            return;
+        }
+        let forward = self.forward().as_dvec3();
+        let side = glam::DVec3::new(-f64::from(self.yaw.sin()), 0., f64::from(self.yaw.cos()));
+        let moved =
+            side * f64::from(right) + glam::DVec3::Y * f64::from(up) + forward * f64::from(ahead);
+        let length = moved.length();
+        if length < 1e-6 {
+            return;
+        }
+        let eye = self.precise_position();
+        // A little short of a block it meets, as the near plane is wide.
+        let reach = terrain
+            .and_then(|terrain| {
+                crate::targeting::trace(terrain, eye, eye + moved * (1. + 0.2 / length), false)
+            })
+            .map_or(length, |hit| (hit.distance - 0.2).clamp(0., length));
+        self.set_position(eye + moved / length * reach);
     }
 
     pub fn precise_position(&self) -> glam::DVec3 {
@@ -366,8 +434,13 @@ impl Camera {
 
     fn rotation(&self) -> Mat4 {
         // Explicit rotations remain stable at Beta's +/-90-degree pitch limit.
-        Mat4::from_rotation_x(-self.pitch)
-            * Mat4::from_rotation_y(self.yaw + std::f32::consts::FRAC_PI_2)
+        let look = Mat4::from_rotation_x(-self.pitch)
+            * Mat4::from_rotation_y(self.yaw + std::f32::consts::FRAC_PI_2);
+        if self.roll == 0. {
+            look
+        } else {
+            Mat4::from_rotation_z(self.roll) * look
+        }
     }
 
     pub fn matrix(&self, aspect: f32) -> Mat4 {

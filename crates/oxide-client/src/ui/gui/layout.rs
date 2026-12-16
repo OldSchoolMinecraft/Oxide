@@ -117,6 +117,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             Action::DogsDone,
         ),
         Screen::Controls => controls_buttons(gui, &mut add, w, h),
+        Screen::ModControls => mod_controls_buttons(gui, &mut add, w, h),
         Screen::ItemsOptions => item_options_buttons(gui, &mut add, w, h),
         Screen::ItemsControls => item_controls_buttons(gui, &mut add, w, h),
         Screen::ItemsTabs => item_tabs_buttons(gui, &mut add, w, h),
@@ -806,12 +807,52 @@ fn controls_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         };
         add(control_rect(row, w, h), &text, true, Action::Rebind(index));
     }
-    add(
-        [(w / 2.).floor() - 100., (h / 6.).floor() + 168., 200., 20.],
-        "Done",
-        true,
-        Action::SettingsDone,
-    );
+    let (x, y) = ((w / 2.).floor() - 100., (h / 6.).floor() + 168.);
+    // Without a mod that has keys the screen is as Beta has it.
+    if gui.mod_keys.is_empty() {
+        add([x, y, 200., 20.], "Done", true, Action::SettingsDone);
+    } else {
+        add([x, y, 98., 20.], "Mod Keys...", true, Action::ModControls);
+        add([x + 102., y, 98., 20.], "Done", true, Action::SettingsDone);
+    }
+}
+
+/// The mods' keys, laid out as the game's own are.
+fn mod_controls_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    let first = gui.mod_keys_page * MOD_KEYS_SHOWN;
+    let shown = gui.mod_keys.iter().enumerate().skip(first);
+    for (row, (index, key)) in shown.take(MOD_KEYS_SHOWN).enumerate() {
+        let text = if gui.pending_mod_key == Some(index) {
+            format!("> {} <", key.key)
+        } else {
+            key.key.clone()
+        };
+        add(
+            control_rect(row, w, h),
+            &text,
+            true,
+            Action::RebindMod(index),
+        );
+    }
+    let (x, y) = ((w / 2.).floor() - 100., (h / 6.).floor() + 168.);
+    if gui.mod_keys.len() > MOD_KEYS_SHOWN {
+        let more = first + MOD_KEYS_SHOWN < gui.mod_keys.len();
+        add([x, y, 20., 20.], "<", first > 0, Action::ModKeysPage(false));
+        add(
+            [x + 180., y, 20., 20.],
+            ">",
+            more,
+            Action::ModKeysPage(true),
+        );
+        add(
+            [x + 24., y, 152., 20.],
+            "Done",
+            true,
+            Action::ModControlsDone,
+        );
+    } else {
+        add([x, y, 200., 20.], "Done", true, Action::ModControlsDone);
+    }
 }
 
 /// GuiOptionsHMI's switch labels, in its order.
