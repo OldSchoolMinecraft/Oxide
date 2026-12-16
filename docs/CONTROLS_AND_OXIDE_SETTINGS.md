@@ -3,7 +3,12 @@
 ## Render distance and full detail
 
 Choose **Render Distance** in **Video Settings** or **Performance**, or press **F** in
-game. The choices are 2, 4, 8, 12, 16, 20, 24, 28, 32, 48, 64, 96 and 128 chunks. The
+game. Singleplayer and servers each have their own, and both are saved.
+
+On a server the choices are Beta 1.7.3's own: Far, Normal, Short and Tiny, which are 16, 8,
+4 and 2 chunks. You can also set it before you join, in **Multiplayer Settings**.
+
+In singleplayer the choices are 2, 4, 8, 12, 16, 20, 24, 28, 32, 48, 64, 96 and 128 chunks. The
 default is 16 chunks. The old Far, Normal, Short and Tiny settings still load as 16, 8, 4
 and 2 chunks.
 
@@ -22,8 +27,8 @@ generated in the background, nearest first. This never changes your world: nothi
 written to its save. What has been worked out is kept under `lod` in Oxide's data folder.
 You can delete that folder, and it is made again.
 
-On a server, in the Nether and in the browser, the view ends at 32 chunks and all of it is
-chunks. What a server sends limits it further.
+In the Nether and in the browser the view ends at 32 chunks and all of it is chunks. So it
+is on a server, as far as its setting and what the server sends go.
 
 **Local Chunks** limits how many chunks are loaded. Leave it on **Auto** unless you need to
 save memory. Low, Medium and High cap loading at 9, 11 and 13 chunks. Random block ticks,

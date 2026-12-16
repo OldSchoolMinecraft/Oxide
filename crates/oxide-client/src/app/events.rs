@@ -268,6 +268,14 @@ impl ApplicationHandler for App {
             self.remote = None;
             self.gui.active_mesh_threads = None;
         }
+        // Servers have a render distance of their own.
+        let on_server = self.remote.as_ref().is_some_and(|s| !s.is_local());
+        if self.gui.options.on_server != on_server {
+            self.gui.options.on_server = on_server;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.configure_options(&self.gui.options);
+            }
+        }
         let far_land = self.far_land_wanted().is_some();
         if let Some(session) = &mut self.remote
             && session.is_local()

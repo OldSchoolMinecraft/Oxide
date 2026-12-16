@@ -29,6 +29,8 @@ const VIEW_CHUNKS: [i32; 13] = [
     96,
     128,
 ];
+/// Beta's own choices, by their saved IDs, which are all there are on a server.
+const SERVER_VIEWS: [(&str, i32); 4] = [("Far", 16), ("Normal", 8), ("Short", 4), ("Tiny", 2)];
 /// How much of the view is drawn in full where the rest can be drawn at less detail. The
 /// first is Auto.
 const FULL_CHUNKS: [i32; 7] = [AUTO_FULL_CHUNKS, 8, 12, 16, 20, 24, MAX_VIEW_CHUNKS];
@@ -139,6 +141,8 @@ pub enum Setting {
     Clouds,
     EntityShadows,
     FullDetail,
+    /// Beta's render distance, for servers, wherever it is asked for.
+    ServerDistance,
     GraphicsQuality,
     CloudHeight,
     Fov,
@@ -295,7 +299,7 @@ impl Setting {
         Self::VoiceThreshold,
         Self::VoiceQuality,
     ];
-    pub const MULTIPLAYER: [Self; 9] = [
+    pub const MULTIPLAYER: [Self; 10] = [
         Self::ChatVisible,
         Self::ChatColors,
         Self::ChatLinks,
@@ -305,6 +309,7 @@ impl Setting {
         Self::ChatFocusedHeight,
         Self::ChatUnfocusedHeight,
         Self::ChatWidth,
+        Self::ServerDistance,
     ];
     pub const VIDEO: [Self; 13] = [
         Self::CloudHeight,
@@ -478,7 +483,12 @@ pub struct Settings {
     pub sensitivity: f32,
     pub difficulty: u8,
     pub fancy: bool,
+    /// Singleplayer's render distance: its place in `VIEW_CHUNKS`.
     pub render_distance: u8,
+    /// The render distance on servers: its place in `SERVER_VIEWS`.
+    pub server_distance: u8,
+    /// The player is on a server, so that is the one in use. Not saved.
+    pub on_server: bool,
     pub smooth_lighting: bool,
     pub anaglyph: bool,
     pub view_bobbing: bool,
@@ -678,6 +688,8 @@ impl Default for Settings {
             difficulty: 2,
             fancy: true,
             render_distance: 0,
+            server_distance: 0,
+            on_server: false,
             smooth_lighting: true,
             anaglyph: false,
             view_bobbing: true,
@@ -819,7 +831,7 @@ impl Settings {
     fn graphics_level(&self) -> Option<usize> {
         GRAPHICS_LEVELS.iter().position(|level| {
             self.render_scale == level.resolution
-                && self.render_distance == level.distance
+                && self.distance_in_use() == level.distance
                 && self.particles == level.particles
                 && self.fancy == level.fancy
                 && self.smooth_lighting == level.fancy
@@ -924,7 +936,12 @@ impl Settings {
                 let level =
                     &GRAPHICS_LEVELS[(value * (GRAPHICS_LEVELS.len() - 1) as f32).round() as usize];
                 self.render_scale = level.resolution;
-                self.render_distance = level.distance;
+                // The first four IDs are the same four distances in both.
+                if self.on_server {
+                    self.server_distance = level.distance;
+                } else {
+                    self.render_distance = level.distance;
+                }
                 self.particles = level.particles;
                 self.fancy = level.fancy;
                 self.smooth_lighting = level.fancy;
@@ -935,11 +952,22 @@ impl Settings {
             _ => {}
         }
     }
+    /// The ID of the render distance for where the player is.
+    fn distance_in_use(&self) -> u8 {
+        if self.on_server {
+            self.server_distance
+        } else {
+            self.render_distance
+        }
+    }
+    /// How many chunks to each side the view goes, where the player is.
     pub fn view_chunks(&self) -> i32 {
-        VIEW_CHUNKS
-            .get(usize::from(self.render_distance))
-            .copied()
-            .unwrap_or(16)
+        let id = usize::from(self.distance_in_use());
+        if self.on_server {
+            SERVER_VIEWS.get(id).map_or(16, |&(_, chunks)| chunks)
+        } else {
+            VIEW_CHUNKS.get(id).copied().unwrap_or(16)
+        }
     }
 
     /// Chooses how much is drawn in full, nearest to `chunks`.
@@ -967,7 +995,7 @@ impl Settings {
     pub fn far_land(&self) -> Option<(f32, i32)> {
         let full = FULL_CHUNKS[usize::from(self.full_detail).min(FULL_CHUNKS.len() - 1)];
         let view = self.view_chunks();
-        (view > full).then_some(((view * 16) as f32, full))
+        (!self.on_server && view > full).then_some(((view * 16) as f32, full))
     }
 
     /// The chunks singleplayer loads to each side of the player's, and those it keeps:
@@ -1159,7 +1187,13 @@ impl Settings {
                 }
             ),
             Graphics => format!("Graphics: {}", if self.fancy { "Fancy" } else { "Fast" }),
-            RenderDistance => format!("Render Distance: {} chunks", self.view_chunks()),
+            RenderDistance if !self.on_server => {
+                format!("Render Distance: {} chunks", self.view_chunks())
+            }
+            RenderDistance | ServerDistance => format!(
+                "Render Distance: {}",
+                SERVER_VIEWS[usize::from(self.server_distance.min(3))].0
+            ),
             FullDetail => match self.full_detail {
                 0 => "Full Detail: Auto".into(),
                 id => format!("Full Detail: {} chunks", FULL_CHUNKS[usize::from(id)]),
@@ -1296,7 +1330,7 @@ impl Settings {
             Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
-            RenderDistance => {
+            RenderDistance if !self.on_server => {
                 let current = self.view_chunks();
                 self.render_distance = VIEW_CHUNKS
                     .iter()
@@ -1338,6 +1372,9 @@ impl Settings {
             FrustumCulling => self.frustum_culling = !self.frustum_culling,
             ChunkUploads => self.chunk_uploads = self.chunk_uploads % 8 + 1,
             MeshThreads => self.mesh_threads = (self.mesh_threads + 1) % 9,
+            RenderDistance | ServerDistance => {
+                self.server_distance = (self.server_distance + 1) % SERVER_VIEWS.len() as u8;
+            }
             ChunkBudget => self.chunk_budget = (self.chunk_budget + 1) % 4,
             FullDetail => {
                 self.full_detail = (self.full_detail + 1) % FULL_CHUNKS.len() as u8;
@@ -1493,7 +1530,10 @@ impl Settings {
             && usize::from(id) < VIEW_CHUNKS.len()
         {
             s.render_distance = id;
+            // From before servers had their own: the same, or Beta's furthest.
+            s.server_distance = if id < 4 { id } else { 0 };
         }
+        number!(server_distance, 3);
         number!(gui_scale, 4);
         number!(chat_scale, 150);
         s.chat_scale = s.chat_scale.max(50);
@@ -1771,6 +1811,7 @@ impl Settings {
             difficulty,
             fancy,
             render_distance,
+            server_distance,
             anaglyph,
             view_bobbing,
             gui_scale,

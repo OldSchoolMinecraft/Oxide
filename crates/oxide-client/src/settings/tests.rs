@@ -237,6 +237,71 @@ fn render_distances_cycle_and_preserve_legacy_ids() -> Result<()> {
 }
 
 #[test]
+fn servers_have_betas_render_distances_and_keep_their_own() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-server-view-{}.txt", std::process::id()));
+    // A file from before there were two: what servers had, or Far for what Beta has not.
+    for (saved, label, chunks) in [(1, "Normal", 8), (3, "Tiny", 2), (8, "Far", 16)] {
+        std::fs::write(&path, format!("render_distance:{saved}\n"))?;
+        let mut options = Settings::load(&path);
+        options.on_server = true;
+        assert_eq!(options.view_chunks(), chunks);
+        assert_eq!(
+            options.label(Setting::RenderDistance),
+            format!("Render Distance: {label}")
+        );
+    }
+    let mut options = Settings::default();
+    options.set_view_chunks(64);
+    options.on_server = true;
+    for (label, chunks) in [
+        ("Far", 16),
+        ("Normal", 8),
+        ("Short", 4),
+        ("Tiny", 2),
+        ("Far", 16),
+    ] {
+        for setting in [Setting::RenderDistance, Setting::ServerDistance] {
+            assert_eq!(options.label(setting), format!("Render Distance: {label}"));
+        }
+        assert_eq!(options.view_chunks(), chunks);
+        assert_eq!(options.distance(), (chunks * 16) as f32);
+        // There is no land past a server's chunks.
+        assert_eq!(options.far_land(), None);
+        options.change(Setting::RenderDistance);
+    }
+    // Each is saved, and neither moves the other.
+    assert_eq!(
+        options.label(Setting::RenderDistance),
+        "Render Distance: Normal"
+    );
+    options.save(&path)?;
+    let mut options = Settings::load(&path);
+    assert!(!options.on_server);
+    assert_eq!(options.view_chunks(), 64);
+    assert_eq!(
+        options.label(Setting::RenderDistance),
+        "Render Distance: 64 chunks"
+    );
+    assert_eq!(
+        options.label(Setting::ServerDistance),
+        "Render Distance: Normal"
+    );
+    options.change(Setting::RenderDistance);
+    options.save(&path)?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.view_chunks(), 96);
+    options.on_server = true;
+    assert_eq!(options.view_chunks(), 8);
+    // A graphics preset moves the one in use.
+    options.set_slider(Setting::GraphicsQuality, 0.);
+    assert_eq!(options.view_chunks(), 4);
+    options.on_server = false;
+    assert_eq!(options.view_chunks(), 96);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn full_detail_is_kept_and_leaves_no_far_land_where_it_covers_the_view() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-full-{}.txt", std::process::id()));
     let mut options = Settings::default();

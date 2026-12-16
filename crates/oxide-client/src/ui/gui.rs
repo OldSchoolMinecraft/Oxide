@@ -1359,7 +1359,7 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
         }
         RenderDistance => {
             "How far terrain is drawn. In a singleplayer Overworld what lies past Full \
-             Detail is drawn more simply, up to 128 chunks. Elsewhere it ends at 32."
+             Detail is drawn more simply. Servers have a setting of their own, Far to Tiny."
         }
         FullDetail => {
             "How much of the view is drawn block for block. Past it land is drawn more \
