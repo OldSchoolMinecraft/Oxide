@@ -45,7 +45,8 @@ const BUILT_RADIUS: i32 = 9;
 const TICKED: i32 = 9;
 /// More queued light boxes than this is a backlog: `light` works longer each frame.
 const LIGHT_BACKLOG: usize = 20_000;
-const LIGHT_CATCH_UP: Duration = Duration::from_millis(3);
+/// Frames closer together than this are many: work can be left to the next.
+const MANY_FRAMES: Duration = Duration::from_millis(8);
 /// With this many queued, `stream` installs no more chunks until the light catches up. Beta
 /// throws the whole queue away at a million, leaving the terrain unlit, and the Far Lands'
 /// overhangs queue several times what other terrain does, more still as the light spreads.
@@ -62,6 +63,7 @@ pub struct LocalWorld {
     stream_origin: Option<(ChunkKey, i32)>,
     stream_wanted: BTreeSet<(i32, ChunkKey)>,
     stream_departures: Vec<ChunkKey>,
+    last_frame: Option<Instant>,
     /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
     extra: BTreeMap<ChunkKey, Tag>,
     generator: Arc<Generator>,
@@ -537,6 +539,7 @@ impl LocalWorld {
             stream_origin: None,
             stream_wanted: BTreeSet::new(),
             stream_departures: Vec::new(),
+            last_frame: None,
             modified: BTreeSet::new(),
             occupied: BTreeSet::new(),
             saved_at: BTreeMap::new(),
@@ -774,14 +777,22 @@ impl LocalWorld {
         self.terrain.block_state(p) != before
     }
 
+    /// Whether the frames are coming fast enough for one to leave work to the next. Asked
+    /// once a frame: it is told by how long ago it was last asked.
+    pub(crate) fn frames_are_many(&mut self, now: Instant) -> bool {
+        let last = self.last_frame.replace(now);
+        last.is_some_and(|last| now.saturating_duration_since(last) < MANY_FRAMES)
+    }
+
     /// Work in small batches so a run of expensive border strips also observes
     /// the time budget. Allow more than Beta's 499 boxes only during a backlog.
-    pub(crate) fn light(&mut self) {
+    /// At least one batch is done whatever the budget, so light never stands still.
+    pub(crate) fn light(&mut self, budget: Duration) {
         let started = Instant::now();
         let mut remaining = 499usize;
         loop {
             let batch = if remaining > 0 { remaining.min(32) } else { 32 };
-            if !light_queue::step(self, batch + 1) || started.elapsed() >= LIGHT_CATCH_UP {
+            if !light_queue::step(self, batch + 1) || started.elapsed() >= budget {
                 break;
             }
             remaining = remaining.saturating_sub(batch);

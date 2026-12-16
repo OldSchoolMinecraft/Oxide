@@ -1,27 +1,35 @@
 # Controls and Oxide Settings
 
-## Render distance and singleplayer loading
+## Render distance and full detail
 
-Choose **Render Distance** in **Video Settings** or **Performance**, or press
-**F** in game. The choices are 2, 4, 8, 12, 16, 20, 24, 28 and 32 chunks.
-The default is 16 chunks. The old Far, Normal, Short and Tiny settings still
-load as 16, 8, 4 and 2 chunks.
+Choose **Render Distance** in **Video Settings** or **Performance**, or press **F** in
+game. The choices are 2, 4, 8, 12, 16, 20, 24, 28, 32, 48, 64, 96 and 128 chunks. The
+default is 16 chunks. The old Far, Normal, Short and Tiny settings still load as 16, 8, 4
+and 2 chunks.
 
-For the full distance in singleplayer, leave **Local Chunks** on **Auto** in
-**Performance**. Auto keeps up to two extra chunks around the view as you move
-so turning back is cheaper. Low, Medium and High cap loading at 9, 11 and 13
-chunks. Short views still load the nearby area needed for block ticks.
-Multiplayer terrain availability depends on the server.
+In a singleplayer Overworld, only the chunks nearest you are loaded and drawn in full. The
+rest of the view is the same land drawn more simply, for far less work. **Full Detail** in
+**Performance** says how many chunks are drawn in full: Auto, 8, 12, 16, 20, 24 or 32.
+With 32, a view of 32 chunks is drawn in full to its edge, as it was before.
 
-With **Distant Lands** active, the mod controls the terrain beyond 16 chunks.
-Render Distance adjusts the fog up to the mod's full range at 16 chunks.
-Disable the mod to use the extended full-detail distances.
+The simpler land has the same blocks, colours, textures, trees, water and light. Detail
+falls only where a block is too small on your screen to be told apart, and zooming in
+brings it back for what you look at. Far fences, glass, rails, signs and the like are left
+out, and so are mobs. What you build is there, also after you leave and come back.
 
-At 32 chunks you can see up to 512 blocks away. Distant terrain fills in
-progressively after you join. Longer views need more memory, graphics memory
-and disk space for newly explored terrain. Reduce the distance first if the
-game slows down. Raising it leaves the random block tick radius at 9 chunks
-and keeps entities and tile entities within the original simulation area.
+Land you have not been to is first an estimate from the world's seed, and is then
+generated in the background, nearest first. This never changes your world: nothing is
+written to its save. What has been worked out is kept under `lod` in Oxide's data folder.
+You can delete that folder, and it is made again.
+
+On a server, in the Nether and in the browser, the view ends at 32 chunks and all of it is
+chunks. What a server sends limits it further.
+
+**Local Chunks** limits how many chunks are loaded. Leave it on **Auto** unless you need to
+save memory. Low, Medium and High cap loading at 9, 11 and 13 chunks. Random block ticks,
+mobs and tile entities reach as far as they always did, whatever these settings are.
+
+The Distant Lands mod is no longer needed. If it is still installed it does nothing.
 
 ## Mouse sensitivity
 

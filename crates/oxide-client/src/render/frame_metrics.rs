@@ -260,7 +260,7 @@ impl FrameLog {
         let mut writer = BufWriter::new(File::create(path)?);
         writeln!(
             writer,
-            "frame,elapsed_ms,frame_ms,redraw_wall_ms,update_cpu_ms,water_prepare_ms,visible_chunks,total_chunks,water_index_bytes,x,y,z,entity_mesh_ms,entities,visible_entities,entity_mesh_bytes,chunk_pending,chunk_running,chunk_latency_ms,chunk_mesh_ms,chunk_accepted,chunk_discarded,chunk_payload_bytes,rss_bytes,sign_text_ms,sign_text_upload_bytes,texture_animation_ms,ui_ms,ui_upload_bytes,minimap_ms,atmosphere_ms,surface_acquire_ms,cloud_mesh_upload_bytes,chunk_ms,chunk_uploads,particles_ms,visibility_ms,encode_ms,present_ms,terrain_draws,terrain_triangles,water_triangles,local_tick_ms,local_ticks,local_stream_ms,local_light_ms,scene_encode_ms,queue_submit_ms,cull_nodes,cull_branches,cull_skipped_sections,greedy_faces,greedy_quads"
+            "frame,elapsed_ms,frame_ms,redraw_wall_ms,update_cpu_ms,water_prepare_ms,visible_chunks,total_chunks,water_index_bytes,x,y,z,entity_mesh_ms,entities,visible_entities,entity_mesh_bytes,chunk_pending,chunk_running,chunk_latency_ms,chunk_mesh_ms,chunk_accepted,chunk_discarded,chunk_payload_bytes,rss_bytes,sign_text_ms,sign_text_upload_bytes,texture_animation_ms,ui_ms,ui_upload_bytes,minimap_ms,atmosphere_ms,surface_acquire_ms,cloud_mesh_upload_bytes,chunk_ms,chunk_uploads,particles_ms,visibility_ms,encode_ms,present_ms,terrain_draws,terrain_triangles,water_triangles,local_tick_ms,local_ticks,local_stream_ms,local_light_ms,scene_encode_ms,queue_submit_ms,cull_nodes,cull_branches,cull_skipped_sections,greedy_faces,greedy_quads,far_land_ms,far_land_draws,far_land_triangles"
         )?;
         Ok(Self {
             writer,
@@ -286,7 +286,7 @@ impl FrameLog {
         }
         writeln!(
             self.writer,
-            "{},{:.3},{frame_ms:.3},{redraw_ms:.3},{update_ms:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{}",
+            "{},{:.3},{frame_ms:.3},{redraw_ms:.3},{update_ms:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{},{}",
             self.frame,
             self.started.elapsed().as_secs_f64() * 1000.,
             stats.water_prepare_ms,
@@ -337,6 +337,9 @@ impl FrameLog {
             stats.culling.sections_skipped,
             stats.stream.greedy.faces,
             stats.stream.greedy.quads,
+            stats.far_land_ms,
+            stats.far_land_draws,
+            stats.far_land_triangles,
         )
     }
 }

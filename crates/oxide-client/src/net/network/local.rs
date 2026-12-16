@@ -108,8 +108,15 @@ impl Session {
                 world.selected = session.inventory.selected;
                 world.riding_input = session.riding_motion;
                 let stream_started = Instant::now();
-                // Keep room in the frame for lighting, meshing and uploads.
-                world.stream(Duration::from_millis(2))?;
+                // While frames are many, loading, the tick and the backlog of light take
+                // turns at them: all three in one is a stutter. While they are few each has
+                // its share of every one, and the world loads as fast as ever.
+                let many = world.frames_are_many(stream_started);
+                let due = !session.paused && stream_started >= session.next_tick;
+                if !(many && due) {
+                    // Keep room in the frame for lighting, meshing and uploads.
+                    world.stream(Duration::from_millis(2))?;
+                }
                 let now = Instant::now();
                 let mut timing = crate::frame_metrics::LocalTiming {
                     stream_ms: (now - stream_started).as_secs_f64() * 1000.,
@@ -129,7 +136,12 @@ impl Session {
                     timing.tick_ms = now.elapsed().as_secs_f64() * 1000.;
                 }
                 let light_started = Instant::now();
-                world.light();
+                let spent = light_started - stream_started;
+                world.light(if many {
+                    Duration::from_millis(3).saturating_sub(spent)
+                } else {
+                    Duration::from_millis(3)
+                });
                 timing.light_ms = light_started.elapsed().as_secs_f64() * 1000.;
                 session.local_timing = timing;
                 // Pickups land in the inventory, as InventoryPlayer is the world's own.

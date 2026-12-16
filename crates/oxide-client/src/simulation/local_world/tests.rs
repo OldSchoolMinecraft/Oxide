@@ -25,7 +25,7 @@ fn profile_local_stream() -> Result<()> {
         let frame = Instant::now();
         world.stream(Duration::from_millis(budget))?;
         samples.push(frame.elapsed());
-        world.light();
+        world.light(Duration::from_millis(3));
         if world.stream_wanted.is_empty() && world.stream_origin.is_some() {
             break;
         }
@@ -3041,7 +3041,7 @@ fn chunks_wait_for_a_light_backlog() -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     while world.terrain.chunks.is_empty() {
         assert!(Instant::now() < deadline, "never caught up");
-        world.light();
+        world.light(Duration::from_millis(3));
         world.stream(Duration::from_millis(8))?;
         std::thread::yield_now();
     }
@@ -3492,6 +3492,40 @@ fn writes_that_do_not_show_are_saved_and_not_meshed() -> Result<()> {
     assert_ne!(settle(&mut world).sections(&key), 0);
     world.blocks(|b| b.set_with_meta(lava, block::LAVA_MOVING, 0));
     assert_ne!(settle(&mut world).sections(&key), 0);
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn work_waits_for_another_frame_only_while_there_are_many() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-frames-{}-{}", std::process::id(), clock()));
+    let mut world =
+        LocalWorld::open_seeded(&dir, "Frames", "173", 0, &AtomicBool::new(false), 173)?;
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    // The first has none before it to go by.
+    assert!(!world.frames_are_many(at(0)));
+    assert!(world.frames_are_many(at(1)) && world.frames_are_many(at(4)));
+    // At 60 a second every frame does its share of everything.
+    assert!(!world.frames_are_many(at(21)) && !world.frames_are_many(at(38)));
+    // With no time left at all a batch of light is still done.
+    light_queue::drain(&mut world);
+    world.set_view(9, 11);
+    world.player.feet.x += 64.;
+    while world.lights.len() == 0 {
+        world.stream(Duration::from_millis(50))?;
+        std::thread::yield_now();
+        assert!(start.elapsed() < Duration::from_secs(60));
+    }
+    let waiting = world.lights.len();
+    for _ in 0..waiting + 10_000 {
+        if world.lights.len() == 0 {
+            break;
+        }
+        world.light(Duration::ZERO);
+    }
+    assert_eq!(world.lights.len(), 0);
     drop(world);
     std::fs::remove_dir_all(dir)?;
     Ok(())

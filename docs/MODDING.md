@@ -12,15 +12,14 @@ playing the game's sounds, particles, and how blocks are drawn; since 0.4, the s
 since 0.5, how far the fog reaches; and, since 0.6, the land drawn beyond the chunks. What
 is still to come is listed at the end. Native builds only: the browser build has no mods.
 
-Nine mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
+Eight mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a
 small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
 API; `cave-sounds`, which reads blocks and light and plays a sound; `falling-leaves`,
 which gives leaf blocks a model of its own and drops particles from them; `better-light`,
 which colours the light of torches and lava; `better-weather`, which puts clouds with
 depth and rain of its own in the game's place and plays a sound from its own pack;
 `better-night-sky`, which puts the real stars in the sky and moves a sun, a moon and
-planets among them; `no-fog`, one line that takes the fog off the land; and
-`distant-lands`, which has the land drawn far beyond the render distance in singleplayer.
+planets among them; and `no-fog`, one line that takes the fog off the land.
 
 ## Installing a mod
 
@@ -369,26 +368,9 @@ as shares of the render distance. The game's own are 0.25 and 1; `oxide.fog.set(
 is NoFog's, which leaves none in sight, and `oxide.fog.set()` gives the game's back. The
 sky's fade into the horizon and the fog under water and in lava are not a mod's to move.
 
-`oxide.lod.set({ distance = 1024, detail = 1 })` has the land drawn beyond the chunks, out
-to `distance` blocks: square tiles of cells textured from the terrain atlas as the chunks
-are (the texture pack's tiles, Fancy or Fast leaves, a grass block's tinted side), one
-block across out to 512
-blocks, two out to 1024, four out to 2048 and eight beyond (`detail` scales those reaches).
-The game builds them on worker threads. What it has had loaded is drawn as it was, and so
-is what the world has saved and it has not had loaded since. The rest
-is first an estimate from the world's seed, within seconds, and then the real thing,
-nearest first: the game generates and decorates those chunks itself in the background, as
-it will when the player gets there, so every hill, lake and tree is in its place. A cell
-keeps the air under a tree's crown or an overhang, the textures of its sides from the top
-down (a grass block's side, dirt, stone), and for water its bed. Too far off for a
-texture's texels to be told apart, a face takes its tile's average colour instead. What is generated is saved under `lod/` in the data folder for the next time.
-The fog over the land moves out to `distance`, and a tile is never drawn over a chunk the
-game draws itself. While the far land is drawn, the player's Render Distance (the F key)
-moves only the fog: Far has it whole at `distance`, Normal at half of it, Short at a
-quarter and Tiny at an eighth. The chunks stay Far's and the far land keeps its detail. `oxide.lod.progress()` gives how many tiles are built, how many are
-wanted, and how many squares of chunks are still to be generated. It is for singleplayer's
-Overworld only: on a server and in the Nether the call is accepted and nothing is drawn.
-`oxide.lod.set()` gives the game's own view back.
+`oxide.lod.set` and `oxide.lod.progress` do nothing. They had land drawn beyond the chunks,
+for the Distant Lands mod; the game now does that itself, as far as the player's Render
+Distance says. They are kept so that a mod that calls them still loads.
 
 ## The API
 

@@ -737,6 +737,9 @@ fn a_chunk_the_world_has_saved_is_read_from_its_save_not_generated() {
     };
     save((2, 3), &tower, 1);
     save((4, 4), &tower, 0);
+    // The save itself, to be left as it is whatever is read of it and generated beside it.
+    let path = crate::region_file::path(&level, (2, 3));
+    let before = std::fs::read(&path).unwrap();
     with_stack(|| {
         let land = Land {
             level: Some(level.clone()),
@@ -754,6 +757,12 @@ fn a_chunk_the_world_has_saved_is_read_from_its_save_not_generated() {
         assert!(!chunks.kept[&(4, 4)].seen && !chunks.kept[&(2, 2)].seen);
         assert_ne!(chunks.kept[&(4, 4)].lod.column(0, 8, 8)[0].height, 120);
     });
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "the save was written to"
+    );
+    let files = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(files, 1, "something was added to the save");
     // A region file that is not one reads as nothing saved.
     std::fs::write(crate::region_file::path(&level, (40, 40)), b"not a region").unwrap();
     let mut saved = Saved {

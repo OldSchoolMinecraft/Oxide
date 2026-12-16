@@ -53,7 +53,7 @@ impl LocalWorld {
         world.set_view(radius, radius + KEEP_EXTRA_CHUNKS);
         while world.stream_origin.is_none() || !world.stream_wanted.is_empty() {
             world.stream(Duration::from_millis(50))?;
-            world.light();
+            world.light(Duration::from_millis(50));
             std::thread::yield_now();
         }
         light_queue::drain(&mut world);
