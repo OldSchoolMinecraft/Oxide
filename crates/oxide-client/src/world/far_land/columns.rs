@@ -54,10 +54,12 @@ pub mod tiles {
     pub const DIRT: u8 = 2;
     pub const GRASS_SIDE: u8 = 3;
     pub const SAND: u8 = 18;
+    pub const LOG: u8 = 20;
     pub const LEAVES: u8 = 52;
     pub const SNOW: u8 = 66;
     pub const ICE: u8 = 67;
     pub const SNOWY_SIDE: u8 = 68;
+    pub const PINE_LOG: u8 = 116;
     pub const PINE_LEAVES: u8 = 132;
     pub const SANDSTONE_SIDE: u8 = 192;
     pub const WATER: u8 = 205;

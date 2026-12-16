@@ -750,13 +750,24 @@ impl Land {
         if f64::from(chance & 0xFFFF) / 65536. >= cover {
             return vec![ground];
         }
-        let (leaves, tint) = if biome == Biome::Taiga {
-            (tiles::PINE_LEAVES, rgb(PINE))
+        let (leaves, log, tint) = if biome == Biome::Taiga {
+            (tiles::PINE_LEAVES, tiles::PINE_LOG, rgb(PINE))
         } else {
             let foliage = self.colors.color(true, temperature, humidity);
-            (tiles::LEAVES, foliage)
+            (tiles::LEAVES, tiles::LOG, foliage)
         };
         let crown = height + 4 + (chance >> 16 & 1) as i32;
+        // Its trunk, where a block is fine enough for one.
+        if level == 0 && x.rem_euclid(4) == 1 && z.rem_euclid(4) == 1 {
+            let trunk = Layer::stacked(
+                (height, crown),
+                snow(leaves),
+                bytes(tint),
+                &[(leaves, 2), (log, 8)],
+                log,
+            );
+            return vec![trunk, ground];
+        }
         let crown = Layer::stacked(
             (height + 2, crown),
             snow(leaves),
@@ -827,6 +838,12 @@ impl Level for Area<'_> {
     fn biome(&self, x: i32, z: i32) -> Biome {
         Biome::of(&self.generator.climate, x, z)
     }
+}
+
+/// The tile that is the same land as a square of `BATCH` by `BATCH` chunks.
+fn square_tile((x, z): (i32, i32)) -> TileKey {
+    const { assert!(TILE << 1 == BATCH * 16) };
+    TileKey { level: 1, x, z }
 }
 
 /// Generates the square of `BATCH` by `BATCH` chunks whose least are `batch` times
@@ -1152,9 +1169,15 @@ impl Lod {
     pub fn new(spec: LodSpec) -> Self {
         let queue = Arc::new(Queue::default());
         let (send, done) = mpsc::channel();
-        let wanted = std::thread::available_parallelism().map_or(1, |n| n.get() / 3);
+        // Where they give way to the game's threads (`step_back`) there can be more of them.
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let wanted = if cfg!(windows) {
+            (cores / 2).clamp(1, 8)
+        } else {
+            (cores / 3).clamp(1, 4)
+        };
         let mut workers = 0;
-        for _ in 0..wanted.clamp(1, 4) {
+        for _ in 0..wanted {
             let (queue, send) = (Arc::clone(&queue), send.clone());
             // Without a worker no land is built, and nothing else is the worse. The stack
             // is for populate's springs, whose water flows as deep as Java's calls do:
@@ -1427,7 +1450,13 @@ impl Lod {
             .chain(
                 self.stale
                     .iter()
-                    .filter(|(_, since)| now.saturating_duration_since(**since) >= SETTLE)
+                    .filter(|(tile, since)| {
+                        // No waiting for more of it where the player is looking closely.
+                        now.saturating_duration_since(**since) >= SETTLE
+                            || self
+                                .zoom
+                                .is_some_and(|zoom| zoom.sees(**tile, eye.x, eye.z))
+                    })
                     .map(|(tile, _)| *tile),
             )
             .filter(|tile| !self.building.contains(tile))
@@ -1494,7 +1523,17 @@ impl Lod {
         };
         let most = self.workers.saturating_sub(1).max(1);
         while self.generating.len() < most {
-            let Some(batch) = self.plan.pop() else {
+            // What is zoomed in on before what is nearest, or it would be the last to come.
+            let looked_at = self.zoom.and_then(|zoom| {
+                self.plan
+                    .iter()
+                    .rposition(|&batch| zoom.sees(square_tile(batch), eye.x, eye.z))
+            });
+            let next = match looked_at {
+                Some(index) => Some(self.plan.remove(index)),
+                None => self.plan.pop(),
+            };
+            let Some(batch) = next else {
                 break;
             };
             if inside(batch) || self.generated.contains(&batch) || !self.generating.insert(batch) {

@@ -1144,3 +1144,40 @@ fn far_regions_are_let_go_of_only_once_they_are_saved() {
     assert!(*store.lock().kept[&(100, 0)].lod == high);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn what_is_zoomed_in_on_is_generated_first() {
+    let terrain = Terrain::empty();
+    let world = World {
+        seed: 173,
+        colors: terrain.lighting.colors.clone(),
+        folder: None,
+        level: None,
+        fancy: true,
+        smooth: true,
+    };
+    let eye = DVec3::new(64., 90., 64.);
+    let spec = LodSpec {
+        distance: 2048.,
+        ..SPEC
+    };
+    let zoom = Zoom::new(10., glam::Vec3::X, 0.1);
+    for (zoom, ahead) in [(None, false), (zoom, true)] {
+        let mut lod = Lod::new(spec);
+        lod.update(eye, zoom, &world, &terrain);
+        assert!(!lod.generating.is_empty());
+        // Nearest first either way; but with the zoom, of what lies that way.
+        for &(x, z) in &lod.generating {
+            assert!(x.abs() <= 8 && z.abs() <= 3);
+            if ahead {
+                assert!(
+                    zoom.unwrap().sees(square_tile((x, z)), eye.x, eye.z),
+                    "{x}, {z}"
+                );
+                assert!(x >= -1);
+            }
+        }
+        let aside = lod.generating.iter().any(|&(x, _)| x < 0);
+        assert!(ahead || aside || lod.generating.len() < 4);
+    }
+}
