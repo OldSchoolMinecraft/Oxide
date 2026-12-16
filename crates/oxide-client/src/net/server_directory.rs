@@ -184,14 +184,18 @@ fn fetch_with(
         }
     }
 }
+/// Other hostnames of a listed server, each with the name the catalogue gives it.
+const HOST_ALIASES: &[(&str, &str)] = &[("oldschoolminecraft.net", "os-mc.net")];
+
 fn endpoint_key(host: &str) -> Option<String> {
     let value = crate::servers::address(host).ok()?.to_ascii_lowercase();
     let (host, port) = value.rsplit_once(':')?;
-    Some(format!(
-        "{}:{}",
-        host.trim_end_matches('.'),
-        port.parse::<u16>().ok()?
-    ))
+    let host = host.trim_end_matches('.');
+    let host = HOST_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == host)
+        .map_or(host, |(_, listed)| listed);
+    Some(format!("{}:{}", host, port.parse::<u16>().ok()?))
 }
 fn row_key(host: &str, port: u64) -> Option<String> {
     let host = host.trim().trim_matches(['[', ']']);

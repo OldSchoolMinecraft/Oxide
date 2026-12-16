@@ -29,7 +29,13 @@ fn catalogue_matches_without_dns() {
             .unwrap()
             .contains("Ignored")
     );
-    for host in ["os-mc.net", "OS-MC.NET.:25565", "54.39.157.41:25565"] {
+    for host in [
+        "os-mc.net",
+        "OS-MC.NET.:25565",
+        "54.39.157.41:25565",
+        "oldschoolminecraft.net",
+        "OldSchoolMinecraft.net.:25565",
+    ] {
         let profile = directory.profile(host).unwrap();
         assert_eq!(profile.online, 12);
         assert_eq!(profile.max, 100);
@@ -39,6 +45,7 @@ fn catalogue_matches_without_dns() {
         assert!(profile.icon.is_none());
     }
     assert!(directory.profile("os-mc.net:25566").is_none());
+    assert!(directory.profile("oldschoolminecraft.net:25566").is_none());
     assert!(directory.profile("test.net").is_none());
     assert!(directory.profile("test.net:25566").is_some());
     assert!(parse_api("<html>broken</html>").is_err());
