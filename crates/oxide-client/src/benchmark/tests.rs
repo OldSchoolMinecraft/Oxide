@@ -59,7 +59,7 @@ fn path_turns_once_and_looks_down() {
 #[test]
 fn settings_ignore_saved_options() {
     let s = settings(None);
-    assert!(!s.vsync && s.frame_limit == 0 && s.sound == 0 && s.music == 0);
+    assert!(!s.vsync && s.frame_limit == 0 && s.volumes == [0; 9]);
     assert_eq!(s.difficulty, DIFFICULTY);
     let d = Settings::default();
     assert_eq!(

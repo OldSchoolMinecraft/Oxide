@@ -514,12 +514,7 @@ impl Session {
             && values.get(&16).is_some_and(|value| *value == 1)
             && entity.metadata.get(&16) != Some(&1)
         {
-            self.queue_sound(crate::sound_rules::Sound::new(
-                "random.fuse",
-                1.,
-                0.5,
-                entity.current_position(),
-            ));
+            self.queue_sound(crate::sound_rules::creeper_fuse(entity.current_position()));
         }
         if let crate::entities::Update::Spawn {
             kind:

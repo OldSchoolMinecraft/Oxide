@@ -34,7 +34,10 @@ impl App {
                 None => {}
             }
             if let Some(a) = self.gui.click(self.cursor, size) {
-                self.effects.ui_click();
+                // A volume slider clicks as it is let go of.
+                if self.gui.held_volume().is_none() {
+                    self.effects.ui_click();
+                }
                 self.menu_action(a, event_loop);
             }
             return;
@@ -79,8 +82,12 @@ impl App {
         {
             eprintln!("Attack release failed: {error:#}");
         }
+        let volume = self.gui.held_volume();
         if self.gui.release_slider() {
             self.persist_options();
+        }
+        if let Some(category) = volume {
+            self.effects.volume_click(category);
         }
         if let Some(s) = &mut self.remote {
             s.inventory.pointer_up(0);

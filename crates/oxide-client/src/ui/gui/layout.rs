@@ -83,6 +83,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         | Screen::MultiplayerSettings
         | Screen::OxideSettings
         | Screen::Performance => settings_buttons(gui, &mut add, w, h),
+        Screen::SoundSettings => sound_buttons(gui, &mut add, w, h),
         Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
         Screen::VoiceChat => voice_menu::voice_buttons(gui, &mut add, w, h),
         Screen::VoicePlayers => voice_menu::voice_players_buttons(gui, &mut add, w, h),
@@ -475,6 +476,35 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     );
 }
 
+/// GuiScreenOptionsSounds.initGui (release 1.8.9): the master volume across both columns, the
+/// other categories two to a row under it.
+fn sound_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    use crate::{settings::Setting, sound_rules::Category};
+    let (middle, top) = ((w / 2.).floor(), (h / 6.).floor());
+    for (i, category) in Category::ALL.into_iter().enumerate() {
+        // The master volume takes both of the first row's cells.
+        let cell = if i == 0 { 0 } else { i + 1 };
+        let setting = Setting::Volume(category);
+        add(
+            [
+                middle - 155. + (cell % 2) as f32 * 160.,
+                top - 12. + (cell / 2) as f32 * 24.,
+                if i == 0 { 310. } else { 150. },
+                20.,
+            ],
+            &gui.options.label(setting),
+            true,
+            Action::Change(setting),
+        );
+    }
+    add(
+        [middle - 100., top + 168., 200., 20.],
+        "Done",
+        true,
+        Action::SettingsDone,
+    );
+}
+
 fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
     let x = w / 2. - 100.;
@@ -553,6 +583,13 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     }
     let mut done_y = h - 40.;
     if screen == Screen::Options {
+        // Where release 1.8.9's GuiOptions has it.
+        add(
+            [w / 2. - 155., h / 6. + 72., 150., 20.],
+            "Music & Sounds...",
+            true,
+            Action::SoundSettings,
+        );
         add(
             [w / 2. - 155., h / 6. + 96., 150., 20.],
             "Video Settings...",

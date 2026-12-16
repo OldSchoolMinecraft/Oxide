@@ -31,6 +31,8 @@ pub enum Screen {
     Saving,
     Pause,
     Options,
+    /// Release 1.8.9's GuiScreenOptionsSounds: a volume for each category of sounds.
+    SoundSettings,
     VideoSettings,
     MultiplayerSettings,
     #[cfg(debug_assertions)]
@@ -172,6 +174,8 @@ pub enum Action {
     Disconnect,
     Cancel,
     Options,
+    /// Release 1.8.9's GuiScreenOptionsSounds: a volume for each category of sounds.
+    SoundSettings,
     VideoSettings,
     MultiplayerSettings,
     #[cfg(debug_assertions)]
@@ -441,6 +445,7 @@ impl Gui {
                     && (self.pack_parent != Screen::Options || self.options_parent != Screen::Main)
             }
             Screen::Options
+            | Screen::SoundSettings
             | Screen::VideoSettings
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
@@ -485,7 +490,8 @@ impl Gui {
         }
         self.screen = if matches!(
             self.screen,
-            Screen::VideoSettings
+            Screen::SoundSettings
+                | Screen::VideoSettings
                 | Screen::MultiplayerSettings
                 | Screen::OxideSettings
                 | Screen::Performance

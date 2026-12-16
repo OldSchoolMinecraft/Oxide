@@ -119,7 +119,7 @@ pub enum LoopCommand {
         id: u32,
         clip: Arc<Vec<u8>>,
     },
-    /// How loud it is beside the player's sound volume, and how fast it plays.
+    /// How loud it is beside the volume of its category, and how fast it plays.
     Set {
         id: u32,
         volume: f32,

@@ -147,8 +147,7 @@ impl App {
         self.camera.set_fov(f32::from(self.gui.options.fov));
         self.camera
             .set_hand_fov(f32::from(self.gui.options.hand_fov));
-        self.effects
-            .set_volumes(self.gui.options.sound, self.gui.options.music);
+        self.effects.set_volumes(self.gui.options.volumes);
         self.effects.set_raytraced(self.gui.options.raytraced_audio);
         if let Some(renderer) = &mut self.renderer {
             renderer.configure_options(&self.gui.options);

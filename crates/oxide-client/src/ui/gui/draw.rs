@@ -211,6 +211,7 @@ impl Gui {
             || (matches!(
                 self.screen,
                 Screen::Options
+                    | Screen::SoundSettings
                     | Screen::VideoSettings
                     | Screen::MultiplayerSettings
                     | Screen::OxideSettings
@@ -240,6 +241,7 @@ impl Gui {
                 | Screen::Waypoints
                 | Screen::AddWaypoint
                 | Screen::Options
+                | Screen::SoundSettings
                 | Screen::VideoSettings
                 | Screen::MultiplayerSettings
                 | Screen::OxideSettings
@@ -317,6 +319,7 @@ impl Gui {
             #[cfg(debug_assertions)]
             Screen::Shaders => self.draw_shaders(b, w),
             Screen::Options
+            | Screen::SoundSettings
             | Screen::VideoSettings
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
@@ -911,6 +914,7 @@ impl Gui {
     fn draw_settings(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let title = match self.screen {
             Screen::Options => "Options",
+            Screen::SoundSettings => "Music & Sound Options",
             Screen::VideoSettings => "Video Settings",
             Screen::OxideSettings => "Oxide Settings",
             Screen::MultiplayerSettings => "Multiplayer Settings",
@@ -922,6 +926,7 @@ impl Gui {
             (w / 2.).floor() - (b.width(title) / 2.).floor(),
             match self.screen {
                 Screen::MultiplayerSettings => 10.,
+                Screen::SoundSettings => 15.,
                 Screen::VideoSettings | Screen::OxideSettings | Screen::Performance => 16.,
                 _ => 20.,
             },

@@ -973,11 +973,11 @@ fn cache_clear_disabled_while_working() {
     let mut gui = Gui::new(true);
     gui.open_options();
     assert_eq!(
-        gui.click([240., 98.], (320, 240)),
+        gui.click([240., 50.], (320, 240)),
         Some(Action::Change(crate::settings::Setting::Difficulty))
     );
     assert_eq!(
-        gui.click([80., 98.], (320, 240)),
+        gui.click([80., 50.], (320, 240)),
         Some(Action::SetSlider(crate::settings::Setting::Fov, 0.5))
     );
     assert!(gui.release_slider());
@@ -1019,6 +1019,7 @@ fn settings_menus_fit() {
     let mut gui = Gui::new(true);
     for screen in [
         Screen::Options,
+        Screen::SoundSettings,
         Screen::OxideSettings,
         Screen::VideoSettings,
         Screen::MultiplayerSettings,
@@ -1548,19 +1549,59 @@ fn title_options_hide_world_settings() {
 }
 #[test]
 fn sliders_capture_drag() {
+    use crate::{settings::Setting, sound_rules::Category};
     let mut gui = Gui::new(true);
     gui.open_options();
+    // Options > Music & Sounds..., over Video Settings.
     assert_eq!(
-        gui.click([9., 45.], (320, 240)),
-        Some(Action::SetSlider(crate::settings::Setting::Music, 0.))
+        gui.click([80., 122.], (320, 240)),
+        Some(Action::SoundSettings)
     );
+    gui.screen = Screen::SoundSettings;
+    assert!(gui.held_volume().is_none());
+    assert_eq!(
+        gui.click([9., 57.], (320, 240)),
+        Some(Action::SetSlider(Setting::Volume(Category::Music), 0.))
+    );
+    assert_eq!(gui.held_volume(), Some(Category::Music));
     assert!(gui.drag_slider([400., 200.], (320, 240)));
-    assert_eq!(gui.options.music, 100);
+    assert_eq!(gui.options.volume(Category::Music), 100);
     assert!(gui.drag_slider([-10., 200.], (320, 240)));
-    assert_eq!(gui.options.music, 0);
+    assert_eq!(gui.options.volume(Category::Music), 0);
     assert!(gui.release_slider());
-    assert!(!gui.drag_slider([100., 45.], (320, 240)));
-    assert_eq!(gui.options.music, 0);
+    assert!(gui.held_volume().is_none());
+    assert!(!gui.drag_slider([100., 57.], (320, 240)));
+    assert_eq!(gui.options.volume(Category::Music), 0);
+    gui.settings_back();
+    assert_eq!(gui.screen, Screen::Options);
+}
+/// The rectangles GuiScreenOptionsSounds.initGui (release 1.8.9) gives on a 427x240 screen.
+#[test]
+fn sound_sliders_are_where_release_1_8_has_them() {
+    use crate::{settings::Setting, sound_rules::Category};
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::SoundSettings;
+    gui.options
+        .set_slider(Setting::Volume(Category::Weather), 0.);
+    gui.options
+        .set_slider(Setting::Volume(Category::Ambient), 0.5);
+    let found: Vec<_> = buttons(&gui, 427., 240.)
+        .into_iter()
+        .map(|b| (b.label, b.rect))
+        .collect();
+    let expected = [
+        ("Master Volume: 100%", [58., 28., 310., 20.]),
+        ("Music: 100%", [58., 52., 150., 20.]),
+        ("Jukebox/Noteblocks: 100%", [218., 52., 150., 20.]),
+        ("Weather: OFF", [58., 76., 150., 20.]),
+        ("Blocks: 100%", [218., 76., 150., 20.]),
+        ("Hostile Creatures: 100%", [58., 100., 150., 20.]),
+        ("Friendly Creatures: 100%", [218., 100., 150., 20.]),
+        ("Players: 100%", [58., 124., 150., 20.]),
+        ("Ambient/Environment: 50%", [218., 124., 150., 20.]),
+        ("Done", [113., 208., 200., 20.]),
+    ];
+    assert_eq!(found, expected.map(|(label, rect)| (label.into(), rect)));
 }
 #[test]
 fn sensitivity_slider_uses_beta_gui_pixels() {

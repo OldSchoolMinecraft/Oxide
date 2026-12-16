@@ -773,3 +773,39 @@ fn dropped_items_are_a_choice_that_is_kept() -> Result<()> {
     std::fs::remove_file(&path)?;
     Ok(())
 }
+
+#[test]
+fn volumes_are_kept_and_taken_over_from_the_two_sliders() {
+    use Category::*;
+    let dir = std::env::temp_dir().join(format!("oxide-volumes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("options.txt");
+    let mut options = Settings::default();
+    for (i, category) in Category::ALL.into_iter().enumerate() {
+        options.set_slider(Setting::Volume(category), i as f32 / 10.);
+    }
+    options.save(&path).unwrap();
+    assert_eq!(
+        Settings::load(&path).volumes,
+        [0, 10, 20, 30, 40, 50, 60, 70, 80]
+    );
+    // As loud as it was: the master volume times the category's.
+    for ([music, sound], [master, under_music, under_sound]) in [
+        ([100, 100], [100, 100, 100]),
+        ([100, 40], [100, 100, 40]),
+        ([0, 50], [50, 0, 100]),
+        ([25, 50], [50, 50, 100]),
+        ([0, 0], [0, 100, 100]),
+    ] {
+        let values = [("music", music), ("sound", sound)]
+            .map(|(key, value): (&str, u8)| (key.to_owned(), value.to_string()))
+            .into();
+        let volumes = read_volumes(&values);
+        assert_eq!(volumes[Master as usize], master);
+        assert_eq!(volumes[Music as usize], under_music);
+        for category in [Records, Weather, Blocks, Hostile, Neutral, Players, Ambient] {
+            assert_eq!(volumes[category as usize], under_sound);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

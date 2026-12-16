@@ -352,7 +352,7 @@ impl Entity {
                 let state = l.flags as i8;
                 if state <= 0 && distance < 3. || state > 0 && distance < 7. {
                     if l.fuse == 0 {
-                        say(world, "random.fuse", 1., 0.5, self.position);
+                        world.sound(crate::sound_rules::creeper_fuse(self.position));
                     }
                     let l = self.living_mut();
                     l.flags = 1;

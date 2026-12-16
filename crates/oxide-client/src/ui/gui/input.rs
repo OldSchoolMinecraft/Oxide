@@ -263,6 +263,13 @@ impl Gui {
         self.edit_cursor = self.input.len();
         self.selection = None;
     }
+    /// The category whose volume slider is held.
+    pub fn held_volume(&self) -> Option<crate::sound_rules::Category> {
+        match self.active_slider {
+            Some((Setting::Volume(category), _)) => Some(category),
+            _ => None,
+        }
+    }
     /// Ends the drag and reports whether this slider saves on release.
     pub fn release_slider(&mut self) -> bool {
         self.active_slider

@@ -190,7 +190,7 @@ export type SkyFrame = {
 }
 
 export type Loop = {
-	-- How loud it is beside the player's sound volume, from 0 (silent, and paused) to 4, and how fast it plays, from 0.25 to 2; 1 if left out.
+	-- How loud it is beside the player's volume for such sounds, from 0 (silent, and paused) to 4, and how fast it plays, from 0.25 to 2; 1 if left out.
 	set: (self: Loop, volume: number, pitch: number?) -> (),
 	-- Ends the sound. The handle does nothing afterwards.
 	stop: (self: Loop) -> (),
@@ -414,7 +414,7 @@ declare oxide: {
 	audio: {
 		-- Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing.
 		play: (sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean,
-		-- A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's sound volume, and ends when the mod stops. A mod has at most 4. A file whose name begins with `rain` is rain: with Raytraced Audio on, it plays at its own speed, as loud as the rain drawn around the player, and is heard through the roofs and walls there are.
+		-- A sound from the mod's pack that plays over and over: an Ogg Vorbis file under `assets/`, 4 MiB at most, named by its path from there. It is silent until its volume is set (`loop:set`), follows the player's volume for the weather if it is rain and for ambient sounds if not, and ends when the mod stops. A mod has at most 4. A file whose name begins with `rain` is rain: with Raytraced Audio on, it plays at its own speed, as loud as the rain drawn around the player, and is heard through the roofs and walls there are.
 		loop: (path: string) -> Loop,
 	},
 	weather: {

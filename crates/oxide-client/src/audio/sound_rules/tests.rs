@@ -148,3 +148,51 @@ fn effect_pitch_and_loud_distance() {
         1.
     );
 }
+
+/// Against the categories in release 1.8.9's sounds.json, by its names for Beta's sounds.
+#[test]
+fn categories_are_release_1_8s() {
+    use Category::*;
+    for (name, category) in [
+        ("ambient.cave.cave", Ambient),
+        ("ambient.weather.rain", Weather),
+        ("ambient.weather.thunder", Weather),
+        ("note.harp", Records),
+        ("records.cat", Records),
+        ("step.stone", Neutral),
+        ("dig.stone", Blocks),
+        ("fire.ignite", Blocks),
+        ("liquid.water", Blocks),
+        ("tile.piston.in", Blocks),
+        ("portal.portal", Blocks),
+        ("portal.trigger", Blocks),
+        ("portal.travel", Players),
+        ("random.click", Blocks),
+        ("random.door_open", Blocks),
+        ("random.explode", Blocks),
+        ("random.glass", Blocks),
+        ("random.pop", Players),
+        ("random.splash", Players),
+        ("random.hurt", Players),
+        ("random.bow", Neutral),
+        ("mob.pigdeath", Neutral),
+        ("mob.wolf.bark", Neutral),
+        ("mob.zombiepig.zpig", Hostile),
+        ("mob.ghast.moan", Hostile),
+        ("mob.creeper", Hostile),
+        ("nothing", Master),
+    ] {
+        assert_eq!(Category::of(name), category, "{name}");
+    }
+    let at = DVec3::ZERO;
+    let of = |event| block(1, event, at).unwrap().category;
+    assert_eq!(of(BlockEvent::Place), Blocks);
+    assert_eq!(of(BlockEvent::Break), Blocks);
+    assert_eq!(of(BlockEvent::Hit), Neutral);
+    assert_eq!(of(BlockEvent::Step), Neutral);
+    let mut random = JavaRandom::new(1);
+    let mut hurt = |kind| entity(&kind, 2, at, &mut random).unwrap().category;
+    assert_eq!(hurt(crate::entities::Kind::Mob(53)), Hostile);
+    assert_eq!(hurt(crate::entities::Kind::Mob(90)), Neutral);
+    assert_eq!(creeper_fuse(at).category, Hostile);
+}

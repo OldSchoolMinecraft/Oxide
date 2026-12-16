@@ -2,6 +2,7 @@
 use crate::{
     geometry::BoundingBox,
     mesh::{self, Mesh, Vertex},
+    sound_rules::Category,
     targeting::BlockHit,
     terrain::Terrain,
 };
@@ -12,8 +13,22 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
 };
+/// How loud each category of sounds is, from 0 to 1 (`Settings::volumes`).
+#[derive(Clone, Copy)]
+struct Volumes([f32; Category::ALL.len()]);
+impl Volumes {
+    /// What a category's slider and the master volume make of it together.
+    fn of(&self, category: Category) -> f32 {
+        let master = self.0[Category::Master as usize];
+        match category {
+            Category::Master => master,
+            _ => master * self.0[category as usize],
+        }
+    }
+}
 struct ActiveSound {
     sink: Sink,
+    category: Category,
     volume: f32,
     spatial: Option<(DVec3, f32, crate::spatial_audio::Gains)>,
     /// Raytraced audio's hold on the sound, where that is on.
@@ -126,7 +141,7 @@ const RAIN: &str = "ambient.weather.rain";
 /// A mod's sound that plays over and over.
 struct ModLoop {
     sink: Sink,
-    /// How loud the mod has it beside the sound volume, and how fast.
+    /// How loud the mod has it beside its category's volume, and how fast.
     volume: f32,
     pitch: f32,
     /// How loud the mod has had it at most: with rain all around.
@@ -136,7 +151,7 @@ struct ModLoop {
 }
 impl ModLoop {
     /// `about` is the rain in sight, where a mod's weather says where it falls.
-    fn apply(&self, sound_volume: f32, raytraced: bool, about: Option<&crate::far_rain::FarRain>) {
+    fn apply(&self, volumes: Volumes, raytraced: bool, about: Option<&crate::far_rain::FarRain>) {
         // A mod can only slow rain down and quiet it for being under a roof. Where the roof
         // itself is heard, it plays as it is, and as loud as there is rain about.
         let traced = raytraced && self.rain.is_some();
@@ -150,7 +165,12 @@ impl ModLoop {
             }
             _ => self.volume,
         };
-        self.sink.set_volume(volume * sound_volume);
+        let category = if self.rain.is_some() {
+            Category::Weather
+        } else {
+            Category::Ambient
+        };
+        self.sink.set_volume(volume * volumes.of(category));
         self.sink.set_speed(if traced { 1. } else { self.pitch });
         if volume > 0. {
             self.sink.play();
@@ -198,8 +218,7 @@ pub struct Effects {
     loading: Vec<(u32, std::sync::mpsc::Receiver<LoopClip>, f32, f32)>,
     /// Those of them that are rain.
     rain_loops: std::collections::BTreeSet<u32>,
-    sound_volume: f32,
-    music_volume: f32,
+    volumes: Volumes,
     music: Vec<PathBuf>,
     music_sink: Option<Sink>,
     record_sink: Option<Record>,
@@ -305,8 +324,7 @@ impl Effects {
             loops: BTreeMap::new(),
             loading: Vec::new(),
             rain_loops: Default::default(),
-            sound_volume: 1.,
-            music_volume: 1.,
+            volumes: Volumes([1.; Category::ALL.len()]),
             music,
             music_sink: None,
             record_sink: None,
@@ -344,7 +362,7 @@ impl Effects {
         self.raytraced = on;
         self.untrace();
         for held in self.loops.values() {
-            held.apply(self.sound_volume, on, self.rain_about.as_ref());
+            held.apply(self.volumes, on, self.rain_about.as_ref());
         }
     }
     /// Leaves every playing sound as it is and forgets the listener's surroundings.
@@ -541,25 +559,28 @@ impl Effects {
         self.random ^= self.random << 5;
         self.random as f32 / u32::MAX as f32
     }
-    pub fn set_volumes(&mut self, sound: u8, music: u8) {
-        self.sound_volume = f32::from(sound) / 100.;
-        self.music_volume = f32::from(music) / 100.;
+    /// Sets how loud each category is, in percent.
+    pub fn set_volumes(&mut self, volumes: [u8; Category::ALL.len()]) {
+        self.volumes = Volumes(volumes.map(|volume| f32::from(volume) / 100.));
         for active in &self.sinks {
-            active.sink.set_volume(active.volume * self.sound_volume);
+            (active.sink).set_volume(active.volume * self.volumes.of(active.category));
         }
         for held in self.loops.values() {
-            held.apply(self.sound_volume, self.raytraced, self.rain_about.as_ref());
+            held.apply(self.volumes, self.raytraced, self.rain_about.as_ref());
         }
         if let Some(sink) = &self.music_sink {
-            sink.set_volume(self.music_volume);
+            sink.set_volume(self.music_volume());
         }
+    }
+    fn music_volume(&self) -> f32 {
+        self.volumes.of(Category::Music)
     }
     pub fn music_deadline(
         &self,
         now: web_time::Instant,
         paused: bool,
     ) -> Option<web_time::Instant> {
-        if paused || self.music_volume == 0. || self.audio.is_none() || self.music.is_empty() {
+        if paused || self.music_volume() == 0. || self.audio.is_none() || self.music.is_empty() {
             return None;
         }
         if self.music_sink.is_some() || self.record_sink.is_some() {
@@ -576,7 +597,7 @@ impl Effects {
         let playing = |sink: &Sink| !sink.empty() && !sink.is_paused();
         self.record_sink.as_ref().is_some_and(|record| {
             playing(&record.sink) && record.position.distance(listener) <= EARSHOT
-        }) || (self.music_volume > 0. && self.music_sink.as_ref().is_some_and(playing))
+        }) || (self.music_volume() > 0. && self.music_sink.as_ref().is_some_and(playing))
     }
 
     pub fn update_music(&mut self, paused: bool) {
@@ -602,7 +623,7 @@ impl Effects {
             self.record_sink = None;
         }
         if paused
-            || self.music_volume == 0.
+            || self.music_volume() == 0.
             || self.audio.is_none()
             || self.music.is_empty()
             || self.record_sink.is_some()
@@ -620,7 +641,7 @@ impl Effects {
                 && let Ok(source) = crate::legacy_vorbis::Vorbis::new(file)
             {
                 let sink = Sink::connect_new(self.audio.as_ref().unwrap().mixer());
-                sink.set_volume(self.music_volume);
+                sink.set_volume(self.music_volume());
                 sink.append(source);
                 self.music_sink = Some(sink);
             } else {
@@ -651,13 +672,14 @@ impl Effects {
         }
     }
 
-    /// How loud a mod's looping sound is beside the sound volume, and how fast it plays.
+    /// How loud a mod's looping sound is beside the volume of its category (the weather for
+    /// rain, the ambient sounds for any other), and how fast it plays.
     /// At no volume it is paused.
     pub fn loop_set(&mut self, id: u32, volume: f32, pitch: f32) {
         if let Some(held) = self.loops.get_mut(&id) {
             (held.volume, held.pitch) = (volume, pitch);
             held.full = held.full.max(volume);
-            held.apply(self.sound_volume, self.raytraced, self.rain_about.as_ref());
+            held.apply(self.volumes, self.raytraced, self.rain_about.as_ref());
         } else if let Some(loading) = self.loading.iter_mut().find(|loading| loading.0 == id) {
             (loading.2, loading.3) = (volume, pitch);
         }
@@ -683,7 +705,7 @@ impl Effects {
         }
         let about = self.rain_about.as_ref();
         for held in self.loops.values() {
-            held.apply(self.sound_volume, self.raytraced, about);
+            held.apply(self.volumes, self.raytraced, about);
             if let (Some(controls), Some(rain), true) = (&held.rain, self.rain, self.raytraced) {
                 pour(controls, raining(rain, about), self.submerged);
             }
@@ -792,7 +814,8 @@ impl Effects {
                 self.listener_yaw,
             );
             let gain = 0.5 * (1. - record.position.distance(listener) as f32 / 64.).clamp(0., 1.);
-            record.sink.set_volume(gain * self.sound_volume);
+            let volume = self.volumes.of(Category::Records);
+            record.sink.set_volume(gain * volume);
         }
         if self.raytraced {
             self.raining = weather.0;
@@ -833,7 +856,7 @@ impl Effects {
             let source = crate::spatial_audio::Stereo::new(source, gains.clone());
             let volume = 0.5
                 * (1. - position.distance(listener) as f32 / 64.).clamp(0., 1.)
-                * self.sound_volume;
+                * self.volumes.of(Category::Records);
             let format = (audio.config().channel_count(), audio.config().sample_rate());
             let traced = self.raytraced.then(Traced::new);
             let sink = match &traced {
@@ -876,10 +899,12 @@ impl Effects {
         // EntityPlayerSP.onLivingUpdate: SoundManager.playSoundFX, unplaced at a quarter gain,
         // so the jump to the other dimension doesn't leave the sound behind.
         if matches!(sound.name.as_str(), "portal.trigger" | "portal.travel") {
-            self.play(&sound.name, sound.volume.min(1.) * 0.25, sound.pitch);
+            let volume = sound.volume.min(1.) * 0.25;
+            self.play_at(sound.category, &sound.name, volume, sound.pitch, None);
             return;
         }
-        self.sound(
+        self.sound_of(
+            sound.category,
             &sound.name,
             sound.volume,
             sound.pitch,
@@ -894,6 +919,15 @@ impl Effects {
     pub fn ui_click(&mut self) {
         // GuiScreen.mouseClicked -> SoundManager.playSoundFX: no attenuation, quarter gain.
         self.play("random.click", 0.25, 1.);
+    }
+    /// A volume slider let go of, as release 1.8.9's GuiScreenOptionsSounds.Button has it:
+    /// the click's pitch is the category's volume, and the master volume's click is plain.
+    pub fn volume_click(&mut self, category: Category) {
+        let pitch = match category {
+            Category::Master => 1.,
+            _ => self.volumes.0[category as usize],
+        };
+        self.play("random.click", 0.25, pitch);
     }
     /// HowManyItems' trash taking one item: random.click at full gain.
     pub fn trash_click(&mut self) {
@@ -923,6 +957,7 @@ impl Effects {
     }
     pub fn listener(&mut self, position: DVec3, yaw: f32) {
         self.listener_yaw = yaw;
+        let volumes = self.volumes;
         for voice in self.voices.values() {
             let from = voice.traced.as_ref().and_then(|traced| traced.from);
             let at = from.or(voice.position).unwrap_or(position);
@@ -934,28 +969,45 @@ impl Effects {
                 let from = active.traced.as_ref().and_then(|traced| traced.from);
                 crate::spatial_audio::update(gains, from.unwrap_or(*source), position, yaw);
                 active.volume = crate::sound_rules::gain(*volume, source.distance(position) as f32);
-                active.sink.set_volume(active.volume * self.sound_volume);
+                (active.sink).set_volume(active.volume * volumes.of(active.category));
             }
         }
     }
+    /// Plays a sound at a place, under the category of its name.
     pub fn sound(&mut self, name: &str, volume: f32, pitch: f32, position: DVec3, listener: DVec3) {
+        self.sound_of(Category::of(name), name, volume, pitch, position, listener);
+    }
+    fn sound_of(
+        &mut self,
+        category: Category,
+        name: &str,
+        volume: f32,
+        pitch: f32,
+        position: DVec3,
+        listener: DVec3,
+    ) {
         let gain = crate::sound_rules::gain(volume, position.distance(listener) as f32);
         if gain > 0. {
-            self.play_at(name, gain, pitch, Some((position, volume, listener)));
+            let spatial = Some((position, volume, listener));
+            self.play_at(category, name, gain, pitch, spatial);
         }
     }
+    /// Plays a sound of the menus, which like 1.8.9's `gui.button.press` only the master
+    /// volume turns down.
     fn play(&mut self, name: &str, volume: f32, pitch: f32) {
-        self.play_at(name, volume, pitch, None);
+        self.play_at(Category::Master, name, volume, pitch, None);
     }
     fn play_at(
         &mut self,
+        category: Category,
         name: &str,
         volume: f32,
         pitch: f32,
         spatial: Option<(DVec3, f32, DVec3)>,
     ) {
         self.sinks.retain(|active| !active.sink.empty());
-        if self.audio.is_none() || self.sound_volume == 0. || self.sinks.len() >= 256 {
+        let level = self.volumes.of(category);
+        if self.audio.is_none() || level == 0. || self.sinks.len() >= 256 {
             return;
         }
         if !self.load(name) {
@@ -977,7 +1029,7 @@ impl Effects {
         let audio = self.audio.as_ref().unwrap();
         let mixer = audio.mixer();
         let format = (audio.config().channel_count(), audio.config().sample_rate());
-        let volume_setting = volume * self.sound_volume;
+        let volume_setting = volume * level;
         let mut traced = (self.raytraced && spatial.is_some()).then(Traced::new);
         if let (Some(traced), Some((position, ..))) = (&mut traced, &spatial)
             && name == RAIN
@@ -1004,6 +1056,7 @@ impl Effects {
         };
         self.sinks.push(ActiveSound {
             sink,
+            category,
             volume,
             spatial,
             traced,
@@ -1161,7 +1214,8 @@ impl Effects {
             Some(fallback) if self.audio.is_some() && !self.load(voice.name) => fallback,
             _ => (voice.name, voice.pitch),
         };
-        self.sound(name, voice.volume, pitch, position, listener);
+        let category = Category::Neutral;
+        self.sound_of(category, name, voice.volume, pitch, position, listener);
     }
     pub fn build(
         &self,

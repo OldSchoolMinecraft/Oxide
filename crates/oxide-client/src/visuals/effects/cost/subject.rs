@@ -22,6 +22,7 @@ pub fn add<S: Source + Send + 'static>(
     let hall = hall(&mut effects.hall, mixer, RATE);
     let sink = start_traced(mixer, source, 1., (2, RATE), &traced, hall);
     effects.sinks.push(ActiveSound {
+        category: Category::Blocks,
         sink,
         volume: 1.,
         spatial: Some((position, 1., gains)),

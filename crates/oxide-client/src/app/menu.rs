@@ -381,6 +381,7 @@ impl App {
                 self.capture(true);
             }
             Action::Options => self.gui.open_options(),
+            Action::SoundSettings => self.gui.screen = Screen::SoundSettings,
             Action::VideoSettings => self.gui.screen = Screen::VideoSettings,
             Action::MultiplayerSettings => self.gui.screen = Screen::MultiplayerSettings,
             #[cfg(debug_assertions)]
@@ -1153,6 +1154,7 @@ impl App {
                 Screen::SaveLogin => self.menu_action(Action::LoginDecline, event_loop),
                 // GuiScreen.keyTyped: Escape closes the options to the game, or to the title.
                 Screen::Options
+                | Screen::SoundSettings
                 | Screen::VideoSettings
                 | Screen::OxideSettings
                 | Screen::Performance

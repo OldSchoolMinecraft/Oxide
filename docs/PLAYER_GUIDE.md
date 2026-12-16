@@ -5,7 +5,7 @@
 - [Launch options](#launch-options) and [controls](#controls)
 - [Emotes](#emotes) and [pets](#pets)
 - [Creative mode](#creative-mode) and [server list](#server-list)
-- [Item tooltips](#item-tooltips), [languages](#languages) and [Discord](#discord)
+- [Item tooltips](#item-tooltips), [music and sounds](#music-and-sounds), [languages](#languages) and [Discord](#discord)
 
 ## Launch options
 
@@ -344,6 +344,25 @@ right and above it, or to its left where the screen ends.
 
 It is Classic until you change it, the Creative inventory's included: its search still adds
 the item's tab on a line under the name.
+
+## Music and sounds
+
+**Options > Music & Sounds...** is release 1.8.9's screen: a master volume, and under it a
+volume for each kind of sound.
+
+| Slider | What it turns down |
+| --- | --- |
+| Master Volume | Everything but voice chat, which has its own volume; the menus' clicks have only this one |
+| Music | The game's own music |
+| Jukebox/Noteblocks | Records and note blocks |
+| Weather | Rain and thunder |
+| Blocks | Placing and breaking, doors, pistons, fire, water, explosions |
+| Hostile Creatures | Monsters |
+| Friendly Creatures | Animals, wolves and pets; also bows, footsteps and the knocking of a block being mined, as in 1.8.9 |
+| Players | Players being hurt, splashes, items picked up |
+| Ambient/Environment | Cave sounds, and the looping sounds of mods |
+
+Volumes set with the older **Music** and **Sound** sliders are carried over.
 
 ## Raytraced audio
 

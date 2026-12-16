@@ -504,6 +504,7 @@ fn requested_vanilla_ui_and_mob_regressions() -> Result<()> {
         (Screen::Chat, "chat"),
         (Screen::Pause, "pause"),
         (Screen::Options, "options"),
+        (Screen::SoundSettings, "sound-settings"),
         (Screen::OxideSettings, "oxide-settings"),
         (Screen::MultiplayerSettings, "multiplayer-settings"),
         (Screen::Controls, "controls"),

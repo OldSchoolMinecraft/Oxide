@@ -246,7 +246,7 @@ fn local_audio_decodes_and_plays() {
     );
     effects.update_music(true);
     assert!(effects.music_sink.as_ref().unwrap().is_paused());
-    effects.set_volumes(0, 0);
+    effects.set_volumes([0; 9]);
     assert_eq!(effects.music_sink.as_ref().unwrap().volume(), 0.);
 }
 
@@ -357,6 +357,7 @@ fn raytraced_audio_leaves_an_open_sound_as_it_is() {
 fn playing(position: DVec3, traced: bool) -> ActiveSound {
     ActiveSound {
         sink: Sink::new().0,
+        category: Category::Blocks,
         volume: 1.,
         spatial: Some((position, 1., crate::spatial_audio::gains())),
         traced: traced.then(Traced::new),
@@ -499,4 +500,28 @@ fn a_mods_rain_is_its_own_until_it_is_traced() {
     effects.loop_set(1, 0.4, 0.25);
     effects.set_raytraced(false);
     is(&effects, 1, 0.4, 0.25);
+}
+
+#[test]
+fn each_category_has_its_volume_under_the_master() {
+    let mut effects = Effects::new(None, None, false);
+    for category in [Category::Blocks, Category::Weather, Category::Master] {
+        effects.sinks.push(ActiveSound {
+            category,
+            ..playing(DVec3::ZERO, false)
+        });
+    }
+    let mut volumes = [100; 9];
+    volumes[Category::Master as usize] = 50;
+    volumes[Category::Weather as usize] = 20;
+    effects.set_volumes(volumes);
+    let heard = |effects: &Effects| -> Vec<f32> {
+        (effects.sinks.iter())
+            .map(|active| (active.sink.volume() * 100.).round())
+            .collect()
+    };
+    assert_eq!(heard(&effects), [50., 10., 50.]);
+    effects.listener(DVec3::ZERO, 0.);
+    assert_eq!(heard(&effects), [50., 10., 50.]);
+    assert_eq!(effects.music_volume(), 0.5);
 }

@@ -1,5 +1,6 @@
 //! Persistent client options. Never writes the reference Java installation.
 use crate::minimap::{PLAYER_MARKER_COLORS, PLAYER_MARKER_SHAPES};
+use crate::sound_rules::Category;
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -82,8 +83,8 @@ fn map_text_size(size: u8) -> &'static str {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    Music,
-    Sound,
+    /// One of the Music & Sounds screen's sliders.
+    Volume(Category),
     InvertMouse,
     Sensitivity,
     Difficulty,
@@ -176,13 +177,11 @@ pub enum Setting {
     MapRadarUnannounced,
 }
 impl Setting {
-    pub const GENERAL: [Self; 6] = [
-        Self::Music,
-        Self::Sound,
-        Self::InvertMouse,
-        Self::Sensitivity,
+    pub const GENERAL: [Self; 4] = [
         Self::Fov,
         Self::Difficulty,
+        Self::InvertMouse,
+        Self::Sensitivity,
     ];
     pub const MAP: [Self; 4] = [
         Self::Minimap,
@@ -440,8 +439,8 @@ pub struct Settings {
     pub map_coordinate_size: u8,
     pub map_menu_hint_size: u8,
     pub graphics_backend: GraphicsBackend,
-    pub music: u8,
-    pub sound: u8,
+    /// How loud each [`Category`] is, in percent, in their order ([`Self::volume`]).
+    pub volumes: [u8; Category::ALL.len()],
     pub invert_mouse: bool,
     pub sensitivity: f32,
     pub difficulty: u8,
@@ -632,8 +631,7 @@ impl Default for Settings {
             map_coordinate_size: 0,
             map_menu_hint_size: 0,
             graphics_backend: GraphicsBackend::Auto,
-            music: 100,
-            sound: 100,
+            volumes: [100; Category::ALL.len()],
             invert_mouse: false,
             sensitivity: 0.5,
             difficulty: 2,
@@ -745,6 +743,31 @@ const GRAPHICS_LEVELS: [GraphicsLevel; 4] = [
     },
 ];
 
+/// The volumes in an options file. One from before there was a volume a category has two:
+/// `music`, and `sound` for everything else. The louder of them becomes the master volume and
+/// the others are set under it, so all is as loud as it was, and a silent game stays silent.
+fn read_volumes(values: &BTreeMap<String, String>) -> [u8; Category::ALL.len()] {
+    let read = |key: &str| {
+        let value = values.get(key)?.parse::<u8>().ok()?;
+        Some(value.min(100))
+    };
+    if Category::ALL.iter().any(|c| read(c.key()).is_some()) {
+        return Category::ALL.map(|c| read(c.key()).unwrap_or(100));
+    }
+    let music = read("music").unwrap_or(100);
+    let sound = read("sound").unwrap_or(100);
+    let master = music.max(sound);
+    let under = |volume: u8| match master {
+        0 => 100,
+        master => (f32::from(volume) * 100. / f32::from(master)).round() as u8,
+    };
+    Category::ALL.map(|c| match c {
+        Category::Master => master,
+        Category::Music => under(music),
+        _ => under(sound),
+    })
+}
+
 impl Settings {
     fn graphics_level(&self) -> Option<usize> {
         GRAPHICS_LEVELS.iter().position(|level| {
@@ -759,6 +782,10 @@ impl Settings {
         })
     }
 
+    /// GameSettings.getSoundLevel, in percent.
+    pub fn volume(&self, category: Category) -> u8 {
+        self.volumes[category as usize]
+    }
     pub fn adjust_flight_speed(&mut self, increase: bool) {
         let speed = self.flight_speed.clamp(1, 100);
         self.flight_speed = if increase {
@@ -771,8 +798,7 @@ impl Settings {
     }
     pub fn slider(&self, setting: Setting) -> Option<f32> {
         match setting {
-            Setting::Music => Some(f32::from(self.music) / 100.),
-            Setting::Sound => Some(f32::from(self.sound) / 100.),
+            Setting::Volume(category) => Some(f32::from(self.volume(category)) / 100.),
             Setting::Sensitivity => Some(self.sensitivity),
             Setting::ChatScale => Some(f32::from(self.chat_scale) / 100. - 0.5),
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
@@ -802,8 +828,9 @@ impl Settings {
     pub fn set_slider(&mut self, setting: Setting, value: f32) {
         let value = value.clamp(0., 1.);
         match setting {
-            Setting::Music => self.music = (value * 100.).round() as u8,
-            Setting::Sound => self.sound = (value * 100.).round() as u8,
+            Setting::Volume(category) => {
+                self.volumes[category as usize] = (value * 100.).round() as u8
+            }
             Setting::Sensitivity => self.sensitivity = value,
             Setting::ChatScale => self.chat_scale = 50 + (value * 100.).round() as u8,
             Setting::ChatOpacity => self.chat_opacity = (value * 100.).round() as u8,
@@ -936,22 +963,11 @@ impl Settings {
                 ["Match GUI", "Classic", "Small", "Medium", "Large"][usize::from(self.map_scale)]
             ),
             Renderer => format!("Renderer: {}", self.graphics_backend.label()),
-            Music => format!(
-                "Music: {}",
-                if self.music == 0 {
-                    "OFF".into()
-                } else {
-                    format!("{}%", self.music)
-                }
-            ),
-            Sound => format!(
-                "Sound: {}",
-                if self.sound == 0 {
-                    "OFF".into()
-                } else {
-                    format!("{}%", self.sound)
-                }
-            ),
+            // GuiScreenOptionsSounds (release 1.8.9).
+            Volume(category) => match self.volume(category) {
+                0 => format!("{}: OFF", category.label()),
+                value => format!("{}: {value}%", category.label()),
+            },
             InvertMouse => format!("Invert mouse: {}", on(self.invert_mouse)),
             Sensitivity => match self.sensitivity {
                 0. => "Sensitivity: *yawn*".into(),
@@ -1155,18 +1171,12 @@ impl Settings {
                     .graphics_backend
                     .next(wgpu::Instance::enabled_backend_features())
             }
-            Music => {
-                self.music = if self.music >= 100 {
+            Volume(category) => {
+                let volume = &mut self.volumes[category as usize];
+                *volume = if *volume >= 100 {
                     0
                 } else {
-                    self.music + 10
-                }
-            }
-            Sound => {
-                self.sound = if self.sound >= 100 {
-                    0
-                } else {
-                    self.sound + 10
+                    (*volume + 10).min(100)
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
@@ -1346,8 +1356,7 @@ impl Settings {
                 }
             };
         }
-        number!(music, 100);
-        number!(sound, 100);
+        s.volumes = read_volumes(&values);
         if let Some(value) = values
             .get("mouse_sensitivity")
             .and_then(|v| v.parse::<f32>().ok())
@@ -1630,10 +1639,11 @@ impl Settings {
         values.remove("sensitivity");
         values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
+        for category in Category::ALL {
+            values.insert(category.key().into(), self.volume(category).to_string());
+        }
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(
-            music,
-            sound,
             invert_mouse,
             difficulty,
             fancy,

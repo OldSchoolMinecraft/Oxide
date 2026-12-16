@@ -3,9 +3,112 @@ use crate::{biome::JavaRandom, terrain::Terrain};
 use glam::{DVec3, IVec3};
 use std::sync::OnceLock;
 
+/// Release 1.8.9's SoundCategory, in its order: what each slider of Music & Sound Options
+/// turns down. Master turns down all of the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    Master,
+    Music,
+    Records,
+    Weather,
+    Blocks,
+    Hostile,
+    Neutral,
+    Players,
+    Ambient,
+}
+impl Category {
+    pub const ALL: [Self; 9] = [
+        Self::Master,
+        Self::Music,
+        Self::Records,
+        Self::Weather,
+        Self::Blocks,
+        Self::Hostile,
+        Self::Neutral,
+        Self::Players,
+        Self::Ambient,
+    ];
+    /// SoundCategory.getCategoryName, under which the options file keeps its volume.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Master => "volume_master",
+            Self::Music => "volume_music",
+            Self::Records => "volume_record",
+            Self::Weather => "volume_weather",
+            Self::Blocks => "volume_block",
+            Self::Hostile => "volume_hostile",
+            Self::Neutral => "volume_neutral",
+            Self::Players => "volume_player",
+            Self::Ambient => "volume_ambient",
+        }
+    }
+    /// `soundCategory.*` in 1.8.9's en_US.lang.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Master => "Master Volume",
+            Self::Music => "Music",
+            Self::Records => "Jukebox/Noteblocks",
+            Self::Weather => "Weather",
+            Self::Blocks => "Blocks",
+            Self::Hostile => "Hostile Creatures",
+            Self::Neutral => "Friendly Creatures",
+            Self::Players => "Players",
+            Self::Ambient => "Ambient/Environment",
+        }
+    }
+    /// The category 1.8.9's sounds.json gives the sound Beta calls `name`. Footsteps are
+    /// among the friendly creatures there. A sound it does not have answers to Master alone.
+    pub fn of(name: &str) -> Self {
+        let (group, rest) = name.split_once('.').unwrap_or((name, ""));
+        match group {
+            "ambient" if rest.starts_with("weather.") => Self::Weather,
+            "ambient" | "fireworks" => Self::Ambient,
+            "music" => Self::Music,
+            "note" | "records" => Self::Records,
+            "dig" | "fire" | "liquid" | "tile" => Self::Blocks,
+            "portal" if rest == "travel" => Self::Players,
+            "portal" => Self::Blocks,
+            "step" | "pet" => Self::Neutral,
+            "damage" => Self::Players,
+            "minecart" if rest == "inside" => Self::Players,
+            "minecart" => Self::Neutral,
+            "mob" => {
+                const FRIENDLY: [&str; 11] = [
+                    "bat",
+                    "cat",
+                    "chicken",
+                    "cow",
+                    "horse",
+                    "irongolem",
+                    "pig",
+                    "rabbit",
+                    "sheep",
+                    "villager",
+                    "wolf",
+                ];
+                if FRIENDLY.iter().any(|mob| rest.starts_with(mob)) {
+                    Self::Neutral
+                } else {
+                    Self::Hostile
+                }
+            }
+            "random" => match rest {
+                "break" | "burp" | "drink" | "eat" | "hurt" | "levelup" | "orb" | "pop"
+                | "splash" | "successful_hit" => Self::Players,
+                "bow" | "bowhit" | "drr" => Self::Neutral,
+                // Clicks, doors, chests, anvils, fizzing, glass, fuses and explosions.
+                _ => Self::Blocks,
+            },
+            _ => Self::Master,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sound {
     pub name: String,
+    pub category: Category,
     pub volume: f32,
     pub pitch: f32,
     pub position: DVec3,
@@ -14,10 +117,16 @@ impl Sound {
     pub fn new(name: &str, volume: f32, pitch: f32, position: DVec3) -> Self {
         Self {
             name: name.into(),
+            category: Category::of(name),
             volume,
             pitch,
             position,
         }
+    }
+    /// The sound under another category than its name's, where 1.8.9 has a sound of its own
+    /// for what Beta uses a shared one for.
+    pub fn of(self, category: Category) -> Self {
+        Self { category, ..self }
     }
 }
 
@@ -66,7 +175,13 @@ pub fn block(id: u8, event: BlockEvent, position: DVec3) -> Option<Sound> {
     } else {
         b[key].as_str()?
     };
-    Some(Sound::new(name, volume, pitch, position))
+    let sound = Sound::new(name, volume, pitch, position);
+    Some(match event {
+        // 1.8.9 plays `dig.*` for these, which are the blocks', and as Beta does `step.*`
+        // for the others.
+        BlockEvent::Place | BlockEvent::Break => sound.of(Category::Blocks),
+        BlockEvent::Hit | BlockEvent::Step | BlockEvent::Land => sound,
+    })
 }
 
 pub fn entity(
@@ -92,12 +207,22 @@ pub fn entity(
         }
         _ => return None,
     };
-    Some(Sound::new(
+    let sound = Sound::new(
         name,
         volume,
         (random.float() - random.float()) * 0.2 + 1.,
         position,
-    ))
+    );
+    Some(match kind {
+        // A giant is hurt with the player's sound.
+        crate::entities::Kind::Mob(50..=57) => sound.of(Category::Hostile),
+        _ => sound,
+    })
+}
+
+/// EntityCreeper swelling: the fuse's sound as 1.8.9 has it for a creeper, `creeper.primed`.
+pub fn creeper_fuse(position: DVec3) -> Sound {
+    Sound::new("random.fuse", 1., 0.5, position).of(Category::Hostile)
 }
 
 pub fn walking_block(terrain: &Terrain, feet: DVec3) -> u8 {
