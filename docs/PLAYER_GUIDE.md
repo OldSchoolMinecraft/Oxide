@@ -394,7 +394,7 @@ and the record in a jukebox. Music, the menus' clicks and the mods' own looping 
 than rain are left as they are. Turning it on takes effect for the sounds that start afterwards.
 
 While it is on, its screen has a slider for each part. 100% is as Oxide works it out from the
-blocks around you, and a change is heard at once, in the sounds already playing too:
+blocks around you; Echoes starts there, and the other three start at 200%. A change is heard at once, in the sounds already playing too:
 
 | Slider | What it changes |
 | --- | --- |

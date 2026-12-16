@@ -738,8 +738,13 @@ fn raytraced_audio_is_a_choice_that_is_kept() -> Result<()> {
     );
     assert_eq!(
         options.audio_tuning(),
-        crate::acoustics::Tuning::default(),
-        "as it is worked out to be, until chosen"
+        crate::acoustics::Tuning {
+            muffling: 2.,
+            echoes: 1.,
+            reverb: 2.,
+            length: 2.,
+        },
+        "until chosen"
     );
     for (setting, at, label) in [
         (Setting::RaytracedEchoes, 1., "Echoes: 400%"),
@@ -748,8 +753,9 @@ fn raytraced_audio_is_a_choice_that_is_kept() -> Result<()> {
         (Setting::RaytracedMuffling, 0.75, "Muffling: 150%"),
     ] {
         let before = options.slider(setting).unwrap();
+        let label_before = options.label(setting);
         options.set_slider(setting, before);
-        assert!(options.label(setting).ends_with(": 100%"));
+        assert_eq!(options.label(setting), label_before);
         options.set_slider(setting, at);
         assert_eq!(options.label(setting), label);
         assert_eq!(options.slider(setting), Some(at));

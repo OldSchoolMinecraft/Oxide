@@ -688,9 +688,10 @@ impl Default for Settings {
             dropped_items_3d: false,
             raytraced_audio: false,
             raytraced_echoes: 100,
-            raytraced_reverb: 100,
-            raytraced_length: 100,
-            raytraced_muffling: 100,
+            // As worked out, the ringing is often hard to hear and walls let much through.
+            raytraced_reverb: 200,
+            raytraced_length: 200,
+            raytraced_muffling: 200,
             voice_chat: true,
             voice_push_to_talk: true,
             voice_threshold: 40,
