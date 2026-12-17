@@ -1331,4 +1331,23 @@ fn the_folded_halves_of_blockbenchs_player_are_bends() {
     assert!(drawn.dot(filed).abs() > 0.99999, "{drawn:?} {filed:?}");
     // The halves' other channels, the items and a head that folds have no like here.
     assert_eq!(clip.tracks().len(), 6);
+
+    // The same halves written inside their bones, as the bend.
+    let text = r#"{"animations": {"hips": {"bones": {
+        "right_arm": {"bend": {
+            "rotation": {"0": {"post": [0, 0, 0]}, "0.25": {"post": [-72.5, 0, 0]}},
+            "position": {"0": {"vector": [0, 0, 0]}},
+            "scale": {"0": {"vector": [1, 1, 1]}}
+        }},
+        "left_leg": {"bend": {"rotation": {"0.25": {"post": [17.5, 0, 0]}}}},
+        "torso": {"bend": {"rotation": [20, 0, 0]}},
+        "left_arm": {"bend": {"position": {"0": {"vector": [0, 3, 0]}}}}
+    }}}}"#;
+    let clip = Clip::parse("hips", text).unwrap();
+    let bend = |bone: Bone| clip.value_at(Target::Bone(bone), Channel::Bend, 5.);
+    assert_eq!(bend(Bone::RightArm), [72.5, 0., 0.]);
+    assert_eq!(bend(Bone::LeftLeg), [17.5, 0., 0.]);
+    assert_eq!(bend(Bone::Torso), [20., 0., 0.]);
+    // A half that only moves does not fold.
+    assert_eq!(clip.tracks().len(), 3);
 }

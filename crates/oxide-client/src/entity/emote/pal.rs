@@ -24,7 +24,8 @@
 //!   has them, lean the fold to the side (the hinge's turn here) and twist the lower half.
 //! - Blockbench's bending player has the folded halves as bones of their own, under the
 //!   others (`right_arm_bend`, `torso_bend`): the rotation of one is its bone's bend here, the
-//!   turn of the half itself. What else such a bone does has no like here.
+//!   turn of the half itself. What else such a bone does has no like here. Some files write
+//!   that bone inside its own, as the `bend` (`"bend": {"rotation": {...}}`): the same turn.
 //! - The head's rotation there replaces where the player looks.
 //! - `"loop": "hold_on_last_frame"` is a clip that holds here, and is walked about with.
 //! - An easing there shapes the way into its keyframe, as here; the named curves become the
@@ -566,13 +567,26 @@ fn animation_clip(
             ]
         };
         for &(field, channel, from) in fields {
-            if bone_channels[field].is_null() || !channel.fits(target) {
+            let mut keyed = &bone_channels[field];
+            let mut from = from;
+            // A bend that is the folded half written out as a bone, with channels of its own.
+            if channel == Channel::Bend && from == Source::Bone && keyed.is_object() {
+                let own = ["rotation", "position", "scale"];
+                if own.iter().any(|field| !keyed[*field].is_null()) {
+                    keyed = &keyed["rotation"];
+                    from = Source::Half;
+                }
+            }
+            if keyed.is_null() || !channel.fits(target) {
                 continue;
             }
             // A half's rotation is three numbers as any rotation is.
-            let kind = if half { Channel::Rot } else { channel };
-            let frames =
-                frames(&bone_channels[field], kind).with_context(|| format!("{name}'s {field}"))?;
+            let kind = if from == Source::Half {
+                Channel::Rot
+            } else {
+                channel
+            };
+            let frames = frames(keyed, kind).with_context(|| format!("{name}'s {field}"))?;
             let known = channels
                 .iter()
                 .any(|(t, c, _, _)| (*t, *c) == (target, channel));
