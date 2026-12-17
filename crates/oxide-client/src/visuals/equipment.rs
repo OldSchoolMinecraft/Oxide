@@ -42,6 +42,8 @@ pub fn hand_transform(stack: ItemStack, player: bool) -> Mat4 {
     }
 }
 pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f32) {
+    // A lamp whose light a mod has coloured shines held or worn as it does placed.
+    let brightness = crate::mesh::own_light(stack.id, brightness);
     if stack.id == 0
         || (stack.id < 256 && crate::registry::block(stack.id as u8).is_none())
         || (stack.id >= 256 && crate::hud::item_tile(stack).is_none())

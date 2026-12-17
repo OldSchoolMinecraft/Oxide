@@ -107,8 +107,20 @@ pub fn set_looks(looks: Option<Looks>) -> bool {
     changed
 }
 
-/// Whether a block's light has a colour (`oxide.blocks.glow`): then, dropped or held, it is lit
-/// by its own light as it is where it stands.
+/// The light an item is drawn in: that of where it is, or, for a block whose light a mod has
+/// coloured, its own if that is more, as it is where it stands: dropped, held by anyone or
+/// worn.
+pub fn own_light(item: u16, brightness: f32) -> f32 {
+    match u8::try_from(item) {
+        Ok(block) if lamp_glows(block) => {
+            let own = crate::lighting::properties(block).emission;
+            brightness.max(crate::lighting::display_brightness(own, 0))
+        }
+        _ => brightness,
+    }
+}
+
+/// Whether a block's light has a colour (`oxide.blocks.glow`).
 pub fn lamp_glows(id: u8) -> bool {
     looks().is_some_and(|looks| {
         (0..16).any(|state| looks.glows[usize::from(id) * 16 + state].is_some())

@@ -37,9 +37,9 @@ It needs the mod API 0.8 (`oxide.blocks.halo`).
   sunrise and sunset (with Better Night Sky, its own sun, moon, stars and planets), and the
   eyes of spiders. Snow and white wool do not, however bright. What stands in front of a light
   hides its halo, clouds and rain the sky's.
-- **Lamps shine wherever they are.** Glowstone, a torch or a jack o'lantern held in the hand or
-  lying on the ground is lit by its own light, as it is where it stands, and its burning part
-  glows.
+- **Lamps shine wherever they are.** Glowstone, a torch or a jack o'lantern in your hand, lying
+  on the ground, or held or worn by you in third person, by another player or by a mob, is lit
+  by its own light, as it is where it stands, and its burning part glows.
 - **It follows texture packs.** What glows of a tile is worked out from the pack's own picture.
 
 | Block | Colour |

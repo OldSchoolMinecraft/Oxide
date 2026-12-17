@@ -1201,6 +1201,96 @@ fn the_sky_eyes_and_held_lamps_glow() -> Result<()> {
         "dropped: {before} before, {after} now"
     );
 
+    // Glowstone and a torch dropped, and held by another player, at night: they shine, and
+    // glow with a halo.
+    for (name, item) in [("glowstone", 89_u16), ("torch", 50)] {
+        let stack = crate::inventory::ItemStack {
+            id: item,
+            count: 1,
+            damage: 0,
+        };
+        let mut others = Entities::default();
+        others.apply(
+            Update::Spawn {
+                id: 3,
+                kind: Kind::Item {
+                    id: item as i16,
+                    damage: 0,
+                    count: 1,
+                },
+                position: glam::DVec3::new(3.5, 64.1, 2.5),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Metadata::new(),
+            },
+            now,
+        )?;
+        others.apply(
+            Update::Spawn {
+                id: 4,
+                kind: Kind::Player("Alex".into()),
+                position: glam::DVec3::new(5.5, 64., 5.5),
+                yaw: 135_f32.to_radians(),
+                pitch: 0.,
+                metadata: Metadata::new(),
+            },
+            now,
+        )?;
+        others.apply(
+            Update::Equipment {
+                id: 4,
+                slot: 0,
+                stack: Some(stack),
+            },
+            now,
+        )?;
+        let mut shot = |way: Way, halo| -> Result<RgbaImage> {
+            let mut renderer = draw(&mut scene, &atlas, size, 18_000, way)?;
+            let (glows, _) = better_light()?;
+            if way == Way::New {
+                renderer.set_glow(Some(look(&glows, halo)), &atlas);
+                renderer.wait_for_glow();
+                crate::mesh::set_looks(crate::mesh::Looks::new([], glows));
+            }
+            let mut camera = Camera::new(&scene.terrain);
+            camera.look_at(Vec3::new(1.5, 65.6, 0.5), Vec3::new(4.5, 64.6, 4.));
+            let origin = camera.precise_position();
+            let mesh = crate::entity_mesh::build_world_view(
+                &others,
+                now,
+                0.,
+                Some(&scene.terrain),
+                origin,
+                camera.forward(),
+            );
+            crate::mesh::set_looks(None);
+            renderer.replace_relative_entities(&mesh, origin);
+            stop_clouds(&mut renderer);
+            renderer.update_camera(&camera);
+            renderer.capture_image()
+        };
+        let brightest = |picture: &RgbaImage| {
+            let mut values: Vec<u32> = picture
+                .pixels()
+                .map(|pixel| u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]))
+                .collect();
+            // A torch is a few pixels: its brightest one.
+            values.sort_unstable();
+            values[values.len() - 1]
+        };
+        let plain = shot(Way::Off, None)?;
+        let quiet = shot(Way::New, NONE)?;
+        let glowing = shot(Way::New, halo_with_sky(0.))?;
+        glowing.save(dir.join(format!("held-by-another-and-dropped-{name}.png")))?;
+        let (before, after) = (brightest(&plain), brightest(&quiet));
+        let halo = halo_pixels(&quiet, &glowing);
+        println!(
+            "{name} dropped and held by another: brightest {before} before, {after} now; a halo over {halo} pixels"
+        );
+        anyhow::ensure!(after > before + 100, "{name}: {before} before, {after} now");
+        anyhow::ensure!(halo > 300, "{name}: a halo over {halo} pixels");
+    }
+
     // Glowstone, a torch and a jack o'lantern in the hand at night: as bright as placed, and
     // with a halo.
     // A jack o'lantern is held side on: its face, all that glows of it, is not seen.

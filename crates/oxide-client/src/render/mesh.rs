@@ -12,7 +12,9 @@ pub use greedy::GreedyStats;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no mods
 mod looks;
 #[cfg(not(target_arch = "wasm32"))]
-pub use looks::{BlockShape, Looks, ShapeBox, lamp_glows, set_looks};
+pub use looks::{BlockShape, Looks, ShapeBox, set_looks};
+// What an item is drawn in: the browser has it too, without mods to colour any light.
+pub use looks::own_light;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

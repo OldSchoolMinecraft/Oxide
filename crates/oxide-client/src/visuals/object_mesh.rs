@@ -414,16 +414,10 @@ pub fn append_entity(
         ArrowLook::append(&mut look, mesh, entity, terrain, pos, turn);
         return true;
     }
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut brightness = terrain.map_or(1., |t| crate::lighting::entity_brightness(t, entity));
     // A lamp whose light a mod has coloured shines dropped as it does placed, by its own light.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Kind::Item { id, .. } = entity.kind
-        && let Ok(block) = u8::try_from(id)
-        && crate::mesh::lamp_glows(block)
-    {
-        let own = crate::lighting::properties(block).emission;
-        brightness = brightness.max(crate::lighting::display_brightness(own, 0));
+    if let Kind::Item { id, .. } = entity.kind {
+        brightness = crate::mesh::own_light(u16::try_from(id).unwrap_or(0), brightness);
     }
     if entity.drop_motion.landed && matches!(entity.kind, Kind::Object { kind: 70 | 71 }) {
         return true;
