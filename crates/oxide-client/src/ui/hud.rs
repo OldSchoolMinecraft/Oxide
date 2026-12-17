@@ -812,8 +812,9 @@ const HAT: [f32; 2] = [40., 8.];
 /// Release 1.6.4's GuiIngame.renderGameOverlay player list, as long as List Players is held:
 /// columns of at most twenty, each player on a faint band in a dark box at the top of the screen,
 /// with their head before their name as later releases have it, and their connection's bars at
-/// the end of the band. An Oxide player has the Oxide mark before their name, and a player with a
-/// name of their own in chat is listed by it. Beta servers send no list, so without a Hydra
+/// the end of the band. An Oxide player has the Oxide mark at the start of the band, before their
+/// head; every band keeps that place, so the heads stand in a column. A player with a name of
+/// their own in chat is listed by it. Beta servers send no list, so without a Hydra
 /// server's there are only the players in view, no bars, and the list says so under the box.
 pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
     let list = &tab.list;
@@ -847,24 +848,25 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
         let x = left + (i % columns) as f32 * column;
         let y = top + (i / columns) as f32 * 9.;
         b.alpha([x, y, column - 1., 8.], [1.; 3], 32. / 255.);
-        draw_head(b, x, y, tab.heads.get(i).copied().flatten());
+        if player.oxide() {
+            b.text(&OXIDE_MARK.to_string(), x, y, [1.; 3]);
+        }
+        draw_head(b, x + MARK_WIDTH, y, tab.heads.get(i).copied().flatten());
         let name = if player.display_name.is_empty() {
             &player.name
         } else {
             &player.display_name
         };
-        let mut shown = if player.oxide() {
-            format!("{OXIDE_MARK} {name}")
-        } else {
-            name.clone()
-        };
-        while b.width(&shown) > column - 10. - bars && shown.pop().is_some() {
+        // The mark's place, the head and a pixel: the name begins seventeen pixels in.
+        let indent = MARK_WIDTH + 9.;
+        let mut shown = name.clone();
+        while b.width(&shown) > column - 1. - indent - bars && shown.pop().is_some() {
             // A colour code cut in half is no letter.
             if shown.ends_with('\u{a7}') {
                 shown.pop();
             }
         }
-        b.text(&shown, x + 9., y, [1.; 3]);
+        b.text(&shown, x + indent, y, [1.; 3]);
         if list.complete {
             draw_ping(b, x + column - 12., y, player.ping);
         }
