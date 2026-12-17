@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "better-leaves",
+  "name": "Better Leaves",
+  "version": "1.1.0",
+  "authors": ["skidcode (Falling Leaves u1 for Beta 1.7.3, a ModLoader mod)", "Oxide (this port)"],
+  "description": "The trees are bushier: every leaf block grows past its edges, and leaves drift down from them.",
+  "api": "0.7",
+  "entry": "scripts/main.luau",
+  "uses": ["world.read", "world.draw"]
+}

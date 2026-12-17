@@ -1491,13 +1491,13 @@ fn dark_world(reach: i32) -> std::sync::Arc<crate::modding::mod_events::WorldVie
 }
 
 #[test]
-fn the_falling_leaves_port_draws_bushes_and_drops_leaves() {
+fn the_better_leaves_port_draws_bushes_and_drops_leaves() {
     use crate::modding::mod_events::FREE_TILES;
-    let (root, mut host) = bundled("host-falling-leaves", "falling-leaves");
+    let (root, mut host) = bundled("host-better-leaves", "better-leaves");
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("Falling Leaves", "1.0.1", &Status::Enabled),
+        ("Better Leaves", "1.1.0", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );
@@ -1518,18 +1518,20 @@ fn the_falling_leaves_port_draws_bushes_and_drops_leaves() {
         assert!(slot.rgba.chunks(4).any(|pixel| pixel[3] != 0));
     }
     assert!(host.take_tiles().is_none(), "taken once");
-    // Better Leaves' model, with spruce on its own texture.
+    // The bushy textures are the cross's alone, with spruce on its own; the faces keep the
+    // game's.
     let models = host.take_models().expect("the mod set a model");
     let model = models[&18];
     let mut expected = [Some(FREE_TILES[0]); 16];
     for metadata in [1, 5, 9, 13] {
         expected[metadata] = Some(FREE_TILES[1]);
     }
-    assert_eq!(model.tiles, expected);
+    assert_eq!(model.tiles, [None; 16]);
     assert!(model.cube && model.rotate && model.hide_enclosed);
     assert_eq!(
         model.cross,
         Some(crate::mesh::Cross {
+            tiles: expected,
             size: 0.77,
             jitter: [0.45, 0.3, 0.45],
             shade: 0.85,
@@ -1563,7 +1565,7 @@ fn the_falling_leaves_port_draws_bushes_and_drops_leaves() {
         host.display_ticks(&hits);
         leaves.extend(host.take_particles());
     }
-    healthy_mod(&mut host, "falling-leaves");
+    healthy_mod(&mut host, "better-leaves");
     assert!(host.wants_world());
     // About 120 of 15360; far from none and far from all.
     assert!(leaves.len() > 40 && leaves.len() < 400, "{}", leaves.len());
@@ -1609,7 +1611,7 @@ fn the_falling_leaves_port_draws_bushes_and_drops_leaves() {
     assert!(host.take_particles().is_empty());
 
     // Switched off, the game is given the atlas and the leaves back.
-    assert!(host.set_enabled("falling-leaves", false).is_ok());
+    assert!(host.set_enabled("better-leaves", false).is_ok());
     assert_eq!(host.take_tiles(), Some(Vec::new()));
     assert_eq!(host.take_models(), Some(BTreeMap::new()));
     assert!(host.watched_blocks().is_none());

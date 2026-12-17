@@ -143,6 +143,27 @@ fn tile(value: f64) -> mlua::Result<u8> {
     Ok(value as u8)
 }
 
+/// The tiles a model or its cross names, by the block's metadata: `tile` for all of them,
+/// `tiles` for some over it, and `usual` where neither names one.
+fn model_tiles(table: &Table, usual: [Option<u8>; 16]) -> mlua::Result<[Option<u8>; 16]> {
+    let mut tiles = usual;
+    if let Some(all) = table.get::<Option<f64>>("tile")? {
+        tiles = [Some(tile(all)?); 16];
+    }
+    if let Some(by_metadata) = table.get::<Option<Table>>("tiles")? {
+        for pair in by_metadata.pairs::<f64, f64>() {
+            let (metadata, value) = pair?;
+            if metadata.fract() != 0. || !(0. ..=15.).contains(&metadata) {
+                return Err(mlua::Error::runtime(
+                    "a model's tiles are named by metadata, from 0 to 15",
+                ));
+            }
+            tiles[metadata as usize] = Some(tile(value)?);
+        }
+    }
+    Ok(tiles)
+}
+
 fn model(id: u8, table: &Table) -> mlua::Result<BlockModel> {
     let block = crate::registry::block(id).expect("checked by block_id");
     let unit = |bounds: &crate::geometry::BoundingBox| {
@@ -160,21 +181,7 @@ fn model(id: u8, table: &Table) -> mlua::Result<BlockModel> {
             "block {id} is not a whole cube: only whole cubes can be given a model"
         )));
     }
-    let mut tiles = [None; 16];
-    if let Some(all) = table.get::<Option<f64>>("tile")? {
-        tiles = [Some(tile(all)?); 16];
-    }
-    if let Some(by_metadata) = table.get::<Option<Table>>("tiles")? {
-        for pair in by_metadata.pairs::<f64, f64>() {
-            let (metadata, value) = pair?;
-            if metadata.fract() != 0. || !(0. ..=15.).contains(&metadata) {
-                return Err(mlua::Error::runtime(
-                    "a model's tiles are named by metadata, from 0 to 15",
-                ));
-            }
-            tiles[metadata as usize] = Some(tile(value)?);
-        }
-    }
+    let tiles = model_tiles(table, [None; 16])?;
     let cross = match table.get::<Option<Table>>("cross")? {
         Some(cross) => {
             let number = |key: &str, default: f64, low: f64, high: f64| -> mlua::Result<f32> {
@@ -197,6 +204,7 @@ fn model(id: u8, table: &Table) -> mlua::Result<BlockModel> {
                 None => [0.; 3],
             };
             Some(Cross {
+                tiles: model_tiles(&cross, tiles)?,
                 size: number("size", 0.5, 0.05, 1.5)?,
                 jitter: jitter.map(|value| if value.is_finite() { value } else { 0. }),
                 shade: number("shade", 1., 0., 1.)?,

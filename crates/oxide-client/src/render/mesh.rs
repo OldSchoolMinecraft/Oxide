@@ -163,6 +163,8 @@ pub struct BlockModel {
 /// Two upright planes crossing on a block's diagonals.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cross {
+    /// The planes' tile by the block's metadata; `None` is the block's own.
+    pub tiles: [Option<u8>; 16],
     /// How far the planes reach from their centre along each axis; 0.5 is the block's side.
     pub size: f32,
     /// How far the centre may be moved from the block's, in all, along each axis: the
@@ -669,8 +671,16 @@ fn same_look_with(
     }
     // A mod's model may name a tile for one metadata and not another, and its light a
     // colour.
-    let tile = |id: u8, state: u8| model(id).map(|model| model.tiles[usize::from(state & 15)]);
-    tile(a, a_state) == tile(b, b_state)
+    let tiles = |id: u8, state: u8| {
+        let state = usize::from(state & 15);
+        model(id).map(|model| {
+            (
+                model.tiles[state],
+                model.cross.map(|cross| cross.tiles[state]),
+            )
+        })
+    };
+    tiles(a, a_state) == tiles(b, b_state)
         && colors.is_none_or(|colors| colors.get(a, a_state) == colors.get(b, b_state))
 }
 
@@ -1548,7 +1558,7 @@ impl Mesh {
         let (shade, tile) = Vertex::gpu_lit(
             1.,
             [terrain.brightness_sample(pos, id); 4],
-            u32::from(tile_override.unwrap_or(own_tile)),
+            u32::from(cross.tiles[usize::from(state & 15)].unwrap_or(own_tile)),
         );
         // From the block's own corner.
         let center = glam::Vec3::splat(0.5)

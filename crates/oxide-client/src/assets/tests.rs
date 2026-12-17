@@ -399,6 +399,62 @@ fn pack_text_reads_windows_section_signs() {
     assert_eq!(pack_text("§eUTF-8 é".as_bytes()), "§eUTF-8 é");
 }
 
+/// A mod's picture finer than the atlas's tiles keeps its pixels: the atlas grows, with every
+/// other tile looking as it did, and is as it was when the mod's tiles are gone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_atlas_grows_for_a_mods_finer_picture_and_shrinks_back() -> Result<()> {
+    use crate::modding::mod_events::TileSlot;
+    let root = test_root("mod-fine-tiles")?;
+    let pack = root.join("pack.zip");
+    let strip = RgbaImage::from_fn(16, 32, |x, y| Rgba([x as u8, y as u8, 7, 255]));
+    synthetic_zip(&pack, &[("custom_terrain_3.png", png(&strip)?)])?;
+    let checks = |side: u32| TileSlot {
+        tile: 136,
+        width: side,
+        height: side,
+        rgba: std::sync::Arc::new(
+            (0..side * side)
+                .flat_map(|i| [(i % side) as u8, (i / side) as u8, 0, 255])
+                .collect(),
+        ),
+        pack: None,
+    };
+    let native = Atlas::preview().with_pack(&pack)?;
+    assert_eq!((native.pixels.width(), native.animations.len()), (256, 1));
+    // As fine as its picture, and no finer than 64 pixels a tile.
+    for (picture, side) in [(8, 16), (16, 16), (32, 32), (64, 64), (256, 64)] {
+        let mut atlas = native.clone();
+        let mut drawing = crate::app::mods::Drawing::default();
+        drawing.set_tiles(vec![checks(picture)]);
+        drawing.paint(&mut atlas, None);
+        assert_eq!(atlas.pixels.dimensions(), (side * 16, side * 16));
+        let scale = side / 16;
+        for (x, y, pixel) in atlas.pixels.enumerate_pixels() {
+            if (x / side, y / side) == (136 % 16, 136 / 16) {
+                if picture == side {
+                    assert_eq!(pixel.0, [(x % side) as u8, (y % side) as u8, 0, 255]);
+                }
+            } else {
+                assert_eq!(pixel, native.pixels.get_pixel(x / scale, y / scale));
+            }
+        }
+        // The pack's animations are written over the atlas: they have its tiles' size.
+        assert_eq!(atlas.animations[0].size(), side);
+        assert_eq!(
+            atlas.animations[0].frame(1).len() as u32,
+            side * side * 4,
+            "two frames still"
+        );
+        assert_eq!(atlas.animations[0].frame(1)[..4], [0, 16, 7, 255]);
+        drawing.unpaint(&mut atlas);
+        assert_eq!(atlas.pixels, native.pixels);
+        assert_eq!(atlas.animations[0].size(), 16);
+    }
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
 /// A mod's atlas tiles take the texture pack's own pictures where the tile names a file of
 /// the pack and the pack has it, as ModLoader read a mod's textures through the pack.
 #[cfg(not(target_arch = "wasm32"))]
@@ -452,8 +508,10 @@ fn mods_tiles_are_painted_from_the_pack_where_it_has_them() -> Result<()> {
             side,
         )
         .to_image()
-        .pixels()
-        .map(|pixel| pixel.0)
+        .enumerate_pixels()
+        // One for each of the sixteen by sixteen, however fine the atlas has become.
+        .filter(|(x, y, _)| x % (side / 16) == 0 && y % (side / 16) == 0)
+        .map(|(_, _, pixel)| pixel.0)
         .collect();
         colours.dedup();
         colours

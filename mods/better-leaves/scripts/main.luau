@@ -1,9 +1,9 @@
 --!strict
--- Falling Leaves: leaves drift down from the trees, and leaf blocks are drawn bushier.
+-- Better Leaves: leaf blocks are drawn bushier, and leaves drift down from the trees.
 --
--- A port of mod_FallingLeaves (net.skidcode.gh.fallingleaves) for Beta 1.7.3. The numbers
--- here are the original's: BlockLeavesBase.randomDisplayTick for when a leaf falls,
--- LeafParticle for how, and RenderUtils.renderBetterLeaves for the bushes.
+-- A port of Falling Leaves, mod_FallingLeaves (net.skidcode.gh.fallingleaves) for Beta
+-- 1.7.3. The numbers here are the original's: BlockLeavesBase.randomDisplayTick for when a
+-- leaf falls, LeafParticle for how, and RenderUtils.renderBetterLeaves for the bushes.
 
 local LEAVES = 18
 
@@ -51,12 +51,17 @@ function mod.init()
 	end
 
 	-- BlockLeaves.getBlockTextureFromSideAndMetadata: spruce where the kind (the low two
-	-- bits) is 1, the oak texture for everything else, birch included.
+	-- bits) is 1, the oak texture for everything else, birch included. Unlike the
+	-- original, only the crossed planes take them: the block's faces keep the game's.
 	oxide.blocks.model(LEAVES, {
-		tile = oak,
-		tiles = { [1] = spruce, [5] = spruce, [9] = spruce, [13] = spruce },
 		rotate = true,
-		cross = { size = 0.77, jitter = { 0.45, 0.3, 0.45 }, shade = 0.85 },
+		cross = {
+			tile = oak,
+			tiles = { [1] = spruce, [5] = spruce, [9] = spruce, [13] = spruce },
+			size = 0.77,
+			jitter = { 0.45, 0.3, 0.45 },
+			shade = 0.85,
+		},
 		hide_enclosed = true,
 	})
 

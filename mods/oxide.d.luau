@@ -76,8 +76,8 @@ export type BlockModel = {
 	cube: boolean?,
 	-- Each block's faces are turned by a number of quarter turns its position chooses, so that a wall of them does not repeat. Off if left out.
 	rotate: boolean?,
-	-- Two upright planes crossing on the block's diagonals, drawn from the same tile and tinted as the block is. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1.
-	cross: { size: number?, jitter: { number }?, shade: number? }?,
+	-- Two upright planes crossing on the block's diagonals, tinted as the block is. `tile` and `tiles` are what they are drawn from, named as the model's own are; the model's if left out, so `cross = { tile = bushy }` alone keeps the faces as the game has them. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1.
+	cross: { tile: number?, tiles: { [number]: number }?, size: number?, jitter: { number }?, shade: number? }?,
 	-- A block with one of its own kind or an opaque cube on all six sides is not drawn at all. Off if left out.
 	hide_enclosed: boolean?,
 }
@@ -620,7 +620,7 @@ declare oxide: {
 		text: (path: string) -> string,
 		-- What a `.json` file under the pack's `assets/` holds, as tables.
 		json: (path: string) -> any,
-		-- Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops.
+		-- Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, which grows to the picture's, up to 64 pixels a side, where the player's textures are coarser; the picture itself is 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops.
 		tile: (path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number,
 	},
 	world: {

@@ -59,6 +59,11 @@ pub(crate) struct Drawing {
     /// The atlas tiles the mods have filled, and what the atlas held there before.
     tiles: Vec<mod_events::TileSlot>,
     saved_tiles: Vec<(u8, image::RgbaImage)>,
+    /// The atlas and its animations as they were, while it is enlarged for the mods' tiles.
+    native_atlas: Option<(
+        image::RgbaImage,
+        Vec<crate::texture_animation::PackAnimation>,
+    )>,
     /// The clouds of the weather a mod has put in the game's place, while one has.
     weather: Option<crate::modding::mod_weather::CloudVolume>,
     /// That weather where the camera is, when it was last worked out, and how much it
@@ -84,6 +89,10 @@ const MOD_WORLD_REACH: i32 = 10;
 #[cfg(not(target_arch = "wasm32"))]
 const MOD_WORLD_AGE: Duration = Duration::from_millis(50);
 
+/// The side in pixels up to which the atlas's tiles are enlarged for a mod's picture.
+#[cfg(not(target_arch = "wasm32"))]
+const MOD_TILE_SIDE: u32 = 64;
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Drawing {
     /// The atlas tiles the mods have filled now. `paint` puts them into an atlas.
@@ -94,11 +103,12 @@ impl Drawing {
     /// Paints the mods' tiles into a terrain atlas that has none of them: a texture pack
     /// just loaded, or the game's own after `unpaint`. `pack` is the texture pack in use,
     /// whose own pictures take the place of the mods' where a tile names one and the pack
-    /// has it.
+    /// has it. A picture finer than the atlas's tiles is not shrunk to them: the whole atlas
+    /// is enlarged, each texel to a square of its own colour, up to `MOD_TILE_SIDE`.
     pub(crate) fn paint(&mut self, atlas: &mut assets::Atlas, pack: Option<&std::path::Path>) {
         self.saved_tiles.clear();
-        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
-        if width == 0 || height == 0 {
+        self.native_atlas = None;
+        if atlas.pixels.width() < 16 || atlas.pixels.height() < 16 {
             return;
         }
         let wanted: Vec<&str> = self
@@ -111,6 +121,7 @@ impl Drawing {
             _ => vec![None; wanted.len()],
         };
         let mut from_pack = wanted.iter().zip(from_pack);
+        let mut pictures = Vec::with_capacity(self.tiles.len());
         for slot in &self.tiles {
             // The same part of the pack's file as of the mod's own, whatever its size.
             let replaced = slot.pack.as_ref().and_then(|pack| {
@@ -136,13 +147,45 @@ impl Drawing {
             }) else {
                 continue;
             };
-            let (x, y) = (
-                u32::from(slot.tile % 16) * width,
-                u32::from(slot.tile / 16) * height,
+            pictures.push((slot.tile, picture));
+        }
+
+        let side = atlas.pixels.width() / 16;
+        let finest = pictures
+            .iter()
+            .map(|(_, picture)| picture.width().max(picture.height()))
+            .max()
+            .unwrap_or(0);
+        let mut factor = 1;
+        while side * factor < finest && side * factor * 2 <= MOD_TILE_SIDE {
+            factor *= 2;
+        }
+        if factor > 1 {
+            let enlarged = image::imageops::resize(
+                &atlas.pixels,
+                atlas.pixels.width() * factor,
+                atlas.pixels.height() * factor,
+                image::imageops::FilterType::Nearest,
             );
-            if !self.saved_tiles.iter().any(|(tile, _)| *tile == slot.tile) {
+            let animations = atlas
+                .animations
+                .iter()
+                .map(|animation| animation.enlarged(factor))
+                .collect();
+            self.native_atlas = Some((
+                std::mem::replace(&mut atlas.pixels, enlarged),
+                std::mem::replace(&mut atlas.animations, animations),
+            ));
+        }
+
+        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
+        for (tile, picture) in pictures {
+            let (x, y) = (u32::from(tile % 16) * width, u32::from(tile / 16) * height);
+            if self.native_atlas.is_none()
+                && !self.saved_tiles.iter().any(|(saved, _)| *saved == tile)
+            {
                 let under = image::imageops::crop_imm(&atlas.pixels, x, y, width, height);
-                self.saved_tiles.push((slot.tile, under.to_image()));
+                self.saved_tiles.push((tile, under.to_image()));
             }
             let fitted = image::imageops::resize(
                 &picture,
@@ -154,8 +197,12 @@ impl Drawing {
         }
     }
 
-    /// Puts back what the atlas held under the mods' tiles.
-    fn unpaint(&mut self, atlas: &mut assets::Atlas) {
+    /// Puts back what the atlas held under the mods' tiles, at the size it had.
+    pub(crate) fn unpaint(&mut self, atlas: &mut assets::Atlas) {
+        if let Some((pixels, animations)) = self.native_atlas.take() {
+            atlas.pixels = pixels;
+            atlas.animations = animations;
+        }
         let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
         for (tile, under) in self.saved_tiles.drain(..) {
             image::imageops::replace(

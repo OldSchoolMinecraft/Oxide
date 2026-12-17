@@ -1009,13 +1009,13 @@ fn dropped_items_render_flat_and_3d() -> Result<()> {
     Ok(())
 }
 
-/// The Falling Leaves mod from `mods/`, run by the real mod host: a tree as the game draws
+/// The Better Leaves mod from `mods/`, run by the real mod host: a tree as the game draws
 /// it and as the mod does, with the leaves it drops, for looking at. The pictures go to
-/// `.local/screenshots/falling-leaves/`. It sets the mesher's block models, which every
+/// `.local/screenshots/better-leaves/`. It sets the mesher's block models, which every
 /// mesh in the process reads: run it by itself.
 #[test]
-#[ignore = "GPU: captures the Falling Leaves mod's bushes and leaves; run it by itself"]
-fn falling_leaves_mod_renders() -> Result<()> {
+#[ignore = "GPU: captures the Better Leaves mod's bushes and leaves; run it by itself"]
+fn better_leaves_mod_renders() -> Result<()> {
     use crate::modding::{mod_events::HostView, mod_host::ModHost};
     use glam::{DVec3, IVec3, Vec3};
     // With OXIDE_TEST_PACK naming a texture pack, as that pack draws it.
@@ -1024,9 +1024,8 @@ fn falling_leaves_mod_renders() -> Result<()> {
         Some(pack) => vanilla_test_atlas()?.with_pack(pack)?,
         None => vanilla_test_atlas()?,
     };
-    let root =
-        std::env::temp_dir().join(format!("oxide-gpu-falling-leaves-{}", std::process::id()));
-    let installed = root.join("mods/local/falling-leaves");
+    let root = std::env::temp_dir().join(format!("oxide-gpu-better-leaves-{}", std::process::id()));
+    let installed = root.join("mods/local/better-leaves");
     fn copy(source: &Path, target: &Path) -> Result<()> {
         std::fs::create_dir_all(target)?;
         for entry in std::fs::read_dir(source)?.flatten() {
@@ -1040,7 +1039,7 @@ fn falling_leaves_mod_renders() -> Result<()> {
         Ok(())
     }
     copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/falling-leaves"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/better-leaves"),
         &installed,
     )?;
     let mut host = ModHost::new(root.join("mods"), None, Vec::new());
@@ -1078,9 +1077,9 @@ fn falling_leaves_mod_renders() -> Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.local/screenshots")
         .join(if pack.is_some() {
-            "falling-leaves-pack"
+            "better-leaves-pack"
         } else {
-            "falling-leaves"
+            "better-leaves"
         });
     std::fs::create_dir_all(&dir)?;
 
@@ -1115,6 +1114,13 @@ fn falling_leaves_mod_renders() -> Result<()> {
         .filter(|(a, b)| a != b)
         .count();
     anyhow::ensure!(changed > 5_000, "the mod changed {changed} pixels");
+    // Its textures are drawn whole, in an atlas enlarged for them, and the lawn in front of
+    // the trees is to the pixel what it was.
+    anyhow::ensure!(atlas.pixels.width() >= 32 * 16);
+    anyhow::ensure!(
+        (400..480).all(|y| (0..854).all(|x| plain.get_pixel(x, y) == modded.get_pixel(x, y))),
+        "the lawn changed"
+    );
 
     // The leaves it drops: the display ticks of every leaf block, until some have fallen.
     let mut chunks = std::collections::BTreeMap::new();

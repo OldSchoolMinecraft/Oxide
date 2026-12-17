@@ -20,8 +20,8 @@ description says what comes of it.
 Nine mods are in this repository's `mods/` folder, to install or to read: `leowflows`, which
 lets the player fly as in Creative by pressing jump twice, in any game mode, and sprint;
 `toggle-sneak`, a small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
-API; `cave-sounds`, which reads blocks and light and plays a sound; `falling-leaves`,
-which gives leaf blocks a model of its own and drops particles from them; `better-light`,
+API; `cave-sounds`, which reads blocks and light and plays a sound; `better-leaves`,
+which grows leaf blocks past their edges and drops particles from them; `better-light`,
 which colours the light of torches and lava; `better-weather`, which puts clouds with
 depth and rain of its own in the game's place and plays a sound from its own pack;
 `better-night-sky`, which puts the real stars in the sky and moves a sun, a moon and
@@ -312,12 +312,11 @@ local LEAVES = 18
 local bushy = oxide.assets.tile("bushy.png")
 local leaf = oxide.assets.tile("sheet.png", { x = 0, y = 0, width = 8, height = 8 })
 
--- Every leaf block: its faces on the mod's tile, turned by where it is, with two crossed
--- planes through it that reach past its sides.
+-- Every leaf block: its faces as the game has them, turned by where it is, with two crossed
+-- planes on the mod's tile through it that reach past its sides.
 oxide.blocks.model(LEAVES, {
-	tile = bushy,
 	rotate = true,
-	cross = { size = 0.77, jitter = { 0.45, 0.3, 0.45 }, shade = 0.85 },
+	cross = { tile = bushy, size = 0.77, jitter = { 0.45, 0.3, 0.45 }, shade = 0.85 },
 })
 
 -- Beta's randomDisplayTick, for the blocks listened for.
@@ -581,7 +580,7 @@ API version 0.7.
 | `oxide.assets.model(path: string, texture: string?) -> Model` | `ui` | A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. Its picture is fitted to 64 pixels square, and counts as one of the mod's images. |
 | `oxide.assets.text(path: string) -> string` | `ui` | The text of a `.json`, `.csv` or `.lang` file under the pack's `assets/`, 1 MiB at most. |
 | `oxide.assets.json(path: string) -> any` | `ui` | What a `.json` file under the pack's `assets/` holds, as tables. |
-| `oxide.assets.tile(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number` | `world.draw` | Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops. |
+| `oxide.assets.tile(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number` | `world.draw` | Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, which grows to the picture's, up to 64 pixels a side, where the player's textures are coarser; the picture itself is 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops. |
 | `oxide.world.block(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The block at a place and its metadata: 0 for air. Nothing where no chunk is loaded or outside a world. The first call may give nothing: the game fills the blocks in while a mod reads them, as it does for `light` and `weather`. They are a tick old at most, and reach 10 chunks from the player. |
 | `oxide.world.light(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain. |
 | `oxide.world.brightness(x: number, y: number, z: number) -> number?` | `world.read` | How bright a place is drawn just now, from 0 to 1, night, rain and the player's Brightness setting counted in. Meant for the `light` of what `oxide.render` draws. |
@@ -810,7 +809,7 @@ API version 0.7.
 | `model.tiles` | `{ [number]: number }?` | Tiles by the block's metadata, from 0 to 15, over `tile`: `{ [1] = spruce }`. |
 | `model.cube` | `boolean?` | The block's six faces are drawn. On if left out; without them only the cross is. An opaque block keeps its faces: only leaves, glass, ice and the spawner can go without. |
 | `model.rotate` | `boolean?` | Each block's faces are turned by a number of quarter turns its position chooses, so that a wall of them does not repeat. Off if left out. |
-| `model.cross` | `{ size: number?, jitter: { number }?, shade: number? }?` | Two upright planes crossing on the block's diagonals, drawn from the same tile and tinted as the block is. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1. |
+| `model.cross` | `{ tile: number?, tiles: { [number]: number }?, size: number?, jitter: { number }?, shade: number? }?` | Two upright planes crossing on the block's diagonals, tinted as the block is. `tile` and `tiles` are what they are drawn from, named as the model's own are; the model's if left out, so `cross = { tile = bushy }` alone keeps the faces as the game has them. `size` is how far they reach from their centre (0.5 is the block's side, and the default; 1.5 at most), `jitter` how far the centre may be from the block's along x, y and z, chosen by the block's position, and `shade` their brightness beside the block's light, from 0 to 1. |
 | `model.hide_enclosed` | `boolean?` | A block with one of its own kind or an opaque cube on all six sides is not drawn at all. Off if left out. |
 
 | Block shape | Type | What it does |

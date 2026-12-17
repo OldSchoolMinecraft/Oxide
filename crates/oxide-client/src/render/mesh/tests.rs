@@ -610,13 +610,14 @@ fn enclosed_liquid_is_skipped_without_changing_the_mesh() {
     );
 }
 
-/// Better Leaves, as the Falling Leaves mod asks for it through `oxide.blocks.model`.
+/// Better Leaves' bush through `oxide.blocks.model`, its faces and its cross on one tile.
 fn bushy(tile: u8) -> BlockModel {
     BlockModel {
         tiles: [Some(tile); 16],
         cube: true,
         rotate: true,
         cross: Some(Cross {
+            tiles: [Some(tile); 16],
             size: 0.77,
             jitter: [0.45, 0.3, 0.45],
             shade: 0.85,
@@ -690,6 +691,38 @@ fn a_modelled_block_is_its_cube_and_its_cross() {
 }
 
 #[test]
+fn a_cross_on_a_tile_of_its_own_leaves_the_faces_as_they_were() {
+    let pos = IVec3::new(5, 70, 9);
+    let model = BlockModel {
+        tiles: [None; 16],
+        ..bushy(200)
+    };
+    // Oak and spruce, whose own tiles differ, in Fancy and in Fast.
+    for (state, fancy) in [(0, true), (1, true), (0, false), (1, false)] {
+        let mut terrain = fixture(&[]);
+        terrain.set_remote_block(pos, block::LEAVES, state);
+        terrain.lighting.fancy = fancy;
+        let plain = Mesh::build(&terrain);
+        let mut mesh = Mesh::default();
+        mesh.modelled_block(
+            &terrain,
+            &mut ColumnClimate::default(),
+            pos,
+            block::LEAVES,
+            state,
+            &model,
+        );
+        assert_eq!(mesh.vertices.len(), (6 + 4) * 4);
+        for (modelled, own) in mesh.vertices[..24].iter().zip(&plain.vertices) {
+            assert_eq!(modelled.position, own.position);
+            assert_eq!(modelled.atlas_tile(), own.atlas_tile());
+            assert_ne!(modelled.atlas_tile(), 200);
+        }
+        assert!(mesh.vertices[24..].iter().all(|v| v.atlas_tile() == 200));
+    }
+}
+
+#[test]
 fn a_modelled_block_shut_in_by_its_own_kind_is_not_drawn() {
     let pos = IVec3::new(5, 70, 9);
     let mut blocks = vec![(pos, block::LEAVES)];
@@ -738,6 +771,7 @@ fn a_model_keeps_the_blocks_own_tile_where_it_names_none() {
         cube: false,
         rotate: false,
         cross: Some(Cross {
+            tiles: [None; 16],
             size: 0.5,
             jitter: [0.; 3],
             shade: 1.,
@@ -1320,6 +1354,12 @@ fn a_mods_model_or_light_may_show_what_the_game_does_not() {
         (leaves, 10)
     ));
     assert_eq!(modelled(&one, 2), modelled(&one, 10));
+    // And so does a cross with one.
+    let mut crossed = bush;
+    crossed.cross.as_mut().unwrap().tiles[1] = Some(201);
+    let models = BlockModels::new([(leaves, crossed)]);
+    assert!(!same_look_with(Some(&models), None, false, plain, flagged));
+    assert_ne!(modelled(&crossed, 1), modelled(&crossed, 9));
     // A liquid with a model is its own block's affair: it is meshed again.
     assert!(same_look_with(Some(&models), None, false, flowing, still));
     for id in [flowing.0, still.0] {

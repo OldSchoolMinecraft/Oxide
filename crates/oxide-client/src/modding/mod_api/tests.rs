@@ -1605,6 +1605,8 @@ fn tiles_and_models_are_held_for_the_host() {
         })
         oxide.blocks.model(20, { tile = 1 })
         oxide.blocks.model(20, nil)
+        -- The cross on tiles of its own, and the faces on the block's.
+        oxide.blocks.model(79, { cross = { tile = leaf, tiles = { [1] = part } } })
         "#,
         &[
             ("leaf.png", png(32, 32, [0, 255, 0, 255])),
@@ -1653,20 +1655,39 @@ fn tiles_and_models_are_held_for_the_host() {
         tiles[1] = Some(second);
         assert_eq!(
             state.models,
-            [(
-                18,
-                crate::mesh::BlockModel {
-                    tiles,
-                    cube: true,
-                    rotate: true,
-                    cross: Some(crate::mesh::Cross {
-                        size: 0.77,
-                        jitter: [0.45, 0.3, 0.45],
-                        shade: 0.85,
-                    }),
-                    hide_enclosed: true,
-                }
-            )]
+            [
+                (
+                    18,
+                    crate::mesh::BlockModel {
+                        tiles,
+                        cube: true,
+                        rotate: true,
+                        cross: Some(crate::mesh::Cross {
+                            // It names none: the model's.
+                            tiles,
+                            size: 0.77,
+                            jitter: [0.45, 0.3, 0.45],
+                            shade: 0.85,
+                        }),
+                        hide_enclosed: true,
+                    }
+                ),
+                (
+                    79,
+                    crate::mesh::BlockModel {
+                        tiles: [None; 16],
+                        cube: true,
+                        rotate: false,
+                        cross: Some(crate::mesh::Cross {
+                            tiles,
+                            size: 0.5,
+                            jitter: [0.; 3],
+                            shade: 1.,
+                        }),
+                        hide_enclosed: false,
+                    }
+                )
+            ]
             .into()
         );
     }

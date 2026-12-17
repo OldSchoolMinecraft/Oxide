@@ -161,6 +161,25 @@ impl PackAnimation {
     pub fn size(&self) -> u32 {
         self.size
     }
+    /// This animation for a terrain atlas enlarged `factor` times; the items' sheet is
+    /// another, and keeps its size.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enlarged(&self, factor: u32) -> Self {
+        if self.items {
+            return self.clone();
+        }
+        let pixels = image::imageops::resize(
+            &*self.pixels,
+            self.pixels.width() * factor,
+            self.pixels.height() * factor,
+            image::imageops::FilterType::Nearest,
+        );
+        Self {
+            pixels: std::sync::Arc::new(pixels),
+            size: self.size * factor,
+            ..self.clone()
+        }
+    }
 }
 
 pub fn load_pack<R: std::io::Read + std::io::Seek>(
