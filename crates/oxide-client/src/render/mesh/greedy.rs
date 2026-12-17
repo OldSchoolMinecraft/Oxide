@@ -598,7 +598,13 @@ fn emit_polygon(
         }
     }
     #[cfg(debug_assertions)]
-    mesh.set_prism_attributes(terrain, rect.pos, rect.id, start);
+    mesh.set_prism_attributes(
+        terrain,
+        rect.pos,
+        rect.id,
+        terrain.block_state(rect.pos).1,
+        start,
+    );
 }
 
 #[cfg(test)]

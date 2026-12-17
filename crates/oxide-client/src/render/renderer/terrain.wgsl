@@ -253,6 +253,22 @@ fn fs_water_depth(in: WaterDepthVertex) {
 fn vs_sign_text(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) tint: vec3<f32>, @location(3) shade: f32, @location(4) mode: f32,
     @location(5) tile: u32) -> VertexOut {
+    return sign_text_vertex(position, uv, tint, shade, mode, tile);
+}
+
+@vertex
+fn vs_prism_sign_text(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
+    @location(2) tint: vec3<f32>, @location(3) shade: f32, @location(4) mode: f32,
+    @location(5) tile: u32) -> VertexOut {
+    var out = sign_text_vertex(position, uv, tint, shade, mode, tile);
+    // The text sits 0.005 blocks off its board. Depth restored from a pack's
+    // forward depth is coarser than that past about 50 blocks: see vs_prism_crack.
+    out.position.z += 0.00000024 * out.position.w;
+    return out;
+}
+
+fn sign_text_vertex(position: vec3<f32>, uv: vec2<f32>, tint: vec3<f32>, shade: f32,
+    mode: f32, tile: u32) -> VertexOut {
     let relative=position+sign_origin.xyz;
     var out: VertexOut;
     out.position=camera.relative_view_projection*vec4(relative,1.0);

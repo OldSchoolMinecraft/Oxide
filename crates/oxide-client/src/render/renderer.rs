@@ -180,7 +180,11 @@ async fn open_gpu(
                 }
             };
             #[cfg(debug_assertions)]
-            let pack_features = adapter.features() & wgpu::Features::FLOAT32_FILTERABLE;
+            let pack_features = adapter.features()
+                & (wgpu::Features::FLOAT32_FILTERABLE
+                    // To time a shader pack's passes on the GPU.
+                    | wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
             #[cfg(not(debug_assertions))]
             let pack_features = wgpu::Features::empty();
             // The GPU tests time what they draw.
@@ -305,6 +309,21 @@ struct ChunkMesh {
     /// Full vertices for the debug shader-pack pipeline.
     #[cfg(debug_assertions)]
     full: DynamicMesh,
+    /// Indices of `full` before this read the terrain atlas.
+    #[cfg(debug_assertions)]
+    full_atlas: u32,
+    /// The rest of `full`: sign boards, by the skin layer they read.
+    #[cfg(debug_assertions)]
+    full_sheets: Vec<(prism_entities::Sheet, std::ops::Range<u32>)>,
+}
+#[cfg(debug_assertions)]
+impl ChunkMesh {
+    /// Frees the shader pack's copy of this section.
+    fn drop_full(&mut self) {
+        self.full = DynamicMesh::default();
+        self.full_atlas = 0;
+        self.full_sheets.clear();
+    }
 }
 
 /// The sky of a mod's making as a frame draws it (`modding::mod_sky`, where each field is
@@ -454,6 +473,16 @@ pub struct Renderer {
     prism_terrain: Option<prism_terrain::Pipeline>,
     #[cfg(debug_assertions)]
     prism_environment: prism_terrain::Environment,
+    /// Sections uploaded while this is set also keep a full-vertex mesh for a
+    /// shader pack's terrain programs. Set while a terrain pack is installed;
+    /// the app remeshes every section when one is (it turns greedy meshing
+    /// off), so each gets its mesh then.
+    #[cfg(debug_assertions)]
+    prism_chunk_meshes: bool,
+    /// Fixtures install their chunks once, before the pack, and switch packs
+    /// under them, so they keep the meshes whatever is installed.
+    #[cfg(debug_assertions)]
+    prism_keep_chunk_meshes: bool,
     #[cfg(debug_assertions)]
     debug_dimension: i8,
     startup: Option<VulkanStartup>,
@@ -500,8 +529,62 @@ pub struct Renderer {
     prism_breaking_pipeline: wgpu::RenderPipeline,
     breaking_count: u32,
     effect_indices: Vec<u32>,
+    /// The block outline and the fishing line as segments, for a shader
+    /// pack's line program.
+    #[cfg(debug_assertions)]
+    prism_lines: Vec<prism_terrain::Line>,
     label_indices: Vec<u32>,
     shadows: DynamicMesh,
+    /// Meshes the pack's shadow pass draws although the camera pass does not:
+    /// the player's own body in first person.
+    #[cfg(debug_assertions)]
+    prism_shadow_only: DynamicMesh,
+    /// The entity mesh's triangles sorted by texture for a pack's entity
+    /// program, and where each group lies in `prism_entity_indices`.
+    #[cfg(debug_assertions)]
+    prism_entity_batches: Option<prism_entities::Batches>,
+    #[cfg(debug_assertions)]
+    prism_entity_indices: Option<wgpu::Buffer>,
+    /// The same for the first-person mesh and a pack's hand program.
+    #[cfg(debug_assertions)]
+    prism_hand_batches: Option<prism_entities::Batches>,
+    #[cfg(debug_assertions)]
+    prism_hand_indices: Option<wgpu::Buffer>,
+    /// The same for the particle mesh and a pack's particle program.
+    #[cfg(debug_assertions)]
+    prism_particle_batches: Option<prism_entities::Batches>,
+    /// Skin layers that chunk geometry reads in place of the atlas. A shader
+    /// pack's terrain and shadow programs are bound once more for each.
+    #[cfg(debug_assertions)]
+    prism_block_sheets: std::collections::BTreeSet<prism_entities::Sheet>,
+    #[cfg(debug_assertions)]
+    prism_particle_indices: Option<wgpu::Buffer>,
+    /// The precipitation mesh's rain and snow ranges in
+    /// `prism_weather_indices`, for a pack's weather program.
+    #[cfg(debug_assertions)]
+    prism_weather: Option<[std::ops::Range<u32>; 2]>,
+    /// Name tags for a pack's entity program, and where in the mesh's
+    /// indices lie the backgrounds and the glyphs seen through walls, then a
+    /// sneaking player's background, then the plain glyphs.
+    #[cfg(debug_assertions)]
+    prism_labels: Option<[std::ops::Range<u32>; 4]>,
+    #[cfg(debug_assertions)]
+    prism_label_mesh: DynamicMesh,
+    /// Lightning bolts for a pack's lightning program. `lightning_mesh` then
+    /// holds only what is left: a charged creeper's glow.
+    #[cfg(debug_assertions)]
+    prism_lightning_mesh: DynamicMesh,
+    #[cfg(debug_assertions)]
+    prism_weather_indices: Option<wgpu::Buffer>,
+    /// The skin array and the painting and particle sheets, which the native
+    /// path only reaches through its bind group.
+    #[cfg(debug_assertions)]
+    prism_skins: wgpu::Texture,
+    /// The texture pack's normal and specular atlases, if it has them.
+    #[cfg(debug_assertions)]
+    prism_material_maps: [Option<wgpu::Texture>; 2],
+    #[cfg(debug_assertions)]
+    prism_sheets: [wgpu::Texture; 2],
     player_textures: wgpu::Texture,
     server_icons: [Option<Arc<image::RgbaImage>>; crate::servers::SERVER_ICON_SLOTS],
     local_look: Option<crate::player_appearance::Look>,
@@ -511,6 +594,9 @@ pub struct Renderer {
     label_background_count: u32,
     ghost_labels: DynamicMesh,
     sign_pipeline: wgpu::RenderPipeline,
+    /// Sign text over a shader pack's image, against its restored depth.
+    #[cfg(debug_assertions)]
+    prism_sign_pipeline: wgpu::RenderPipeline,
     sign_layout: wgpu::BindGroupLayout,
     sign_uniform: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     sign_uniform_data: Vec<u8>,
@@ -938,15 +1024,27 @@ impl Renderer {
         self.fog_color = [fog[0], fog[1], fog[2], 1.];
         self.atmosphere.enabled = lighting.dimension != -1;
         self.atmosphere.fancy = lighting.fancy;
+        self.atmosphere.fancy_clouds = lighting.fancy;
+        // A shader pack's `clouds=fast` or `clouds=fancy` decides instead.
+        #[cfg(debug_assertions)]
+        if let Some(fancy) = self
+            .prism_terrain
+            .as_ref()
+            .and_then(|pipeline| pipeline.pack.fancy_clouds)
+        {
+            self.atmosphere.fancy_clouds = fancy;
+        }
         self.atmosphere.color = crate::sky::cloud_color(time, rain, thunder);
         self.atmosphere.angle =
             crate::lighting::celestial_angle(time, lighting.dimension) * std::f32::consts::TAU;
         self.atmosphere.brightness = crate::sky::star_brightness(time, rain);
         self.atmosphere.visible = 1. - rain;
         self.atmosphere.volume_glow = self.mod_weather.as_ref().map_or(0., |weather| weather.glow);
+        // The mod's rain falls where its clouds bring it, whatever the game's does. It is
+        // taken out for the upload, which borrows the renderer, and put back after.
+        let weather = self.mod_weather.take();
         let built;
-        let rain_mesh = match &self.mod_weather {
-            // The mod's rain falls where its clouds bring it, whatever the game's does.
+        let rain_mesh = match &weather {
             Some(weather) => &weather.rain,
             None => {
                 built = crate::weather::build_precipitation(
@@ -960,7 +1058,8 @@ impl Renderer {
                 &built
             }
         };
-        upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, rain_mesh);
+        self.replace_precipitation(rain_mesh);
+        self.mod_weather = weather;
         self.hand_brightness = terrain.brightness(position.floor().as_ivec3(), 0);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1039,9 +1138,15 @@ impl Renderer {
         self.atlas_texture = terrain;
         #[cfg(not(target_arch = "wasm32"))]
         self.lod.set_atlas(&self.queue, atlas);
-        #[cfg(debug_assertions)]
-        self.rebuild_prism_terrain();
+        // Before the pack pipeline rebuilds: it binds the sun and moon layers.
         self.ui_texture = ui;
+        #[cfg(debug_assertions)]
+        {
+            self.prism_skins = skins;
+            self.prism_sheets = [paintings, particles];
+            self.prism_material_maps = material_maps(&self.device, &self.queue, atlas);
+            self.rebuild_prism_terrain();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.reset_mod_fonts();
         self.hand_sprite_sizes = [
@@ -1172,6 +1277,7 @@ impl Renderer {
         #[cfg(debug_assertions)]
         {
             self.prism_environment = Default::default();
+            self.prism_shadow_only = DynamicMesh::default();
             if let Some(pipeline) = &mut self.prism_terrain {
                 pipeline.clear_world();
             }
@@ -1247,6 +1353,12 @@ impl Renderer {
                 .context("Terrain shaders need a world dimension")?;
             let pipeline = prism_terrain::Pipeline::new(self, pack.clone(), dimension)?;
             self.prism_terrain = Some(pipeline);
+            self.prism_chunk_meshes = true;
+            // Sorted for the previous pipeline's bindings; the next entity
+            // and hand uploads sort again.
+            self.prism_entity_batches = None;
+            self.prism_hand_batches = None;
+            self.prism_particle_batches = None;
             self.debug_pipeline = None;
         } else {
             let pipeline = crate::debug_shaders::Pipeline::new(
@@ -1257,6 +1369,7 @@ impl Renderer {
             )?;
             self.debug_pipeline = Some(pipeline);
             self.prism_terrain = None;
+            self.drop_prism_chunk_meshes();
         }
         // Shader packs use strict depth order instead of shared-page groups.
         self.visibility_settings = None;
@@ -1268,6 +1381,9 @@ impl Renderer {
     fn rebuild_prism_terrain(&mut self) {
         if let Some(pipeline) = self.prism_terrain.take() {
             self.visibility_settings = None;
+            self.prism_entity_batches = None;
+            self.prism_hand_batches = None;
+            self.prism_particle_batches = None;
             self.prism_terrain =
                 match prism_terrain::Pipeline::new(self, pipeline.pack.clone(), pipeline.dimension)
                 {
@@ -1279,7 +1395,35 @@ impl Renderer {
                         None
                     }
                 };
+            if self.prism_terrain.is_none() {
+                self.drop_prism_chunk_meshes();
+            }
         }
+    }
+
+    /// Frees every section's full-vertex mesh once no terrain pack reads
+    /// them, and stops new ones.
+    #[cfg(debug_assertions)]
+    fn drop_prism_chunk_meshes(&mut self) {
+        self.prism_chunk_meshes = false;
+        if self.prism_keep_chunk_meshes {
+            return;
+        }
+        for chunk in self.chunks.values_mut() {
+            chunk.drop_full();
+        }
+    }
+
+    /// Bytes of full-vertex section meshes held for a shader pack.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn prism_chunk_mesh_bytes(&self) -> u64 {
+        self.chunks
+            .values()
+            .map(|chunk| {
+                chunk.full.vertices.as_ref().map_or(0, wgpu::Buffer::size)
+                    + chunk.full.indices.as_ref().map_or(0, wgpu::Buffer::size)
+            })
+            .sum()
     }
 
     #[cfg(debug_assertions)]
@@ -1287,12 +1431,29 @@ impl Renderer {
         self.visibility_settings = None;
         self.debug_pipeline = None;
         self.prism_terrain = None;
+        self.drop_prism_chunk_meshes();
+        self.prism_entity_batches = None;
+        self.prism_hand_batches = None;
+        self.prism_particle_batches = None;
+        self.prism_weather = None;
+        self.prism_labels = None;
+        self.prism_lightning_mesh = DynamicMesh::default();
         self.prism_final = None;
     }
 
     #[cfg(debug_assertions)]
     pub fn prism_terrain_active(&self) -> bool {
         self.prism_terrain.is_some()
+    }
+
+    /// The pack's shadow pass needs the player's own body as a separate
+    /// mesh: in first person, where the camera pass has none, and in any view
+    /// when the pack shadows the player but no other entity.
+    #[cfg(debug_assertions)]
+    pub fn prism_needs_own_shadow(&self, third_person: bool) -> bool {
+        self.prism_terrain
+            .as_ref()
+            .is_some_and(|pipeline| !third_person || pipeline.pack.shadow.draw_player)
     }
 
     #[cfg(debug_assertions)]
@@ -1393,6 +1554,8 @@ struct Atmosphere {
     started: web_time::Instant,
     enabled: bool,
     fancy: bool,
+    /// Fancy clouds: `fancy`, unless a shader pack says otherwise.
+    fancy_clouds: bool,
     height: f32,
     angle: f32,
     brightness: f32,
@@ -1509,9 +1672,32 @@ struct StereoComposite {
 mod prism_tests;
 
 #[cfg(debug_assertions)]
+mod prism_entities;
+#[cfg(debug_assertions)]
 mod prism_link;
 #[cfg(debug_assertions)]
 mod prism_terrain;
+#[cfg(debug_assertions)]
+mod prism_uniforms;
 
 #[cfg(all(test, debug_assertions))]
 mod prism_gpu_tests;
+
+/// Uploads the texture pack's normal and specular atlases.
+#[cfg(debug_assertions)]
+fn material_maps(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas: &crate::assets::Atlas,
+) -> [Option<wgpu::Texture>; 2] {
+    ["Texture pack normals", "Texture pack specular"]
+        .into_iter()
+        .zip(&atlas.material_maps)
+        .map(|(name, map)| {
+            map.as_ref()
+                .map(|map| asset_texture(device, queue, name, std::slice::from_ref(map)))
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("two maps")
+}

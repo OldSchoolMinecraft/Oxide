@@ -374,10 +374,39 @@ fn shadow_vertices(mesh: &Mesh, pass: &Value, origin: glam::Vec3) -> Result<Vec<
 }
 
 #[test]
-#[ignore = "GPU: set OXIDE_TEST_SEUS_SHADOW and OXIDE_TEST_SEUS_COMPOSITE to local pack imports"]
+#[ignore = "GPU/converter: set OXIDE_TEST_SEUS_ZIP, or OXIDE_TEST_SEUS_SHADOW and OXIDE_TEST_SEUS_COMPOSITE to existing imports"]
 fn seus_shadow_maps_feed_composite1() -> Result<()> {
-    let artifact = std::env::var_os("OXIDE_TEST_SEUS_SHADOW").map(PathBuf::from)
-        .context("Set OXIDE_TEST_SEUS_SHADOW to a root shadow import with opengl_offscreen and alpha_cutoff=0.1")?;
+    // The shadow import uses offscreen GL clip space and the legacy alpha
+    // cutoff. composite1 reads raw depth copies and writes 8-bit sunlight.
+    let existing = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let generated;
+    let (artifact, composite) = match (
+        existing("OXIDE_TEST_SEUS_SHADOW"),
+        existing("OXIDE_TEST_SEUS_COMPOSITE"),
+    ) {
+        (Some(shadow), Some(composite)) => (shadow, composite),
+        _ => {
+            generated = imports::Imports::from_environment("shadow")?;
+            (
+                generated.import(
+                    "",
+                    "shadow",
+                    &[],
+                    serde_json::json!({"clip_space":"opengl_offscreen","alpha_cutoff":0.1}),
+                )?,
+                generated.import(
+                    "",
+                    "composite1",
+                    &[
+                        ("depthtex1", "r32float"),
+                        ("shadowtex1", "r32float"),
+                        ("output3", "rgba8unorm"),
+                    ],
+                    serde_json::json!({"clip_space":"opengl_offscreen"}),
+                )?,
+            )
+        }
+    };
     let manifest: Value = serde_json::from_slice(&std::fs::read(artifact.join("manifest.json"))?)?;
     let pass = &manifest["passes"][0];
     assert_eq!(pass["name"], "shadow");
@@ -511,9 +540,6 @@ fn seus_shadow_maps_feed_composite1() -> Result<()> {
         "Transparent atlas must leave depth clear"
     );
     println!("SEUS shadow caster covered {occluded} base pixels and {coarse} mip-4 pixels");
-    let composite = std::env::var_os("OXIDE_TEST_SEUS_COMPOSITE")
-        .map(PathBuf::from)
-        .context("Set OXIDE_TEST_SEUS_COMPOSITE to a root composite1 import with opengl_offscreen, depthtex1/shadowtex1=r32float and output3=rgba8unorm")?;
     {
         let input =
             CompositeFixture::new(&device, &queue, &composite, &depth, &color_textures, origin)?;

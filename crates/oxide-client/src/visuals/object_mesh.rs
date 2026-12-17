@@ -141,12 +141,34 @@ fn append_sign_text(
             [0.; 3],
         );
     }
+    // A shader pack's inputs: the glyph's place in the font, black, the
+    // light at the sign and TileEntitySignRenderer's normal.
+    #[cfg(debug_assertions)]
+    let (light, normal) = (
+        terrain
+            .prism_light(pos)
+            .map_or([0, 255], |light| light.map(|level| level * 17)),
+        frame
+            .transform_vector3(Vec3::NEG_Z)
+            .normalize_or_zero()
+            .extend(0.)
+            .to_array()
+            .map(|axis| (axis * 127.).round() as i8),
+    );
     for v in &mut b.mesh.vertices {
         v.position = frame
             .transform_point3(Vec3::from_array(v.position))
             .to_array();
         v.mode = 13.;
         v.tile = anchor;
+        #[cfg(debug_assertions)]
+        {
+            v.prism.atlas_uv = v.uv;
+            v.prism.color = [0, 0, 0, 255];
+            v.prism.light = light;
+            v.prism.normal = normal;
+            v.prism.material = f32::from(id);
+        }
     }
     mesh.append(b.mesh);
 }

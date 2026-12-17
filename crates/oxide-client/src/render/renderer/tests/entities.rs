@@ -823,6 +823,8 @@ fn skin_layers_and_mesh_clearing() -> Result<()> {
     let atlas = Atlas {
         animations: Vec::new(),
         missing_textures: false,
+        #[cfg(debug_assertions)]
+        material_maps: Default::default(),
         pack_icons: Default::default(),
         colors: Default::default(),
         ui: Default::default(),
