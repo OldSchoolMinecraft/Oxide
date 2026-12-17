@@ -181,6 +181,7 @@ impl Atmosphere {
             brightness: 0.,
             visible: 1.,
             color: [1.; 3],
+            glow_sky: 0.,
         }
     }
     pub(super) fn update(
@@ -244,7 +245,7 @@ impl Atmosphere {
                 .sky_matrix(size.0 as f32 / size.1 as f32)
                 .to_cols_array_2d(),
             cloud: [self.color[0], self.color[1], self.color[2], 0.8],
-            stars: [self.angle, self.brightness, self.visible, 0.],
+            stars: [self.angle, self.brightness, self.visible, self.glow_sky],
             celestial: [
                 crate::assets::UI_FILES
                     .iter()

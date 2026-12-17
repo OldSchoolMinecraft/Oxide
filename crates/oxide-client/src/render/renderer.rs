@@ -203,6 +203,11 @@ async fn open_gpu(
             {
                 Ok((device, queue)) => {
                     println!("GPU: {} ({:?})", info.name, info.backend);
+                    // Once the GPU is lost, everything made on it after is invalid and the
+                    // next use of it fails with a message that names that, not the loss.
+                    device.set_device_lost_callback(|reason, message| {
+                        eprintln!("GPU device lost ({reason:?}): {message}");
+                    });
                     return Ok((instance, surface, adapter, device, queue));
                 }
                 Err(error) => {
@@ -1394,6 +1399,9 @@ struct Atmosphere {
     /// 1 - rain: the sun and moon alpha.
     visible: f32,
     color: [f32; 3],
+    /// How much the sky's lights glow, for the sky's pieces drawn from a mesh
+    /// (`glow::SkyGlow`); 0 without a halo.
+    glow_sky: f32,
 }
 
 fn upload_dynamic(

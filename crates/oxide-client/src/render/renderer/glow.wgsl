@@ -458,12 +458,20 @@ fn sky_glow(light: f32) -> vec4<f32> {
     if e < 0.004 {discard;}
     return vec4(0.0, 0.0, 0.0, e);
 }
+// The same for the pieces drawn from a mesh, whose pipelines have the sky's layout alone, as the
+// game's own do: a draw of a mesh by a pipeline with the light's group too lost the device on
+// DX12 (an RX 6900 XT, 2026-12-17). How much they glow is in the sky's uniform.
+fn meshed_sky_glow(light: f32) -> vec4<f32> {
+    let e = clamp(light * atmosphere.stars.w, 0.0, 1.0);
+    if e < 0.004 {discard;}
+    return vec4(0.0, 0.0, 0.0, e);
+}
 fn brightest(color: vec3<f32>) -> f32 {
     return max(max(color.r, color.g), color.b);
 }
 @fragment
 fn fs_glow_stars(in: SkyVertex) -> @location(0) vec4<f32> {
-    return sky_glow(stars_color(in).a * 0.9);
+    return meshed_sky_glow(stars_color(in).a * 0.9);
 }
 @fragment
 fn fs_glow_celestial(in: SkyRay) -> @location(0) vec4<f32> {
@@ -473,9 +481,9 @@ fn fs_glow_celestial(in: SkyRay) -> @location(0) vec4<f32> {
 @fragment
 fn fs_glow_sunrise(in: SunriseVertex) -> @location(0) vec4<f32> {
     let color = sunrise_color(in);
-    return sky_glow(brightest(color.rgb) * color.a * 0.25);
+    return meshed_sky_glow(brightest(color.rgb) * color.a * 0.25);
 }
 @fragment
 fn fs_glow_mod_sky(in: ModSkyVertex) -> @location(0) vec4<f32> {
-    return sky_glow(brightest(mod_sky_color(in).rgb) * 0.8);
+    return meshed_sky_glow(brightest(mod_sky_color(in).rgb) * 0.8);
 }

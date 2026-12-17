@@ -261,6 +261,14 @@ impl SkyGlow {
             bind_group_layouts: &layouts.map(Some),
             ..Default::default()
         });
+        // The pieces drawn from a mesh take the sky's layout alone, as the game's own sky
+        // pipelines do (`meshed_sky_glow` in glow.wgsl): with the light's group as well, such a
+        // draw lost the device on DX12.
+        let meshed_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Sky's glow, meshed"),
+            bind_group_layouts: &[Some(layouts[0]), Some(layouts[1])],
+            ..Default::default()
+        });
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -275,7 +283,7 @@ impl SkyGlow {
         let pipeline = |vs: &str, fs: &str, meshed: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fs),
-                layout: Some(&layout),
+                layout: Some(if meshed { &meshed_layout } else { &layout }),
                 vertex: wgpu::VertexState {
                     module,
                     entry_point: Some(vs),
@@ -930,6 +938,9 @@ impl Renderer {
             glow.collect();
             glow.prepare(&self.device, &self.queue, &frame);
         }
+        self.atmosphere.glow_sky = (self.glow.as_ref())
+            .and_then(|glow| glow.look.halo)
+            .map_or(0., |halo| halo.sky);
     }
 }
 
