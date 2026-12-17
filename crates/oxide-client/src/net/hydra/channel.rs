@@ -12,7 +12,8 @@
 //! | 0x03 | CLIENT_STATUS | string client, string version, i32 flags, string pet name | |
 //! | 0x04 | PLAYER_STATUS |                      | i32 entity, i32 flags, string pet name   |
 //! | 0x05 | PET_STATE     | i16 x, i16 y, i16 z, i8 yaw, i8 pitch, u8 bits | i32 entity, then the same |
-//! | 0x06 | PLAYER_LIST   |                      | u16 count, count × (string name, string display name, i32 flags) |
+//! | 0x06 | PLAYER_LIST   |                      | u16 count, count × (string name, string display name, i32 flags, i16 ping) |
+//! | 0x07 | PING          | i32 id               | i32 id                                   |
 //! | 0x10 | EMOTE_PLAY   | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
 //! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
 //! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
@@ -59,9 +60,14 @@
 //! everyone online whom this player can see, and this player, in the server's order
 //! ([`ListedPlayer`]). Each has their name, the name chat shows for them where it is another
 //! (empty otherwise), and the status flags of theirs that say what they play with:
-//! [`FLAG_OXIDE`] and [`FLAG_VOICE`]. It comes whole, once welcomed and whenever it changes, so
-//! only the latest counts. The tab list is drawn from it, chat completes names from it, and the
-//! Oxide players' lines in chat are marked by it.
+//! [`FLAG_OXIDE`] and [`FLAG_VOICE`]; and their ping in milliseconds, below 0 where the server
+//! does not know it. It comes whole, once welcomed and whenever it changes, so only the latest
+//! counts. The tab list is drawn from it, chat completes names from it, and the Oxide players'
+//! lines in chat are marked by it.
+//!
+//! PING comes from the server every few seconds, and this client sends the same id straight
+//! back, from the reader thread so that no frame of the game's waits between: the time between is
+//! this player's ping in everyone's PLAYER_LIST.
 
 use std::{
     io::{self, Read},
@@ -78,6 +84,7 @@ pub const CLIENT_STATUS: u8 = 0x03;
 pub const PLAYER_STATUS: u8 = 0x04;
 pub const PET_STATE: u8 = 0x05;
 pub const PLAYER_LIST: u8 = 0x06;
+pub const PING: u8 = 0x07;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
 pub const PERMISSIONS: u8 = 0x20;
@@ -192,6 +199,8 @@ pub enum Event {
     VoiceConfig(VoiceConfig),
     /// Everyone online this player can see, and this player, replacing any earlier list.
     PlayerList(Vec<ListedPlayer>),
+    /// The server wants `id` straight back ([`ping`]), to time this player's connection.
+    Ping(i32),
 }
 
 /// A server's VOICE_CONFIG.
@@ -395,6 +404,11 @@ pub fn emote_stop() -> Vec<u8> {
     Writer::new(EMOTE_STOP).frame()
 }
 
+/// The answer to the server's PING `id`: the same.
+pub fn ping(id: i32) -> Vec<u8> {
+    Writer::new(PING).int(id).frame()
+}
+
 /// Whether this player has voice chat on, and so is sent the voices near them.
 pub fn voice_state(listening: bool) -> Vec<u8> {
     Writer::new(VOICE_STATE)
@@ -474,10 +488,12 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
                     name: body.string(MAX_PLAYER_NAME)?,
                     display_name: body.string(MAX_DISPLAY_NAME)?,
                     flags: body.int()? as u32,
+                    ping: u16::try_from(body.short()? as i16).ok(),
                 });
             }
             Some(Event::PlayerList(players))
         }
+        PING => Some(Event::Ping(body.int()?)),
         WELCOME => None,
         HELLO | CLIENT_STATUS | VOICE_STATE => {
             bail!("the server sent a client's message {}", frame.kind)
@@ -529,7 +545,12 @@ pub mod server {
             writer = writer
                 .string(&player.name, MAX_PLAYER_NAME)?
                 .string(&player.display_name, MAX_DISPLAY_NAME)?
-                .int(player.flags as i32);
+                .int(player.flags as i32)
+                .short(
+                    player
+                        .ping
+                        .map_or(u16::MAX, |ping| ping.min(i16::MAX as u16)),
+                );
         }
         Ok(writer.frame())
     }

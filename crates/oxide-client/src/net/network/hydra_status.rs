@@ -23,6 +23,9 @@ pub struct HydraStatus {
     pet_sender: sync::Sender,
     /// The server's player list as it last sent it; None before it has.
     listed: Option<Vec<ListedPlayer>>,
+    /// The tab list was opened on this connection, so its players' heads are wanted. Set from
+    /// a shared borrow, as the frame has the session borrowed while it builds the HUD.
+    heads_wanted: std::sync::atomic::AtomicBool,
 }
 
 /// The players the tab list shows, chat completes and chat marks the lines of.
@@ -214,6 +217,7 @@ impl Session {
             name: own_name.to_owned(),
             display_name: String::new(),
             flags: 0,
+            ping: None,
         }];
         let own = self.entities.own_id;
         for (id, entity) in &self.entities.tracked {
@@ -227,6 +231,7 @@ impl Session {
                     name: name.clone(),
                     display_name: String::new(),
                     flags: if entity.oxide_client { FLAG_OXIDE } else { 0 },
+                    ping: None,
                 });
             }
         }
@@ -234,6 +239,31 @@ impl Session {
             players,
             complete: false,
         }
+    }
+
+    /// The tab list is being shown: from now on, the skins of the players in it are fetched for
+    /// their heads, which a player who never opens it does not wait for.
+    pub fn want_heads(&self) {
+        self.hydra_status
+            .heads_wanted
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The names of the players whose heads the tab list draws, once it has been shown; none
+    /// before.
+    pub fn listed_heads(&self, own_name: &str) -> Vec<String> {
+        if !self
+            .hydra_status
+            .heads_wanted
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Vec::new();
+        }
+        self.player_list(own_name)
+            .players
+            .into_iter()
+            .map(|player| player.name)
+            .collect()
     }
 
     /// The other players a Hydra server says have voice chat on, by entity id.

@@ -2904,13 +2904,16 @@ fn rei_minimap_mod_renders() -> Result<()> {
 }
 
 /// Release 1.6.4's tab list: two columns for 33 players, a nickname in its colour, and the Oxide
-/// mark before the Oxide players' names; and the mark in chat, white beside a coloured name and
-/// fading with its line. Without a Hydra server's list, the list says it has only those nearby.
+/// mark before the Oxide players' names; each player's head (a skin that came, and Beta's own
+/// before one has) and their connection's bars; and the mark in chat, white beside a coloured name
+/// and fading with its line. Without a Hydra server's list, the list says it has only those
+/// nearby, and has no bars.
 #[test]
 #[ignore = "GPU: the tab list and the Oxide mark in chat"]
 fn player_list_and_oxide_marks_render() -> Result<()> {
     use crate::{
         gui::{Gui, Screen},
+        hud::TabList,
         hud::{Hud, OXIDE_MARK},
         hydra_flags::{FLAG_OXIDE, ListedPlayer},
         inventory::Inventory,
@@ -2925,13 +2928,26 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
     let atlas = vanilla_test_atlas()?;
     let terrain = crate::terrain::Terrain::empty();
     let size = (960, 720);
-    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, size))?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, size))?;
     renderer.update_camera(&Camera::new(&terrain));
     let listed = |name: &str, display_name: &str, oxide: bool| ListedPlayer {
         name: name.into(),
         display_name: display_name.into(),
         flags: if oxide { FLAG_OXIDE } else { 0 },
+        ping: None,
     };
+    // A skin whose face is red, with a blue hat over its left half.
+    let mut skin = image::RgbaImage::new(64, 64);
+    for y in 8..16 {
+        for x in 8..16 {
+            skin.put_pixel(x, y, image::Rgba([220, 40, 40, 255]));
+        }
+        for x in 40..44 {
+            skin.put_pixel(x, y, image::Rgba([40, 40, 220, 255]));
+        }
+    }
+    renderer.upload_player_texture(0, &skin);
     let mut players = vec![
         listed("Leo", "", true),
         listed("Notch", "\u{a7}6~Markus", false),
@@ -2940,6 +2956,12 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
     for i in 0..30 {
         players.push(listed(&format!("Player{i}"), "", i % 3 == 0));
     }
+    // Good, good, middling, poor, very poor, and the rest unknown.
+    for (player, ping) in players.iter_mut().zip([40, 220, 450, 800, 1500]) {
+        player.ping = Some(ping);
+    }
+    let mut heads = vec![None; players.len()];
+    heads[0] = Some(0);
     let inventory = Inventory::default();
     let mut hud = Hud::new(20);
     let mut gui = Gui::new(false);
@@ -2966,15 +2988,21 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
         Ok(image)
     };
     let without = capture(&hud, "no-list.png")?;
-    hud.player_list = Some(PlayerList {
-        players: players.clone(),
-        complete: true,
+    hud.player_list = Some(TabList {
+        list: PlayerList {
+            players: players.clone(),
+            complete: true,
+        },
+        heads: heads.clone(),
     });
     let full = capture(&hud, "list.png")?;
     assert_ne!(without, full, "the list did not draw");
-    hud.player_list = Some(PlayerList {
-        players: players[..3].to_vec(),
-        complete: false,
+    hud.player_list = Some(TabList {
+        list: PlayerList {
+            players: players[..3].to_vec(),
+            complete: false,
+        },
+        heads: heads[..3].to_vec(),
     });
     capture(&hud, "nearby-only.png")?;
     Ok(())

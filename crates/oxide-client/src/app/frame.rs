@@ -195,17 +195,21 @@ impl App {
             .then_some(self.gui.options.flight_speed);
         // GuiIngame: the server's players while List Players is held; a world of one's own has
         // nobody else to list.
-        self.hud.player_list = self
-            .remote
-            .as_ref()
-            .filter(|session| {
-                !session.is_local()
-                    && self.gui.screen == gui::Screen::Game
-                    && self
-                        .keys
-                        .contains(&self.gui.options.bindings[settings::LIST_BINDING])
-            })
-            .map(|session| session.player_list(&self.options.username));
+        let listing = self.gui.screen == gui::Screen::Game
+            && self
+                .keys
+                .contains(&self.gui.options.bindings[settings::LIST_BINDING]);
+        self.hud.player_list = None;
+        if let Some(session) = self.remote.as_ref().filter(|s| listing && !s.is_local()) {
+            session.want_heads();
+            let list = session.player_list(&self.options.username);
+            let heads = list
+                .players
+                .iter()
+                .map(|player| self.appearances.look(&player.name).map(|look| look.layer))
+                .collect();
+            self.hud.player_list = Some(hud::TabList { list, heads });
+        }
         self.hud.creative = self.remote.as_ref().is_some_and(|s| s.creative());
         self.hud.show_debug = self.show_performance;
         self.hud.debug.hide_watermark = !self.gui.options.debug_watermark;
@@ -309,11 +313,17 @@ impl App {
                 Some(entities::Kind::Player(name)) => Some(name.as_str()),
                 _ => None,
             });
+            let listed = self
+                .remote
+                .as_ref()
+                .map(|s| s.listed_heads(&self.options.username))
+                .unwrap_or_default();
             self.appearances.sync(
                 self.remote
                     .as_ref()
                     .map_or(&self.local_entities, |s| &s.entities),
                 std::iter::once(self.options.username.as_str()).chain(disguise),
+                listed.iter().map(String::as_str),
                 renderer,
             );
             self.hud.look = self.appearances.look(&self.options.username);

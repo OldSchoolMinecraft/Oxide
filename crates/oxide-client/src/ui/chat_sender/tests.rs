@@ -6,6 +6,7 @@ fn player(name: &str, display_name: &str, oxide: bool) -> ListedPlayer {
         name: name.into(),
         display_name: display_name.into(),
         flags: if oxide { FLAG_OXIDE } else { 0 },
+        ping: None,
     }
 }
 

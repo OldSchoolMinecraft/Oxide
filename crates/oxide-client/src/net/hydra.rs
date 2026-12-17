@@ -339,8 +339,10 @@ fn start(mux: Multiplexer, token: &str, shared: &Arc<Shared>) -> Result<Open> {
     }
     stream.set_read_timeout(None);
 
+    let (outgoing, queued) = mpsc::sync_channel::<Vec<u8>>(OUTGOING_LIMIT);
     let reader_shared = shared.clone();
     let reader_mux = mux.clone();
+    let answers = outgoing.clone();
     thread::Builder::new()
         .name("hydra-reader".into())
         .spawn(move || {
@@ -356,6 +358,10 @@ fn start(mux: Multiplexer, token: &str, shared: &Arc<Shared>) -> Result<Open> {
                     }
                 };
                 match channel::decode(&frame) {
+                    // Answered here, so that the time the server measures is the network's.
+                    Ok(Some(Event::Ping(id))) => {
+                        let _ = answers.try_send(channel::ping(id));
+                    }
                     Ok(Some(event)) => {
                         let mut events = lock(&reader_shared.events);
                         if events.len() >= EVENT_LIMIT {
@@ -375,7 +381,6 @@ fn start(mux: Multiplexer, token: &str, shared: &Arc<Shared>) -> Result<Open> {
         })
         .context("Could not start the Hydra reader thread")?;
 
-    let (outgoing, queued) = mpsc::sync_channel::<Vec<u8>>(OUTGOING_LIMIT);
     let writer_stream = stream;
     thread::Builder::new()
         .name("hydra-writer".into())

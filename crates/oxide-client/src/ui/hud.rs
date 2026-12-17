@@ -196,7 +196,7 @@ pub struct Hud {
     pub show_debug: bool,
     pub flight_speed: Option<u16>,
     /// The tab list, while List Players is held on a server.
-    pub player_list: Option<crate::network::PlayerList>,
+    pub player_list: Option<TabList>,
     /// The singleplayer world is in Creative mode.
     pub creative: bool,
     pub debug: crate::debug_overlay::DebugOverlay,
@@ -796,12 +796,27 @@ pub fn cursor_mesh(
     b.mesh
 }
 
+/// The tab list as the HUD draws it: the players, and where each one's head is.
+#[derive(Clone, Debug, Default)]
+pub struct TabList {
+    pub list: crate::network::PlayerList,
+    /// Each player's skin layer (`player_appearance::Look::layer`), in the list's order, once
+    /// their skin has come; None draws the face of Beta's own skin.
+    pub heads: Vec<Option<u32>>,
+}
+
+/// Where a face and its hat are on a skin, in pixels of its 64 wide square.
+const FACE: [f32; 2] = [8., 8.];
+const HAT: [f32; 2] = [40., 8.];
+
 /// Release 1.6.4's GuiIngame.renderGameOverlay player list, as long as List Players is held:
-/// columns of at most twenty, each name on a faint band in a dark box at the top of the screen.
-/// An Oxide player has the Oxide mark before their name, and a player with a name of their own
-/// in chat is listed by it. Beta servers send no list, so without a Hydra server's there are
-/// only the players in view, and the list says so under the box.
-pub fn draw_player_list(b: &mut Builder<'_>, w: f32, list: &crate::network::PlayerList) {
+/// columns of at most twenty, each player on a faint band in a dark box at the top of the screen,
+/// with their head before their name as later releases have it, and their connection's bars at
+/// the end of the band. An Oxide player has the Oxide mark before their name, and a player with a
+/// name of their own in chat is listed by it. Beta servers send no list, so without a Hydra
+/// server's there are only the players in view, no bars, and the list says so under the box.
+pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
+    let list = &tab.list;
     let count = list.players.len();
     if count == 0 {
         return;
@@ -826,10 +841,13 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, list: &crate::network::Play
         [0.; 3],
         128. / 255.,
     );
+    // The bars take the band's last twelve pixels, as 1.6.4's ping icon does.
+    let bars = if list.complete { 12. } else { 0. };
     for (i, player) in list.players.iter().enumerate() {
         let x = left + (i % columns) as f32 * column;
         let y = top + (i / columns) as f32 * 9.;
         b.alpha([x, y, column - 1., 8.], [1.; 3], 32. / 255.);
+        draw_head(b, x, y, tab.heads.get(i).copied().flatten());
         let name = if player.display_name.is_empty() {
             &player.name
         } else {
@@ -840,13 +858,16 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, list: &crate::network::Play
         } else {
             name.clone()
         };
-        while b.width(&shown) > column - 1. && shown.pop().is_some() {
+        while b.width(&shown) > column - 10. - bars && shown.pop().is_some() {
             // A colour code cut in half is no letter.
             if shown.ends_with('\u{a7}') {
                 shown.pop();
             }
         }
-        b.text(&shown, x, y, [1.; 3]);
+        b.text(&shown, x + 9., y, [1.; 3]);
+        if list.complete {
+            draw_ping(b, x + column - 12., y, player.ping);
+        }
     }
     if !list.complete {
         b.center(
@@ -855,6 +876,59 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, list: &crate::network::Play
             top + 9. * rows as f32 + 3.,
             [160. / 255.; 3],
         );
+    }
+}
+
+/// A player's face and its hat, eight pixels square: from their skin's layer once it has come,
+/// and from Beta's own skin (`mob/char.png`, the first of the mob skins) before.
+fn draw_head(b: &mut Builder<'_>, x: f32, y: f32, layer: Option<u32>) {
+    for [u, v] in [FACE, HAT] {
+        let (uv, mode, tile) = match layer {
+            Some(layer) => {
+                let [u0, v0, u1, v1] = [u / 64., v / 64., (u + 8.) / 64., (v + 8.) / 64.];
+                ([[u0, v1], [u1, v1], [u1, v0], [u0, v0]], 44., layer)
+            }
+            // `sample_skin`'s packed region: layer, origin and size, in pixels of 64.
+            None => (
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                3.,
+                (u as u32) << 5 | (v as u32) << 11 | 8 << 17 | 8 << 23,
+            ),
+        };
+        b.quad([x, y, 8., 8.], uv, mode, tile, [1.; 3]);
+    }
+}
+
+/// How many of the five bars a ping lights: release 1.6.4's GuiIngame, five under 150
+/// milliseconds, four under 300, three under 600, two under 1000, one past that.
+pub fn ping_bars(ping: u16) -> usize {
+    match ping {
+        0..150 => 5,
+        150..300 => 4,
+        300..600 => 3,
+        600..1000 => 2,
+        _ => 1,
+    }
+}
+
+/// A connection's bars, ten pixels wide and rising to the right as 1.6.4's ping icon does: the
+/// lit ones green for a good connection, yellow for a middling one and red for a poor one, the
+/// rest grey. A player whose ping nobody knows has all five grey.
+fn draw_ping(b: &mut Builder<'_>, x: f32, y: f32, ping: Option<u16>) {
+    let lit = ping.map_or(0, ping_bars);
+    let color = match lit {
+        4.. => [0.33, 1., 0.33],
+        3 => [1., 1., 0.33],
+        _ => [1., 0.33, 0.33],
+    };
+    for bar in 0..5 {
+        let height = 2. + bar as f32;
+        let rect = [x + bar as f32 * 2., y + 7. - height, 1., height];
+        if bar < lit {
+            b.alpha(rect, color, 1.);
+        } else {
+            b.alpha(rect, [0.35; 3], 1.);
+        }
     }
 }
 

@@ -4113,6 +4113,7 @@ fn the_player_list_falls_back_to_the_players_in_view() -> Result<()> {
         name: "Zed".into(),
         display_name: String::new(),
         flags: FLAG_OXIDE,
+        ping: Some(80),
     }]);
     assert_eq!(listed(&session), (in_view, false), "no channel, no list");
 

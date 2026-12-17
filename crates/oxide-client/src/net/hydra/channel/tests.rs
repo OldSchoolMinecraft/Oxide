@@ -378,26 +378,47 @@ fn voice_config_and_state_round_trip() -> Result<()> {
 /// than it ever sends.
 #[test]
 fn player_lists_round_trip() -> Result<()> {
-    // One player, "A", on Oxide: u16 count, string name, string display name, i32 flags.
+    // One player, "A", on Oxide and of unknown ping: u16 count, string name, string display
+    // name, i32 flags, i16 ping.
     let one = vec![ListedPlayer {
         name: "A".into(),
         display_name: String::new(),
         flags: FLAG_OXIDE,
+        ping: None,
     }];
-    assert_eq!(
-        server::player_list(&one)?,
-        [0, 0, 0, 12, PLAYER_LIST, 0, 1, 0, 1, b'A', 0, 0, 0, 0, 0, 4]
-    );
+    let expected: [u8; 18] = [
+        0,
+        0,
+        0,
+        14,
+        PLAYER_LIST,
+        0,
+        1,
+        0,
+        1,
+        b'A',
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0xFF,
+        0xFF,
+    ];
+    assert_eq!(server::player_list(&one)?, expected);
     let players = vec![
         ListedPlayer {
             name: "Alice".into(),
             display_name: String::new(),
             flags: FLAG_OXIDE | FLAG_VOICE,
+            ping: Some(42),
         },
         ListedPlayer {
             name: "Bob".into(),
             display_name: "\u{a7}6~Bobby".into(),
             flags: 0,
+            ping: None,
         },
     ];
     let bytes = server::player_list(&players)?;
@@ -414,5 +435,15 @@ fn player_lists_round_trip() -> Result<()> {
         .frame();
     let frame = read_frame(&mut &too_many[..], MAX_FRAME)?.expect("a frame");
     assert!(decode(&frame).is_err());
+    Ok(())
+}
+
+/// The server's PING comes back as it went.
+#[test]
+fn pings_go_back_as_they_came() -> Result<()> {
+    let bytes = Writer::new(PING).int(-12345).frame();
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(decode(&frame)?, Some(Event::Ping(-12345)));
+    assert_eq!(ping(-12345), bytes, "the answer is the same frame");
     Ok(())
 }

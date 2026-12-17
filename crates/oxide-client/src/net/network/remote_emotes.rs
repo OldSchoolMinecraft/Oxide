@@ -104,6 +104,8 @@ impl Session {
                     }
                     crate::hydra::Event::VoiceConfig(config) => self.hydra_voice = Some(config),
                     crate::hydra::Event::PlayerList(players) => self.hydra_player_list(players),
+                    // The reader thread answers it as it comes.
+                    crate::hydra::Event::Ping(_) => {}
                 }
             }
         }

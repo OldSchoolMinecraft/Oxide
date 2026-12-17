@@ -620,14 +620,17 @@ impl Appearances {
         Some(result)
     }
     /// Keeps a look for every player in `entities` and for each name in `own`: this
-    /// player's, and the player they are disguised as.
+    /// player's, and the player they are disguised as. Then, while there are slots to spare,
+    /// for each name in `listed`, the tab list's players, whose heads it draws: the players
+    /// drawn in the world never wait for a slot behind them.
     pub fn sync<'a>(
         &mut self,
         entities: &'a Entities,
         own: impl IntoIterator<Item = &'a str>,
+        listed: impl IntoIterator<Item = &'a str>,
         renderer: &mut crate::renderer::Renderer,
     ) {
-        let names = entities
+        let drawn = entities
             .tracked
             .values()
             .filter_map(|e| {
@@ -638,7 +641,26 @@ impl Appearances {
                 }
             })
             .chain(own);
-        self.sync_roster(names);
+        let mut listed = listed.into_iter().peekable();
+        if listed.peek().is_none() {
+            self.sync_roster(drawn);
+        } else {
+            let mut names: Vec<&str> = drawn.collect();
+            let mut taken: std::collections::BTreeSet<String> = names
+                .iter()
+                .filter(|name| valid_name(name))
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            for name in listed.filter(|name| valid_name(name)) {
+                if taken.len() >= MAX_PLAYERS {
+                    break;
+                }
+                if taken.insert(name.to_ascii_lowercase()) {
+                    names.push(name);
+                }
+            }
+            self.sync_roster(names.into_iter());
+        }
         // Workers finish independently of joins, departures and disguises.
         while let Ok(done) = self.done.try_recv() {
             if let Some(entry) = self.entries.get_mut(&done.name)

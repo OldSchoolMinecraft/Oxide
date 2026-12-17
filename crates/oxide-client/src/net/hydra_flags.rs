@@ -27,6 +27,9 @@ pub struct ListedPlayer {
     pub display_name: String,
     /// Their status flags that say what they play with: [`FLAG_OXIDE`] and [`FLAG_VOICE`].
     pub flags: u32,
+    /// How long their connection takes there and back, in milliseconds, as their Hydra channel
+    /// measured it; None for a player whose client answers no PING, or without a channel.
+    pub ping: Option<u16>,
 }
 
 impl ListedPlayer {

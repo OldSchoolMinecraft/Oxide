@@ -552,7 +552,12 @@ fn live_hydra_overrides_reach_renderer() -> Result<()> {
     )?;
     let deadline = now + Duration::from_secs(45);
     loop {
-        appearances.sync(&entities, Some("LeowFlow"), &mut renderer);
+        appearances.sync(
+            &entities,
+            Some("LeowFlow"),
+            std::iter::empty(),
+            &mut renderer,
+        );
         if appearances.look("LeowFlow").is_some() {
             break;
         }

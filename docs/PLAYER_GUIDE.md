@@ -496,9 +496,12 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
 - **Statistics and achievements** are on the pause menu.
 - **Other Oxide players** have a white Ω before their name on servers that run HydraProtocol:
   over their head, in their chat messages and in the player list.
-- **Player list:** hold **Tab** to see who is online. Beta servers do not send a player list, so
-  only servers that run HydraProtocol show everyone; on other servers the list shows the players
-  near you. Flight speed (hold and scroll) moved from Tab to **G**.
+- **Player list:** hold **Tab** to see who is online, each with their head. Beta servers do not
+  send a player list, so only servers that run HydraProtocol show everyone; on other servers the
+  list shows the players near you. On HydraProtocol servers the bars at the end of each row show
+  that player's connection: five green bars under 150 ms, fewer and then yellow and red as it gets
+  slower, and grey bars where the server cannot measure it (players not on Oxide). Flight speed
+  (hold and scroll) moved from Tab to **G**.
 - **Controllers** work in game and in the menus.
 
 ## Development
