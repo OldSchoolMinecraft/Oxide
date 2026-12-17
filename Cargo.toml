@@ -2,13 +2,18 @@
 members = ["crates/oxide-client", "crates/oxide-modkit", "crates/tcpmodem"]
 # What a plain `cargo build` and `cargo run` mean: the client. The modkit is built by name.
 default-members = ["crates/oxide-client", "crates/tcpmodem"]
-exclude = ["upstream/mc173", "upstream/horizon", "upstream/RetroMCP-Java", "vendor/wgpu-hal"]
+# prism/ is the shader pack converter with a Cargo workspace of its own (its tests run there);
+# the client builds its crates as path dependencies.
+exclude = ["upstream/mc173", "upstream/horizon", "upstream/RetroMCP-Java", "vendor/wgpu-hal", "prism"]
 resolver = "2"
 
 # wgpu-hal 30.0.1 with NVIDIA's EGL window configs treated as presentable, so the
 # OpenGL backend works on Linux with the proprietary driver. See vendor/wgpu-hal/OXIDE_PATCH.md.
 [patch.crates-io]
 wgpu-hal = { path = "vendor/wgpu-hal" }
+# Prism's preprocessor, so that pack inspection, includes and Naga expand conditionals alike
+# (prism/Cargo.toml has the same patch for Prism's own workspace).
+pp-rs = { path = "prism/vendor/pp-rs" }
 
 [workspace.package]
 version = "1.2.0"

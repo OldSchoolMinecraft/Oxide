@@ -5,18 +5,9 @@
 use super::*;
 use serde_json::{Map, json};
 
-fn run(command: &mut std::process::Command) -> Result<()> {
-    let result = command.output().context("Starting prism-cli")?;
-    ensure!(
-        result.status.success(),
-        "prism-cli failed: {}",
-        String::from_utf8_lossy(&result.stderr).trim()
-    );
-    Ok(())
-}
+use crate::debug_shaders::prism::{Command, run};
 
 pub(super) struct Imports {
-    cli: PathBuf,
     archive: PathBuf,
     plan: Value,
     sources: BTreeMap<String, String>,
@@ -36,8 +27,7 @@ impl Imports {
         let archive = std::env::var_os("OXIDE_TEST_SEUS_ZIP")
             .map(PathBuf::from)
             .context("Set OXIDE_TEST_SEUS_ZIP to a local SEUS V11 archive")?;
-        let cli = crate::debug_shaders::compiler()?;
-        crate::debug_shaders::abi::check(&cli)?;
+        crate::debug_shaders::abi::check()?;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../.local/prism-gameplay/imports-{label}-{}",
             std::process::id()
@@ -47,8 +37,7 @@ impl Imports {
         }
         std::fs::create_dir_all(&root)?;
         let report = root.join("plan.json");
-        run(std::process::Command::new(&cli)
-            .arg("pack-plan")
+        run(Command::new("pack-plan")
             .arg(&archive)
             .arg("--output")
             .arg(&report))?;
@@ -68,7 +57,6 @@ impl Imports {
             }
         }
         Ok(Self {
-            cli,
             archive,
             plan,
             sources,
@@ -243,8 +231,7 @@ impl Imports {
         let output = self.root.join(format!("{label}-{program}"));
         let spec = output.with_extension("json");
         std::fs::write(&spec, serde_json::to_vec(&manifest)?)?;
-        run(std::process::Command::new(&self.cli)
-            .arg("pack-import")
+        run(Command::new("pack-import")
             .arg(&self.archive)
             .arg(spec)
             .arg(&output))

@@ -1,10 +1,10 @@
 //! The Prism artifact versions this client reads, recorded in one place.
 //!
-//! Oxide has no Cargo dependency on Prism. It runs `prism-cli` and reads JSON
-//! and WGSL, so the two sides agree through these names. Prism keeps the same
-//! table in `crates/prism-cli/src/abi.rs` and prints it with `prism-cli abi`.
+//! Prism is built with the client (`prism/` in this repository, run in-process by
+//! `debug_shaders::prism`), and the two sides agree through these names. Prism keeps the
+//! same table in `prism/crates/prism-cli/src/abi.rs` and gives it from its `abi` command; a
+//! change on one side alone is refused before any conversion.
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
 
 /// One WGSL fragment with a fixed scene, sampler and viewport group.
 pub const FINAL: &str = "prism-final-v1";
@@ -34,21 +34,19 @@ const EXPECTED: [(&str, &str); 6] = [
 ];
 
 /// Fail before conversion when the converter speaks another version.
-pub fn check(cli: &Path) -> Result<()> {
-    let result = std::process::Command::new(cli)
-        .arg("abi")
-        .output()
-        .with_context(|| format!("Starting {}", cli.display()))?;
+pub fn check() -> Result<()> {
+    let result = super::prism::Command::new("abi").output()?;
     ensure!(
-        result.status.success(),
-        "prism-cli predates the `abi` command; rebuild it from the Prism checkout"
+        result.success,
+        "Prism has no `abi` command: {}",
+        super::prism::failure(&result)
     );
     let table: serde_json::Value =
-        serde_json::from_slice(&result.stdout).context("Reading the prism-cli ABI table")?;
+        serde_json::from_slice(&result.stdout).context("Reading Prism's ABI table")?;
     for (field, expected) in EXPECTED {
         ensure!(
             table[field] == expected,
-            "prism-cli reports {field} = {}, but this client reads {expected}; rebuild both",
+            "Prism reports {field} = {}, but this client reads {expected}; change both sides",
             table[field]
         );
     }

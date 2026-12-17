@@ -1,11 +1,13 @@
 //! Build the explicit Prism import contract for the terrain-only renderer.
-use super::PackOptions;
+use super::{
+    PackOptions,
+    prism::{Command, run},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    process::Command,
 };
 
 /// The sky pass. Its program follows the pack's geometry fallback chain.
@@ -342,7 +344,7 @@ pub(crate) struct Pack {
     pub notes: Vec<String>,
     /// The uniforms shaders.properties computes, and the command that
     /// evaluates them each frame.
-    pub custom_uniforms: Option<(BTreeSet<String>, Vec<std::ffi::OsString>)>,
+    pub custom_uniforms: Option<(BTreeSet<String>, super::prism::Command)>,
     /// The pack's `entityId` by entity, from `entity.properties`.
     pub entity_ids: BTreeMap<&'static str, i32>,
     /// The pack's held-item ID by Beta item ID, from `item.properties`.
@@ -387,33 +389,18 @@ pub(crate) struct Shadow {
     pub linear: BTreeSet<String>,
 }
 
-fn run(command: &mut Command) -> Result<()> {
-    let result = command.output().context("Starting Prism compiler")?;
-    ensure!(
-        result.status.success(),
-        "Prism compilation failed: {}",
-        String::from_utf8_lossy(&result.stderr).trim()
-    );
-    Ok(())
-}
-
 impl Pack {
     pub(super) fn load(
-        cli: &Path,
         archive: &Path,
         work: &Path,
         dimension: i8,
         options: &PackOptions,
     ) -> Result<Self> {
         let report_path = work.join("plan.json");
-        let mut command = Command::new(cli);
-        command
-            .arg("pack-plan")
-            .arg(archive)
-            .arg("--output")
-            .arg(&report_path);
+        let mut command = Command::new("pack-plan");
+        command.arg(archive).arg("--output").arg(&report_path);
         options.apply(&mut command);
-        run(&mut command)?;
+        run(&command)?;
         // The detailed plan contains every source directory, including programs outside
         // this host contract. Limit the amount read back from the compiler.
         use std::io::Read;
@@ -431,14 +418,10 @@ impl Pack {
             .filter_map(|name| name.as_str().map(str::to_owned))
             .collect();
         let custom_uniforms = (!custom_names.is_empty()).then(|| {
-            let mut command = Command::new(cli);
-            command.arg("pack-uniforms").arg(archive);
+            let mut command = Command::new("pack-uniforms");
+            command.arg(archive);
             options.apply(&mut command);
-            let words = std::iter::once(command.get_program())
-                .chain(command.get_args())
-                .map(|word| word.to_owned())
-                .collect();
-            (custom_names, words)
+            (custom_names, command)
         });
         let custom_error = custom["diagnostic"].as_str().map(str::to_owned);
         let Contract {
@@ -472,8 +455,7 @@ impl Pack {
         let spec = work.join("import.json");
         std::fs::write(&spec, serde_json::to_vec(&manifest)?)?;
         let output = work.join("linked");
-        run(Command::new(cli)
-            .arg("pack-import")
+        run(Command::new("pack-import")
             .arg(archive)
             .arg(spec)
             .arg(&output))?;

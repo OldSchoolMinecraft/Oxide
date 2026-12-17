@@ -662,6 +662,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1440,6 +1446,7 @@ dependencies = [
  "naga-types",
  "num-traits",
  "once_cell",
+ "pp-rs",
  "rustc-hash 1.1.0",
  "spirv",
  "thiserror 2.0.21",
@@ -2003,6 +2010,7 @@ dependencies = [
  "objc2-game-controller",
  "opus-pure",
  "pollster",
+ "prism-cli",
  "ring",
  "rodio",
  "serde_json",
@@ -2154,10 +2162,114 @@ dependencies = [
 ]
 
 [[package]]
+name = "pp-rs"
+version = "0.2.1"
+dependencies = [
+ "unicode-xid",
+]
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
+
+[[package]]
+name = "prism-api"
+version = "0.1.0"
+dependencies = [
+ "prism-core",
+ "prism-ir",
+]
+
+[[package]]
+name = "prism-backend-dx12"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "prism-api",
+ "prism-core",
+ "prism-ir",
+ "tempfile",
+]
+
+[[package]]
+name = "prism-backend-vulkan"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "prism-api",
+ "prism-core",
+ "prism-ir",
+]
+
+[[package]]
+name = "prism-backend-wgsl"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "prism-api",
+ "prism-core",
+ "prism-ir",
+]
+
+[[package]]
+name = "prism-cli"
+version = "0.1.0"
+dependencies = [
+ "prism-api",
+ "prism-backend-dx12",
+ "prism-backend-vulkan",
+ "prism-backend-wgsl",
+ "prism-compiler",
+ "prism-core",
+ "prism-minecraft",
+ "prism-parser",
+ "serde_json",
+]
+
+[[package]]
+name = "prism-compiler"
+version = "0.1.0"
+dependencies = [
+ "prism-core",
+ "prism-ir",
+ "prism-parser",
+]
+
+[[package]]
+name = "prism-core"
+version = "0.1.0"
+
+[[package]]
+name = "prism-ir"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "prism-core",
+]
+
+[[package]]
+name = "prism-minecraft"
+version = "0.1.0"
+dependencies = [
+ "pp-rs",
+ "prism-api",
+ "prism-compiler",
+ "prism-core",
+ "prism-ir",
+ "prism-parser",
+ "zip",
+]
+
+[[package]]
+name = "prism-parser"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "pp-rs",
+ "prism-core",
+]
 
 [[package]]
 name = "proc-macro-crate"
@@ -2634,6 +2746,19 @@ name = "tcpmodem"
 version = "1.2.0"
 
 [[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2807,6 +2932,12 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "unicode-xid"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "untrusted"

@@ -105,6 +105,14 @@ integration relies on are not described elsewhere in these docs:
 
 Oxide's side of this is documented in its own DocOps workspace, not here.
 
+**Status note, 2026-12-17.** Prism now lives in the Oxide repository at
+`prism/`, brought in with its history by `git subtree`. It keeps its own Cargo
+workspace (run its tests here with `cargo test --locked --workspace
+--all-targets`); Oxide builds its crates as path dependencies and calls
+`prism_cli::run` in its own process, so no `prism-cli` build is needed to load a
+pack. The binary still exists and behaves as before. The `abi` check now
+compares two sides built together.
+
 Pack compatibility work is tracked in [the Solas/Noble implementation plan](docs/SOLAS_NOBLE_PLAN.md). `prism-cli pack-plan PACK.zip --profile HIGH --output plan.json` resolves source settings and inventories program/resource requirements; it does not produce a runnable pack. Neither full Solas nor full Noble rendering is implemented.
 
 For Oxide debug testing, `pack-preview PACK.zip OUTPUT_DIRECTORY` exports all eligible fullscreen image passes and their input graph. It uses explicit native LDR scene approximations and records unsupported programs. This is separate from full Solas/Noble compatibility; see docs/SHADERPACK_EXPERIMENTS.md.

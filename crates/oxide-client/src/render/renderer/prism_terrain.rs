@@ -2471,6 +2471,7 @@ impl Pipeline {
             .collect())
     }
 
+    #[cfg(test)]
     pub(crate) fn pass_names(&self) -> Vec<&str> {
         self.passes.iter().map(|pass| pass.name.as_str()).collect()
     }

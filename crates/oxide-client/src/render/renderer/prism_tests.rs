@@ -23,7 +23,7 @@ pub(super) type GpuTurn = std::sync::MutexGuard<'static, ()>;
 /// these tests each open a Vulkan device, and the default suite runs tests on
 /// many threads. One full-suite run segfaulted in a renderer test thread while
 /// they ran side by side, so they take turns.
-pub(super) fn can_run(test: &str, needs_converter: bool) -> Option<GpuTurn> {
+pub(super) fn can_run(test: &str) -> Option<GpuTurn> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // A failed test must not block the others.
     let turn = TURN
@@ -31,10 +31,6 @@ pub(super) fn can_run(test: &str, needs_converter: bool) -> Option<GpuTurn> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !hardware_vulkan() {
         eprintln!("SKIPPED {test}: no hardware Vulkan adapter");
-        return None;
-    }
-    if needs_converter && let Err(error) = crate::debug_shaders::compiler() {
-        eprintln!("SKIPPED {test}: {error}");
         return None;
     }
     Some(turn)
@@ -54,7 +50,7 @@ const IDENTITY: &str = r#"// prism-final-v1
     ignore = "GPU: unattended shader tests run on Linux/Vulkan only"
 )]
 fn experimental_prism_final_contract() -> Result<()> {
-    let Some(_turn) = can_run("experimental_prism_final_contract", false) else {
+    let Some(_turn) = can_run("experimental_prism_final_contract") else {
         return Ok(());
     };
     let atlas = Atlas::load(None, true)?;
@@ -191,7 +187,7 @@ fn experimental_prism_final_contract() -> Result<()> {
     Ok(())
 }
 /// `OXIDE_PRISM_FINAL` loads one final-v1 artifact at startup. This regenerates
-/// such an artifact with `prism-cli pack-final` from an owned shader, so the
+/// such an artifact with Prism's `pack-final` from an owned shader, so the
 /// path stays covered without a hand-kept WGSL file.
 #[test]
 #[cfg_attr(
@@ -200,7 +196,7 @@ fn experimental_prism_final_contract() -> Result<()> {
 )]
 fn prism_final_artifact_regenerates() -> Result<()> {
     use std::io::Write;
-    let Some(_turn) = can_run("prism_final_artifact_regenerates", true) else {
+    let Some(_turn) = can_run("prism_final_artifact_regenerates") else {
         return Ok(());
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
@@ -219,10 +215,8 @@ fn prism_final_artifact_regenerates() -> Result<()> {
         )?;
         zip.finish()?;
     }
-    let cli = crate::debug_shaders::compiler()?;
-    crate::debug_shaders::abi::check(&cli)?;
-    let converted = std::process::Command::new(cli)
-        .arg("pack-final")
+    crate::debug_shaders::abi::check()?;
+    let converted = crate::debug_shaders::prism::Command::new("pack-final")
         .arg(&archive)
         .arg("final.fsh")
         .arg(&artifact)
@@ -230,7 +224,7 @@ fn prism_final_artifact_regenerates() -> Result<()> {
     std::fs::remove_file(&archive)?;
     let converted = converted?;
     ensure!(
-        converted.status.success(),
+        converted.success,
         "pack-final failed: {}",
         String::from_utf8_lossy(&converted.stderr)
     );
@@ -283,7 +277,7 @@ fn prism_final_artifact_regenerates() -> Result<()> {
     ignore = "GPU: unattended shader tests run on Linux/Vulkan only"
 )]
 fn debug_shader_graph_runs_all_stages() -> Result<()> {
-    let Some(_turn) = can_run("debug_shader_graph_runs_all_stages", false) else {
+    let Some(_turn) = can_run("debug_shader_graph_runs_all_stages") else {
         return Ok(());
     };
     use crate::debug_shaders::{Candidate, Stage};
@@ -447,7 +441,7 @@ fn debug_shader_graph_runs_all_stages() -> Result<()> {
 /// other than one flat colour.
 #[cfg(debug_assertions)]
 #[test]
-#[ignore = "GPU/local pack: set OXIDE_TEST_SHADERPACK; requires built prism-cli"]
+#[ignore = "GPU/local pack: set OXIDE_TEST_SHADERPACK"]
 fn shader_pack_draws_a_world() -> Result<()> {
     let path = std::env::var_os("OXIDE_TEST_SHADERPACK")
         .or_else(|| std::env::var_os("OXIDE_TEST_SEUS_ZIP"))
@@ -460,12 +454,10 @@ fn shader_pack_draws_a_world() -> Result<()> {
         .into_owned();
     let work = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
     std::fs::create_dir_all(&work)?;
+    // The pack as it was downloaded, with no settings file beside it.
     let local = work.join(format!("survey-{}.zip", std::process::id()));
-    let options = local.with_extension("zip.options");
     std::fs::copy(path, &local)?;
-    std::fs::write(&options, r#"{"terrain_pipeline":true}"#)?;
     let candidate = crate::debug_shaders::load(&local, 0);
-    std::fs::remove_file(&options)?;
     // The copy stays while frames draw: custom uniforms are read from it.
     struct Copy(std::path::PathBuf);
     impl Drop for Copy {
@@ -518,7 +510,7 @@ fn shader_pack_draws_a_world() -> Result<()> {
 
 #[cfg(debug_assertions)]
 #[test]
-#[ignore = "GPU/local pack: set OXIDE_TEST_SHADERPACK or OXIDE_TEST_SEUS_ZIP; requires built prism-cli"]
+#[ignore = "GPU/local pack: set OXIDE_TEST_SHADERPACK or OXIDE_TEST_SEUS_ZIP"]
 fn debug_shader_local_pack_runs() -> Result<()> {
     let path = std::env::var_os("OXIDE_TEST_SHADERPACK")
         .or_else(|| std::env::var_os("OXIDE_TEST_SEUS_ZIP"))
@@ -586,7 +578,7 @@ fn debug_shader_local_pack_runs() -> Result<()> {
     ignore = "GPU: unattended shader tests run on Linux/Vulkan only"
 )]
 fn debug_shader_samplers_keep_pixels() -> Result<()> {
-    let Some(_turn) = can_run("debug_shader_samplers_keep_pixels", true) else {
+    let Some(_turn) = can_run("debug_shader_samplers_keep_pixels") else {
         return Ok(());
     };
     use std::io::Write;
@@ -604,7 +596,11 @@ fn debug_shader_samplers_keep_pixels() -> Result<()> {
         }
     }
     writer.finish()?;
+    // This is the image preview's test: the pack asks for it.
+    let settings = path.with_extension("zip.options");
+    std::fs::write(&settings, r#"{"terrain_pipeline":false}"#)?;
     let loaded = crate::debug_shaders::load(&path, 0);
+    let _ = std::fs::remove_file(settings);
     let _ = std::fs::remove_file(path);
     let candidate = loaded?;
     assert_eq!(candidate.stages.len(), 2);
@@ -650,7 +646,7 @@ fn debug_shader_samplers_keep_pixels() -> Result<()> {
     ignore = "GPU: unattended shader tests run on Linux/Vulkan only"
 )]
 fn debug_shader_zip_follows_settings() -> Result<()> {
-    let Some(_turn) = can_run("debug_shader_zip_follows_settings", true) else {
+    let Some(_turn) = can_run("debug_shader_zip_follows_settings") else {
         return Ok(());
     };
     use crate::debug_shaders::{Entry, Menu};
@@ -692,7 +688,7 @@ fn debug_shader_zip_follows_settings() -> Result<()> {
     }
     std::fs::write(
         &settings,
-        r#"{"profile":"HIGH","options":{"INVERT":false}}"#,
+        r#"{"profile":"HIGH","options":{"INVERT":false},"terrain_pipeline":false}"#,
     )?;
     let mut loader = Menu::default();
     let entry = Entry {

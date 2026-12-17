@@ -1,63 +1,45 @@
 //! A pack's custom uniforms (`uniform.float.name=expression` in
-//! shaders.properties), evaluated each frame by `prism-cli pack-uniforms`.
+//! shaders.properties), evaluated each frame by Prism's `pack-uniforms`, which
+//! runs beside the pack on a thread of its own (`debug_shaders::prism`).
+use crate::debug_shaders::prism;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    io::{BufRead, Write},
 };
 
+/// Dropping it closes the evaluator's input, and the evaluator ends.
 pub(super) struct Server {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    running: prism::Running,
 }
 
 impl Server {
     /// Starts the evaluator and reads which uniforms it serves.
-    pub fn start(command: &[std::ffi::OsString]) -> Result<Self> {
-        let (program, arguments) = command.split_first().context("No evaluator command")?;
-        let mut child = Command::new(program)
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let stdin = child.stdin.take().context("No evaluator input")?;
-        let stdout = BufReader::new(child.stdout.take().context("No evaluator output")?);
+    pub fn start(command: &prism::Command) -> Result<Self> {
         let mut server = Self {
-            child,
-            stdin,
-            stdout,
+            running: command.spawn()?,
         };
-        server.read()?;
+        let first = server.read()?;
+        if let Some(error) = first["error"].as_str() {
+            bail!("{error}");
+        }
         Ok(server)
     }
 
     fn read(&mut self) -> Result<Value> {
         let mut line = String::new();
-        if self.stdout.read_line(&mut line)? == 0 {
+        if self.running.stdout.read_line(&mut line)? == 0 {
             bail!("The custom uniform evaluator stopped");
         }
-        Ok(serde_json::from_str(&line)?)
+        serde_json::from_str(&line).context("Reading the custom uniform evaluator")
     }
 
     /// One frame's values, as the bytes of each uniform.
     pub fn frame(&mut self, elapsed: f32, inputs: &Value) -> Result<BTreeMap<String, Vec<u8>>> {
-        writeln!(
-            self.stdin,
-            "{}",
-            json!({"elapsed":elapsed, "inputs":inputs})
-        )?;
-        self.stdin.flush()?;
+        let stdin = &mut self.running.stdin;
+        writeln!(stdin, "{}", json!({"elapsed":elapsed, "inputs":inputs}))?;
+        stdin.flush()?;
         let answer = self.read()?;
         if let Some(error) = answer["error"].as_str() {
             bail!("{error}");
@@ -77,5 +59,62 @@ impl Server {
             values.insert(name.clone(), bytes);
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A ZIP holding only `shaders/` files, in the tests' own folder.
+    fn pack(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("{name}-{}.zip", std::process::id()));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (file, text) in files {
+            zip.start_file(*file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn custom_uniforms_are_served_in_process_frame_by_frame() {
+        let archive = pack(
+            "custom-uniforms",
+            &[
+                ("shaders/final.fsh", "void main(){gl_FragColor=vec4(1);}"),
+                (
+                    "shaders/shaders.properties",
+                    "uniform.float.doubled=sunAngle * 2.0\n",
+                ),
+            ],
+        );
+        let mut command = prism::Command::new("pack-uniforms");
+        command.arg(&archive);
+        let mut server = Server::start(&command).unwrap();
+        for angle in [0.25f32, 0.125] {
+            let values = server
+                .frame(0.05, &json!({"sunAngle": {"f": [angle]}}))
+                .unwrap();
+            assert_eq!(values["doubled"], (angle * 2.).to_le_bytes());
+        }
+        drop(server);
+        std::fs::remove_file(archive).unwrap();
+    }
+
+    #[test]
+    fn an_evaluator_that_cannot_start_says_why() {
+        let archive = pack("no-shaders", &[("readme.txt", "not a pack")]);
+        let mut command = prism::Command::new("pack-uniforms");
+        command.arg(&archive);
+        let error = Server::start(&command).err().unwrap();
+        assert!(format!("{error:#}").contains("shaders/"), "{error:#}");
+        std::fs::remove_file(archive).unwrap();
     }
 }

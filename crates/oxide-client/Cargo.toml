@@ -45,6 +45,10 @@ mlua = { version = "=0.12.3", default-features = false, features = ["luau"] }
 # microphone through the same cpal rodio already plays through.
 opus-pure = "=0.2.6"
 cpal = "=0.16.0"
+# Shader packs (debug builds, src/render/debug_shaders): Prism converts a pack in this
+# process, so no converter needs building or installing apart from the client. Release
+# builds compile it but call none of it.
+prism-cli = { path = "../../prism/crates/prism-cli" }
 
 # Controllers (src/app/gamepad.rs).
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]

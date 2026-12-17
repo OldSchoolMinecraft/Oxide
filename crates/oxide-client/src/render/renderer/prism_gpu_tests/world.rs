@@ -4264,10 +4264,7 @@ fn id_probe_pack(root: &Path) -> Result<PathBuf> {
         zip.write_all(body.as_bytes())?;
     }
     zip.finish()?;
-    std::fs::write(
-        path.with_extension("zip.options"),
-        r#"{"terrain_pipeline":true}"#,
-    )?;
+    // No settings file: a pack lights the world without one.
     Ok(path)
 }
 
@@ -4282,7 +4279,7 @@ fn id_probe_pack(root: &Path) -> Result<PathBuf> {
 fn pack_reads_ids_material_maps_and_uniforms() -> Result<()> {
     use crate::entities::{Entities, Kind, Update};
     let Some(_turn) =
-        super::super::prism_tests::can_run("pack_reads_ids_material_maps_and_uniforms", true)
+        super::super::prism_tests::can_run("pack_reads_ids_material_maps_and_uniforms")
     else {
         return Ok(());
     };
@@ -4290,9 +4287,9 @@ fn pack_reads_ids_material_maps_and_uniforms() -> Result<()> {
     std::fs::create_dir_all(&root)?;
     let archive = id_probe_pack(&root)?;
     let candidate = crate::debug_shaders::load(&archive, 0);
-    let _ = std::fs::remove_file(archive.with_extension("zip.options"));
     let _ = std::fs::remove_file(&archive);
     let candidate = candidate?;
+    assert!(candidate.terrain.is_some(), "{}", candidate.note);
 
     // Stone, with one block each of what the pack's block.properties tells
     // apart: by name, by legacy metadata, and by a state that is metadata.
