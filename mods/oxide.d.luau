@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.8. Written by the client from its API list
+-- The Oxide mod API, version 0.9. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type Movement = {
@@ -565,6 +565,12 @@ declare oxide: {
 		key: (id: string) -> string?,
 		-- Gives one of the mod's own bindings a key by Beta's name, or none with nil. The player's choice is kept. False, with the reason, if the game, another mod or another of the mod's bindings has the key.
 		set_key: (id: string, key: string?) -> (boolean, string?),
+	},
+	commands: {
+		-- Adds a chat command, `/name`: when the player types a line that begins with it, `run` is called with the words after it and the whole line, and the line is sent nowhere. Names are 1 to 32 of `a-z`, `0-9`, `_` and `-`, and not `mods`; added again, the new function answers. Where two mods add the same name, the one that started first answers it, and one that shares a server's or singleplayer's command keeps that command from them. `help` is what `/mods commands` shows. A mod has at most 32.
+		add: (name: string, run: (arguments: { string }, line: string) -> (), help: string?) -> (),
+		-- Takes one of the mod's commands away. True if it had it.
+		remove: (name: string) -> boolean,
 	},
 	player: {
 		-- The player's feet: x, y, z. Nothing outside a world, as with every `player` read.

@@ -225,6 +225,18 @@ pub const API: &[Entry] = &[
         "Gives one of the mod's own bindings a key by Beta's name, or none with nil. The player's choice is kept. False, with the reason, if the game, another mod or another of the mod's bindings has the key.",
     ),
     entry(
+        "commands.add",
+        "(name: string, run: (arguments: { string }, line: string) -> (), help: string?) -> ()",
+        "input",
+        "Adds a chat command, `/name`: when the player types a line that begins with it, `run` is called with the words after it and the whole line, and the line is sent nowhere. Names are 1 to 32 of `a-z`, `0-9`, `_` and `-`, and not `mods`; added again, the new function answers. Where two mods add the same name, the one that started first answers it, and one that shares a server's or singleplayer's command keeps that command from them. `help` is what `/mods commands` shows. A mod has at most 32.",
+    ),
+    entry(
+        "commands.remove",
+        "(name: string) -> boolean",
+        "input",
+        "Takes one of the mod's commands away. True if it had it.",
+    ),
+    entry(
         "player.position",
         "() -> (number?, number?, number?)",
         "player.read",

@@ -594,6 +594,8 @@ pub struct Binding {
 
 /// How much one mod may hold.
 pub const MAX_BINDINGS: usize = 32;
+/// Chat commands a mod may add.
+pub const MAX_CHAT_COMMANDS: usize = 32;
 pub const MAX_HUD_LAYERS: usize = 32;
 pub const MAX_SUBSCRIPTIONS: usize = 256;
 pub const MAX_TIMERS: usize = 256;

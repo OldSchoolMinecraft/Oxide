@@ -266,7 +266,8 @@ end
 --------------------------------------------------------------------------------------------
 -- When
 
-type Search = { seed: number, key: number, due: number, tries: number }
+-- `asked` when the player called it, who is told if it finds nowhere to come down.
+type Search = { seed: number, key: number, due: number, tries: number, asked: boolean }
 
 local search: Search? = nil
 local spot: Spot? = nil
@@ -283,13 +284,14 @@ local function due(seed: number, night: number, chance: number): number?
 end
 
 -- Starts looking for a place now, for a visit of its own. False outside the overworld.
-function visitor.summon(seed: number): boolean
+-- With `asked`, the player is told if there is nowhere for it to come down.
+function visitor.summon(seed: number, asked: boolean?): boolean
 	local time = oxide.world.time()
 	if not time or oxide.player.dimension() ~= 0 then
 		return false
 	end
 	spot = nil
-	search = { seed = seed, key = 100000 + floor(time), due = time, tries = 0 }
+	search = { seed = seed, key = 100000 + floor(time), due = time, tries = 0, asked = asked == true }
 	return true
 end
 
@@ -306,7 +308,7 @@ function visitor.tick(seed: number, chance: number)
 		if at and time >= at and time < at + SEARCH and not spot then
 			seen.seed, seen.night = seed, night
 			spot = nil
-			search = { seed = seed, key = night, due = at, tries = 0 }
+			search = { seed = seed, key = night, due = at, tries = 0, asked = false }
 		elseif not at or time >= at + SEARCH then
 			seen.seed, seen.night = seed, night
 		end
@@ -318,6 +320,9 @@ function visitor.tick(seed: number, chance: number)
 	if time >= looking.due + SEARCH or looking.tries >= TRIES then
 		search = nil
 		tally.missed += 1
+		if looking.asked then
+			oxide.chat.print("§9[Night Sky]§f The visitor found nowhere to come down: try open ground under the sky.")
+		end
 		return
 	end
 	for _ = 1, TRIES_A_TICK do

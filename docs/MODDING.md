@@ -415,6 +415,20 @@ end)
 What passes is copied as plain data, so neither mod can reach into the other. A call runs in the
 other mod, for at most 2 ms, on the caller's time.
 
+### Chat commands
+
+```lua
+oxide.commands.add("roll", function(arguments, line)
+	local sides = tonumber(arguments[1]) or 6
+	oxide.chat.print(`You rolled {math.random(1, sides)}`)
+end, "Rolls a die: /roll [sides]")
+```
+
+A line typed in chat that begins with `/roll` is the mod's: the function is called with the
+words after the name, and the line goes to no server. `/mods commands` lists every mod's
+commands. The first mod to start has a name two mods both add, and a mod's command takes the
+place of a server's or singleplayer's command of the same name for as long as it runs.
+
 ### Weather
 
 `oxide.weather.set` puts weather of the mod's own in the game's place, as BetterWeather has
@@ -519,7 +533,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
 <!-- api:begin -->
-API version 0.8.
+API version 0.9.
 
 | Function | Feature | What it does |
 | --- | --- | --- |
@@ -555,6 +569,8 @@ API version 0.8.
 | `oxide.input.is_down(name: string) -> boolean` | `input` | Whether one of the mod's bindings is held, or one of the game's controls: `forward`, `back`, `left`, `right`, `jump`, `sneak`. A control reads as the player holds it, before any mod's override, and as released while a screen is open. |
 | `oxide.input.key(id: string) -> string?` | `input` | The name of the key a binding has now, or nil if it has none. |
 | `oxide.input.set_key(id: string, key: string?) -> (boolean, string?)` | `input` | Gives one of the mod's own bindings a key by Beta's name, or none with nil. The player's choice is kept. False, with the reason, if the game, another mod or another of the mod's bindings has the key. |
+| `oxide.commands.add(name: string, run: (arguments: { string }, line: string) -> (), help: string?) -> ()` | `input` | Adds a chat command, `/name`: when the player types a line that begins with it, `run` is called with the words after it and the whole line, and the line is sent nowhere. Names are 1 to 32 of `a-z`, `0-9`, `_` and `-`, and not `mods`; added again, the new function answers. Where two mods add the same name, the one that started first answers it, and one that shares a server's or singleplayer's command keeps that command from them. `help` is what `/mods commands` shows. A mod has at most 32. |
+| `oxide.commands.remove(name: string) -> boolean` | `input` | Takes one of the mod's commands away. True if it had it. |
 | `oxide.player.position() -> (number?, number?, number?)` | `player.read` | The player's feet: x, y, z. Nothing outside a world, as with every `player` read. |
 | `oxide.player.look() -> (number?, number?)` | `player.read` | Yaw and pitch in degrees. |
 | `oxide.player.velocity() -> (number?, number?, number?)` | `player.read` | Blocks a tick: x, y, z. |

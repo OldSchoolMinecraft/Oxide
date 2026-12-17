@@ -13,6 +13,7 @@ mod blocks;
 mod camera;
 mod chat;
 mod client;
+mod commands;
 mod convert;
 mod core;
 mod fog;
@@ -114,6 +115,8 @@ struct Callbacks {
     handlers: Vec<(u32, String, Function)>,
     timers: Vec<Timer>,
     bindings: Vec<(String, Function)>,
+    /// The mod's chat commands: each its name, what it does, and what runs it.
+    chat_commands: Vec<(String, String, Function)>,
     hud: Vec<(String, Function)>,
     /// The layers drawn in the world.
     world: Vec<(String, Function)>,
@@ -341,6 +344,7 @@ impl Vm {
         storage::install(&lua, &oxide, &context)?;
         client::install(&lua, &oxide, &context)?;
         input::install(&lua, &oxide, &context)?;
+        commands::install(&lua, &oxide, &context)?;
         player::install(&lua, &oxide, &context)?;
         chat::install(&lua, &oxide, &context)?;
         ui::install(&lua, &oxide, &context)?;
@@ -632,6 +636,39 @@ impl Vm {
             .map(|(_, function)| function.clone());
         if let Some(function) = function {
             self.call(&function, (), budget, errors);
+        }
+    }
+
+    /// The mod's chat commands, each its name and what it does.
+    pub fn commands(&self) -> Vec<(String, String)> {
+        self.context
+            .callbacks
+            .borrow()
+            .chat_commands
+            .iter()
+            .map(|(name, help, _)| (name.clone(), help.clone()))
+            .collect()
+    }
+
+    /// Runs the mod's command `name` with the words typed after it and the whole line.
+    pub fn command_typed(
+        &self,
+        name: &str,
+        arguments: Vec<String>,
+        line: &str,
+        budget: &mut Budget,
+        errors: &mut Vec<CallError>,
+    ) {
+        let function = self
+            .context
+            .callbacks
+            .borrow()
+            .chat_commands
+            .iter()
+            .find(|(command, _, _)| command == name)
+            .map(|(_, _, function)| function.clone());
+        if let Some(function) = function {
+            self.call(&function, (arguments, line.to_owned()), budget, errors);
         }
     }
 

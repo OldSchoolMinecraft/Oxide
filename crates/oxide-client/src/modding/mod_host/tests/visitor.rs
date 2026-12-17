@@ -531,16 +531,25 @@ fn visit(
         let spent = tick(&mut bed.host, &quiet, Vec::new());
         out.idle.push(spent);
     }
+    // Called down as the player would: `/ufo` in chat, which the mod answers.
     let first = view(bed, feet, yaw, start);
-    tick(&mut bed.host, &first, vec!["summon".into()]);
-    let summoned = said(&bed.host, "summoned").unwrap_or_default();
-    if summoned.get(1).map(String::as_str) != Some("true") {
-        out.faults.push(format!(
-            "summon answered {summoned:?}: {:#?}",
-            bed.host.log(20)
-        ));
+    bed.host.advance(
+        first.clone(),
+        false,
+        Vec::new(),
+        &[KeyCode::ControlLeft, KeyCode::KeyW],
+        0.,
+    );
+    if bed.host.command("/ufo") != Some(Vec::new()) {
+        out.faults
+            .push(format!("/ufo was not the mod's: {:#?}", bed.host.log(20)));
         return out;
     }
+    let told = bed.host.take_chat();
+    if !told.iter().any(|line| line.contains("Something is coming")) {
+        out.faults.push(format!("/ufo said {told:?}"));
+    }
+    tick(&mut bed.host, &first, Vec::new());
     let mut spot: Option<(DVec3, f64)> = None;
     let mut world = WorldComposite::default();
     let mut last: HashMap<(usize, usize), (f64, Vec<DVec3>)> = HashMap::new();

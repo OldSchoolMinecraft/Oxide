@@ -153,8 +153,8 @@ fn manifest_refuses_what_it_cannot_run() {
             "needs API 1.0",
         ),
         (
-            r#"{"format":1,"id":"a","version":"1","api":"0.9"}"#,
-            "needs API 0.9",
+            r#"{"format":1,"id":"a","version":"1","api":"0.10"}"#,
+            "needs API 0.10",
         ),
         (
             r#"{"format":1,"id":"a","version":"1","api":"0"}"#,
