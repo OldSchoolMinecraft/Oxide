@@ -423,7 +423,12 @@ fn convert_pack(path: &Path, dimension: i8) -> Result<Candidate> {
                 );
                 Ok(candidate)
             }
-            Err(preview) => bail!("{terrain:#} (the image preview failed too: {preview:#})"),
+            // The terrain pipeline's reason is the one the menu shows. The preview's lists
+            // every program, and stays in its `failure-*.log` and on stderr.
+            Err(preview) => {
+                eprintln!("Shader pack image preview: {preview:#}");
+                Err(terrain)
+            }
         },
     }
 }
