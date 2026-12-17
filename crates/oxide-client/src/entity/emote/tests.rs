@@ -1348,6 +1348,11 @@ fn the_folded_halves_of_blockbenchs_player_are_bends() {
     assert_eq!(bend(Bone::RightArm), [72.5, 0., 0.]);
     assert_eq!(bend(Bone::LeftLeg), [17.5, 0., 0.]);
     assert_eq!(bend(Bone::Torso), [20., 0., 0.]);
+    // That player's head and arms are keyed to follow the chest, so the bend leaves them, for
+    // the players it is sent to as well; a plain bend takes them with it.
+    assert!(!clip.waist_carries);
+    assert!(!Clip::parse("hips", &clip.source).unwrap().waist_carries);
+    assert!(Clip::parse("pop", PAL).unwrap().waist_carries);
     // A half that only moves does not fold.
     assert_eq!(clip.tracks().len(), 3);
 }

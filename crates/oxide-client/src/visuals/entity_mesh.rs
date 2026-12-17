@@ -225,7 +225,7 @@ impl Builder<'_> {
     /// Takes the whole-model and waist moves of a pose's emote, for the parts added after.
     fn rig(&mut self, pose: &BipedPose) {
         self.root = pose.emote.root_matrix();
-        self.waist = pose.emote.waist_matrix(pose.body_y);
+        self.waist = pose.emote.waist_matrix(pose.body_pivot());
     }
 
     /// Where a point of `part`'s box is drawn: Java box coordinates, about its pivot, to the
@@ -481,6 +481,11 @@ impl BipedPose {
         [x, self.head_y, z]
     }
 
+    fn body_pivot(&self) -> [f32; 3] {
+        let [x, z] = self.emote.body_shift;
+        [x, self.body_y, z]
+    }
+
     /// A head box turned as the head is: its look, an emote's roll and scale, on the torso.
     fn head(&self, part: Part) -> Part {
         part.java_rotate(self.head[0], self.head[1], self.emote.head_roll)
@@ -503,6 +508,10 @@ struct EmotePose {
     arm_bends: [[f32; 3]; 2],
     leg_bends: [[f32; 3]; 2],
     waist: [f32; 3],
+    /// Whether the waist's bend takes the head and the arms with it.
+    waist_carries: bool,
+    /// The torso's offset along X and Z; `BipedPose::body_y` has its height.
+    body_shift: [f32; 2],
     head_roll: f32,
     /// The head's offset along X and Z; `BipedPose::head_y` has its height.
     head_shift: [f32; 2],
@@ -521,6 +530,8 @@ impl Default for EmotePose {
             arm_bends: [[0.; 3]; 2],
             leg_bends: [[0.; 3]; 2],
             waist: [0.; 3],
+            waist_carries: true,
+            body_shift: [0.; 2],
             head_roll: 0.,
             head_shift: [0.; 2],
             head_scale: [1.; 3],
@@ -546,12 +557,12 @@ impl EmotePose {
     }
 
     /// The waist bend's turn of everything above it, as `Builder::waist` takes it. The waist is
-    /// halfway down the torso, whose top is `body_y` below the neck's usual height.
-    fn waist_matrix(&self, body_y: f32) -> Option<Mat4> {
-        let turn = bend_turn(self.waist, 1.)?;
+    /// halfway down the torso, whose top is at `body` (Java model coordinates).
+    fn waist_matrix(&self, body: [f32; 3]) -> Option<Mat4> {
+        let turn = bend_turn(self.waist, 1.).filter(|_| self.waist_carries)?;
         // The same turn seen with Y up.
         let turn = Quat::from_xyzw(-turn.x, turn.y, -turn.z, turn.w);
-        let waist = Vec3::new(0., 24. - (body_y + WAIST), 0.);
+        let waist = Vec3::new(body[0], 24. - (body[1] + WAIST), body[2]);
         Some(Mat4::from_translation(waist) * Mat4::from_quat(turn) * Mat4::from_translation(-waist))
     }
 }
@@ -620,10 +631,12 @@ fn apply_emote(pose: &mut BipedPose, emote: crate::emote::Pose) {
         pose.legs[i][0] += emote.stride * [1., -1.][i];
     }
     turn(&mut pose.body, Bone::Torso);
-    if let Some([_, y, _]) = emote.bone(Bone::Torso).pos {
+    if let Some([x, y, z]) = emote.bone(Bone::Torso).pos {
         pose.body_y += y * w;
+        pose.emote.body_shift = [x * w, z * w];
     }
     pose.emote.waist = bend(Bone::Torso);
+    pose.emote.waist_carries = emote.waist_carries;
     let head = emote.bone(Bone::Head);
     if let Some([pitch, yaw, roll]) = head.rot {
         if emote.head_follows_look {
@@ -955,7 +968,19 @@ fn build_filtered_into<'a>(
                     let amount = entity.limb_pose(now).1;
                     let tilt = (6. + amount * 30. + if entity.byte(0) & 2 != 0 { 25. } else { 0. })
                         .to_radians();
-                    let pivot = if b.classic {
+                    let waist = b.waist;
+                    let pivot = if entity.emote.is_some() {
+                        // It hangs from the chest, wherever the emote has that.
+                        let pose = biped_pose(b.angles, entity, swing, false, now, b.classic);
+                        let chest = props::sockets(&pose, false)
+                            [crate::emote::model::Socket::Chest as usize];
+                        b.waist = Some(java_mirror() * chest * java_mirror());
+                        if b.classic {
+                            [0., 1., 2.1]
+                        } else {
+                            [0., 0., 2.]
+                        }
+                    } else if b.classic {
                         let pose = biped_pose(b.angles, entity, swing, false, now, true);
                         [0., pose.body_y + 1., 2.1]
                     } else {
@@ -968,6 +993,7 @@ fn build_filtered_into<'a>(
                     cape.rotation =
                         Quat::from_rotation_x(-tilt) * Quat::from_rotation_y(std::f32::consts::PI);
                     b.add(cape);
+                    b.waist = waist;
                 }
             }
             // RenderManager: Mob/Monster inherit the default living biped and char texture.
@@ -1427,15 +1453,10 @@ fn armor(
         if slot == 1 || slot == 2 {
             let [x, y, z] = pose.body;
             b.add(
-                Part::java(
-                    [0., pose.body_y, 0.],
-                    [-4., 0., -2.],
-                    [8., 12., 4.],
-                    [16, 16],
-                )
-                .java_rotate(x, y, z)
-                .waist(pose.emote.waist)
-                .inflate(inflation),
+                Part::java(pose.body_pivot(), [-4., 0., -2.], [8., 12., 4.], [16, 16])
+                    .java_rotate(x, y, z)
+                    .waist(pose.emote.waist)
+                    .inflate(inflation),
             );
         }
         if slot == 1 {

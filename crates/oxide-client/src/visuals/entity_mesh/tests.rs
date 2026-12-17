@@ -1797,3 +1797,45 @@ fn world_mesh_buffers_are_filled_again() {
     assert!(none.vertices.is_empty());
     assert_eq!(none.vertices.as_ptr(), small);
 }
+
+#[test]
+fn a_torso_lies_where_its_emote_lays_it() {
+    use super::props::sockets;
+    use crate::emote::{Clip, Playing, model::Socket};
+    // A player laid on their back: the torso turned level, 22 pixels down and 10 back, and
+    // bowed 40 degrees at the waist, with the head keyed to the neck.
+    let pose = |carries: bool| {
+        let text = format!(
+            r#"{{"format": 1, "length": 40, "fade_in": 0, "hold": true,
+                "waist_carries": {carries}, "head_follows_look": false, "bones": {{
+                "torso": {{"rot": [{{"t": 0, "v": [-90, 0, 0]}}],
+                           "pos": [{{"t": 0, "v": [3, 22, 10]}}],
+                           "bend": [{{"t": 0, "v": 40}}]}},
+                "head": {{"pos": [{{"t": 0, "v": [3, 18, 8]}}]}}
+            }}}}"#
+        );
+        let now = std::time::Instant::now();
+        let playing = Playing::new(std::sync::Arc::new(Clip::parse("lie", &text).unwrap()), now);
+        let mut pose = super::classic_pose(super::ModelAngles::default(), 0., 0., 0.);
+        (pose.body_y, pose.head_y) = (0., 0.);
+        super::apply_emote(
+            &mut pose,
+            playing.pose(now + std::time::Duration::from_secs(1)),
+        );
+        sockets(&pose, false)
+    };
+    let sockets = pose(false);
+    let near = |a: Vec3, b: Vec3, by: f32| assert!((a - b).length() < by, "{a} {b}");
+    // The hips are twelve pixels before the neck's keyed place, level with it: the offset
+    // counts on every axis.
+    let hips = sockets[Socket::Hips as usize].transform_point3(Vec3::new(0., 12., 0.));
+    near(hips, Vec3::new(3., 22., -2.), 1e-3);
+    // The bow lifts the neck to where the head is keyed, and the head stays there.
+    let neck = sockets[Socket::Chest as usize].transform_point3(Vec3::ZERO);
+    let head = sockets[Socket::Head as usize].transform_point3(Vec3::ZERO);
+    near(head, Vec3::new(3., 18., 8.), 1e-3);
+    near(neck, head, 1.);
+    // A bend that carries takes it further.
+    let carried = pose(true)[Socket::Head as usize].transform_point3(Vec3::ZERO);
+    assert!((carried - head).length() > 4., "{carried}");
+}

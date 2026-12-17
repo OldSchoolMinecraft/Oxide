@@ -32,7 +32,8 @@
 //!
 //! Bones: `root` (the whole model, turning about the hips and growing from the feet), `torso`,
 //! `head`, `right_arm`, `left_arm`, `right_leg`, `left_leg`. The head and the arms ride on the
-//! torso's upper half.
+//! torso's upper half as it bends, unless `waist_carries` is false: then they are keyed to
+//! wherever it takes the neck and the shoulders, as in an animation made over separate parts.
 //!
 //! Channels:
 //! - `rot`: pitch, yaw, roll. The torso's turns its box alone, as vanilla's sneak does.
@@ -386,6 +387,8 @@ pub struct Pose {
     pub bones: [BonePose; BONES],
     /// Whether the head's rotation adds to where the player looks, or replaces it.
     pub head_follows_look: bool,
+    /// Whether the torso's bend takes the head and the arms with it.
+    pub waist_carries: bool,
     /// The clip's models as they stand at this moment.
     pub models: Vec<PosedModel>,
     /// The points that give particles off: what each moves with, where at rest, and the way
@@ -525,6 +528,8 @@ pub struct Clip {
     /// Walking, jumping or being pushed ends the clip.
     pub cancel_on_move: bool,
     pub head_follows_look: bool,
+    /// Whether the torso's bend takes the head and the arms with it.
+    pub waist_carries: bool,
     tracks: Vec<Track>,
     pub models: Vec<Attached>,
     /// The clip's JSON as it is sent to other players' clients, with its models in it.
@@ -584,6 +589,7 @@ impl Clip {
             fade_out: 4.,
             cancel_on_move: true,
             head_follows_look: true,
+            waist_carries: true,
             tracks: Vec::new(),
             models: Vec::new(),
             source: Arc::from(""),
@@ -746,6 +752,7 @@ impl Clip {
             fade_out: number("fade_out", 4.)?,
             cancel_on_move: flag("cancel_on_move", true)?,
             head_follows_look: flag("head_follows_look", true)?,
+            waist_carries: flag("waist_carries", true)?,
             tracks,
             models,
             source: Arc::from(""),
@@ -1072,6 +1079,9 @@ impl Clip {
         }
         if !self.head_follows_look {
             field("head_follows_look", "false".into());
+        }
+        if !self.waist_carries {
+            field("waist_carries", "false".into());
         }
         match self.first_person {
             FirstPerson::No => {}
@@ -1624,6 +1634,7 @@ impl Playing {
             stride,
             bones,
             head_follows_look: self.clip.head_follows_look,
+            waist_carries: self.clip.waist_carries,
             models,
             emitters: self
                 .clip

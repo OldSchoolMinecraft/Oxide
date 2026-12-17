@@ -434,6 +434,8 @@ fn the_players_own_skeleton_is_read_bone_for_bone() {
     assert!(twist.abs() < 0.05);
     assert_eq!(value(&clip, Bone::RightArm, Channel::Rot, 0.), [0.; 3]);
     assert_eq!(clip.tracks().len(), 6);
+    // Its arms and head stand apart from the torso.
+    assert!(!clip.waist_carries);
 
     // Without the halves it is no such skeleton, and the missing bone is named.
     let (mut joints, _) = player();

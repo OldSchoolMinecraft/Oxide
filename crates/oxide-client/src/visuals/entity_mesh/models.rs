@@ -197,26 +197,16 @@ pub(super) fn biped(
     let start = b.mesh.vertices.len();
     let [x, y, z] = pose.body;
     b.add(
-        Part::java(
-            [0., pose.body_y, 0.],
-            [-4., 0., -2.],
-            [8., 12., 4.],
-            [16, 16],
-        )
-        .java_rotate(x, y, z)
-        .waist(pose.emote.waist),
+        Part::java(pose.body_pivot(), [-4., 0., -2.], [8., 12., 4.], [16, 16])
+            .java_rotate(x, y, z)
+            .waist(pose.emote.waist),
     );
     if modern {
         b.add(
-            Part::java(
-                [0., pose.body_y, 0.],
-                [-4., 0., -2.],
-                [8., 12., 4.],
-                [16, 32],
-            )
-            .java_rotate(x, y, z)
-            .waist(pose.emote.waist)
-            .inflate(0.25),
+            Part::java(pose.body_pivot(), [-4., 0., -2.], [8., 12., 4.], [16, 32])
+                .java_rotate(x, y, z)
+                .waist(pose.emote.waist)
+                .inflate(0.25),
         );
     }
     b.pick(Target::Bone(Bone::Torso), start);

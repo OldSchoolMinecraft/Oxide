@@ -23,7 +23,7 @@ pub(super) fn sockets(pose: &BipedPose, slim: bool) -> [Mat4; SOCKETS] {
     let emote = &pose.emote;
     // What the waist bend does to all that rides above it, as the head and arms have it.
     let waist = emote
-        .waist_matrix(pose.body_y)
+        .waist_matrix(pose.body_pivot())
         .map_or(Mat4::IDENTITY, |waist| {
             java_mirror() * waist * java_mirror()
         });
@@ -34,7 +34,7 @@ pub(super) fn sockets(pose: &BipedPose, slim: bool) -> [Mat4; SOCKETS] {
             at(joint) * Mat4::from_quat(turn) * at(-joint)
         })
     };
-    let torso = at([0., pose.body_y, 0.]) * turn(pose.body);
+    let torso = at(pose.body_pivot()) * turn(pose.body);
     // The torso's upper half makes the waist's turn in the torso's own box.
     let waist_joint = Vec3::new(0., WAIST, 0.);
     let chest = torso

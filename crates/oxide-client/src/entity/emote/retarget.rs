@@ -526,9 +526,16 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
         motion.frames.len() >= 2,
         "the motion has less than two moments"
     );
-    let tracks = match find_player(joints) {
-        Some(player) => player_tracks(motion, &player)?,
-        None => fitted_tracks(motion)?,
+    let (tracks, waist_carries) = match find_player(joints) {
+        Some(player) => {
+            // Its arms may hang from the chest, or stand apart and be keyed to follow it.
+            let arm = player[Bone::RightArm as usize].1;
+            let chest = player[Bone::Torso as usize].2;
+            let rides = std::iter::successors(arm, |joint| joints[*joint].parent)
+                .any(|joint| Some(joint) == chest);
+            (player_tracks(motion, &player)?, rides)
+        }
+        None => (fitted_tracks(motion)?, true),
     };
     ensure!(!tracks.is_empty(), "the motion does not move the skeleton");
 
@@ -549,6 +556,7 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
         cancel_on_move: true,
         // The motion has the head where it wants it.
         head_follows_look: false,
+        waist_carries,
         tracks,
         models: Vec::new(),
         source: Arc::from(""),

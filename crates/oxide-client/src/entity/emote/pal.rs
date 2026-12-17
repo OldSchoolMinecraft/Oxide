@@ -26,6 +26,8 @@
 //!   others (`right_arm_bend`, `torso_bend`): the rotation of one is its bone's bend here, the
 //!   turn of the half itself. What else such a bone does has no like here. Some files write
 //!   that bone inside its own, as the `bend` (`"bend": {"rotation": {...}}`): the same turn.
+//!   Nothing hangs from that player's `torso_bend`: its head and arms are keyed to where the
+//!   chest goes, so the bend does not take them with it (`waist_carries`).
 //! - The head's rotation there replaces where the player looks.
 //! - `"loop": "hold_on_last_frame"` is a clip that holds here, and is walked about with.
 //! - An easing there shapes the way into its keyframe, as here; the named curves become the
@@ -669,6 +671,9 @@ fn animation_clip(
         // A pose that is held is one to walk about in.
         cancel_on_move: !hold,
         head_follows_look,
+        waist_carries: !channels.iter().any(|(target, _, from, _)| {
+            *target == Target::Bone(Bone::Torso) && *from == Source::Half
+        }),
         tracks,
         models,
         source: Arc::from(""),
