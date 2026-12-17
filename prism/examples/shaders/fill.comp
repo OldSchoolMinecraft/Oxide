@@ -1,0 +1,4 @@
+#version 450
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+layout(set=0,binding=0,std430) buffer Values { float values[]; } result;
+void main() { result.values[gl_GlobalInvocationID.x] = sin(float(gl_GlobalInvocationID.x)); }

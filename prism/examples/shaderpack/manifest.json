@@ -1,0 +1,21 @@
+{
+  "defines": {"MC_VERSION":"10703"},
+  "attachments": {"atlas":"rgba8unorm","albedo":"rgba8unorm","normal":"rgba16float","scene":"rgba16float"},
+  "external": ["atlas"],
+  "passes": [
+    {
+      "name":"terrain", "vertex":"gbuffers_terrain.vsh", "fragment":"gbuffers_terrain.fsh", "after":[],
+      "reads":{"texture":"atlas"}, "writes":["albedo","normal"],
+      "uniforms":{"modelViewMatrix":"mat4"},
+      "attributes":{"position":{"location":0,"type":"vec4"},"texcoord0":{"location":1,"type":"vec4"}},
+      "varyings":{"uv":{"location":0,"type":"vec2"}}
+    },
+    {
+      "name":"lighting", "vertex":"composite.vsh", "fragment":"composite.fsh", "after":["terrain"],
+      "reads":{"colortex0":"albedo","colortex1":"normal"}, "writes":["scene"],
+      "uniforms":{"sunVector":"vec3"},
+      "attributes":{"position":{"location":0,"type":"vec4"},"texcoord0":{"location":1,"type":"vec4"}},
+      "varyings":{"uv":{"location":0,"type":"vec2"}}
+    }
+  ]
+}

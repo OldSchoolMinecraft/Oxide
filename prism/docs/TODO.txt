@@ -1,0 +1,36 @@
+[x] Independent Rust Cargo workspace and Prism crate boundaries
+[x] GLSL 450 parsing, tooling tokens, includes and defines
+[x] Semantic checking, immutable validated IR and binding reflection
+[x] Device-free SPIR-V and HLSL compilation
+[x] Genuine DXIL generation through optional DXC
+[x] Vulkan graphics pipelines and headless textured/lighting/shadow rendering
+[x] DX12 feature implementation and Windows cross-target compilation
+[x] Bounded content cache, transactional IR hot reload and watch example
+[x] Resource ownership, stale ID detection and binding-kind validation
+[x] Explicit pass ordering with dependency diagnostics
+[x] Optional Minecraft API vocabulary and std140 frame packing
+[x] Compiler, backend output, reload and GPU readback tests
+[ ] Execute DX12 rendering and image tests on Windows hardware (assigned to the Windows developer)
+[x] Extend reflection, portable shader pipeline contracts and configurable target capability profiles
+[x] Transactional GPU pipeline/binding bundle hot reload, bounded disk caching and asynchronous compilation
+[x] Conditional include processing and explicit terrain/composite shaderpack adaptation
+[x] Real heightfield terrain sample, MRT deferred rendering and post-processing
+
+See FOUNDATION_COMPLETION.md for implemented scope and ROADMAP.md for remaining production/compatibility work. Completed import support is an explicit supported subset, not automatic whole-pack Iris compatibility.
+
+[x] Align wgpu/Naga and shared GPU lockfile versions with Oxide 30.0.1
+[x] Bounded shaderpack ZIP inspection and single-input final-pass conversion/report
+[x] WGSL artifact export and device-free roundtrip validation
+[x] Test local Solas final filtering in Oxide with no UI and normal-renderer fallback
+[x] Generalize typed host uniforms, terrain attributes, attachment formats and manifest-driven multi-pass shaderpack import
+
+[x] Resolve conditional DRAWBUFFERS/RENDERTARGETS routing with include provenance and use the last active route and reject malformed targets
+[x] Lower named read-only scalar sampler2D helper parameters, prototypes and forwarding in explicit/final/preview adapters
+[ ] Complete remaining sampler shapes, legacy interfaces, loader constants and host schemas
+[ ] Complete Solas conventional rendering, then voxel lighting, then Noble compute/storage and reference acceptance
+
+[x] Discover wildcard options and active conditional source defaults; validate boolean/numeric menu values, shipped defaults, active duplicates and advertised overrides before imports.
+[x] Resolve conditional profile dependencies, option re-defaulting, function-like macros in #if and continued/multiline scalar options.
+[x] Discover annotated one-line scalar option macro invocations and reject incompatible shared expansions.
+[x] Inspect legacy fragment comments, apply active draw-buffer comment precedence, and report pack constant agreement by source directory.
+[ ] Match cross-program loader precedence for conflicting settings, evaluate custom uniforms from real host data and apply pack settings in the renderer.

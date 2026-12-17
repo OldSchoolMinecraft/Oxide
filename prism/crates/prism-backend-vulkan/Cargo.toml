@@ -1,0 +1,20 @@
+[package]
+name = "prism-backend-vulkan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prism-core.workspace = true
+prism-ir.workspace = true
+prism-api.workspace = true
+naga = { workspace = true, features = ["spv-out"] }
+prism-gpu = { workspace = true, optional = true }
+
+[features]
+default = []
+gpu = ["dep:prism-gpu", "prism-gpu/vulkan"]
