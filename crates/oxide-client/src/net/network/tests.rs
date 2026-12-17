@@ -4080,13 +4080,15 @@ fn player_status_marks_only_other_players() -> Result<()> {
 }
 
 /// Without a Hydra server's player list, the tab list and chat know this player and the players
-/// in view, marked where an older Hydra server's status says they play on Oxide; a list sent
-/// on a channel that is not open counts for nothing. An Oxide player's chat line has the mark
-/// before their name, and a line that names them in its message does not.
+/// in view, marked where an older Hydra server's status says they play on Oxide; this player is
+/// marked on any server. A list sent on a channel that is not open counts for nothing. An Oxide
+/// player's chat line has the mark before their name, this player's own too, and a line that
+/// names them in its message does not.
 #[test]
 fn the_player_list_falls_back_to_the_players_in_view() -> Result<()> {
     use crate::hydra::channel::{FLAG_OXIDE, ListedPlayer};
     let (mut session, packets, _sent, _peer) = packet_session()?;
+    session.connection.as_mut().expect("a connection").username = "Me".into();
     let now = Instant::now();
     session.entities.own_id = Some(7);
     for (id, name) in [(7, "Me"), (8, "Alice"), (9, "Bob")] {
@@ -4104,7 +4106,7 @@ fn the_player_list_falls_back_to_the_players_in_view() -> Result<()> {
         (players, list.complete)
     };
     let in_view = vec![
-        ("Me".to_owned(), false),
+        ("Me".to_owned(), true),
         ("Alice".to_owned(), true),
         ("Bob".to_owned(), false),
     ];
@@ -4119,6 +4121,7 @@ fn the_player_list_falls_back_to_the_players_in_view() -> Result<()> {
 
     for (line, shown) in [
         ("<Alice> hi", "<\u{e000} Alice> hi"),
+        ("<Me> my own", "<\u{e000} Me> my own"),
         ("<Bob> Alice: hi", "<Bob> Alice: hi"),
         ("\u{e000}<Bob> hi", "<Bob> hi"),
     ] {

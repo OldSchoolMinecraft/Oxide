@@ -200,23 +200,37 @@ impl Session {
         self.hydra_status.listed = Some(players);
     }
 
+    /// This player's name, as they logged in with it; empty without a connection.
+    pub(super) fn own_name(&self) -> &str {
+        self.connection
+            .as_ref()
+            .map_or("", |connection| connection.username.as_str())
+    }
+
     /// Who is online, for the tab list, completing names in chat and marking the Oxide players'
     /// lines: the Hydra server's list while its channel is open, in its order. Without one, the
     /// players in view in the order they came, after this player (`own_name`), with the Oxide
-    /// mark an older Hydra server gave them by their entity.
+    /// mark an older Hydra server gave them by their entity. This player is on Oxide whatever the
+    /// server says, and has the mark either way.
     pub fn player_list(&self, own_name: &str) -> PlayerList {
         if let Some(players) = &self.hydra_status.listed
             && self.hydra_open()
         {
+            let mut players = players.clone();
+            for player in &mut players {
+                if !own_name.is_empty() && player.name.eq_ignore_ascii_case(own_name) {
+                    player.flags |= FLAG_OXIDE;
+                }
+            }
             return PlayerList {
-                players: players.clone(),
+                players,
                 complete: true,
             };
         }
         let mut players = vec![ListedPlayer {
             name: own_name.to_owned(),
             display_name: String::new(),
-            flags: 0,
+            flags: FLAG_OXIDE,
             ping: None,
         }];
         let own = self.entities.own_id;

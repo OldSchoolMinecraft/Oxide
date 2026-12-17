@@ -404,7 +404,10 @@ impl Session {
                 // An Oxide player's line has the mark before their name. A line that carries
                 // on the one before has no sender of its own, whatever it says.
                 let shown = if whole == crate::chat_links::plain(&message) {
-                    crate::chat_sender::mark_oxide_sender(&message, &self.player_list("").players)
+                    crate::chat_sender::mark_oxide_sender(
+                        &message,
+                        &self.player_list(self.own_name()).players,
+                    )
                 } else {
                     message.replace(crate::hud::OXIDE_MARK, "")
                 };
