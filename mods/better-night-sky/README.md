@@ -34,7 +34,7 @@ try it without installing: `oxide-client --mod-dev mods/better-night-sky`.
 | Comets | One may come every five weeks or so and stay nine to sixteen days: in the dusk or the dawn, with a broad pale tail of dust and a thin blue one of gas, both blown away from the sun. |
 | Eclipses of the sun | In about one month in seven the new moon crosses the sun near noon: a bite out of the sun for eight minutes, and for half a minute in the middle the sky goes dark, the land with it, the stars come out and the corona shows. |
 | Eclipses of the moon | In about one month in five the full moon passes through the earth's shadow near midnight and turns copper red. |
-| A visitor | Rarely. You will know it when you see it. |
+| A visitor | Rarely, at night, a saucer comes down near you. You will know it when you see it. |
 
 A line of chat says so when a shower, a comet or an eclipse is under way.
 
@@ -53,6 +53,30 @@ An eclipse of the sun does darken the sky and the land, as night does, but only 
 mobs spawn by the world's own light.
 
 Rain hides the sky as it hides the game's sun and stars.
+
+## The visitor
+
+On about one night in thirty, some time after dusk, a saucer crosses the sky and comes down
+over a patch of open ground a short walk in front of you, where a cow is grazing. It hangs
+there, opens its hatch and lowers a beam onto the cow, which panics, then rises kicking and
+turning over and is drawn up inside. The hatch shuts, the beam goes out, and the saucer is
+gone straight up and away. It takes about half a minute.
+
+The saucer and the cow are this mod's drawing, for you alone: nothing is sent to the server,
+no block or creature is touched, and the cow is no animal the world knows of. On a server
+each player has a visitor of their own, so it works there as it does in singleplayer. It
+comes down only where it fits: a block of grass, dirt, sand, stone or snow with no higher
+ground beside it, room for the cow, nothing over it up to the sky for four and a half blocks
+each way, and the cow in sight of you. If there is no such place within half a minute of looking, it does not
+come that night. Where it lands is chosen once, as the visit begins; walk away and it carries
+on where it is. In the Nether it is not seen, and coming back you find it as far on as it
+would be.
+
+**Summon a visitor** (no key until you give it one, on the Controls screen or with
+`/mods bind better-night-sky visitor <key>`) calls one down at once, by day or by night.
+Another mod can call one with `oxide.mods.call("better-night-sky", "visitor")`, and ask with
+`"visits"` how many visits found a place, how many found none, whether one is on, and where
+and when it came down.
 
 ## Settings
 
@@ -82,12 +106,14 @@ With `latitude = 0` and `seasons = false` the sun and the moon keep to the game'
 
 ## Texture packs
 
-The visitor is a picture of the mod's own, `assets/textures/ufo.png`, to edit as you like:
-four frames of 16 by 16 pixels, one over the other, shown in turn four times a second (the
-lights on its rim move from frame to frame). Clear pixels show the sky, and part-clear ones,
-as the light beneath it, let the sky through. Keep the sheet 16 wide and 64 tall. A texture
-pack that has `better-night-sky/ufo.png` is used in place of the mod's, at the pack's
-resolution. `/mods reload better-night-sky` shows an edit without a restart.
+The visitor's saucer and cow are models of the mod's own, in `assets/visitor/`: Bedrock
+geometry (`.geo.json`, which Blockbench opens and writes) with a 64 by 64 picture beside each,
+the cow's parts sharing `cow.png`. Each part that moves by itself is a model of its own, made
+about the point it turns on: the hull, the spinning rim, the glass dome, one door of the hatch
+(drawn twice), and the cow's body, head and a leg (drawn four times). `glow.png` is the lamps'
+halos and the beam's light on the ground, and `beam.png` the side of the beam. They were drawn
+by `scripts/make-visitor-models.py` in the Oxide repository, which can make them again;
+`/mods reload better-night-sky` shows an edit without a restart.
 
 The sun and the moon are the game's own pictures (`terrain/sun.png`, `terrain/moon.png`), so
 a texture pack's are used. The moon's phase and the eclipses take each body for a square a
@@ -106,7 +132,9 @@ far more often than the real sky has them.
 - `scripts/astro.luau`: where the sun, the moon and the planets are, and the turns between
   the frames a place may be given in.
 - `scripts/events.luau`: the moon's eclipses, meteors, comets and the rest.
-- `assets/textures/ufo.png`: the visitor.
+- `scripts/visitor.luau`: the visitor: where it comes down, its flight, the cow, and drawing
+  them.
+- `assets/visitor/`: the saucer's and the cow's models and pictures.
 - `scripts/data/stars.luau`, `scripts/data/lines.luau`: the stars and the constellations'
   lines, from [d3-celestial](https://github.com/ofrohn/d3-celestial) by Olaf Frohn (BSD
   3-Clause; `LICENSE-d3-celestial.txt`).

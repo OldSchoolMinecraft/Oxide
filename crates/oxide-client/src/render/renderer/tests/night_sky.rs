@@ -4,8 +4,8 @@ use super::*;
 
 /// The Better Night Sky mod from `mods/`, run by the real mod host, and its sky as the
 /// renderer draws it: the stars at midnight, the sun through the year, the moon's phases,
-/// an eclipse of each kind, a meteor shower, a comet and a visitor, for looking at. The
-/// pictures go to `.local/screenshots/better-night-sky/`.
+/// an eclipse of each kind, a meteor shower and a comet, for looking at. The pictures go to
+/// `.local/screenshots/better-night-sky/`. Its visitor is `better_night_sky_visitor_renders`.
 #[test]
 #[ignore = "GPU: captures the Better Night Sky mod's sky"]
 fn better_night_sky_mod_renders() -> Result<()> {
@@ -16,7 +16,7 @@ fn better_night_sky_mod_renders() -> Result<()> {
     };
     use glam::Vec3;
     const DAY: f64 = 24_000.;
-    let mut atlas = vanilla_test_atlas()?;
+    let atlas = vanilla_test_atlas()?;
     let root = std::env::temp_dir().join(format!("oxide-gpu-night-sky-{}", std::process::id()));
     let installed = root.join("mods/local/better-night-sky");
     fn copy(source: &Path, target: &Path) -> Result<()> {
@@ -36,11 +36,6 @@ fn better_night_sky_mod_renders() -> Result<()> {
         &installed,
     )?;
     let mut host = ModHost::new(root.join("mods"), None, Vec::new());
-    // The visitor's picture, in the atlas's free tiles.
-    let tiles = host.take_tiles().context("the mod filled no tiles")?;
-    let mut drawing = crate::app::mods::Drawing::default();
-    drawing.set_tiles(tiles);
-    drawing.paint(&mut atlas, None);
     let sky = host.take_sky().flatten().context("the mod fixed no sky")?;
     let mut at = |time: f64| -> Result<Arc<SkyFrame>> {
         let view = HostView {
@@ -358,25 +353,6 @@ fn better_night_sky_mod_renders() -> Result<()> {
     println!("a comet at {}", best.1);
     shoot(&mut renderer, "comet", best.1, Some(at(best.1)?), best.2)?;
 
-    // A visitor.
-    let mut visit = None;
-    'visits: for day in 0..1500 {
-        for step in 0..14 {
-            let time = (f64::from(day) + 0.6) * DAY + f64::from(step) * 500.;
-            let frame = at(time)?;
-            let hull = frame.sprites.iter().find(|sprite| {
-                matches!(sprite.texture, Texture::Tile(_)) && sprite.solid && sprite.width > 9.
-            });
-            if let Some(hull) = hull {
-                visit = Some((time, seen(&frame, hull)));
-                break 'visits;
-            }
-        }
-    }
-    let (time, toward) = visit.context("no visitor in 1500 nights")?;
-    println!("a visitor at {time}");
-    shoot(&mut renderer, "visitor", time, Some(at(time)?), toward)?;
-
     // Nothing of the mod's is left when it is gone.
     renderer.set_mod_stars(&Mesh::default(), false);
     let after = shoot(&mut renderer, "", 18_000., None, south)?;
@@ -387,6 +363,239 @@ fn better_night_sky_mod_renders() -> Result<()> {
         "{chat:#?}\n{:#?}",
         host.log(40)
     );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// Better Night Sky's visitor called down over Beta's land at dusk, the real mod host
+/// drawing it, seen from the player's eye as it goes: the saucer crossing the sky and coming
+/// down, the beam on the cow, the cow drawn up and the saucer leaving. Each picture goes to
+/// `.local/screenshots/better-night-sky/visitor/`, with all of them in `filmstrip.png`.
+#[test]
+#[ignore = "GPU: captures the Better Night Sky mod's visitor"]
+fn better_night_sky_visitor_renders() -> Result<()> {
+    use crate::modding::{
+        mod_events::{CameraView, HostView, PlayerView, WorldView},
+        mod_host::ModHost,
+        mod_world::WorldComposite,
+    };
+    use glam::{DVec3, Vec3};
+    let atlas = vanilla_test_atlas()?;
+    let seed = 7_000;
+    let generator = crate::generation::Generator::new(seed);
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.lighting.climate = Arc::new(crate::biome::Climate::new(seed));
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    for cx in -5..=5 {
+        for cz in -5..=5 {
+            terrain.chunks.insert((cx, cz), generator.chunk(cx, cz));
+        }
+    }
+    // A player on open ground near the middle, looking along +X.
+    let (x, z) = (8, 8);
+    let ground = (1..127)
+        .rev()
+        .find(|&y| terrain.block(glam::IVec3::new(x, y, z)) != crate::block::AIR)
+        .context("no ground")?;
+    let feet = DVec3::new(
+        f64::from(x) + 0.5,
+        f64::from(ground + 1),
+        f64::from(z) + 0.5,
+    );
+    let eye = feet + DVec3::Y * 1.62;
+
+    let root = std::env::temp_dir().join(format!("oxide-gpu-visitor-{}", std::process::id()));
+    let installed = root.join("mods/local");
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/better-night-sky"),
+        &installed.join("better-night-sky"),
+    )?;
+    let caller = installed.join("visit.caller");
+    std::fs::create_dir_all(caller.join("scripts"))?;
+    std::fs::write(
+        caller.join("mod.json"),
+        r#"{"format":1,"id":"visit.caller","version":"1.0.0","api":"0.7","depends":{"better-night-sky":">=1.1"}}"#,
+    )?;
+    std::fs::write(
+        caller.join("scripts/main.luau"),
+        r#"oxide.events.on("chat", function(line)
+            if line == "summon" then print("summoned", oxide.mods.call("better-night-sky", "visitor")) end
+            if line == "visits" then print("visits", oxide.mods.call("better-night-sky", "visits")) end
+        end)"#,
+    )?;
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+    let sky = host.take_sky().flatten().context("the mod fixed no sky")?;
+
+    let size = (854, 480);
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, size))?;
+    renderer.set_mod_stars(&sky.mesh(), true);
+    for upload in host.take_textures().0 {
+        renderer.upload_mod_texture(upload.id, upload.width, upload.height, &upload.rgba);
+    }
+    let mut camera = Camera::new(&terrain);
+    let blocks = Arc::new(WorldView {
+        chunks: terrain.chunks.clone(),
+        ..WorldView::default()
+    });
+    // Dusk, when there is still light on the land.
+    let start = 3. * 24_000. + 13_100.;
+    let view = |time: f64, camera: &Camera| HostView {
+        in_world: true,
+        singleplayer: true,
+        world: "Visited".into(),
+        gui: (427., 240.),
+        gui_scale: 2.,
+        window: size,
+        glyph_widths: atlas.ui.glyph_widths,
+        player: PlayerView {
+            position: feet.to_array(),
+            yaw: -90.,
+            health: 20,
+            ..PlayerView::default()
+        },
+        camera: Some(CameraView {
+            matrix: camera.relative_matrix(size.0 as f32 / size.1 as f32),
+            eye: camera.precise_position(),
+        }),
+        blocks: Some(blocks.clone()),
+        time: Some(time),
+        ..HostView::default()
+    };
+    camera.look_at(eye.as_vec3(), eye.as_vec3() + Vec3::X);
+    host.advance(
+        view(start, &camera),
+        false,
+        vec!["summon".into()],
+        &[],
+        0.05,
+    );
+    // The place it comes down: asked for until it is found.
+    let mut spot = None;
+    for step in 1..600 {
+        let time = start + f64::from(step);
+        host.advance(view(time, &camera), false, vec!["visits".into()], &[], 0.05);
+        let line = host
+            .log(5)
+            .into_iter()
+            .rev()
+            .find(|line| line.starts_with("[visit.caller] visits"));
+        let words: Vec<f64> = line
+            .iter()
+            .flat_map(|line| line.split_whitespace().skip(2))
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        if words.len() >= 6 {
+            spot = Some((DVec3::new(words[2], words[3], words[4]), words[5]));
+            break;
+        }
+    }
+    let (place, at) = spot.with_context(|| format!("it found no place: {:#?}", host.log(20)))?;
+    println!("came down at {place} at {at}");
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/screenshots/better-night-sky/visitor");
+    std::fs::create_dir_all(&dir)?;
+    // Where the saucer is at an age: worked out as the mod does, for aiming the eye.
+    let mut world = WorldComposite::default();
+    let ages = [
+        20., 55., 75., 110., 150., 185., 207., 228., 250., 290., 330., 370., 410., 432., 470., 496.,
+    ];
+    let mut shots = Vec::new();
+    let mut frame_time = start;
+    for age in ages {
+        // The ticks between, so the mod hears each and plays its sounds.
+        while frame_time + 1. < at + age {
+            frame_time += 1.;
+            host.advance(view(frame_time, &camera), false, Vec::new(), &[], 0.05);
+        }
+        let time = at + age;
+        // Look where the saucer is (its lights' middle), or between it and the cow.
+        host.frame(Some(view(time, &camera)), 0.016, false);
+        host.compose_world(&mut world);
+        let (mut low, mut high, mut count) = (Vec3::MAX, Vec3::MIN, 0);
+        for vertex in &world.vertices {
+            let p = Vec3::from_array(vertex.position);
+            low = low.min(p);
+            high = high.max(p);
+            count += 1;
+        }
+        let middle = if count > 0 {
+            camera.precise_position() + ((low + high) / 2.).as_dvec3()
+        } else {
+            place
+        };
+        let toward = if age > 200. && age < 440. {
+            (middle + place) / 2. + DVec3::Y * 2.
+        } else {
+            middle
+        };
+        camera.look_at(eye.as_vec3(), toward.as_vec3());
+        host.frame(Some(view(time, &camera)), 0.016, false);
+        if let Some(frame) = host.sky_frame() {
+            renderer.set_mod_sky(Some(frame.for_renderer()));
+        }
+        host.compose_world(&mut world);
+        renderer.replace_mod_world(&world);
+        renderer.set_environment(&terrain, time as i64, 0., eye.as_vec3());
+        renderer.update_camera(&camera);
+        renderer.atmosphere.clouds.count = 0;
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("visitor-{:03}.png", age as u32)))?;
+        println!("{age}: {} vertices", world.vertices.len());
+        shots.push(image);
+    }
+    // Close by, for looking at the models: from beside the cow, a little above it.
+    for (age, name) in [
+        (205., "hatch"),
+        (262., "panic"),
+        (345., "lifted"),
+        (425., "taken"),
+    ] {
+        let time = at + age;
+        let near = place + DVec3::new(-5., 2.2, 4.);
+        camera.look_at(near.as_vec3(), (place + DVec3::Y * 4.).as_vec3());
+        host.frame(Some(view(time, &camera)), 0.016, false);
+        host.compose_world(&mut world);
+        renderer.replace_mod_world(&world);
+        renderer.set_environment(&terrain, time as i64, 0., near.as_vec3());
+        renderer.update_camera(&camera);
+        renderer
+            .capture_image()?
+            .save(dir.join(format!("close-{name}.png")))?;
+    }
+    // All of them together, four to a row at half size.
+    let (w, h) = (size.0 / 2, size.1 / 2);
+    let mut strip = image::RgbaImage::new(w * 4, h * shots.len().div_ceil(4) as u32);
+    for (i, shot) in shots.iter().enumerate() {
+        let small = image::imageops::resize(shot, w, h, image::imageops::FilterType::Triangle);
+        image::imageops::overlay(
+            &mut strip,
+            &small,
+            i64::from(i as u32 % 4 * w),
+            i64::from(i as u32 / 4 * h),
+        );
+    }
+    strip.save(dir.join("filmstrip.png"))?;
+    let chat = host.take_chat();
+    anyhow::ensure!(
+        !chat.iter().any(|line| line.contains("stopped")),
+        "{chat:#?}\n{:#?}",
+        host.log(40)
+    );
+    drop(host);
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

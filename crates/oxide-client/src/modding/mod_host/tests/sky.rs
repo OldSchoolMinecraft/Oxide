@@ -53,7 +53,7 @@ fn the_better_night_sky_mod_fixes_the_real_stars() {
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("Better Night Sky", "1.0.0", &Status::Enabled),
+        ("Better Night Sky", "1.1.0", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );
@@ -62,17 +62,17 @@ fn the_better_night_sky_mod_fixes_the_real_stars() {
         .expect("the sky changed")
         .expect("the mod fixed one");
     assert!(host.take_sky().is_none(), "taken once");
-    // The visitor's picture: four frames of 16 pixels in the atlas's free tiles.
-    let tiles = host.take_tiles().expect("the mod filled tiles");
-    assert_eq!(tiles.len(), 4);
-    assert!(
-        tiles
+    // The visitor is models in the world now, not a picture in the sky: it takes none of
+    // the atlas's tiles, and loads its saucer and cow (`tests/visitor.rs` follows a visit).
+    assert!(host.take_tiles().is_none_or(|tiles| tiles.is_empty()));
+    let (uploads, _) = host.take_textures();
+    assert_eq!(
+        uploads
             .iter()
-            .all(|slot| (slot.width, slot.height) == (16, 16))
-    );
-    assert_ne!(
-        tiles[0].rgba, tiles[1].rgba,
-        "the lights move from frame to frame"
+            .filter(|upload| (upload.width, upload.height) == (64, 64))
+            .count(),
+        7,
+        "the visitor's seven models"
     );
     // The catalogue to magnitude 6 and the Milky Way's haze; the 88 constellations' lines.
     let stars = sky.stars.as_ref().expect("stars of its own");

@@ -14,6 +14,7 @@
 
 local astro = require("astro")
 local events = require("events")
+local visitor = require("visitor")
 
 -- Change these to taste.
 local CONFIG = {
@@ -332,7 +333,6 @@ local function sky(time: number, seconds: number): { [string]: any }
 		announce("comet" .. math.floor(comet.started), "There is a comet in the sky.")
 	end
 	events.flyby(sprites, context, CONFIG.flybys)
-	events.visitor(sprites, context, CONFIG.visitors)
 
 	-- The glow of sunrise and sunset, turned to where this sun comes up and goes down.
 	local sunPlace = astro.toHorizon(sun.ra, sun.dec, CONFIG.latitude, sun.sidereal)
@@ -364,17 +364,29 @@ function mod.init()
 		lines = require("data/lines") :: { number },
 	})
 
-	-- The visitor's picture: a sheet of frames 16 pixels square, one over the other. A
-	-- texture pack may bring its own, as better-night-sky/ufo.png.
-	for frame = 0, 3 do
-		events.visitorFrames[frame + 1] = oxide.assets.tile("textures/ufo.png", {
-			x = 0,
-			y = frame * 16,
-			width = 16,
-			height = 16,
-			pack = "better-night-sky/ufo.png",
-		})
+	-- The visitor: the saucer and the cow, drawn among the blocks for this player alone.
+	visitor.load()
+	oxide.render.world("visitor", visitor.draw)
+	oxide.events.on("tick", function()
+		visitor.tick(seed, CONFIG.visitors)
+	end)
+	-- Calls one down now, without a key until the player gives it one; another mod may
+	-- call one with `oxide.mods.call("better-night-sky", "visitor")`.
+	local function summon(): boolean
+		return visitor.summon(seed)
 	end
+	oxide.input.bind({ id = "visitor", name = "Summon a visitor" }, summon)
+	oxide.mods.export("visitor", summon)
+	-- How many visits found a place and how many found none, whether one is on now, and
+	-- where it came down and when: x, y, z and the world's time.
+	oxide.mods.export("visits", function()
+		local found, missed, on = visitor.tally()
+		local spot = visitor.spot()
+		if spot then
+			return found, missed, on, spot.x, spot.y, spot.z, spot.at
+		end
+		return found, missed, on
+	end)
 
 	showLines = oxide.storage.get("lines") == true
 	oxide.input.bind({ id = "lines", name = "Constellation lines", default = "L" }, function()
@@ -383,9 +395,14 @@ function mod.init()
 	end)
 
 	oxide.events.on("join", function()
-		-- Each world has a sky of its own, and everyone in it the same one.
+		-- Each world has a sky of its own, and everyone in it the same one. A visit begun
+		-- in this world goes on if the player comes back to it while it lasts.
+		local before = seed
 		seed = events.seed(oxide.client.server() or oxide.client.world() or "")
 		said = {}
+		if seed ~= before then
+			visitor.reset()
+		end
 	end)
 	seed = events.seed(oxide.client.server() or oxide.client.world() or "")
 
