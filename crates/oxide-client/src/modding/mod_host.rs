@@ -1626,8 +1626,6 @@ impl ModHost {
         })
     }
 
-    /// A key went down while the player had control: the mods bound to it are told. True if
-    /// any was.
     /// A chat command a mod added (`oxide.commands.add`): run by the first running mod that
     /// has it, and then sent nowhere. `None` when no mod has it, for the game to deal with.
     fn mod_command(
@@ -1655,6 +1653,8 @@ impl ModHost {
         })
     }
 
+    /// A key went down while the player had control: the mods bound to it are told. True if
+    /// any was.
     pub fn key_pressed(&mut self, key: KeyCode) -> bool {
         self.guard(false, |host| {
             let mut pressed = false;
