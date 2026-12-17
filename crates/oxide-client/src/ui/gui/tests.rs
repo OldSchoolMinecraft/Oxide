@@ -534,6 +534,52 @@ fn chat_selection_edits_unicode() {
     gui.history(true);
     assert!(gui.selected_text().is_none());
 }
+/// Tab completes the word before the cursor to a player's name and goes on through the others
+/// that fit; anything else typed starts it again. Names chat would refuse are passed over.
+#[test]
+fn tab_completes_player_names_in_chat() {
+    use winit::keyboard::KeyCode;
+    let names: Vec<String> = ["bob", "Alice", "Albert", "Zoē", "alice"]
+        .map(String::from)
+        .into();
+    let mut gui = super::Gui::new(false);
+    gui.open_chat(false);
+    gui.text("hi al");
+    gui.complete_name(&names);
+    assert_eq!(gui.input, "hi Albert");
+    gui.complete_name(&names);
+    assert_eq!(
+        gui.input, "hi Alice",
+        "Tab again: the next, once each in any case"
+    );
+    gui.complete_name(&names);
+    assert_eq!(gui.input, "hi Albert", "round to the first");
+    // Typed on, Tab starts again from what is there.
+    gui.text(" and B");
+    gui.complete_name(&names);
+    assert_eq!(gui.input, "hi Albert and bob");
+    // In the middle of the line, the word before the cursor.
+    gui.open_chat(false);
+    gui.text("hey al, bob");
+    for _ in 0..", bob".len() {
+        gui.move_cursor(KeyCode::ArrowLeft, false);
+    }
+    gui.complete_name(&names);
+    assert_eq!(gui.input, "hey Albert, bob");
+    assert_eq!(gui.edit_cursor, "hey Albert".len());
+    // Nothing fits: the line stays; Zoē has a letter Beta's chat refuses.
+    gui.open_chat(false);
+    gui.text("zo");
+    gui.complete_name(&names);
+    assert_eq!(gui.input, "zo");
+    // A name that would make the line too long is passed over.
+    gui.open_chat(false);
+    gui.text(&format!("{} al", "x".repeat(94)));
+    gui.complete_name(&names);
+    assert_eq!(gui.input, format!("{} Alice", "x".repeat(94)));
+    gui.complete_name(&names);
+    assert_eq!(gui.input, format!("{} Alice", "x".repeat(94)));
+}
 #[test]
 fn login_chat_history_hides_passwords() {
     let mut gui = Gui::new(true);
@@ -947,11 +993,13 @@ fn controls_match_java_layout() {
         (7, "Q"),
         (6, "E"),
         (8, "T"),
+        // Release 1.6.4's List Players, after Open Chat.
+        (crate::settings::LIST_BINDING, "TAB"),
         (9, "F"),
         (10, "R"),
-        (11, "TAB"),
+        (11, "G"),
         (12, "LCONTROL"),
-        // Oxide's emote wheel fills the last row beside zoom.
+        // Oxide's emote wheel follows zoom, alone on the eighth row.
         (crate::settings::EMOTE_BINDING, "B"),
     ];
     for (w, h) in [(320., 240.), (427., 267.), (640., 480.)] {
@@ -963,7 +1011,8 @@ fn controls_match_java_layout() {
                 button.rect,
                 [
                     (w / 2.).floor() - 155. + (row % 2) as f32 * 160.,
-                    (h / 6.).floor() + (row / 2) as f32 * 24.,
+                    // Raised to fit the eighth row.
+                    (h / 6.).floor() - 12. + (row / 2) as f32 * 24.,
                     70.,
                     20.
                 ]
@@ -973,7 +1022,7 @@ fn controls_match_java_layout() {
         }
         assert_eq!(
             buttons[expected.len()].rect,
-            [(w / 2.).floor() - 100., (h / 6.).floor() + 168., 200., 20.]
+            [(w / 2.).floor() - 100., (h / 6.).floor() + 180., 200., 20.]
         );
     }
     assert_eq!(
@@ -996,8 +1045,17 @@ fn controls_match_java_layout() {
         Some(Action::Rebind(crate::settings::CHAT_BINDING))
     );
     assert_eq!(
-        gui.click([10., 188.], (320, 240)),
+        gui.click([170., 140.], (320, 240)),
+        Some(Action::Rebind(crate::settings::LIST_BINDING))
+    );
+    assert_eq!(
+        gui.click([170., 188.], (320, 240)),
         Some(Action::Rebind(crate::settings::ZOOM_BINDING))
+    );
+    // Done still fits a screen 240 high.
+    assert_eq!(
+        gui.click([160., 238.], (320, 240)),
+        Some(Action::SettingsDone)
     );
 }
 #[test]

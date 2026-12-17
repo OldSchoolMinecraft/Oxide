@@ -12,7 +12,8 @@
 //! | 0x03 | CLIENT_STATUS | string client, string version, i32 flags, string pet name | |
 //! | 0x04 | PLAYER_STATUS |                      | i32 entity, i32 flags, string pet name   |
 //! | 0x05 | PET_STATE     | i16 x, i16 y, i16 z, i8 yaw, i8 pitch, u8 bits | i32 entity, then the same |
-//! | 0x10 | EMOTE_PLAY    | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
+//! | 0x06 | PLAYER_LIST   |                      | u16 count, count × (string name, string display name, i32 flags) |
+//! | 0x10 | EMOTE_PLAY   | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
 //! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
 //! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
 //! | 0x30 | VOICE_CONFIG  |                      | u8 version, u8 flags, u16 range, i32 max bitrate, u8 frame ms |
@@ -53,6 +54,14 @@
 //! 256ths of a turn, and whether it sits, creeps, runs, dances or stays. It goes out as it
 //! changes, ten times a second at most. The server passes it on, with the pet, to the players
 //! near this one who can see them, and drops a pet further than 16 blocks from its owner.
+//!
+//! PLAYER_LIST is the server's player list as this player may see it, which Beta has none of:
+//! everyone online whom this player can see, and this player, in the server's order
+//! ([`ListedPlayer`]). Each has their name, the name chat shows for them where it is another
+//! (empty otherwise), and the status flags of theirs that say what they play with:
+//! [`FLAG_OXIDE`] and [`FLAG_VOICE`]. It comes whole, once welcomed and whenever it changes, so
+//! only the latest counts. The tab list is drawn from it, chat completes names from it, and the
+//! Oxide players' lines in chat are marked by it.
 
 use std::{
     io::{self, Read},
@@ -68,6 +77,7 @@ pub const WELCOME: u8 = 0x02;
 pub const CLIENT_STATUS: u8 = 0x03;
 pub const PLAYER_STATUS: u8 = 0x04;
 pub const PET_STATE: u8 = 0x05;
+pub const PLAYER_LIST: u8 = 0x06;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
 pub const PERMISSIONS: u8 = 0x20;
@@ -99,6 +109,12 @@ pub const MAX_PET_NAME: usize = 128;
 pub const MAX_PERMISSION: usize = 128;
 /// Most permission nodes in one PERMISSIONS message.
 pub const MAX_PERMISSIONS: usize = 256;
+/// Longest player name in a PLAYER_LIST, in bytes.
+pub const MAX_PLAYER_NAME: usize = 64;
+/// Longest display name in a PLAYER_LIST, in bytes.
+pub const MAX_DISPLAY_NAME: usize = 256;
+/// Most players in one PLAYER_LIST.
+pub const MAX_LISTED_PLAYERS: usize = 512;
 /// Largest frame either side accepts.
 pub const MAX_FRAME: usize = MAX_CLIP + 1024;
 /// The WELCOME is empty; anything this big before it is not a Hydra server.
@@ -174,6 +190,8 @@ pub enum Event {
     EmoteStopped { entity: i32 },
     /// What the server's voice chat is for this player.
     VoiceConfig(VoiceConfig),
+    /// Everyone online this player can see, and this player, replacing any earlier list.
+    PlayerList(Vec<ListedPlayer>),
 }
 
 /// A server's VOICE_CONFIG.
@@ -444,6 +462,22 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
                 max_bitrate: body.int()?,
             }))
         }
+        PLAYER_LIST => {
+            let count = usize::from(body.short()?);
+            ensure!(
+                count <= MAX_LISTED_PLAYERS,
+                "{count} listed players are more than {MAX_LISTED_PLAYERS}"
+            );
+            let mut players = Vec::with_capacity(count);
+            for _ in 0..count {
+                players.push(ListedPlayer {
+                    name: body.string(MAX_PLAYER_NAME)?,
+                    display_name: body.string(MAX_DISPLAY_NAME)?,
+                    flags: body.int()? as u32,
+                });
+            }
+            Some(Event::PlayerList(players))
+        }
         WELCOME => None,
         HELLO | CLIENT_STATUS | VOICE_STATE => {
             bail!("the server sent a client's message {}", frame.kind)
@@ -486,6 +520,18 @@ pub mod server {
             .int(flags as i32)
             .string(pet_name, MAX_PET_NAME)?
             .frame())
+    }
+
+    /// The players this one may see.
+    pub fn player_list(players: &[ListedPlayer]) -> Result<Vec<u8>> {
+        let mut writer = Writer::new(PLAYER_LIST).short(players.len() as u16);
+        for player in players {
+            writer = writer
+                .string(&player.name, MAX_PLAYER_NAME)?
+                .string(&player.display_name, MAX_DISPLAY_NAME)?
+                .int(player.flags as i32);
+        }
+        Ok(writer.frame())
     }
 
     /// Another player's pet's state.

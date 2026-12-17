@@ -4,6 +4,30 @@ use crate::{
     mesh::{self, Mesh, Vertex},
 };
 
+/// A letter of the Unicode private use area that text draws as [`OMEGA`], white as an Oxide
+/// player's nameplate has it whatever colour the text is: the mark before an Oxide player's name
+/// in chat and in the tab list. It is Oxide's own and no font's, so nothing else draws it.
+pub const OXIDE_MARK: char = '\u{e000}';
+
+/// How far [`OXIDE_MARK`] moves the text on: the omega's seven pixels and one, as a letter of
+/// Beta's font does.
+const MARK_WIDTH: f32 = 8.;
+
+/// A capital omega as Beta's default font draws it, in rectangles of whole pixels
+/// (x, y, width, height). It is drawn so and not from the font: Beta's character list has
+/// no omega, and a texture pack's font may leave the place empty.
+pub const OMEGA: [[f32; 4]; 9] = [
+    [2., 0., 3., 1.],
+    [1., 1., 2., 1.],
+    [4., 1., 2., 1.],
+    [0., 2., 2., 2.],
+    [5., 2., 2., 2.],
+    [1., 4., 2., 2.],
+    [4., 4., 2., 2.],
+    [0., 6., 3., 1.],
+    [4., 6., 3., 1.],
+];
+
 // FontRenderer's 32 display-list colours. The gold adjustment applies only to
 // list 6, not its shadow list 22; shadows divide integer channels by four.
 pub fn font_glyph(c: char) -> Option<u8> {
@@ -171,6 +195,8 @@ pub struct Hud {
     pub air: Option<i16>,
     pub show_debug: bool,
     pub flight_speed: Option<u16>,
+    /// The tab list, while List Players is held on a server.
+    pub player_list: Option<crate::network::PlayerList>,
     /// The singleplayer world is in Creative mode.
     pub creative: bool,
     pub debug: crate::debug_overlay::DebugOverlay,
@@ -484,6 +510,9 @@ impl Hud {
         if self.show_debug {
             self.debug.build(&mut b, size, (w, h));
         }
+        if let Some(list) = &self.player_list {
+            draw_player_list(&mut b, w, list);
+        }
         // GuiIngame.renderGameOverlay: the record's name over the hotbar, fading out over its
         // last second and turning through the colours.
         let alpha = (self.record.1 * 256. / 20.).floor().min(255.);
@@ -767,6 +796,68 @@ pub fn cursor_mesh(
     b.mesh
 }
 
+/// Release 1.6.4's GuiIngame.renderGameOverlay player list, as long as List Players is held:
+/// columns of at most twenty, each name on a faint band in a dark box at the top of the screen.
+/// An Oxide player has the Oxide mark before their name, and a player with a name of their own
+/// in chat is listed by it. Beta servers send no list, so without a Hydra server's there are
+/// only the players in view, and the list says so under the box.
+pub fn draw_player_list(b: &mut Builder<'_>, w: f32, list: &crate::network::PlayerList) {
+    let count = list.players.len();
+    if count == 0 {
+        return;
+    }
+    let mut columns = 1;
+    let mut rows = count;
+    while rows > 20 {
+        columns += 1;
+        rows = count.div_ceil(columns);
+    }
+    let column = (300 / columns).min(150) as f32;
+    let left = ((w - column * columns as f32) / 2.).floor();
+    let top = 10.;
+    // drawRect's Integer.MIN_VALUE and 0x20FFFFFF.
+    b.alpha(
+        [
+            left - 1.,
+            top - 1.,
+            column * columns as f32 + 1.,
+            9. * rows as f32 + 1.,
+        ],
+        [0.; 3],
+        128. / 255.,
+    );
+    for (i, player) in list.players.iter().enumerate() {
+        let x = left + (i % columns) as f32 * column;
+        let y = top + (i / columns) as f32 * 9.;
+        b.alpha([x, y, column - 1., 8.], [1.; 3], 32. / 255.);
+        let name = if player.display_name.is_empty() {
+            &player.name
+        } else {
+            &player.display_name
+        };
+        let mut shown = if player.oxide() {
+            format!("{OXIDE_MARK} {name}")
+        } else {
+            name.clone()
+        };
+        while b.width(&shown) > column - 1. && shown.pop().is_some() {
+            // A colour code cut in half is no letter.
+            if shown.ends_with('\u{a7}') {
+                shown.pop();
+            }
+        }
+        b.text(&shown, x, y, [1.; 3]);
+    }
+    if !list.complete {
+        b.center(
+            "Only players near you: this server sends no player list",
+            (w / 2.).floor(),
+            top + 9. * rows as f32 + 3.,
+            [160. / 255.; 3],
+        );
+    }
+}
+
 /// Truncate a row by its actual font width.
 /// Voice chat's lines down a top corner, each on a dark band, with a speaker before those that
 /// are speaking.
@@ -904,6 +995,8 @@ impl Builder<'_> {
         while let Some(c) = chars.next() {
             if c == '§' {
                 chars.next();
+            } else if c == OXIDE_MARK {
+                width += MARK_WIDTH;
             } else if let Some(glyph) = unicode_first(c) {
                 width += glyph.advance();
             } else if let Some(glyph) = font_glyph(c) {
@@ -943,6 +1036,15 @@ impl Builder<'_> {
                     if let Some(code) = chars.next() {
                         tint = formatting_color(code.to_digit(16).unwrap_or(15) as u8, dark);
                     }
+                    continue;
+                }
+                if c == OXIDE_MARK {
+                    // Translucent quads of plain colour: a line that fades fades it too.
+                    let shade = if dark { 63. / 255. } else { 1. };
+                    for [px, py, pw, ph] in OMEGA {
+                        self.alpha([x + px, y + offset + py, pw, ph], [shade; 3], 1.);
+                    }
+                    x += MARK_WIDTH;
                     continue;
                 }
                 let Some(c) = font_glyph(c).filter(|_| unicode_first(c).is_none()) else {

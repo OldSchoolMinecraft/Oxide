@@ -98,20 +98,8 @@ const MARK_ADVANCE: f32 = 12.;
 /// White, as the name beside it is.
 const MARK_COLOR: [f32; 3] = [1.; 3];
 
-/// A capital omega as Beta's default font draws it, in rectangles of whole pixels
-/// (x, y, width, height). It is drawn so and not from the font: Beta's character list has
-/// no omega, and a texture pack's font may leave the place empty.
-const OMEGA: [[f32; 4]; 9] = [
-    [2., 0., 3., 1.],
-    [1., 1., 2., 1.],
-    [4., 1., 2., 1.],
-    [0., 2., 2., 2.],
-    [5., 2., 2., 2.],
-    [1., 4., 2., 2.],
-    [4., 4., 2., 2.],
-    [0., 6., 3., 1.],
-    [4., 6., 3., 1.],
-];
+/// The omega, as chat draws it too.
+use crate::hud::OMEGA;
 
 /// A pet's name is drawn this much the size of a player's.
 const PET_SIZE: f32 = 0.75;

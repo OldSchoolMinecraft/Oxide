@@ -48,6 +48,58 @@ impl Gui {
         self.history_index = self.history.len();
         self.scroll = 0;
     }
+    /// Tab in chat, as release 1.6.4's GuiChat.completePlayerName: the word before the cursor
+    /// becomes the first of `names` it begins (in any case, in alphabetical order), and Tab
+    /// again puts the next in its place, round to the first. A name with a letter Beta's chat
+    /// refuses, or one that would make the line too long, is passed over.
+    pub fn complete_name(&mut self, names: &[String]) {
+        if !matches!(self.screen, Screen::Chat | Screen::Sleep) {
+            return;
+        }
+        self.selection = None;
+        let cursor = self.edit_cursor.min(self.input.len());
+        let mut completion = match self.name_completion.take() {
+            Some(completion) if completion.line == self.input && completion.cursor == cursor => {
+                completion
+            }
+            _ => {
+                let start = self.input[..cursor].rfind(' ').map_or(0, |space| space + 1);
+                let typed = self.input[start..cursor].to_lowercase();
+                // What is left of the line around the name, for its length.
+                let rest = self.input.encode_utf16().count()
+                    - self.input[start..cursor].encode_utf16().count();
+                let mut found: Vec<String> = names
+                    .iter()
+                    .filter(|name| {
+                        name.to_lowercase().starts_with(&typed)
+                            && name.chars().all(beta_character)
+                            && rest + name.encode_utf16().count() <= 100
+                    })
+                    .cloned()
+                    .collect();
+                found.sort_by_key(|name| name.to_lowercase());
+                found.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                if found.is_empty() {
+                    return;
+                }
+                NameCompletion {
+                    names: found,
+                    // The first Tab shows the first.
+                    shown: usize::MAX,
+                    start,
+                    line: String::new(),
+                    cursor,
+                }
+            }
+        };
+        completion.shown = completion.shown.wrapping_add(1) % completion.names.len();
+        let name = &completion.names[completion.shown];
+        self.input.replace_range(completion.start..cursor, name);
+        self.edit_cursor = completion.start + name.len();
+        completion.line = self.input.clone();
+        completion.cursor = self.edit_cursor;
+        self.name_completion = Some(completion);
+    }
     pub fn open_sleep_chat(&mut self) {
         self.screen = Screen::Sleep;
         self.opened = Instant::now();

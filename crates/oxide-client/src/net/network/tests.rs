@@ -4079,6 +4079,61 @@ fn player_status_marks_only_other_players() -> Result<()> {
     Ok(())
 }
 
+/// Without a Hydra server's player list, the tab list and chat know this player and the players
+/// in view, marked where an older Hydra server's status says they play on Oxide; a list sent
+/// on a channel that is not open counts for nothing. An Oxide player's chat line has the mark
+/// before their name, and a line that names them in its message does not.
+#[test]
+fn the_player_list_falls_back_to_the_players_in_view() -> Result<()> {
+    use crate::hydra::channel::{FLAG_OXIDE, ListedPlayer};
+    let (mut session, packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    for (id, name) in [(7, "Me"), (8, "Alice"), (9, "Bob")] {
+        spawn_player(&mut session, id, name, now)?;
+    }
+    session.hydra_player_status(8, FLAG_OXIDE, "");
+    session.advance_remote_emotes(now);
+    let listed = |session: &Session| {
+        let list = session.player_list("Me");
+        let players: Vec<(String, bool)> = list
+            .players
+            .iter()
+            .map(|player| (player.name.clone(), player.oxide()))
+            .collect();
+        (players, list.complete)
+    };
+    let in_view = vec![
+        ("Me".to_owned(), false),
+        ("Alice".to_owned(), true),
+        ("Bob".to_owned(), false),
+    ];
+    assert_eq!(listed(&session), (in_view.clone(), false));
+    session.hydra_player_list(vec![ListedPlayer {
+        name: "Zed".into(),
+        display_name: String::new(),
+        flags: FLAG_OXIDE,
+    }]);
+    assert_eq!(listed(&session), (in_view, false), "no channel, no list");
+
+    for (line, shown) in [
+        ("<Alice> hi", "<\u{e000} Alice> hi"),
+        ("<Bob> Alice: hi", "<Bob> Alice: hi"),
+        ("\u{e000}<Bob> hi", "<Bob> hi"),
+    ] {
+        deliver(&mut session, &packets, Packet::Chat(line.into()))?;
+        assert_eq!(
+            session.chat.front().map(|(text, _)| text.as_str()),
+            Some(shown)
+        );
+        assert!(
+            session.mod_chat.iter().any(|text| text == line),
+            "mods read the line as it came"
+        );
+    }
+    Ok(())
+}
+
 /// A player whose status from the server has the Oxide flag is on the Oxide client, and
 /// their name is marked. A status without it, for the walk or a pet, is another client's
 /// and marks nobody. Never this client's own player, and never a mob.

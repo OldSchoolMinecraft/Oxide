@@ -47,6 +47,8 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | 1–9, mouse wheel | Select hotbar slot |
 | E, Q | Inventory, drop item |
 | T, / | Chat, command |
+| Tab (hold) | List the players online |
+| Tab (in chat) | Complete a player's name; press again for the next |
 | Left Ctrl | Zoom |
 | B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll to turn the page, drag an emote to move it |
 | M, X, C | Minimap settings, large map, add waypoint |
@@ -492,7 +494,11 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   can be clicked.
 - **Oxide Settings:** 3D dropped items, the classic walking animation and the title screen's logo.
 - **Statistics and achievements** are on the pause menu.
-- **Other Oxide players** have a white Ω before their name on servers that run HydraProtocol.
+- **Other Oxide players** have a white Ω before their name on servers that run HydraProtocol:
+  over their head, in their chat messages and in the player list.
+- **Player list:** hold **Tab** to see who is online. Beta servers do not send a player list, so
+  only servers that run HydraProtocol show everyone; on other servers the list shows the players
+  near you. Flight speed (hold and scroll) moved from Tab to **G**.
 - **Controllers** work in game and in the menus.
 
 ## Development

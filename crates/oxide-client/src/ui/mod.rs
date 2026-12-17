@@ -1,6 +1,7 @@
 //! Menus, the HUD, the debug overlay, the minimap and text input helpers.
 
 pub mod chat_links;
+pub mod chat_sender;
 pub mod clipboard;
 pub mod creative_inventory;
 pub mod debug_overlay;

@@ -16,3 +16,22 @@ pub const FLAG_VOICE: u32 = 8;
 /// are.
 pub const PET_MASK: u32 = 0xFF00;
 pub const PET_SHIFT: u32 = 8;
+
+/// One player in a Hydra server's PLAYER_LIST: someone online whom this player can see, or
+/// this player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedPlayer {
+    pub name: String,
+    /// The name chat shows for them where it is not `name` (a nickname, colour codes and all);
+    /// empty otherwise. It is the server's, and so is anything another player gave it.
+    pub display_name: String,
+    /// Their status flags that say what they play with: [`FLAG_OXIDE`] and [`FLAG_VOICE`].
+    pub flags: u32,
+}
+
+impl ListedPlayer {
+    /// The player is on the Oxide client.
+    pub fn oxide(&self) -> bool {
+        self.flags & FLAG_OXIDE != 0
+    }
+}

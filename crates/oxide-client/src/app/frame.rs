@@ -193,6 +193,19 @@ impl App {
         self.hud.fancy = self.gui.options.fancy;
         self.hud.flight_speed = (self.flight.active && self.gui.screen == gui::Screen::Game)
             .then_some(self.gui.options.flight_speed);
+        // GuiIngame: the server's players while List Players is held; a world of one's own has
+        // nobody else to list.
+        self.hud.player_list = self
+            .remote
+            .as_ref()
+            .filter(|session| {
+                !session.is_local()
+                    && self.gui.screen == gui::Screen::Game
+                    && self
+                        .keys
+                        .contains(&self.gui.options.bindings[settings::LIST_BINDING])
+            })
+            .map(|session| session.player_list(&self.options.username));
         self.hud.creative = self.remote.as_ref().is_some_and(|s| s.creative());
         self.hud.show_debug = self.show_performance;
         self.hud.debug.hide_watermark = !self.gui.options.debug_watermark;

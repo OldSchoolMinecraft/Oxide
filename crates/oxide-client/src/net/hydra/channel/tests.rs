@@ -373,3 +373,46 @@ fn voice_config_and_state_round_trip() -> Result<()> {
     }
     Ok(())
 }
+
+/// PLAYER_LIST as the plugin's `ChannelProtocol.playerList` writes it, and no more players
+/// than it ever sends.
+#[test]
+fn player_lists_round_trip() -> Result<()> {
+    // One player, "A", on Oxide: u16 count, string name, string display name, i32 flags.
+    let one = vec![ListedPlayer {
+        name: "A".into(),
+        display_name: String::new(),
+        flags: FLAG_OXIDE,
+    }];
+    assert_eq!(
+        server::player_list(&one)?,
+        [0, 0, 0, 12, PLAYER_LIST, 0, 1, 0, 1, b'A', 0, 0, 0, 0, 0, 4]
+    );
+    let players = vec![
+        ListedPlayer {
+            name: "Alice".into(),
+            display_name: String::new(),
+            flags: FLAG_OXIDE | FLAG_VOICE,
+        },
+        ListedPlayer {
+            name: "Bob".into(),
+            display_name: "\u{a7}6~Bobby".into(),
+            flags: 0,
+        },
+    ];
+    let bytes = server::player_list(&players)?;
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(decode(&frame)?, Some(Event::PlayerList(players)));
+    assert!(decode(&frame)?.is_some_and(|event| match event {
+        Event::PlayerList(players) => players[0].oxide() && !players[1].oxide(),
+        _ => false,
+    }));
+    let empty = read_frame(&mut &server::player_list(&[])?[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(decode(&empty)?, Some(Event::PlayerList(Vec::new())));
+    let too_many = Writer::new(PLAYER_LIST)
+        .short(MAX_LISTED_PLAYERS as u16 + 1)
+        .frame();
+    let frame = read_frame(&mut &too_many[..], MAX_FRAME)?.expect("a frame");
+    assert!(decode(&frame).is_err());
+    Ok(())
+}

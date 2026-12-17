@@ -416,6 +416,8 @@ pub struct Gui {
     active_slider: Option<(Setting, [f32; 4])>,
     history: Vec<String>,
     history_index: usize,
+    /// The name Tab last put in the chat line, so that Tab again puts the next.
+    name_completion: Option<NameCompletion>,
     edit_cursor: usize,
     selection: Option<usize>,
 }
@@ -664,6 +666,7 @@ impl Gui {
             active_slider: None,
             history: Vec::new(),
             history_index: 0,
+            name_completion: None,
             edit_cursor: 0,
             selection: None,
         }
@@ -1298,8 +1301,9 @@ fn minimap_panel(
         height,
     ]
 }
-// GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla.
-const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
+// GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla. List Players
+// follows Open Chat, as in release 1.6.4.
+const CONTROL_ORDER: [usize; 15] = [
     0,
     2,
     1,
@@ -1309,9 +1313,10 @@ const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
     7,
     6,
     crate::settings::CHAT_BINDING,
+    crate::settings::LIST_BINDING,
     9,
     10,
-    11,
+    crate::settings::FLIGHT_SPEED_BINDING,
     crate::settings::ZOOM_BINDING,
     crate::settings::EMOTE_BINDING,
 ];
@@ -1324,6 +1329,14 @@ fn control_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
         70.,
         20.,
     ]
+}
+/// How far up the Controls screen's keys start from where Beta's do: its eight rows and Done
+/// fit a screen 240 high, as the Video Settings' seven and the row above Done do.
+const CONTROLS_RAISE: f32 = 12.;
+/// A key on the Controls screen itself.
+fn controls_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
+    let [x, y, width, height] = control_rect(row, w, h);
+    [x, y - CONTROLS_RAISE, width, height]
 }
 pub(crate) fn key_name(key: winit::keyboard::KeyCode) -> String {
     use winit::keyboard::KeyCode::*;
@@ -1551,6 +1564,20 @@ fn performance_grid_top(height: f32) -> f32 {
 fn performance_slider_y(height: f32) -> f32 {
     let rows = crate::settings::Setting::PERFORMANCE.len().div_ceil(2);
     performance_grid_top(height) + rows as f32 * 24.
+}
+
+/// Tab's completion of a name in the chat line ([`Gui::complete_name`]).
+#[derive(Clone, Debug)]
+struct NameCompletion {
+    /// The names that begin with what was typed, in the order Tab goes through them.
+    names: Vec<String>,
+    /// Which of them is in the line now.
+    shown: usize,
+    /// Where the name starts in the line.
+    start: usize,
+    /// The line as Tab left it, cursor and all: changed in any other way, Tab starts again.
+    line: String,
+    cursor: usize,
 }
 
 /// font.txt's character list: Beta chat and signs accept nothing else, and

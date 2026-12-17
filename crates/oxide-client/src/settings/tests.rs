@@ -519,7 +519,7 @@ fn flight_bindings_migrate() -> Result<()> {
     std::fs::write(&path, "key_10:ControlLeft\nkey_11:ShiftLeft\n")?;
     let mut options = Settings::load(&path);
     assert_eq!(options.bindings[10], KeyCode::KeyR);
-    assert_eq!(options.bindings[11], KeyCode::Tab);
+    assert_eq!(options.bindings[11], KeyCode::KeyG);
     assert_eq!(options.flight_speed, 10);
     options.bindings[10] = KeyCode::KeyV;
     options.flight_speed = 25;
@@ -550,6 +550,50 @@ fn flight_bindings_migrate() -> Result<()> {
     options.save(&path)?;
     let saved = std::fs::read_to_string(&path)?;
     assert!(saved.contains("oxide_flight_bindings:true") && !saved.contains("hydra_"));
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+/// List Players is Tab, as in release 1.6.4. Flight speed had Tab before it and moves to G, or
+/// to a free key where G is taken; any other action the player put on Tab keeps it.
+#[test]
+fn list_players_takes_tab_from_flight_speed() -> Result<()> {
+    use crate::settings::{FLIGHT_SPEED_BINDING, LIST_BINDING};
+    let path = std::env::temp_dir().join(format!("oxide-list-key-{}.txt", std::process::id()));
+    let load = |text: &str| -> Result<Settings> {
+        std::fs::write(&path, text)?;
+        let options = Settings::load(&path);
+        let unique: std::collections::HashSet<_> = options.bindings.iter().collect();
+        assert_eq!(
+            unique.len(),
+            options.bindings.len(),
+            "{text}: two actions share a key"
+        );
+        Ok(options)
+    };
+    let fresh = Settings::default();
+    assert_eq!(fresh.bindings[LIST_BINDING], KeyCode::Tab);
+    assert_eq!(fresh.bindings[FLIGHT_SPEED_BINDING], KeyCode::KeyG);
+    // Saved before List Players: Flight speed's Tab was its default.
+    let options = load("oxide_flight_bindings:true\nkey_11:Tab\n")?;
+    assert_eq!(options.bindings[LIST_BINDING], KeyCode::Tab);
+    assert_eq!(options.bindings[FLIGHT_SPEED_BINDING], KeyCode::KeyG);
+    // Fog was put on G: Flight speed takes a free key instead.
+    let options = load("oxide_flight_bindings:true\nkey_9:KeyG\nkey_11:Tab\n")?;
+    assert_eq!(options.bindings[LIST_BINDING], KeyCode::Tab);
+    assert_eq!(options.bindings[9], KeyCode::KeyG);
+    assert!(![KeyCode::Tab, KeyCode::KeyG].contains(&options.bindings[FLIGHT_SPEED_BINDING]));
+    // Jump was put on Tab: it keeps it, and the list takes a free key.
+    let options = load("key_4:Tab\n")?;
+    assert_eq!(options.bindings[4], KeyCode::Tab);
+    assert_ne!(options.bindings[LIST_BINDING], KeyCode::Tab);
+    // Once saved, both stay as they are.
+    let mut options = load("oxide_flight_bindings:true\nkey_11:Tab\n")?;
+    options.bind(LIST_BINDING, KeyCode::KeyL);
+    options.bind(FLIGHT_SPEED_BINDING, KeyCode::Tab);
+    options.save(&path)?;
+    let saved = load(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved.bindings[LIST_BINDING], KeyCode::KeyL);
+    assert_eq!(saved.bindings[FLIGHT_SPEED_BINDING], KeyCode::Tab);
     std::fs::remove_file(path)?;
     Ok(())
 }
@@ -595,7 +639,8 @@ fn chat_and_zoom_keep_bindings() -> Result<()> {
     assert_eq!(options.bindings[ZOOM_BINDING], KeyCode::ControlRight);
     std::fs::write(&path, "key_0:ControlRight\nkey_1:KeyB\nkey_8:ControlLeft\n")?;
     let fallback = Settings::load(&path);
-    assert_eq!(fallback.bindings[ZOOM_BINDING], KeyCode::KeyG);
+    // G is Flight speed's now: zoom takes the next free key.
+    assert_eq!(fallback.bindings[ZOOM_BINDING], KeyCode::KeyH);
     assert_eq!(fallback.command_key(KeyCode::KeyC), Some(KeyCode::KeyC));
     options.bind(CHAT_BINDING, KeyCode::KeyY);
     options.bind(ZOOM_BINDING, KeyCode::KeyV);

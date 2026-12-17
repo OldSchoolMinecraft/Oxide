@@ -934,7 +934,11 @@ impl Gui {
             match self.screen {
                 Screen::MultiplayerSettings => 10.,
                 Screen::SoundSettings => 15.,
-                Screen::VideoSettings | Screen::OxideSettings | Screen::Performance => 16.,
+                // Over keys raised to fit an eighth row.
+                Screen::VideoSettings
+                | Screen::OxideSettings
+                | Screen::Performance
+                | Screen::Controls => 16.,
                 _ => 20.,
             },
             [1.; 3],
@@ -981,7 +985,7 @@ impl Gui {
         if self.screen == Screen::Controls {
             // GuiControls.drawScreen: action labels sit beside the 70-pixel key buttons.
             for (row, index) in CONTROL_ORDER.into_iter().enumerate() {
-                let [x, y, _, _] = control_rect(row, w, h);
+                let [x, y, _, _] = controls_rect(row, w, h);
                 b.text(crate::settings::CONTROLS[index].0, x + 76., y + 7., [1.; 3]);
             }
         }
@@ -1489,7 +1493,10 @@ impl Gui {
             }
             if !open || alpha < 255 {
                 for v in &mut b.mesh.vertices[start..text_end] {
-                    v.mode = 13.;
+                    // The Oxide mark is plain colour already; the letters are the font's.
+                    if v.mode != 12. {
+                        v.mode = 13.;
+                    }
                     v.shade = f32::from(alpha) / 255.;
                 }
             }

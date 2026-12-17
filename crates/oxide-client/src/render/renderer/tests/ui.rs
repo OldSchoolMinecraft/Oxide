@@ -2902,3 +2902,80 @@ fn rei_minimap_mod_renders() -> Result<()> {
     let _ = std::fs::remove_dir_all(root.parent().unwrap());
     Ok(())
 }
+
+/// Release 1.6.4's tab list: two columns for 33 players, a nickname in its colour, and the Oxide
+/// mark before the Oxide players' names; and the mark in chat, white beside a coloured name and
+/// fading with its line. Without a Hydra server's list, the list says it has only those nearby.
+#[test]
+#[ignore = "GPU: the tab list and the Oxide mark in chat"]
+fn player_list_and_oxide_marks_render() -> Result<()> {
+    use crate::{
+        gui::{Gui, Screen},
+        hud::{Hud, OXIDE_MARK},
+        hydra_flags::{FLAG_OXIDE, ListedPlayer},
+        inventory::Inventory,
+        network::PlayerList,
+    };
+    use std::{
+        collections::VecDeque,
+        time::{Duration, Instant},
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/player-list");
+    std::fs::create_dir_all(&dir)?;
+    let atlas = vanilla_test_atlas()?;
+    let terrain = crate::terrain::Terrain::empty();
+    let size = (960, 720);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&terrain));
+    let listed = |name: &str, display_name: &str, oxide: bool| ListedPlayer {
+        name: name.into(),
+        display_name: display_name.into(),
+        flags: if oxide { FLAG_OXIDE } else { 0 },
+    };
+    let mut players = vec![
+        listed("Leo", "", true),
+        listed("Notch", "\u{a7}6~Markus", false),
+        listed("Alice", "", true),
+    ];
+    for i in 0..30 {
+        players.push(listed(&format!("Player{i}"), "", i % 3 == 0));
+    }
+    let inventory = Inventory::default();
+    let mut hud = Hud::new(20);
+    let mut gui = Gui::new(false);
+    gui.screen = Screen::Game;
+    let now = Instant::now();
+    let chat = VecDeque::from([
+        (
+            format!("\u{a7}7[Admin] \u{a7}c{OXIDE_MARK} Leo\u{a7}f: and it fades with its line"),
+            now - Duration::from_millis(9500),
+        ),
+        ("<Notch> no mark for another client".to_owned(), now),
+        (format!("<{OXIDE_MARK} Alice> the omega is white"), now),
+    ]);
+    let mut capture = |hud: &Hud, name: &str| -> Result<image::RgbaImage> {
+        let (mut ui, _, window) = hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);
+        let (messages, screen) =
+            gui.build_layers(size, [0.; 2], &atlas.ui.glyph_widths, Some(&chat), None);
+        ui.append(messages);
+        ui.append(screen);
+        ui.append(window);
+        renderer.replace_ui(&ui, true);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(name))?;
+        Ok(image)
+    };
+    let without = capture(&hud, "no-list.png")?;
+    hud.player_list = Some(PlayerList {
+        players: players.clone(),
+        complete: true,
+    });
+    let full = capture(&hud, "list.png")?;
+    assert_ne!(without, full, "the list did not draw");
+    hud.player_list = Some(PlayerList {
+        players: players[..3].to_vec(),
+        complete: false,
+    });
+    capture(&hud, "nearby-only.png")?;
+    Ok(())
+}

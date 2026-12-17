@@ -1315,6 +1315,23 @@ impl App {
             }
             KeyCode::Delete => self.gui.delete(),
             KeyCode::Backspace => self.gui.backspace(),
+            // On a server, the players' names; a world of one's own has nobody else to name.
+            KeyCode::Tab if matches!(self.gui.screen, Screen::Chat | Screen::Sleep) => {
+                let names: Vec<String> = self
+                    .remote
+                    .as_ref()
+                    .filter(|session| !session.is_local())
+                    .map(|session| {
+                        session
+                            .player_list(&self.options.username)
+                            .players
+                            .into_iter()
+                            .map(|player| player.name)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.gui.complete_name(&names);
+            }
             KeyCode::Tab => self.gui.focus(
                 self.gui.screen == Screen::RenameWorld
                     || self.gui.screen != Screen::DirectConnect && !self.gui.name_focus,

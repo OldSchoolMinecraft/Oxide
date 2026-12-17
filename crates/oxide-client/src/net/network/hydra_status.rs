@@ -21,6 +21,17 @@ pub struct HydraStatus {
     /// What the server was told of where this player's pet is.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no channel
     pet_sender: sync::Sender,
+    /// The server's player list as it last sent it; None before it has.
+    listed: Option<Vec<ListedPlayer>>,
+}
+
+/// The players the tab list shows, chat completes and chat marks the lines of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayerList {
+    pub players: Vec<ListedPlayer>,
+    /// Everyone online, as a Hydra server's list has them. Without one, only the players in
+    /// view and this one, which is all a Beta server says.
+    pub complete: bool,
 }
 
 /// What a Hydra server says of another player.
@@ -177,6 +188,51 @@ impl Session {
                     pet_told,
                 },
             );
+        }
+    }
+
+    /// The server sent its player list; it replaces the one before.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no channel
+    pub(super) fn hydra_player_list(&mut self, players: Vec<ListedPlayer>) {
+        self.hydra_status.listed = Some(players);
+    }
+
+    /// Who is online, for the tab list, completing names in chat and marking the Oxide players'
+    /// lines: the Hydra server's list while its channel is open, in its order. Without one, the
+    /// players in view in the order they came, after this player (`own_name`), with the Oxide
+    /// mark an older Hydra server gave them by their entity.
+    pub fn player_list(&self, own_name: &str) -> PlayerList {
+        if let Some(players) = &self.hydra_status.listed
+            && self.hydra_open()
+        {
+            return PlayerList {
+                players: players.clone(),
+                complete: true,
+            };
+        }
+        let mut players = vec![ListedPlayer {
+            name: own_name.to_owned(),
+            display_name: String::new(),
+            flags: 0,
+        }];
+        let own = self.entities.own_id;
+        for (id, entity) in &self.entities.tracked {
+            if let Kind::Player(name) = &entity.kind
+                && Some(*id) != own
+                && !players
+                    .iter()
+                    .any(|player| player.name.eq_ignore_ascii_case(name))
+            {
+                players.push(ListedPlayer {
+                    name: name.clone(),
+                    display_name: String::new(),
+                    flags: if entity.oxide_client { FLAG_OXIDE } else { 0 },
+                });
+            }
+        }
+        PlayerList {
+            players,
+            complete: false,
         }
     }
 

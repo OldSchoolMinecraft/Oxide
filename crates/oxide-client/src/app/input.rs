@@ -284,7 +284,11 @@ impl App {
             }
             return;
         }
-        if steps != 0 && self.keys.contains(&self.gui.options.bindings[11]) {
+        if steps != 0
+            && self
+                .keys
+                .contains(&self.gui.options.bindings[settings::FLIGHT_SPEED_BINDING])
+        {
             self.gui.options.adjust_flight_speed(steps > 0);
             self.persist_options();
             if self.flight.active {

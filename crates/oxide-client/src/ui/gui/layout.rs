@@ -805,9 +805,13 @@ fn controls_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         } else {
             key
         };
-        add(control_rect(row, w, h), &text, true, Action::Rebind(index));
+        add(controls_rect(row, w, h), &text, true, Action::Rebind(index));
     }
-    let (x, y) = ((w / 2.).floor() - 100., (h / 6.).floor() + 168.);
+    // Under the eighth row, where Beta's Done is under the seventh.
+    let (x, y) = (
+        (w / 2.).floor() - 100.,
+        (h / 6.).floor() + 192. - CONTROLS_RAISE,
+    );
     // Without a mod that has keys the screen is as Beta has it.
     if gui.mod_keys.is_empty() {
         add([x, y, 200., 20.], "Done", true, Action::SettingsDone);

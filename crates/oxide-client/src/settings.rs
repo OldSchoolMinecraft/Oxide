@@ -627,7 +627,12 @@ pub const EMOTE_BINDING: usize = 17;
 /// emote wheel's and have their place on the Voice Chat screen.
 pub const PUSH_TO_TALK_BINDING: usize = 18;
 pub const MIC_MUTE_BINDING: usize = 19;
-pub const CONTROLS: [(&str, KeyCode); 20] = [
+/// Flight speed is changed with the wheel while this is held.
+pub const FLIGHT_SPEED_BINDING: usize = 11;
+/// Held to show the tab list, as release 1.6.4's List Players key is; Tab as there. It is the
+/// newest key, and took Tab from Flight speed.
+pub const LIST_BINDING: usize = 20;
+pub const CONTROLS: [(&str, KeyCode); 21] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -639,7 +644,7 @@ pub const CONTROLS: [(&str, KeyCode); 20] = [
     ("Open Chat", KeyCode::KeyT),
     ("Toggle Fog", KeyCode::KeyF),
     ("Toggle flight", KeyCode::KeyR),
-    ("Flight speed", KeyCode::Tab),
+    ("Flight speed", KeyCode::KeyG),
     ("Zoom", KeyCode::ControlLeft),
     ("Minimap menu", KeyCode::KeyM),
     ("Minimap zoom", KeyCode::KeyZ),
@@ -648,6 +653,7 @@ pub const CONTROLS: [(&str, KeyCode); 20] = [
     ("Emote wheel", KeyCode::KeyB),
     ("Push to talk", KeyCode::KeyV),
     ("Mute microphone", KeyCode::KeyN),
+    ("List Players", KeyCode::Tab),
 ];
 impl Default for Settings {
     fn default() -> Self {
@@ -1777,6 +1783,32 @@ impl Settings {
                 });
             s.bindings[i] = key;
         }
+        // The tab list's key is the newest. It takes Tab, as in release 1.6.4, from Flight
+        // speed, which had it before and goes to G or a free key. Another action the
+        // player put on Tab keeps it, and the list takes a free key.
+        let list = match values
+            .get(&format!("key_{LIST_BINDING}"))
+            .and_then(|v| parse_key(v))
+        {
+            Some(key) => key,
+            None => {
+                let tab = CONTROLS[LIST_BINDING].1;
+                if s.bindings[FLIGHT_SPEED_BINDING] == tab {
+                    let taken = &s.bindings[..LIST_BINDING];
+                    s.bindings[FLIGHT_SPEED_BINDING] =
+                        std::iter::once(CONTROLS[FLIGHT_SPEED_BINDING].1)
+                            .chain(bindable_keys())
+                            .find(|key| !taken.contains(key))
+                            .expect("more bindable keys than actions");
+                }
+                let earlier = &s.bindings[..LIST_BINDING];
+                std::iter::once(tab)
+                    .chain(bindable_keys())
+                    .find(|key| !earlier.contains(key))
+                    .expect("more bindable keys than actions")
+            }
+        };
+        s.bindings[LIST_BINDING] = list;
         s
     }
     /// How this player hears the player named `name`.

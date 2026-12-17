@@ -401,7 +401,14 @@ impl Session {
                 if self.mod_chat.len() < 64 {
                     self.mod_chat.push(redacted);
                 }
-                self.chat.push_back((message, Instant::now()));
+                // An Oxide player's line has the mark before their name. A line that carries
+                // on the one before has no sender of its own, whatever it says.
+                let shown = if whole == crate::chat_links::plain(&message) {
+                    crate::chat_sender::mark_oxide_sender(&message, &self.player_list("").players)
+                } else {
+                    message.replace(crate::hud::OXIDE_MARK, "")
+                };
+                self.chat.push_back((shown, Instant::now()));
                 while self.chat.len() > 100 {
                     self.chat.pop_front();
                 }
