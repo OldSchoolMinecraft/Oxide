@@ -107,6 +107,8 @@ export type Halo = {
 	strength: number?,
 	-- How much of it lies far out, from 0, close about the light, to 1; 0.8 if left out.
 	spread: number?,
+	-- How much the sky's lights glow beside the blocks, from 0 to 4; 1 if left out: the sun, the moon, the stars and the glow of sunrise and sunset, and the bodies of a mod's sky (`oxide.sky`).
+	sky: number?,
 }
 
 export type Particle = {
@@ -665,7 +667,7 @@ declare oxide: {
 		shape: (id: number, shape: BlockShape?) -> (),
 		-- How the faces of blocks are shaded, all over the world: how bright each side is beside the top, and how dark smooth lighting makes the corners. nil gives the game's back. If several mods say, the one that spoke last wins. It costs nothing to change.
 		shading: (shading: Shading?) -> (),
-		-- Has the blocks `blocks.glow` names glow themselves: the flame of a torch, the mouth of a lit furnace, the grains of glowstone and all of a lava lake are drawn bright in any dark and shed a soft halo on the screen. Nothing else does, however bright, and what is in front of a light hides its glow. nil for none, as there is until a mod asks. If several mods say, the one that spoke last wins. It costs one pass over the screen at a quarter of its size and a little more where the scene is laid on it, and nothing where no coloured light is loaded; at strength 0 the blocks still glow and the halo costs nothing.
+		-- Has the blocks `blocks.glow` names glow themselves: the flame of a torch, the mouth of a lit furnace, the grains of glowstone and all of a lava lake are drawn bright in any dark, in the world, in the hand and dropped, and shed a soft halo on the screen. So do the eyes of spiders, and the sky's lights as much as `sky` says. Nothing else does, however bright, and what is in front of a light hides its glow. nil for none, as there is until a mod asks. If several mods say, the one that spoke last wins. It costs one pass over the screen at a quarter of its size and a little more where the scene is laid on it, and nothing where no coloured light is loaded; at strength 0 the blocks still glow and the halo costs nothing.
 		halo: (halo: Halo?) -> (),
 		-- Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options.
 		on_display_tick: (ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> (),

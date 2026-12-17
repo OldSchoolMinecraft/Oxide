@@ -141,6 +141,7 @@ struct GlowUniform {
     lamp: [f32; 4],
     faces: [f32; 4],
     look: [f32; 4],
+    sky: [f32; 4],
     tiles: [u32; 256],
 }
 
@@ -158,6 +159,16 @@ pub(super) struct Pipelines {
     pub terrain_glow: wgpu::RenderPipeline,
     pub entity_glow: wgpu::RenderPipeline,
     pub hand_glow: wgpu::RenderPipeline,
+    /// The sky's lights, for how much they glow.
+    pub sky: SkyGlow,
+}
+
+/// The sky's pieces drawn again into the scene's alpha alone, as they glow.
+pub(super) struct SkyGlow {
+    pub stars: wgpu::RenderPipeline,
+    pub celestial: wgpu::RenderPipeline,
+    pub sunrise: wgpu::RenderPipeline,
+    pub mod_sky: wgpu::RenderPipeline,
 }
 
 pub(super) struct Glow {
@@ -194,6 +205,7 @@ impl Pipelines {
         device: &wgpu::Device,
         scene: &wgpu::BindGroupLayout,
         light: &wgpu::BindGroupLayout,
+        sky: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -232,6 +244,75 @@ impl Pipelines {
             terrain_glow: make.create(21),
             entity_glow: make.create(22),
             hand_glow: make.create(23),
+            sky: SkyGlow::new(device, &module, [scene, sky, light], format),
+        }
+    }
+}
+
+impl SkyGlow {
+    fn new(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        layouts: [&wgpu::BindGroupLayout; 3],
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Sky's glow"),
+            bind_group_layouts: &layouts.map(Some),
+            ..Default::default()
+        });
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &WORLD_VERTEX_ATTRIBUTES,
+        })];
+        // What they glow is taken from the alpha, which says how little of a pixel glows.
+        let less = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::ReverseSubtract,
+        };
+        let pipeline = |vs: &str, fs: &str, meshed: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fs),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: if meshed { &buffers } else { &[] },
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent::REPLACE,
+                            alpha: less,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALPHA,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            stars: pipeline("vs_stars", "fs_glow_stars", true),
+            celestial: pipeline("vs_celestial", "fs_glow_celestial", false),
+            sunrise: pipeline("vs_sunrise", "fs_glow_sunrise", true),
+            mod_sky: pipeline("vs_mod_sky", "fs_glow_mod_sky", true),
         }
     }
 }
@@ -336,7 +417,7 @@ impl Glow {
     fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        scene: &wgpu::BindGroupLayout,
+        [scene, sky]: [&wgpu::BindGroupLayout; 2],
         format: wgpu::TextureFormat,
         atlas: &image::RgbaImage,
         look: GlowLook,
@@ -374,9 +455,10 @@ impl Glow {
             ],
         });
         let (made, coming) = mpsc::channel();
-        let (owned, scene, light) = (device.clone(), scene.clone(), layout.clone());
+        let (owned, scene, light, sky) =
+            (device.clone(), scene.clone(), layout.clone(), sky.clone());
         std::thread::spawn(move || {
-            let pipelines = Pipelines::new(&owned, &scene, &light, format);
+            let pipelines = Pipelines::new(&owned, &scene, &light, &sky, format);
             let _ = made.send((pipelines, HaloPass::new(&owned, format)));
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -638,13 +720,29 @@ impl Glow {
         })
     }
 
+    /// Whether a block's light has a colour.
+    pub fn lights(&self, block: u8) -> bool {
+        self.look.lamps.contains(&block)
+    }
+
+    /// Whether anything may glow: a lamp is lit, or the sky's lights glow.
+    fn glows(&self, halo: Halo) -> bool {
+        halo.strength > 0. && (!self.slots.is_empty() || halo.sky > 0.)
+    }
+
     /// The halo's pass, where something may glow. One without strength is none: what glows is
     /// then drawn bright and the scene goes straight to its target.
     pub fn halo(&self) -> Option<&HaloPass> {
-        let strong = (self.look.halo).is_some_and(|halo| halo.strength > 0.);
-        self.halo
-            .as_ref()
-            .filter(|halo| strong && !self.slots.is_empty() && halo.ready())
+        let glows = self.look.halo.is_some_and(|halo| self.glows(halo));
+        self.halo.as_ref().filter(|halo| glows && halo.ready())
+    }
+
+    /// The sky's glow, while there is one.
+    pub fn sky(&self) -> Option<&SkyGlow> {
+        let sky = self.look.halo.is_some_and(|halo| halo.sky > 0.);
+        (sky && self.halo().is_some())
+            .then(|| self.pipelines.as_ref().map(|pipelines| &pipelines.sky))
+            .flatten()
     }
 
     /// The pipelines, once they are made.
@@ -689,16 +787,18 @@ impl Glow {
             ],
             faces: shading.map_or(crate::lighting::FACE_FACTORS, |shading| shading.faces),
             look: [
-                1.,
+                f32::from(u8::from(self.look.halo.is_some())),
                 f32::from(crate::lighting::display_gamma()) / 100.,
                 frame.hand,
                 1. / (self.layers * SIDE as u32) as f32,
             ],
+            sky: [self.look.halo.map_or(0., |halo| halo.sky), 0., 0., 0.],
             tiles: [0; 256],
         };
+        let glows = self.look.halo.is_some_and(|halo| self.glows(halo));
         if let (Some(halo), Some(pass)) = (self.look.halo, &mut self.halo) {
             uniform.tiles = self.kinds;
-            if !self.slots.is_empty() && halo.strength > 0. {
+            if glows {
                 pass.prepare(device, queue, halo, frame.size, frame.exact);
             }
         }
@@ -742,10 +842,11 @@ impl Renderer {
             Some(glow) => glow.restyle(&self.device, &self.queue, &atlas.pixels, look),
             None => {
                 let scene = self.terrain_pipeline.get_bind_group_layout(0);
+                let sky = self.atmosphere.sunrise_pipeline.get_bind_group_layout(1);
                 self.glow = Some(Box::new(Glow::new(
                     &self.device,
                     &self.queue,
-                    &scene,
+                    [&scene, &sky],
                     self.format,
                     &atlas.pixels,
                     look,

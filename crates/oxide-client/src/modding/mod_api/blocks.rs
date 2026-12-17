@@ -136,6 +136,7 @@ fn halo(table: &Table) -> mlua::Result<Halo> {
     Ok(Halo {
         strength: number("strength", 1., 4.)?,
         spread: number("spread", 0.8, 1.)?,
+        sky: number("sky", 1., 4.)?,
     })
 }
 

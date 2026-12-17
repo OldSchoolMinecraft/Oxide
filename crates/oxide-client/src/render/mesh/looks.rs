@@ -107,6 +107,14 @@ pub fn set_looks(looks: Option<Looks>) -> bool {
     changed
 }
 
+/// Whether a block's light has a colour (`oxide.blocks.glow`): then, dropped or held, it is lit
+/// by its own light as it is where it stands.
+pub fn lamp_glows(id: u8) -> bool {
+    looks().is_some_and(|looks| {
+        (0..16).any(|state| looks.glows[usize::from(id) * 16 + state].is_some())
+    })
+}
+
 /// The tint of a lit redstone ore's faces. Its picture is the dull ore's: where light has
 /// colours, a shade off white tells the renderer that this one glows. Anywhere else it is
 /// white, as it has always been.

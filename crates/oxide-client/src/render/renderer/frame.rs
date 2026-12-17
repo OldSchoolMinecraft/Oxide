@@ -22,6 +22,9 @@ struct Lit<'a> {
     terrain_glow: Option<&'a wgpu::RenderPipeline>,
     entity_glow: Option<&'a wgpu::RenderPipeline>,
     hand_glow: Option<&'a wgpu::RenderPipeline>,
+    /// How much the sky's lights glow, drawn after each.
+    #[cfg(not(target_arch = "wasm32"))]
+    sky_glow: Option<&'a glow::SkyGlow>,
 }
 
 impl Renderer {
@@ -263,22 +266,50 @@ impl Renderer {
         // RenderGlobal.renderSky order: sunrise fan, sun and moon, then stars.
         if self.sky_drawn() {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
-            pass.set_pipeline(&self.atmosphere.sunrise_pipeline);
-            draw_dynamic(&mut pass, &self.atmosphere.sunrise);
-            pass.set_pipeline(&self.atmosphere.celestial_pipeline);
-            if self.atmosphere.sun_and_moon.count > 0 {
-                pass.draw(0..3, 0..1);
+            // Each piece, and then what of it glows (`glow::SkyGlow`), where anything does.
+            #[cfg(not(target_arch = "wasm32"))]
+            let glows = lit.sky_glow;
+            #[cfg(target_arch = "wasm32")]
+            let glows: Option<&()> = None;
+            let atmosphere = &self.atmosphere;
+            pass.set_pipeline(&atmosphere.sunrise_pipeline);
+            draw_dynamic(&mut pass, &atmosphere.sunrise);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(glow) = glows {
+                pass.set_pipeline(&glow.sunrise);
+                draw_dynamic(&mut pass, &atmosphere.sunrise);
             }
-            if self.atmosphere.brightness > 0. && !self.atmosphere.mod_stars_replace {
-                pass.set_pipeline(&self.atmosphere.star_pipeline);
-                draw_dynamic(&mut pass, &self.atmosphere.stars);
+            if atmosphere.sun_and_moon.count > 0 {
+                pass.set_pipeline(&atmosphere.celestial_pipeline);
+                pass.draw(0..3, 0..1);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(glow) = glows {
+                    pass.set_pipeline(&glow.celestial);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            if atmosphere.brightness > 0. && !atmosphere.mod_stars_replace {
+                pass.set_pipeline(&atmosphere.star_pipeline);
+                draw_dynamic(&mut pass, &atmosphere.stars);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(glow) = glows {
+                    pass.set_pipeline(&glow.stars);
+                    draw_dynamic(&mut pass, &atmosphere.stars);
+                }
             }
             // A mod's sky: the stars and lines it fixed, then this frame's sprites.
-            if self.atmosphere.mod_stars.count > 0 || self.atmosphere.mod_sprites.count > 0 {
-                pass.set_pipeline(&self.atmosphere.mod_sky_pipeline);
-                draw_dynamic(&mut pass, &self.atmosphere.mod_stars);
-                draw_dynamic(&mut pass, &self.atmosphere.mod_sprites);
+            if atmosphere.mod_stars.count > 0 || atmosphere.mod_sprites.count > 0 {
+                pass.set_pipeline(&atmosphere.mod_sky_pipeline);
+                draw_dynamic(&mut pass, &atmosphere.mod_stars);
+                draw_dynamic(&mut pass, &atmosphere.mod_sprites);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(glow) = glows {
+                    pass.set_pipeline(&glow.mod_sky);
+                    draw_dynamic(&mut pass, &atmosphere.mod_stars);
+                    draw_dynamic(&mut pass, &atmosphere.mod_sprites);
+                }
             }
+            let _ = glows;
         }
         self.draw_entities(&mut pass, &lit);
         #[cfg(not(target_arch = "wasm32"))]
@@ -423,6 +454,7 @@ impl Renderer {
                 terrain_glow: halo.then_some(&own.terrain_glow),
                 entity_glow: halo.then_some(&own.entity_glow),
                 hand_glow: halo.then_some(&own.hand_glow),
+                sky_glow: glow.sky(),
             };
         }
         self.plain_pipelines()
@@ -440,6 +472,8 @@ impl Renderer {
             terrain_glow: None,
             entity_glow: None,
             hand_glow: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            sky_glow: None,
         }
     }
 

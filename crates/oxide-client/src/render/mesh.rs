@@ -12,7 +12,7 @@ pub use greedy::GreedyStats;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no mods
 mod looks;
 #[cfg(not(target_arch = "wasm32"))]
-pub use looks::{BlockShape, Looks, ShapeBox, set_looks};
+pub use looks::{BlockShape, Looks, ShapeBox, lamp_glows, set_looks};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

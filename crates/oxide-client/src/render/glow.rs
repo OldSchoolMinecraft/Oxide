@@ -58,6 +58,9 @@ pub struct Halo {
     pub strength: f32,
     /// How much of it lies far out, from 0 to 1.
     pub spread: f32,
+    /// How much the sky's lights glow beside the lamps: the sun, the moon, the stars and the
+    /// glow of sunrise and sunset, a mod's sky's among them.
+    pub sky: f32,
 }
 
 /// The colours of the lights, and what of a block matters to light.

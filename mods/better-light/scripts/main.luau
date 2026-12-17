@@ -22,9 +22,10 @@ local LIGHTS: { [number]: number } = {
 	[95] = 0xFFE2B8, -- Block.lockedChest
 }
 
--- The halo about what glows: how bright, from 0 to 4, and how much of it lies far out, from 0
--- to 1. `nil` in its place for coloured light without one.
-local HALO = { strength = 1.2, spread = 0.65 }
+-- The halo about what glows: how bright, from 0 to 4; how much of it lies far out, from 0 to
+-- 1; and how much the sun, the moon, the stars and the sunset glow beside the lamps, from 0
+-- to 4. `nil` in its place for coloured light without one.
+local HALO = { strength = 1.2, spread = 0.65, sky = 1 }
 
 local mod = {}
 

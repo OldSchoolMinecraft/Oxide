@@ -382,11 +382,13 @@ fn with_halo(
 const STRONG: Option<Halo> = Some(Halo {
     strength: 4.,
     spread: 1.,
+    sky: 0.,
 });
 /// One whose passes run and lay next to nothing on the scene.
 const NONE: Option<Halo> = Some(Halo {
     strength: 1e-9,
     spread: 0.,
+    sky: 0.,
 });
 
 #[test]
@@ -967,5 +969,297 @@ fn glow_memory() -> Result<()> {
         resident() - worked
     );
     drop((field, image));
+    Ok(())
+}
+
+/// Land at night with a lamp shut in under it: the halo's passes run, and nothing of the lamp
+/// is seen.
+fn land_with_a_hidden_lamp() -> Scene {
+    let mut terrain = land(2, block::GRASS, &[]);
+    for d in [IVec3::X, IVec3::Y, IVec3::Z] {
+        for at in [d, -d] {
+            terrain.set_remote_block(IVec3::new(3, 40, 3) + at, block::STONE, 0);
+        }
+    }
+    terrain.set_remote_block(IVec3::new(3, 40, 3), block::GLOWSTONE, 0);
+    Scene {
+        name: "land",
+        terrain,
+        eye: Vec3::new(0.5, 66., 0.5),
+        target: Vec3::new(8., 64., 8.),
+    }
+}
+
+fn halo_with_sky(sky: f32) -> Option<Halo> {
+    Some(Halo {
+        strength: 4.,
+        spread: 1.,
+        sky,
+    })
+}
+
+/// Pixels that a halo brightens, between two pictures.
+fn halo_pixels(quiet: &RgbaImage, glowing: &RgbaImage) -> usize {
+    differences(quiet, glowing, 4).0
+}
+
+#[test]
+#[ignore = "GPU: the sky's lights, a mod's sky, spiders' eyes and lamps in the hand glow"]
+fn the_sky_eyes_and_held_lamps_glow() -> Result<()> {
+    use crate::entities::{Entities, Kind, Metadata, Update};
+    let atlas = vanilla_test_atlas()?;
+    let dir = pictures();
+    std::fs::create_dir_all(&dir)?;
+    let size = (640, 360);
+    let mut scene = land_with_a_hidden_lamp();
+    let look_around = |renderer: &mut Renderer, scene: &Scene, halo| -> Result<Vec<RgbaImage>> {
+        let (glows, _) = better_light()?;
+        renderer.set_glow(Some(look(&glows, halo)), &atlas);
+        renderer.wait_for_glow();
+        stop_clouds(renderer);
+        renderer.atmosphere.clouds.count = 0;
+        let mut pictures = Vec::new();
+        // Up at the sky in four ways and straight up.
+        for (x, y, z) in [
+            (1., 0.6, 0.),
+            (-1., 0.6, 0.),
+            (0., 0.6, 1.),
+            (0., 0.6, -1.),
+            (0.01, 1., 0.),
+        ] {
+            let mut camera = Camera::new(&scene.terrain);
+            camera.look_at(scene.eye, scene.eye + Vec3::new(x, y, z));
+            renderer.update_camera(&camera);
+            pictures.push(renderer.capture_image()?);
+        }
+        Ok(pictures)
+    };
+    // The sun at noon, the glow of sunset, the moon and the stars at midnight.
+    for (name, time) in [("noon", 6_000), ("sunset", 12_400), ("midnight", 18_000)] {
+        let mut renderer = draw(&mut scene, &atlas, size, time, Way::New)?;
+        let quiet = look_around(&mut renderer, &scene, halo_with_sky(0.))?;
+        let glowing = look_around(&mut renderer, &scene, halo_with_sky(4.))?;
+        let most = quiet
+            .iter()
+            .zip(&glowing)
+            .map(|(a, b)| halo_pixels(a, b))
+            .max()
+            .unwrap_or(0);
+        println!("{name}: the sky's lights glow over {most} pixels");
+        anyhow::ensure!(most > 400, "{name}: {most} pixels");
+        let (at, _) = quiet
+            .iter()
+            .zip(&glowing)
+            .enumerate()
+            .max_by_key(|(_, (a, b))| halo_pixels(a, b))
+            .unwrap();
+        glowing[at].save(dir.join(format!("sky-{name}.png")))?;
+    }
+
+    // A mod's sky: Better Night Sky's stars, moon and planets at midnight.
+    let root = std::env::temp_dir().join(format!("oxide-gpu-glow-sky-{}", std::process::id()));
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/better-night-sky"),
+        &root.join("mods/local/better-night-sky"),
+    )?;
+    let mut host = crate::modding::mod_host::ModHost::new(root.join("mods"), None, Vec::new());
+    let sky = host.take_sky().flatten().context("the mod fixed no sky")?;
+    host.frame(
+        Some(crate::modding::mod_events::HostView {
+            in_world: true,
+            singleplayer: true,
+            world: "New World".into(),
+            time: Some(18_000.),
+            ..Default::default()
+        }),
+        0.016,
+        true,
+    );
+    let frame = host.sky_frame().context("the mod drew no sky")?;
+    let mut renderer = draw(&mut scene, &atlas, size, 18_000, Way::New)?;
+    renderer.set_mod_stars(&sky.mesh(), true);
+    renderer.set_mod_sky(Some(frame.for_renderer()));
+    renderer.set_environment(&scene.terrain, 18_000, 0., scene.eye);
+    let quiet = look_around(&mut renderer, &scene, halo_with_sky(0.))?;
+    let glowing = look_around(&mut renderer, &scene, halo_with_sky(4.))?;
+    let most = (quiet.iter().zip(&glowing))
+        .map(|(a, b)| halo_pixels(a, b))
+        .max()
+        .unwrap_or(0);
+    println!("Better Night Sky: its sky glows over {most} pixels");
+    glowing[0].save(dir.join("sky-better-night-sky.png"))?;
+    anyhow::ensure!(most > 400, "a mod's sky: {most} pixels");
+    drop(host);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // A spider at night, its eyes toward the camera.
+    let now = web_time::Instant::now();
+    let mut entities = Entities::default();
+    entities.apply(
+        Update::Spawn {
+            id: 1,
+            kind: Kind::Mob(52),
+            position: glam::DVec3::new(4.5, 64., 4.5),
+            yaw: 225_f32.to_radians(),
+            pitch: 0.,
+            metadata: Metadata::new(),
+        },
+        now,
+    )?;
+    let mut renderer = draw(&mut scene, &atlas, size, 18_000, Way::New)?;
+    let spider = |renderer: &mut Renderer, halo| -> Result<RgbaImage> {
+        let (glows, _) = better_light()?;
+        renderer.set_glow(Some(look(&glows, halo)), &atlas);
+        renderer.wait_for_glow();
+        stop_clouds(renderer);
+        let mut camera = Camera::new(&scene.terrain);
+        camera.look_at(Vec3::new(1.5, 65.2, 1.5), Vec3::new(4.5, 64.4, 4.5));
+        let origin = camera.precise_position();
+        let mesh = crate::entity_mesh::build_world_view(
+            &entities,
+            now,
+            0.,
+            Some(&scene.terrain),
+            origin,
+            camera.forward(),
+        );
+        renderer.replace_relative_entities(&mesh, origin);
+        renderer.update_camera(&camera);
+        renderer.capture_image()
+    };
+    let quiet = spider(&mut renderer, NONE)?;
+    let glowing = spider(&mut renderer, halo_with_sky(0.))?;
+    glowing.save(dir.join("spider.png"))?;
+    let eyes = halo_pixels(&quiet, &glowing);
+    println!("a spider's eyes glow over {eyes} pixels");
+    anyhow::ensure!(eyes > 200, "a spider's eyes: {eyes} pixels");
+
+    // Glowstone dropped on the ground at night: lit by its own light, as placed.
+    let mut dropped = Entities::default();
+    dropped.apply(
+        Update::Spawn {
+            id: 2,
+            kind: Kind::Item {
+                id: 89,
+                damage: 0,
+                count: 1,
+            },
+            position: glam::DVec3::new(3.5, 64.1, 3.5),
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Metadata::new(),
+        },
+        now,
+    )?;
+    let mut drop_shot = |way: Way| -> Result<u32> {
+        let mut renderer = draw(&mut scene, &atlas, size, 18_000, way)?;
+        let (glows, _) = better_light()?;
+        if way == Way::New {
+            crate::mesh::set_looks(crate::mesh::Looks::new([], glows));
+        }
+        let mut camera = Camera::new(&scene.terrain);
+        camera.look_at(Vec3::new(1.5, 65.3, 1.5), Vec3::new(3.5, 64.3, 3.5));
+        let origin = camera.precise_position();
+        let mesh = crate::entity_mesh::build_world_view(
+            &dropped,
+            now,
+            0.,
+            Some(&scene.terrain),
+            origin,
+            camera.forward(),
+        );
+        crate::mesh::set_looks(None);
+        renderer.replace_relative_entities(&mesh, origin);
+        stop_clouds(&mut renderer);
+        renderer.update_camera(&camera);
+        let picture = renderer.capture_image()?;
+        if way == Way::New {
+            picture.save(dir.join("dropped-glowstone.png"))?;
+        }
+        Ok(picture
+            .pixels()
+            .map(|pixel| u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]))
+            .max()
+            .unwrap_or(0))
+    };
+    let (before, after) = (drop_shot(Way::Off)?, drop_shot(Way::New)?);
+    println!("glowstone dropped: brightest {before} before, {after} now");
+    anyhow::ensure!(
+        after > before + 150,
+        "dropped: {before} before, {after} now"
+    );
+
+    // Glowstone, a torch and a jack o'lantern in the hand at night: as bright as placed, and
+    // with a halo.
+    // A jack o'lantern is held side on: its face, all that glows of it, is not seen.
+    for (name, id, face_seen) in [
+        ("glowstone", 89, true),
+        ("torch", 50, true),
+        ("jack", 91, false),
+    ] {
+        let held = Some(crate::inventory::ItemStack {
+            id,
+            count: 1,
+            damage: 0,
+        });
+        let mut hand = crate::first_person::FirstPerson::default();
+        for _ in 0..40 {
+            hand.advance(0.05, Vec3::ZERO, false, held);
+        }
+        let mut shot = |way: Way, halo| -> Result<RgbaImage> {
+            let mut renderer = draw(&mut scene, &atlas, size, 18_000, way)?;
+            if way == Way::New {
+                let (glows, _) = better_light()?;
+                renderer.set_glow(Some(look(&glows, halo)), &atlas);
+                renderer.wait_for_glow();
+            }
+            let mut inventory = crate::inventory::Inventory::default();
+            inventory.slots[36] = held;
+            renderer.update_hand(&crate::hud::Hud::default(), &inventory, &hand, true);
+            stop_clouds(&mut renderer);
+            let mut camera = Camera::new(&scene.terrain);
+            camera.look_at(scene.eye, scene.target);
+            renderer.update_camera(&camera);
+            renderer.capture_image()
+        };
+        let plain = shot(Way::Off, None)?;
+        let quiet = shot(Way::New, NONE)?;
+        let glowing = shot(Way::New, halo_with_sky(0.))?;
+        glowing.save(dir.join(format!("held-{name}.png")))?;
+        // The hand is in the lower right; its brightest part there.
+        let light = |picture: &RgbaImage| {
+            let mut values: Vec<u32> = picture
+                .enumerate_pixels()
+                .filter(|(x, y, _)| *x > size.0 / 2 && *y > size.1 / 2)
+                .map(|(_, _, pixel)| {
+                    u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])
+                })
+                .collect();
+            values.sort_unstable();
+            values[values.len() * 98 / 100]
+        };
+        let (before, after) = (light(&plain), light(&quiet));
+        let halo = halo_pixels(&quiet, &glowing);
+        println!(
+            "{name} in the hand: brightest {before} before, {after} now; a halo over {halo} pixels"
+        );
+        anyhow::ensure!(after > before + 60, "{name}: {before} before, {after} now");
+        anyhow::ensure!(
+            (halo > 300) == face_seen,
+            "{name}: a halo over {halo} pixels"
+        );
+    }
     Ok(())
 }

@@ -498,7 +498,7 @@ pub const API: &[Entry] = &[
         "blocks.halo",
         "(halo: Halo?) -> ()",
         "world.draw",
-        "Has the blocks `blocks.glow` names glow themselves: the flame of a torch, the mouth of a lit furnace, the grains of glowstone and all of a lava lake are drawn bright in any dark and shed a soft halo on the screen. Nothing else does, however bright, and what is in front of a light hides its glow. nil for none, as there is until a mod asks. If several mods say, the one that spoke last wins. It costs one pass over the screen at a quarter of its size and a little more where the scene is laid on it, and nothing where no coloured light is loaded; at strength 0 the blocks still glow and the halo costs nothing.",
+        "Has the blocks `blocks.glow` names glow themselves: the flame of a torch, the mouth of a lit furnace, the grains of glowstone and all of a lava lake are drawn bright in any dark, in the world, in the hand and dropped, and shed a soft halo on the screen. So do the eyes of spiders, and the sky's lights as much as `sky` says. Nothing else does, however bright, and what is in front of a light hides its glow. nil for none, as there is until a mod asks. If several mods say, the one that spoke last wins. It costs one pass over the screen at a quarter of its size and a little more where the scene is laid on it, and nothing where no coloured light is loaded; at strength 0 the blocks still glow and the halo costs nothing.",
     ),
     entry(
         "blocks.on_display_tick",
@@ -982,7 +982,7 @@ pub const SHADING: [(&str, &str, &str); 5] = [
 
 /// The halo about blocks that glow (`oxide.blocks.halo`).
 #[cfg(test)]
-pub const HALO: [(&str, &str, &str); 2] = [
+pub const HALO: [(&str, &str, &str); 3] = [
     (
         "strength",
         "number?",
@@ -992,6 +992,11 @@ pub const HALO: [(&str, &str, &str); 2] = [
         "spread",
         "number?",
         "How much of it lies far out, from 0, close about the light, to 1; 0.8 if left out.",
+    ),
+    (
+        "sky",
+        "number?",
+        "How much the sky's lights glow beside the blocks, from 0 to 4; 1 if left out: the sun, the moon, the stars and the glow of sunrise and sunset, and the bodies of a mod's sky (`oxide.sky`).",
     ),
 ];
 

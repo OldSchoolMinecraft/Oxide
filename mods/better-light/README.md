@@ -33,8 +33,13 @@ It needs the mod API 0.8 (`oxide.blocks.halo`).
 - **Where colours meet they mix.** Near a light it is strong and nearly white; its colour
   deepens as it fades.
 - **It never leaks.** Walls stop it, and so do two blocks that touch only along an edge.
-- **Only lamps bloom.** Snow, the sun and white wool do not, however bright. What stands in
-  front of a lamp hides its halo.
+- **Only lights bloom.** Lamps do, and so do the sun, the moon, the stars and the glow of
+  sunrise and sunset (with Better Night Sky, its own sun, moon, stars and planets), and the
+  eyes of spiders. Snow and white wool do not, however bright. What stands in front of a light
+  hides its halo, clouds and rain the sky's.
+- **Lamps shine wherever they are.** Glowstone, a torch or a jack o'lantern held in the hand or
+  lying on the ground is lit by its own light, as it is where it stands, and its burning part
+  glows.
 - **It follows texture packs.** What glows of a tile is worked out from the pack's own picture.
 
 | Block | Colour |
@@ -51,7 +56,8 @@ It needs the mod API 0.8 (`oxide.blocks.halo`).
 | Locked chest | `#FFE2B8` |
 | Brown mushroom | `#E0C8A0` |
 
-The colours and the halo's strength and spread are at the top of `scripts/main.luau`.
+The colours and the halo's strength, spread and how much the sky glows (`sky`, 0 for none) are
+at the top of `scripts/main.luau`.
 
 ## What it costs
 

@@ -370,8 +370,19 @@ impl Renderer {
             )
         };
         crate::player_appearance::remap_local(&mut mesh, self.local_look);
+        // A lamp whose light a mod has coloured is lit in the hand by its own light, as placed.
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut brightness = self.hand_brightness;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(held) = _inventory.held()
+            && let Ok(block) = u8::try_from(held.id)
+            && self.glow.as_ref().is_some_and(|glow| glow.lights(block))
+        {
+            let own = crate::lighting::properties(block).emission;
+            brightness = brightness.max(crate::lighting::display_brightness(own, 0));
+        }
         for vertex in &mut mesh.vertices {
-            vertex.shade *= self.hand_brightness;
+            vertex.shade *= brightness;
             vertex.position = self
                 .hand_view
                 .transform_point3(glam::Vec3::from_array(vertex.position))

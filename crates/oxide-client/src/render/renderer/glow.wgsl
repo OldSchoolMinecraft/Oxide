@@ -11,9 +11,11 @@ struct Glow {
     lamp: vec4<f32>,
     // Top, north and south, east and west, bottom: how much of its light a face shows.
     faces: vec4<f32>,
-    // How much lamps glow, the Brightness setting, the light at the eye, 1 over the depth of
-    // the bricks' texture.
+    // How much lamps glow (0 without a halo, 1 with), the Brightness setting, the light at the
+    // eye, 1 over the depth of the bricks' texture.
     look: vec4<f32>,
+    // How much the sky's lights glow: the sun, the moon, the stars and the sunset's glow.
+    sky: vec4<f32>,
     // What of each tile of the atlas glows: see renderer/glow.rs.
     tiles: array<vec4<u32>, 64>,
 }
@@ -250,6 +252,18 @@ fn glow_hue(lamps: vec3<f32>, light: f32) -> vec3<f32> {
     return mix(vec3(1.0), lamps / max(most, 0.001), share);
 }
 
+// The colour of a thing drawn as it is, in no light: a lamp held or dropped shines as one placed.
+fn glow_unlit(in: VertexOut, lit: vec3<f32>) -> vec3<f32> {
+    let mode = round(in.mode);
+    let uv = select(in.uv, fract(in.uv), in.uv > vec2(1.0));
+    if mode < 2.0 || (mode >= 36.0 && mode <= 38.0) || mode == 40.0 {
+        return sample_tile(in.tile, uv).rgb * in.tint;
+    }
+    if mode == 11.0 {return sample_water_tile(in.tile, in.uv).rgb * in.tint;}
+    if mode == 16.0 || mode == 19.0 {return sample_terrain_atlas(in.uv).rgb * in.tint;}
+    return lit;
+}
+
 // How much of a texel glows.
 fn glow_texel(kind: u32, tile: u32, uv: vec2<f32>, tint: vec3<f32>) -> f32 {
     if kind == 0u {return 0.0;}
@@ -274,6 +288,8 @@ fn glow_emission(in: VertexOut) -> f32 {
     var tile = in.tile;
     var uv = in.uv;
     let mode = round(in.mode);
+    // RenderSpider's eyes, and what of a pet is drawn unlit so that it glows.
+    if mode == 48.0 || mode == 44.0 {return 0.8 * glow.look.x;}
     if mode == 14.0 || mode == 18.0 {
         // The particle sheet: a flame and a spark of lava.
         let cell = floor(uv * 16.0);
@@ -402,8 +418,8 @@ fn fs_glow_terrain(in: VertexOut) -> @location(0) vec4<f32> {
         // about what they have between them.
         let place = glow.eye.xyz + in.prism_view_position;
         let lamps = glow_lifted(glow_in_air(place, vec3(0.0)));
-        let hue = mix(glow_hue(lamps, in.prism_light.y / 0.75), vec3(1.0), e);
-        color = vec4(color.rgb * hue, color.a);
+        let hue = glow_hue(lamps, in.prism_light.y / 0.75);
+        color = vec4(mix(color.rgb * hue, glow_unlit(in, color.rgb), e), color.a);
     }
     if in.white>0.0 { color=vec4(mix(color.rgb,vec3(1.0),in.white),color.a); }
     return vec4(mix(color.rgb, camera.fog.rgb, glow_fog(in)), color.a);
@@ -413,7 +429,8 @@ fn fs_glow_terrain(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_glow_hand(in: VertexOut) -> @location(0) vec4<f32> {
     var color = surface_color(in);
     if in.hurt_red>=0.0 { color=vec4(mix(color.rgb,vec3(in.hurt_red,0.0,0.0),0.4),color.a); }
-    return vec4(color.rgb * mix(in.prism_view_position, vec3(1.0), glow_emission(in)), color.a);
+    let e = glow_emission(in);
+    return vec4(mix(color.rgb * in.prism_view_position, glow_unlit(in, color.rgb), e), color.a);
 }
 
 // What is blended cannot say how much it glows as it is drawn: its glow is drawn after it,
@@ -431,4 +448,33 @@ fn fs_glow_only_hand(in: VertexOut) -> @location(0) vec4<f32> {
     let e = glow_emission(in) * color.a;
     if e < 0.004 {discard;}
     return vec4(0.0, 0.0, 0.0, 1.0 - e * glow.look.x);
+}
+
+// The sky's lights, drawn a second time for how much they glow: as much as they add to the
+// sky, taken from the scene's alpha. Clouds and rain drawn after them hide it again.
+fn sky_glow(light: f32) -> vec4<f32> {
+    let e = clamp(light * glow.sky.x, 0.0, 1.0);
+    if e < 0.004 {discard;}
+    return vec4(0.0, 0.0, 0.0, e);
+}
+fn brightest(color: vec3<f32>) -> f32 {
+    return max(max(color.r, color.g), color.b);
+}
+@fragment
+fn fs_glow_stars(in: SkyVertex) -> @location(0) vec4<f32> {
+    return sky_glow(stars_color(in).a * 0.9);
+}
+@fragment
+fn fs_glow_celestial(in: SkyRay) -> @location(0) vec4<f32> {
+    let color = celestial_color(in);
+    return sky_glow(brightest(color.rgb) * color.a * 0.55);
+}
+@fragment
+fn fs_glow_sunrise(in: SunriseVertex) -> @location(0) vec4<f32> {
+    let color = sunrise_color(in);
+    return sky_glow(brightest(color.rgb) * color.a * 0.25);
+}
+@fragment
+fn fs_glow_mod_sky(in: ModSkyVertex) -> @location(0) vec4<f32> {
+    return sky_glow(brightest(mod_sky_color(in).rgb) * 0.8);
 }
