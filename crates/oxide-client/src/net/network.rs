@@ -411,6 +411,8 @@ pub struct Session {
     /// The chat message last received, for when the server sends more of it.
     wrapped_chat: Option<WrappedChat>,
     block_predictions: BTreeMap<(i32, i32, i32), PredictedBlockChange>,
+    /// Other players' swings and the blocks they placed, matched for a placement's sound.
+    remote_placements: remote_placement::RemotePlacements,
     prediction_sequence: u64,
     pub statistics: Vec<(i32, u64)>,
     pub collected_leather: bool,
@@ -746,6 +748,7 @@ impl Session {
             own_disguise: None,
             wrapped_chat: None,
             block_predictions: BTreeMap::new(),
+            remote_placements: Default::default(),
             prediction_sequence: 0,
             statistics: Vec::new(),
             collected_leather: false,
@@ -1321,6 +1324,7 @@ pub use hydra_status::PlayerList;
 mod local;
 mod poll;
 mod remote_emotes;
+mod remote_placement;
 
 #[cfg(test)]
 mod tests;

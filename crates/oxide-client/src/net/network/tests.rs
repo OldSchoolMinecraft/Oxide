@@ -1667,6 +1667,65 @@ fn break_sounds_keep_packet_order() -> Result<()> {
 }
 
 #[test]
+fn other_players_placements_are_heard() -> Result<()> {
+    use crate::entities::{Kind, Update};
+    use glam::{DVec3, IVec3};
+    let (mut session, packets, _, _peer) = packet_session()?;
+    session
+        .terrain
+        .chunks
+        .insert((0, 0), crate::chunk::Chunk::new());
+    deliver(
+        &mut session,
+        &packets,
+        Packet::Entity(Update::Spawn {
+            id: 40,
+            kind: Kind::Player("Builder".into()),
+            position: DVec3::new(6., 10., 8.),
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        }),
+    )?;
+    deliver(
+        &mut session,
+        &packets,
+        Packet::Entity(Update::Equipment {
+            id: 40,
+            slot: 0,
+            stack: Some(crate::inventory::ItemStack {
+                id: 4,
+                count: 12,
+                damage: 0,
+            }),
+        }),
+    )?;
+    // Water flowing in by them is the server's, and silent.
+    let p = IVec3::new(8, 10, 8);
+    deliver(&mut session, &packets, Packet::Blocks(vec![(p, 8, 1)]))?;
+    assert!(session.sounds.is_empty());
+    deliver(&mut session, &packets, Packet::Blocks(vec![(p, 0, 0)]))?;
+    // The swing comes first, then the block.
+    deliver(&mut session, &packets, Packet::Animation { entity: 40, kind: 1 })?;
+    deliver(&mut session, &packets, Packet::Blocks(vec![(p, 4, 0)]))?;
+    let names = session
+        .sounds
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["step.stone"]);
+    assert_eq!(session.sounds[0].position, p.as_dvec3() + DVec3::splat(0.5));
+    // A block they did not place, from a swing already spent, stays silent.
+    deliver(
+        &mut session,
+        &packets,
+        Packet::Blocks(vec![(p + IVec3::Y, 4, 0)]),
+    )?;
+    assert_eq!(session.sounds.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn sound_packets_trigger_effects() -> Result<()> {
     use crate::entities::{Kind, Update};
     use glam::{DVec3, IVec3};

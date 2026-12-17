@@ -139,6 +139,7 @@ impl Session {
                 if kind == 1 {
                     self.entities
                         .apply(crate::entities::Update::Swing(entity), Instant::now())?;
+                    self.remote_swing(entity);
                 } else if kind == 2 {
                     self.entities.apply(
                         crate::entities::Update::Status {
@@ -427,11 +428,42 @@ impl Session {
         Ok(())
     }
 
+    /// Another player swung: perhaps placing a block (`remote_placement`).
+    fn remote_swing(&mut self, entity: i32) {
+        if self.entities.own_id == Some(entity) {
+            return;
+        }
+        let Some(player) = self
+            .entities
+            .tracked
+            .get(&entity)
+            .filter(|e| matches!(e.kind, crate::entities::Kind::Player(_)))
+        else {
+            return;
+        };
+        let held = player.equipment[0].as_ref().map(|s| s.id);
+        let at = player.current_position();
+        if let Some((pos, id, item)) = self.remote_placements.swing(at, held, Instant::now())
+            && let Some(sound) = crate::sound_rules::placement(item, id, pos.as_dvec3())
+        {
+            self.queue_sound(sound);
+        }
+    }
+
     fn apply_blocks(&mut self, blocks: Vec<(IVec3, u8, u8)>) {
         let mut relight = Vec::new();
         for (pos, id, state) in blocks {
             let before = self.terrain.block_state(pos);
             let mut prediction = self.block_predictions.remove(&(pos.x, pos.y, pos.z));
+            // Not this player's own: another's placement, heard as they heard it.
+            if prediction.is_none()
+                && let Some(item) =
+                    self.remote_placements
+                        .block(pos, before, (id, state), Instant::now())
+                && let Some(sound) = crate::sound_rules::placement(item, id, pos.as_dvec3())
+            {
+                self.queue_sound(sound);
+            }
             let confirmed_before = prediction.as_ref().map_or(before, |p| p.state);
             if self.changes.len() < 4096 {
                 self.changes.push((pos, confirmed_before, (id, state)));
