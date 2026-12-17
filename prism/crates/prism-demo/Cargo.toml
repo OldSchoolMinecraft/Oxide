@@ -1,0 +1,27 @@
+[package]
+name = "prism-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prism-core.workspace = true
+prism-runtime.workspace = true
+prism-ir.workspace = true
+prism-api.workspace = true
+prism-gpu.workspace = true
+prism-compiler.workspace = true
+prism-parser.workspace = true
+prism-backend-vulkan.workspace = true
+
+[features]
+default = ["vulkan"]
+vulkan = ["prism-backend-vulkan/gpu"]
+dx12 = ["prism-gpu/dx12"]
+
+[dev-dependencies]
+tempfile.workspace = true

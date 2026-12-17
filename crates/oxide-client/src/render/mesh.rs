@@ -370,7 +370,8 @@ fn item_grass_color(colors: &crate::biome::ColorMaps) -> u32 {
     r << 16 | g << 8 | b
 }
 
-fn item_grass_tint() -> [f32; 3] {
+/// The colour every grass block drawn as an item is tinted with.
+pub(crate) fn item_grass_tint() -> [f32; 3] {
     crate::biome::rgb(ITEM_GRASS_TINT.load(Ordering::Relaxed))
 }
 
@@ -1230,7 +1231,7 @@ impl Mesh {
                         }
                     }
                     #[cfg(debug_assertions)]
-                    mesh.set_prism_attributes(terrain, pos, id, start);
+                    mesh.set_prism_attributes(terrain, pos, id, state, start);
                 }
             }
         }
@@ -1244,6 +1245,7 @@ impl Mesh {
         terrain: &Terrain,
         cell: IVec3,
         id: u8,
+        state: u8,
         (first_vertex, first_index): (usize, usize),
     ) {
         if first_index == self.indices.len() {
@@ -1287,17 +1289,29 @@ impl Mesh {
                     continue;
                 }
                 let [u, v] = vertex.uv;
-                let tint = if vertex.mode == 1. {
+                // A grass side's tint belongs to its overlay, and a sign's is
+                // the brightness the pack works out from the light levels.
+                let tint = if vertex.mode == 1. || vertex.mode == 14. {
                     [1.; 3]
                 } else {
                     vertex.tint
                 };
                 let [r, g, b] = tint.map(|c| (c * directional * 255.).round() as u8);
-                vertex.prism = PrismVertex {
-                    atlas_uv: [
+                // Captured block models (torches, fire, doors, rails) and
+                // portals already address the whole atlas, and a sign its
+                // whole skin layer. Every other mode addresses one tile.
+                let atlas_uv = if vertex.mode == 14. {
+                    [u.clamp(0., 0.9999), v.clamp(0., 0.9999)]
+                } else if vertex.mode == 16. || vertex.mode == 19. {
+                    [u, v]
+                } else {
+                    [
                         (vertex.atlas_tile() as f32 % 16. + u.min(0.9999)) / 16.,
                         ((vertex.atlas_tile() / 16) as f32 + v.min(0.9999)) / 16.,
-                    ],
+                    ]
+                };
+                vertex.prism = PrismVertex {
+                    atlas_uv,
                     normal: normal
                         .extend(0.)
                         .to_array()
@@ -1305,7 +1319,12 @@ impl Mesh {
                     color: [r, g, b, 255],
                     light: [block_light, sky_light].map(|level| 8 + 16 * level),
                     padding: [0; 2],
-                    material: f32::from(id),
+                    // The metadata rides in sixteenths, which a float holds
+                    // exactly; the pack's vertex stage takes the two apart. It is
+                    // the metadata as drawn (`plain_look`): a leaf's decay flags
+                    // change without a remesh (`same_look`), so the pack sees only
+                    // the kind of tree. The id stays the block's own.
+                    material: f32::from(id) + f32::from(plain_look((id, state)).1 & 15) / 16.,
                 };
             }
         }

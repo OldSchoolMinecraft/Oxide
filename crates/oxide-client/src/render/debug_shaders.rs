@@ -5,6 +5,8 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
+pub(crate) mod abi;
+pub(crate) mod prism;
 pub(crate) mod terrain_pack;
 
 pub const PAGE_ROWS: usize = 3;
@@ -63,8 +65,27 @@ struct Pending {
     receive: Receiver<Result<Candidate, String>>,
 }
 
+/// A shader pack: a ZIP, or a folder as one unzips (`folder_pack`).
 fn is_pack(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "zip")
+    path.extension().is_some_and(|extension| extension == "zip") || path.is_dir()
+}
+
+/// Whether a folder is an unzipped shader pack, as Iris and OptiFine take one: `shaders/`
+/// in it, or in the one folder it holds (a ZIP unzipped into a folder of its own name).
+fn folder_pack(directory: &Path) -> bool {
+    if directory.join("shaders").is_dir() {
+        return true;
+    }
+    let Ok(children) = std::fs::read_dir(directory) else {
+        return false;
+    };
+    let folders: Vec<PathBuf> = children
+        .take(64)
+        .flatten()
+        .map(|child| child.path())
+        .filter(|child| child.is_dir())
+        .collect();
+    matches!(folders.as_slice(), [only] if only.join("shaders").is_dir())
 }
 
 impl Menu {
@@ -76,7 +97,7 @@ impl Menu {
         self.pending.is_some()
     }
     pub fn refresh(&mut self) -> Result<()> {
-        self.entries = entries(&crate::settings::root().join("shaderpacks"))?;
+        self.entries = entries(&pack_directory())?;
         self.page = self
             .page
             .min(self.entries.len().saturating_sub(1) / PAGE_ROWS);
@@ -137,15 +158,35 @@ impl Menu {
         Some(result.map(|candidate| (pending.entry, candidate)))
     }
 }
+/// The folder the menu scans. It also holds the converter's scratch space
+/// and diagnostics. Tests stay inside the ignored `.local` tree so an
+/// unattended run never writes to the player's data folder.
+fn pack_directory() -> PathBuf {
+    #[cfg(test)]
+    return Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
+    #[cfg(not(test))]
+    crate::settings::root().join("shaderpacks")
+}
 fn entries(directory: &Path) -> Result<Vec<Entry>> {
     std::fs::create_dir_all(directory)?;
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(directory)?.take(1024) {
         let entry = entry?;
+        let path = entry.path();
+        // Folders starting with a dot are the converter's own (`.prism-debug`).
+        if entry.file_type()?.is_dir()
+            && !entry.file_name().to_string_lossy().starts_with('.')
+            && folder_pack(&path)
+        {
+            entries.push(Entry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                path,
+            });
+            continue;
+        }
         if !entry.file_type()?.is_file() {
             continue;
         }
-        let path = entry.path();
         if !matches!(
             path.extension().and_then(|v| v.to_str()),
             Some("zip" | "wgsl" | "json")
@@ -170,6 +211,9 @@ fn text(path: &Path) -> Result<String> {
     Ok(text)
 }
 pub(crate) fn load(path: &Path, dimension: i8) -> Result<Candidate> {
+    if path.is_dir() {
+        return convert_pack(path, dimension);
+    }
     match path.extension().and_then(|e| e.to_str()) {
         Some("zip") => convert_pack(path, dimension),
         Some("wgsl") => Ok(Candidate {
@@ -184,14 +228,15 @@ pub(crate) fn load(path: &Path, dimension: i8) -> Result<Candidate> {
             terrain: None,
         }),
         Some("json") => bundle(path),
-        _ => bail!("Choose a shader ZIP, WGSL artifact or debug pipeline JSON"),
+        _ => bail!("Choose a shader pack (ZIP or folder), WGSL artifact or debug pipeline JSON"),
     }
 }
 fn bundle(path: &Path) -> Result<Candidate> {
     let json: serde_json::Value = serde_json::from_str(&text(path)?)?;
     ensure!(
-        json["abi"] == "prism-debug-chain-v1",
-        "Expected prism-debug-chain-v1 bundle"
+        json["abi"] == abi::DEBUG_CHAIN,
+        "Expected {} bundle",
+        abi::DEBUG_CHAIN
     );
     let passes = json["passes"].as_array().context("Missing passes array")?;
     ensure!(
@@ -249,23 +294,23 @@ fn bundle(path: &Path) -> Result<Candidate> {
     );
     Ok(candidate)
 }
-fn compiler() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("OXIDE_PRISM_CLI") {
-        return Ok(path.into());
-    }
-    let sibling =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Prism/target/debug/prism-cli");
-    ensure!(
-        sibling.is_file(),
-        "Build prism-cli in the sibling Prism checkout, or set OXIDE_PRISM_CLI"
-    );
-    Ok(sibling)
-}
-#[derive(Default)]
+/// A pack's settings: its own defaults, or what `PACK.zip.options` (JSON) chooses. The
+/// file is optional: a pack runs on the terrain pipeline without one.
 struct PackOptions {
     profile: Option<String>,
     overrides: serde_json::Map<String, serde_json::Value>,
+    /// The pack lights the world (`terrain_pack`). Off, only the image preview runs.
     terrain_pipeline: bool,
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self {
+            profile: None,
+            overrides: Default::default(),
+            terrain_pipeline: true,
+        }
+    }
 }
 
 impl PackOptions {
@@ -273,6 +318,22 @@ impl PackOptions {
         let mut settings = path.as_os_str().to_owned();
         settings.push(".options");
         let settings = Path::new(&settings);
+        // A renamed archive keeps its settings: the names may differ in case.
+        let renamed = (!settings.exists())
+            .then(|| {
+                let wanted = settings.file_name()?.to_str()?.to_lowercase();
+                std::fs::read_dir(settings.parent()?)
+                    .ok()?
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|path| {
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.to_lowercase() == wanted)
+                    })
+            })
+            .flatten();
+        let settings = renamed.as_deref().unwrap_or(settings);
         let contents = match text(settings) {
             Ok(contents) => contents,
             Err(error)
@@ -324,7 +385,7 @@ impl PackOptions {
         Ok(options)
     }
 
-    fn apply(&self, command: &mut std::process::Command) {
+    fn apply(&self, command: &mut prism::Command) {
         if let Some(profile) = &self.profile {
             command.arg("--profile").arg(profile);
         }
@@ -338,39 +399,176 @@ impl PackOptions {
 }
 
 fn convert_pack(path: &Path, dimension: i8) -> Result<Candidate> {
-    let cli = compiler()?;
+    abi::check()?;
     let options = PackOptions::read(path)?;
-    let cache = crate::settings::root().join("shaderpacks/.prism-debug");
+    let cache = pack_directory().join(".prism-debug");
     std::fs::create_dir_all(&cache)?;
+    let archive = if path.is_dir() {
+        zip_folder(path, &cache)?
+    } else {
+        path.to_owned()
+    };
+    if !options.terrain_pipeline {
+        return preview_pack(&archive, dimension, &options, &cache);
+    }
+    match terrain_pack(&archive, dimension, &options, &cache) {
+        Ok(candidate) => Ok(candidate),
+        // A pack the terrain pipeline cannot run gets what the image preview makes of it,
+        // and the note says why.
+        Err(terrain) => match preview_pack(&archive, dimension, &options, &cache) {
+            Ok(mut candidate) => {
+                candidate.note = format!(
+                    "Pack lighting unavailable ({terrain:#}). {}",
+                    candidate.note
+                );
+                Ok(candidate)
+            }
+            // The terrain pipeline's reason is the one the menu shows. The preview's lists
+            // every program, and stays in its `failure-*.log` and on stderr.
+            Err(preview) => {
+                eprintln!("Shader pack image preview: {preview:#}");
+                Err(terrain)
+            }
+        },
+    }
+}
+
+/// An unzipped pack zipped again for the converter, which reads ZIPs: `folder-NAME.zip` in
+/// the converter's folder. It is made anew at each load, so that changes to the folder show,
+/// and stays while the pack is in use: its custom uniforms read it again whenever the world's
+/// pipeline is rebuilt.
+fn zip_folder(folder: &Path, cache: &Path) -> Result<PathBuf> {
+    use std::io::Write;
+    // Prism refuses more entries than this; the size keeps a wrong folder from filling a disk.
+    const MAX_FILES: usize = 8192;
+    const MAX_BYTES: u64 = 512 * 1024 * 1024;
+    let name: String = folder
+        .file_name()
+        .context("A shader pack folder needs a name")?
+        .to_string_lossy()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_. ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let target = cache.join(format!("folder-{name}.zip"));
+    let staging = cache.join(format!("folder-{name}-{}.zip.part", std::process::id()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let result = (|| -> Result<()> {
+        let mut zip =
+            zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(&staging)?));
+        let (mut files, mut bytes) = (0, 0);
+        let mut pending = vec![folder.to_owned()];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                let path = entry.path();
+                if kind.is_dir() {
+                    if entry.file_name() != ".git" {
+                        pending.push(path);
+                    }
+                    continue;
+                }
+                // Links are left out: a pack's files are its own.
+                if !kind.is_file() {
+                    continue;
+                }
+                files += 1;
+                bytes += entry.metadata()?.len();
+                ensure!(
+                    files <= MAX_FILES && bytes <= MAX_BYTES,
+                    "{} holds more than a shader pack does ({MAX_FILES} files or 512 MiB)",
+                    folder.display()
+                );
+                let relative: Vec<_> = path
+                    .strip_prefix(folder)?
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect();
+                zip.start_file(relative.join("/"), stored)?;
+                std::io::copy(&mut std::fs::File::open(&path)?, &mut zip)?;
+            }
+        }
+        zip.finish()?.flush()?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => std::fs::rename(&staging, &target)?,
+        Err(error) => {
+            let _ = std::fs::remove_file(&staging);
+            return Err(error.context(format!("Reading {}", folder.display())));
+        }
+    }
+    Ok(target)
+}
+
+/// A scratch folder of the converter's for one conversion, and the conversion's number.
+fn work_directory(cache: &Path) -> Result<(PathBuf, u64)> {
     static NEXT_JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let job = NEXT_JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let output = cache.join(format!("candidate-{}-{job}", std::process::id()));
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
-    if options.terrain_pipeline {
-        std::fs::create_dir(&output)?;
-        let result = terrain_pack::Pack::load(&cli, path, &output, dimension, &options);
+    Ok((output, job))
+}
+
+/// The pack on the terrain pipeline: its programs light the world (`terrain_pack`).
+fn terrain_pack(
+    archive: &Path,
+    dimension: i8,
+    options: &PackOptions,
+    cache: &Path,
+) -> Result<Candidate> {
+    let (output, _) = work_directory(cache)?;
+    std::fs::create_dir(&output)?;
+    let result = terrain_pack::Pack::load(archive, &output, dimension, options);
+    // The plan, the contract and the linked programs, for a look at
+    // what a pack was given.
+    if std::env::var_os("OXIDE_KEEP_PACK_IMPORT").is_none() {
         let _ = std::fs::remove_dir_all(output);
-        let terrain = result?;
-        return Ok(Candidate {
-            stages: Vec::new(),
-            note: format!("Experimental Prism terrain and lighting (world{dimension})"),
-            dimension: Some(dimension),
-            terrain: Some(std::sync::Arc::new(terrain)),
-        });
     }
+    let terrain = result?;
+    // Name the program behind the sky hook so a fallback is visible.
+    let sky = terrain
+        .programs
+        .iter()
+        .find(|program| program.info["name"] == terrain_pack::SKY)
+        .map_or("none, cleared to fog", |program| program.source.as_str());
+    Ok(Candidate {
+        stages: Vec::new(),
+        note: format!(
+            "Experimental Prism terrain and lighting (world{dimension}); sky program: {sky}"
+        ),
+        dimension: Some(dimension),
+        terrain: Some(std::sync::Arc::new(terrain)),
+    })
+}
+
+/// The pack's image passes over the native frame (`pack-preview`).
+fn preview_pack(
+    archive: &Path,
+    dimension: i8,
+    options: &PackOptions,
+    cache: &Path,
+) -> Result<Candidate> {
+    let (output, job) = work_directory(cache)?;
     let selector = format!("world{dimension}");
-    let mut command = std::process::Command::new(cli);
+    let mut command = prism::Command::new("pack-preview");
     command
-        .arg("pack-preview")
-        .arg(path)
+        .arg(archive)
         .arg(&output)
         .arg("--dimension")
         .arg(&selector);
     options.apply(&mut command);
     let conversion = command.output()?;
-    if !conversion.status.success() {
+    if !conversion.success {
         std::fs::write(
             cache.join(format!("failure-{}-{job}.log", std::process::id())),
             &conversion.stderr,
@@ -385,7 +583,7 @@ fn convert_pack(path: &Path, dimension: i8) -> Result<Candidate> {
         let report: serde_json::Value = serde_json::from_str(&text(&manifest)?)?;
         ensure!(
             report["dimension"] == selector,
-            "prism-cli returned the wrong dimension"
+            "Prism returned the wrong dimension"
         );
         std::fs::copy(
             &manifest,

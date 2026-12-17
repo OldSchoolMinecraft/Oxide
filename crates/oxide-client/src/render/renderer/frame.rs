@@ -327,22 +327,7 @@ impl Renderer {
             }
         }
         // Particles and entity labels precede the translucent world pass in Java.
-        if self.ghost_labels.count > 0 {
-            pass.set_pipeline(&self.ghost_label_pipeline);
-            draw_dynamic(&mut pass, &self.ghost_labels);
-        }
-        if self.labels.count > 0 {
-            pass.set_vertex_buffer(0, self.labels.vertices.as_ref().unwrap().slice(..));
-            pass.set_index_buffer(
-                self.labels.indices.as_ref().unwrap().slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
-            // RenderPlayer.renderName: only the glyphs write depth, not the sneaking background.
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.draw_indexed(0..self.label_background_count, 0, 0..1);
-            pass.set_pipeline(&self.label_pipeline);
-            pass.draw_indexed(self.label_background_count..self.labels.count, 0, 0..1);
-        }
+        self.draw_labels(&mut pass);
         if self.particles.count > 0 {
             pass.set_pipeline(lit.particles);
             draw_dynamic(&mut pass, &self.particles);
@@ -387,7 +372,7 @@ impl Renderer {
             && !self.atmosphere.volume.active
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
-            if self.atmosphere.fancy {
+            if self.atmosphere.fancy_clouds {
                 pass.set_pipeline(&self.atmosphere.cloud_depth);
                 draw_dynamic(&mut pass, &self.atmosphere.clouds);
             }
@@ -404,24 +389,35 @@ impl Renderer {
         (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Through);
         drop(pass);
         self.encode_first_person_hand(encoder, view, bindings, depth, &lit);
-        if self.view_overlays.count > 0 {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("First-person environmental overlays"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_bind_group(0, bindings, &[]);
-            pass.set_pipeline(&self.view_overlay_pipeline);
-            draw_dynamic(&mut pass, &self.view_overlays);
+        self.encode_view_overlays(encoder, view, bindings);
+    }
+
+    /// The inside-a-block, underwater and fire screen overlays, over the hand.
+    fn encode_view_overlays(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        bindings: &wgpu::BindGroup,
+    ) {
+        if self.view_overlays.count == 0 {
+            return;
         }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("First-person environmental overlays"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_bind_group(0, bindings, &[]);
+        pass.set_pipeline(&self.view_overlay_pipeline);
+        draw_dynamic(&mut pass, &self.view_overlays);
     }
     fn draw_entities(&self, pass: &mut wgpu::RenderPass<'_>, lit: &Lit<'_>) {
         if self.entities.count > 0 {
@@ -484,13 +480,148 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
     ) {
-        let native_entities = !pipeline.composes_entities() && self.entities.count > 0;
-        if !native_entities && self.breaking_count == 0 {
-            return;
+        // Entities the pack passes did not draw. With a pack entity program
+        // and no compatible native writer, that is the unsorted remainder.
+        let remainder = self
+            .prism_entity_batches
+            .as_ref()
+            .filter(|_| pipeline.runs_entity_program())
+            .map(|batches| batches.native.clone());
+        let native_entities = !pipeline.composes_entities()
+            && self.entities.count > 0
+            && remainder.as_ref().is_none_or(|range| !range.is_empty());
+        // The pack's `clouds` property can turn the vanilla layer off.
+        let clouds = pipeline.pack.native_clouds
+            && self.atmosphere.enabled
+            && self.atmosphere.show_clouds
+            && self.atmosphere.clouds.count > 0;
+        // A pack's weather program already drew sorted rain and snow, and its
+        // particle program the sorted part of the particle mesh.
+        let native_rain = self.rain_mesh.count > 0
+            && !(pipeline.runs_weather_program() && self.prism_weather.is_some());
+        let particle_remainder = self
+            .prism_particle_batches
+            .as_ref()
+            .filter(|_| pipeline.runs_particle_program())
+            .map(|batches| batches.native.clone());
+        let native_particles = self.particles.count > 0
+            && particle_remainder
+                .as_ref()
+                .is_none_or(|range| !range.is_empty());
+        // A pack's entity program drew the name tags it was given.
+        let labels = (self.ghost_labels.count > 0 || self.labels.count > 0)
+            && !(pipeline.runs_label_program() && self.prism_labels.is_some());
+        // A pack's block-entity program drew the sign text.
+        let signs = !self.visible_sign_text.is_empty() && !pipeline.runs_sign_program();
+        // Beta draws cracks, the block outline and the fishing line before
+        // water with the eye in water, and after it otherwise.
+        let native_lines = !pipeline.runs_line_program();
+        let effects = if native_lines {
+            self.effects.count > 0
+        } else {
+            self.breaking_count > 0
+        };
+        let before_water =
+            native_entities || signs || labels || native_particles || (effects && self.underwater);
+        let after_water =
+            (effects && !self.underwater) || native_rain || self.lightning_mesh.count > 0 || clouds;
+        // What Beta draws before its translucent pass tests the pack's opaque
+        // depth, and what it draws afterwards the depth with water in it.
+        if before_water {
+            pipeline.restore_world_depth(
+                encoder,
+                &self.depth_view,
+                prism_terrain::WorldDepth::Opaque,
+            );
+            let mut pass = self.begin_prism_additions(encoder, view);
+            if native_entities {
+                match (
+                    remainder,
+                    &self.entities.vertices,
+                    &self.prism_entity_indices,
+                ) {
+                    (Some(range), Some(vertices), Some(indices)) => {
+                        pass.set_pipeline(if self.entity_origin.is_some() {
+                            &self.entity_pipeline
+                        } else {
+                            &self.terrain_pipeline
+                        });
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(range, 0, 0..1);
+                    }
+                    _ => self.draw_entities(&mut pass, &self.plain_pipelines()),
+                }
+            }
+            if signs {
+                pass.set_pipeline(&self.prism_sign_pipeline);
+                let group = &self.sign_uniform.as_ref().unwrap().1;
+                for (i, key) in self.visible_sign_text.iter().enumerate() {
+                    pass.set_bind_group(1, group, &[i as u32 * self.sign_stride]);
+                    draw_dynamic(&mut pass, &self.sign_text[key].mesh);
+                }
+            }
+            if labels {
+                self.draw_labels(&mut pass);
+            }
+            if native_particles {
+                pass.set_pipeline(&self.particles_pipeline);
+                match (
+                    particle_remainder,
+                    &self.particles.vertices,
+                    &self.prism_particle_indices,
+                ) {
+                    (Some(range), Some(vertices), Some(indices)) => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(range, 0, 0..1);
+                    }
+                    _ => draw_dynamic(&mut pass, &self.particles),
+                }
+            }
+            if self.underwater {
+                self.draw_prism_effects(&mut pass, native_lines);
+            }
         }
-        pipeline.restore_world_depth(encoder, &self.depth_view);
+        if after_water {
+            pipeline.restore_world_depth(
+                encoder,
+                &self.depth_view,
+                prism_terrain::WorldDepth::Scene,
+            );
+            let mut pass = self.begin_prism_additions(encoder, view);
+            if !self.underwater {
+                self.draw_prism_effects(&mut pass, native_lines);
+            }
+            if native_rain {
+                pass.set_pipeline(&self.rain_pipeline);
+                draw_dynamic(&mut pass, &self.rain_mesh);
+            }
+            if self.lightning_mesh.count > 0 {
+                pass.set_pipeline(&self.lightning_pipeline);
+                draw_dynamic(&mut pass, &self.lightning_mesh);
+            }
+            if clouds {
+                pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
+                if self.atmosphere.fancy_clouds {
+                    pass.set_pipeline(&self.atmosphere.cloud_depth);
+                    draw_dynamic(&mut pass, &self.atmosphere.clouds);
+                }
+                pass.set_pipeline(&self.atmosphere.cloud_pipeline);
+                draw_dynamic(&mut pass, &self.atmosphere.clouds);
+            }
+        }
+    }
+
+    /// A pass over the pack's image that tests the depth restored from it.
+    #[cfg(debug_assertions)]
+    fn begin_prism_additions<'encoder>(
+        &self,
+        encoder: &'encoder mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+    ) -> wgpu::RenderPass<'encoder> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Native entities and cracks over Prism"),
+            label: Some("Native draws over Prism"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -511,12 +642,40 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.bindings, &[]);
-        if native_entities {
-            self.draw_entities(&mut pass, &self.plain_pipelines());
-        }
+        pass
+    }
+
+    /// Cracks with the bias that restored pack depth needs, then the block
+    /// outline and the fishing line unless the pack's line program drew them.
+    #[cfg(debug_assertions)]
+    fn draw_prism_effects(&self, pass: &mut wgpu::RenderPass<'_>, lines: bool) {
         if self.breaking_count > 0 {
             pass.set_pipeline(&self.prism_breaking_pipeline);
-            draw_dynamic_range(&mut pass, &self.effects, 0..self.breaking_count);
+            draw_dynamic_range(pass, &self.effects, 0..self.breaking_count);
+        }
+        if lines && self.breaking_count < self.effects.count {
+            pass.set_pipeline(&self.effects_pipeline);
+            draw_dynamic_range(pass, &self.effects, self.breaking_count..self.effects.count);
+        }
+    }
+
+    /// Names seen through walls, then sneaking backgrounds, then the glyphs.
+    fn draw_labels(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.ghost_labels.count > 0 {
+            pass.set_pipeline(&self.ghost_label_pipeline);
+            draw_dynamic(pass, &self.ghost_labels);
+        }
+        if self.labels.count > 0 {
+            pass.set_vertex_buffer(0, self.labels.vertices.as_ref().unwrap().slice(..));
+            pass.set_index_buffer(
+                self.labels.indices.as_ref().unwrap().slice(..),
+                wgpu::IndexFormat::Uint32,
+            );
+            // RenderPlayer.renderName: only the glyphs write depth, not the sneaking background.
+            pass.set_pipeline(&self.shadow_pipeline);
+            pass.draw_indexed(0..self.label_background_count, 0, 0..1);
+            pass.set_pipeline(&self.label_pipeline);
+            pass.draw_indexed(self.label_background_count..self.labels.count, 0, 0..1);
         }
     }
 
@@ -534,6 +693,50 @@ impl Renderer {
             pass.set_pipeline(&self.effects_pipeline);
             draw_dynamic_range(pass, &self.effects, self.breaking_count..self.effects.count);
         }
+    }
+
+    /// The first-person triangles a pack's hand program did not draw, with
+    /// Oxide's own hand shader over the pack's image.
+    #[cfg(debug_assertions)]
+    fn encode_prism_hand_remainder(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        range: &std::ops::Range<u32>,
+    ) {
+        let (Some(vertices), Some(indices)) = (&self.hand.vertices, &self.prism_hand_indices)
+        else {
+            return;
+        };
+        if range.is_empty() || self.hand.count == 0 {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("First-person hand remainder"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_bind_group(0, &self.bindings, &[]);
+        pass.set_pipeline(&self.hand_pipeline);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(range.clone(), 0, 0..1);
     }
 
     fn encode_first_person_hand(
@@ -591,13 +794,25 @@ impl Renderer {
         let owed = if let Some(pipeline) = terrain_pipeline {
             pipeline.encode(self, encoder, view);
             self.encode_prism_world_additions(pipeline, encoder, view);
-            self.encode_first_person_hand(
-                encoder,
-                view,
-                &self.bindings,
-                &self.depth_view,
-                &self.plain_pipelines(),
-            );
+            // A pack hand program drew the sorted part of the first-person
+            // mesh into the G-buffers. Only the rest is drawn natively.
+            match self
+                .prism_hand_batches
+                .as_ref()
+                .filter(|_| pipeline.runs_hand_program())
+            {
+                Some(batches) => self.encode_prism_hand_remainder(encoder, view, &batches.native),
+                None => self.encode_first_person_hand(
+                    encoder,
+                    view,
+                    &self.bindings,
+                    &self.depth_view,
+                    &self.plain_pipelines(),
+                ),
+            }
+            // No pack program covers these: Oxide's own, over the pack's
+            // image and the hand, as in the native frame.
+            self.encode_view_overlays(encoder, view, &self.bindings);
             None
         } else {
             self.encode_native_scene(encoder, view)

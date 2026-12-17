@@ -114,6 +114,8 @@ impl Renderer {
             std::slice::from_ref(&atlas.pixels),
         );
         let skins = asset_texture(&device, &queue, "Classic entity skins", &atlas.skins);
+        #[cfg(debug_assertions)]
+        let prism_material_maps = super::material_maps(&device, &queue, atlas);
         let ui_texture = asset_texture(
             &device,
             &queue,
@@ -240,6 +242,8 @@ impl Renderer {
         let label_pipeline = create_pipeline(11);
         let ghost_label_pipeline = create_pipeline(10);
         let sign_pipeline = create_pipeline(9);
+        #[cfg(debug_assertions)]
+        let prism_sign_pipeline = create_pipeline(24);
         let sign_stride = device.limits().min_uniform_buffer_offset_alignment;
         let terrain_pipeline = create_pipeline(0);
         let chunk_pipeline = create_pipeline(19);
@@ -277,6 +281,10 @@ impl Renderer {
             #[cfg(debug_assertions)]
             prism_environment: Default::default(),
             #[cfg(debug_assertions)]
+            prism_chunk_meshes: false,
+            #[cfg(debug_assertions)]
+            prism_keep_chunk_meshes: cfg!(test),
+            #[cfg(debug_assertions)]
             debug_dimension: 0,
             startup,
             render_distance: 256.,
@@ -312,8 +320,42 @@ impl Renderer {
             prism_breaking_pipeline,
             breaking_count: 0,
             effect_indices: Vec::new(),
+            #[cfg(debug_assertions)]
+            prism_lines: Vec::new(),
             label_indices: Vec::new(),
             shadows: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
+            prism_shadow_only: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
+            prism_entity_batches: None,
+            #[cfg(debug_assertions)]
+            prism_entity_indices: None,
+            #[cfg(debug_assertions)]
+            prism_hand_batches: None,
+            #[cfg(debug_assertions)]
+            prism_hand_indices: None,
+            #[cfg(debug_assertions)]
+            prism_particle_batches: None,
+            #[cfg(debug_assertions)]
+            prism_block_sheets: Default::default(),
+            #[cfg(debug_assertions)]
+            prism_particle_indices: None,
+            #[cfg(debug_assertions)]
+            prism_weather: None,
+            #[cfg(debug_assertions)]
+            prism_weather_indices: None,
+            #[cfg(debug_assertions)]
+            prism_labels: None,
+            #[cfg(debug_assertions)]
+            prism_label_mesh: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
+            prism_lightning_mesh: DynamicMesh::default(),
+            #[cfg(debug_assertions)]
+            prism_skins: skins.clone(),
+            #[cfg(debug_assertions)]
+            prism_material_maps,
+            #[cfg(debug_assertions)]
+            prism_sheets: [paintings.clone(), particles.clone()],
             particles_pipeline,
             particles: DynamicMesh::default(),
             player_textures,
@@ -325,6 +367,8 @@ impl Renderer {
             label_background_count: 0,
             ghost_labels: DynamicMesh::default(),
             sign_pipeline,
+            #[cfg(debug_assertions)]
+            prism_sign_pipeline,
             sign_layout,
             sign_uniform: None,
             sign_uniform_data: Vec::new(),
@@ -468,7 +512,8 @@ impl ScenePipelines<'_> {
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if sky { "Sky" } else { "Terrain" }),
-                layout: Some(if kind == 9 {
+                // 24 is sign text through a shader pack's block-entity program.
+                layout: Some(if matches!(kind, 9 | 24) {
                     self.sign_layout
                 } else {
                     self.layout
@@ -491,6 +536,8 @@ impl ScenePipelines<'_> {
                         "vs_prism_crack"
                     } else if kind == 9 {
                         "vs_sign_text"
+                    } else if kind == 24 {
+                        "vs_prism_sign_text"
                     } else if matches!(kind, 7 | 8 | 10 | 11 | 13 | 17) {
                         "vs_entities"
                     } else if sky {
@@ -533,7 +580,7 @@ impl ScenePipelines<'_> {
                         depth_write_enabled: Some(
                             !sky && !breaking
                                 && !only_glow
-                                && !matches!(kind, 5 | 9 | 10 | 12 | 13),
+                                && !matches!(kind, 5 | 9 | 10 | 12 | 13 | 24),
                         ),
                         depth_compare: Some(if sky {
                             wgpu::CompareFunction::GreaterEqual
@@ -626,7 +673,7 @@ impl ScenePipelines<'_> {
                                 },
                                 alpha: wgpu::BlendComponent::REPLACE,
                             })
-                        } else if hand || hud || matches!(kind, 5..=13) {
+                        } else if hand || hud || matches!(kind, 5..=13 | 24) {
                             Some(wgpu::BlendState::ALPHA_BLENDING)
                         } else {
                             None

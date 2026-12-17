@@ -2,14 +2,207 @@
 
 use super::*;
 
+/// A mesh a shader pack program can draw once it is sorted by texture.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy)]
+enum PackMesh {
+    /// `relative`: its vertices are measured from the eye.
+    Entities {
+        relative: bool,
+    },
+    Hand,
+    Particles,
+}
+
 impl Renderer {
+    /// Sorts a mesh by texture for a shader pack program and fills in the
+    /// pack's vertex inputs. Returns the sorted indices and where each
+    /// texture's triangles lie in them, or `None` to draw the mesh natively.
+    #[cfg(debug_assertions)]
+    fn sort_for_pack(
+        &mut self,
+        vertices: &mut Vec<Vertex>,
+        indices: &[u32],
+        mesh: PackMesh,
+    ) -> Option<(Vec<u32>, prism_entities::Batches)> {
+        let mut pipeline = self.prism_terrain.take()?;
+        let wanted = match mesh {
+            PackMesh::Entities { .. } => pipeline.sorts_entities(),
+            PackMesh::Hand => pipeline.runs_hand_program(),
+            PackMesh::Particles => pipeline.runs_particle_program(),
+        };
+        // Entity vertices are relative to the eye they were built around, so
+        // the pack's entity shadow distance can be measured from the origin.
+        let caster_range = matches!(mesh, PackMesh::Entities { relative: true })
+            .then(|| pipeline.entity_caster_range())
+            .flatten();
+        // Only the entity hook's program takes hurt and flash overlays.
+        let overlays = match mesh {
+            PackMesh::Entities { .. } => pipeline.entity_overlays(),
+            _ => prism_entities::Overlays::Native,
+        };
+        let sorted = (wanted && !indices.is_empty())
+            .then(|| {
+                prism_entities::prepare(
+                    vertices,
+                    indices,
+                    self.prism_skins.width(),
+                    caster_range,
+                    overlays,
+                    crate::mesh::item_grass_tint(),
+                    matches!(mesh, PackMesh::Entities { .. }) && pipeline.runs_eyes_program(),
+                )
+            })
+            .and_then(|prepared| {
+                prism_entities::report_native(
+                    match mesh {
+                        PackMesh::Entities { .. } => "entity",
+                        _ => "hand or particle",
+                    },
+                    &prepared.reasons,
+                );
+                let bound = pipeline
+                    .bind_entity_sheets(
+                        self,
+                        prepared
+                            .draws
+                            .iter()
+                            .map(|(sheet, ..)| *sheet)
+                            .chain(prepared.eyes.iter().map(|(sheet, _)| *sheet)),
+                    )
+                    .and_then(|()| match mesh {
+                        PackMesh::Entities { .. } => {
+                            pipeline.bind_entity_overlays(self, &prepared.draws)
+                        }
+                        _ => Ok(()),
+                    });
+                match bound {
+                    Ok(()) => Some((
+                        prepared.indices,
+                        prism_entities::Batches {
+                            draws: prepared.draws,
+                            native: prepared.native,
+                            casters: prepared.casters,
+                            native_casters: prepared.native_casters,
+                            eyes: prepared.eyes,
+                        },
+                    )),
+                    Err(error) => {
+                        // The native path draws the whole mesh instead.
+                        eprintln!("Pack program skipped this frame: {error:#}");
+                        None
+                    }
+                }
+            });
+        self.prism_terrain = Some(pipeline);
+        sorted
+    }
+
+    /// Sorts the entity mesh by texture when a shader pack's entity program
+    /// is linked. Returns the vertices with the pack's inputs filled in.
+    #[cfg(debug_assertions)]
+    fn prepare_prism_entities(&mut self, mesh: &Mesh, relative: bool) -> Option<Vec<Vertex>> {
+        self.prism_entity_batches = None;
+        let mut vertices = mesh.vertices.clone();
+        let (indices, batches) = self.sort_for_pack(
+            &mut vertices,
+            &mesh.indices,
+            PackMesh::Entities { relative },
+        )?;
+        upload_dynamic(
+            &self.device,
+            &self.queue,
+            &mut self.prism_entity_indices,
+            bytemuck::cast_slice(&indices),
+            wgpu::BufferUsages::INDEX,
+        );
+        self.prism_entity_batches = Some(batches);
+        Some(vertices)
+    }
+
+    /// Name tags for a shader pack's entity program: both label meshes in
+    /// one, with the pack's inputs filled in and the triangles sorted by the
+    /// pass and texture that draw them.
+    #[cfg(debug_assertions)]
+    fn prepare_prism_labels(&mut self, ghost: &Mesh, visible: &Mesh) {
+        self.prism_labels = None;
+        if !self
+            .prism_terrain
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.runs_label_program())
+            || (ghost.indices.is_empty() && visible.indices.is_empty())
+        {
+            return;
+        }
+        // renderLivingLabel sets no light of its own. The light at the eye
+        // stands in for the entity's, which the label meshes do not carry.
+        let [block, sky] = self
+            .prism_environment
+            .eye_light
+            .unwrap_or([0, if self.debug_dimension == -1 { 0 } else { 15 }])
+            .map(|level| 8 + 16 * level);
+        let mut vertices = Vec::with_capacity(ghost.vertices.len() + visible.vertices.len());
+        for vertex in ghost.vertices.iter().chain(&visible.vertices) {
+            let mut vertex = *vertex;
+            let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+            vertex.prism.atlas_uv = vertex.uv;
+            // glNormal3f(0, 1, 0) in the label's frame.
+            vertex.prism.normal = [0, 127, 0, 0];
+            vertex.prism.color = [
+                byte(vertex.tint[0]),
+                byte(vertex.tint[1]),
+                byte(vertex.tint[2]),
+                byte(vertex.shade).max(1),
+            ];
+            vertex.prism.light = [block, sky];
+            vertices.push(vertex);
+        }
+        let offset = ghost.vertices.len() as u32;
+        let mut indices = Vec::with_capacity(ghost.indices.len() + visible.indices.len());
+        let mut ranges = [0..0, 0..0, 0..0, 0..0];
+        // Mode 13 is a glyph; anything else is an untextured background.
+        for (range, (mesh, offset, glyphs)) in ranges.iter_mut().zip([
+            (ghost, 0, false),
+            (ghost, 0, true),
+            (visible, offset, false),
+            (visible, offset, true),
+        ]) {
+            let start = indices.len() as u32;
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                if (mesh.vertices[triangle[0] as usize].mode == 13.) == glyphs {
+                    indices.extend(triangle.map(|index| index + offset));
+                }
+            }
+            *range = start..indices.len() as u32;
+        }
+        upload_mesh_parts(
+            &self.device,
+            &self.queue,
+            &mut self.prism_label_mesh,
+            &vertices,
+            &indices,
+        );
+        self.prism_labels = Some(ranges);
+    }
+
+    #[cfg(test)]
     pub fn replace_entities(&mut self, mesh: &Mesh) {
-        self.entity_origin = None;
+        self.upload_entities(mesh, None);
+    }
+
+    fn upload_entities(&mut self, mesh: &Mesh, origin: Option<glam::DVec3>) {
+        self.entity_origin = origin;
+        #[cfg(debug_assertions)]
+        let prepared = self.prepare_prism_entities(mesh, origin.is_some());
+        #[cfg(debug_assertions)]
+        let vertices = prepared.as_ref().unwrap_or(&mesh.vertices);
+        #[cfg(not(debug_assertions))]
+        let vertices = &mesh.vertices;
         upload_dynamic(
             &self.device,
             &self.queue,
             &mut self.entities.vertices,
-            bytemuck::cast_slice(&mesh.vertices),
+            bytemuck::cast_slice(vertices),
             wgpu::BufferUsages::VERTEX,
         );
         upload_dynamic(
@@ -23,10 +216,73 @@ impl Renderer {
     }
 
     pub fn replace_relative_entities(&mut self, mesh: &Mesh, origin: glam::DVec3) {
-        self.replace_entities(mesh);
-        self.entity_origin = Some(origin);
+        self.upload_entities(mesh, Some(origin));
     }
     pub fn replace_lightning(&mut self, mesh: &Mesh) {
+        // For a pack's `lightningBoltPosition`: the lowest point of a bolt.
+        #[cfg(debug_assertions)]
+        {
+            self.prism_environment.lightning = mesh
+                .vertices
+                .iter()
+                .filter(|vertex| vertex.mode == 43.)
+                .map(|vertex| {
+                    glam::Vec3::from_array(vertex.position).as_dvec3()
+                        + glam::Vec3::from_array(vertex.position_low).as_dvec3()
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y));
+        }
+        // A shader pack's lightning program draws the bolts (mode 43). A
+        // charged creeper's glow (mode 45) stays with the native pipeline.
+        #[cfg(debug_assertions)]
+        if self
+            .prism_terrain
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.runs_lightning_program())
+        {
+            let bolt = |triangle: &[u32; 3]| mesh.vertices[triangle[0] as usize].mode == 43.;
+            let (bolts, rest): (Vec<_>, Vec<_>) = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .partition(|t| bolt(t));
+            let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+            let vertices: Vec<_> = mesh
+                .vertices
+                .iter()
+                .map(|vertex| {
+                    let mut vertex = *vertex;
+                    // RenderLightningBolt: no texture and no lighting, so
+                    // the colour alone at full light.
+                    vertex.prism.atlas_uv = [0.; 2];
+                    vertex.prism.normal = [0, 127, 0, 0];
+                    vertex.prism.color = [
+                        byte(vertex.tint[0]),
+                        byte(vertex.tint[1]),
+                        byte(vertex.tint[2]),
+                        byte(vertex.shade),
+                    ];
+                    vertex.prism.light = [248, 248];
+                    vertex
+                })
+                .collect();
+            upload_mesh_parts(
+                &self.device,
+                &self.queue,
+                &mut self.prism_lightning_mesh,
+                &vertices,
+                bolts.as_flattened(),
+            );
+            upload_mesh_parts(
+                &self.device,
+                &self.queue,
+                &mut self.lightning_mesh,
+                &mesh.vertices,
+                rest.as_flattened(),
+            );
+            return;
+        }
         upload_mesh(&self.device, &self.queue, &mut self.lightning_mesh, mesh);
     }
     pub fn sync_server_icons(
@@ -83,6 +339,8 @@ impl Renderer {
         self.local_look = look;
     }
     pub fn replace_labels(&mut self, ghost: &Mesh, visible: &Mesh) {
+        #[cfg(debug_assertions)]
+        self.prepare_prism_labels(ghost, visible);
         upload_mesh(&self.device, &self.queue, &mut self.ghost_labels, ghost);
         self.label_indices.clear();
         for glyphs in [false, true] {
@@ -128,7 +386,35 @@ impl Renderer {
     pub fn replace_shadows(&mut self, mesh: &Mesh) {
         upload_mesh(&self.device, &self.queue, &mut self.shadows, mesh);
     }
+    /// Casters for the pack's shadow maps that stay out of the camera view.
+    /// Vertices use the entity mesh's origin.
+    #[cfg(debug_assertions)]
+    pub fn replace_prism_shadow_only(&mut self, mesh: &Mesh) {
+        upload_mesh(&self.device, &self.queue, &mut self.prism_shadow_only, mesh);
+    }
     pub fn replace_effects(&mut self, mesh: &Mesh) {
+        // Each GL line is four vertices here: both ends twice, with the way
+        // to the other end in `tint` and half its width in `uv.x`.
+        #[cfg(debug_assertions)]
+        {
+            self.prism_lines.clear();
+            let mut vertices = mesh.vertices.iter().filter(|vertex| vertex.mode == 10.);
+            while let Some(start) = vertices.next() {
+                self.prism_lines.push(prism_terrain::Line {
+                    start: glam::Vec3::from_array(start.position).as_dvec3()
+                        + glam::Vec3::from_array(start.position_low).as_dvec3(),
+                    span: glam::Vec3::from_array(start.tint),
+                    width: start.uv[0].abs() * 2.,
+                    // `surface_color`: the outline's 40% black, the line's black.
+                    color: [0., 0., 0., if start.uv[1] > 0.5 { 1. } else { 0.4 }],
+                });
+                vertices.nth(2);
+            }
+            if let Some(mut pipeline) = self.prism_terrain.take() {
+                pipeline.write_lines(self);
+                self.prism_terrain = Some(pipeline);
+            }
+        }
         self.effect_indices.clear();
         for cracks in [true, false] {
             for triangle in mesh.indices.as_chunks::<3>().0 {
@@ -150,7 +436,71 @@ impl Renderer {
     }
     pub fn replace_relative_particles(&mut self, mesh: &Mesh, origin: glam::DVec3) {
         self.entity_origin = Some(origin);
+        #[cfg(debug_assertions)]
+        {
+            self.prism_particle_batches = None;
+            let mut vertices = mesh.vertices.clone();
+            if let Some((sorted, batches)) =
+                self.sort_for_pack(&mut vertices, &mesh.indices, PackMesh::Particles)
+            {
+                upload_dynamic(
+                    &self.device,
+                    &self.queue,
+                    &mut self.prism_particle_indices,
+                    bytemuck::cast_slice(&sorted),
+                    wgpu::BufferUsages::INDEX,
+                );
+                self.prism_particle_batches = Some(batches);
+                upload_mesh_parts(
+                    &self.device,
+                    &self.queue,
+                    &mut self.particles,
+                    &vertices,
+                    &mesh.indices,
+                );
+                return;
+            }
+        }
         upload_mesh(&self.device, &self.queue, &mut self.particles, mesh);
+    }
+
+    /// Rain and snow columns, relative to the viewer they were built around. Taken by
+    /// reference: a mod's rain is uploaded each frame as it is, and is copied only for a
+    /// shader pack's weather program, which writes its own inputs into the vertices.
+    pub(super) fn replace_precipitation(&mut self, mesh: &Mesh) {
+        #[cfg(debug_assertions)]
+        {
+            self.prism_weather = None;
+            if self
+                .prism_terrain
+                .as_ref()
+                .is_some_and(|pipeline| pipeline.runs_weather_program())
+                && !mesh.indices.is_empty()
+            {
+                // The light at the eye, for packs that light their weather.
+                let [block, sky] = self
+                    .prism_environment
+                    .eye_light
+                    .unwrap_or([0, if self.debug_dimension == -1 { 0 } else { 15 }]);
+                let mut mesh = mesh.clone();
+                let (sorted, ranges) = prism_entities::prepare_weather(
+                    &mut mesh.vertices,
+                    &mesh.indices,
+                    [block, sky].map(|level| 8 + 16 * level),
+                );
+                upload_dynamic(
+                    &self.device,
+                    &self.queue,
+                    &mut self.prism_weather_indices,
+                    bytemuck::cast_slice(&sorted),
+                    wgpu::BufferUsages::INDEX,
+                );
+                self.prism_weather = Some(ranges);
+                upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, &mesh);
+                return;
+            }
+        }
+        upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, mesh);
     }
     /// Glyph meshes stay in chunk-local GPU buffers. Camera changes upload only
     /// one small origin uniform per visible batch, never glyph vertices/indices.
@@ -277,6 +627,11 @@ impl Renderer {
                 &self.sign_uniform_data,
             );
         }
+        #[cfg(debug_assertions)]
+        if let Some(mut pipeline) = self.prism_terrain.take() {
+            pipeline.refresh_sign_text(self);
+            self.prism_terrain = Some(pipeline);
+        }
         self.stats.sign_text_ms = started.elapsed().as_secs_f64() * 1000.;
     }
 
@@ -342,6 +697,12 @@ impl Renderer {
         upload_mesh(&self.device, &self.queue, &mut self.crosshair, mesh);
     }
 
+    /// F1 for a shader pack's `hideGUI`.
+    #[cfg(debug_assertions)]
+    pub fn set_prism_hud_hidden(&mut self, hidden: bool) {
+        self.prism_environment.hud_hidden = hidden;
+    }
+
     pub fn update_hand(
         &mut self,
         hud: &crate::hud::Hud,
@@ -355,6 +716,14 @@ impl Renderer {
                 .held()
                 .and_then(|stack| u8::try_from(stack.id).ok())
                 .map_or(0, |id| crate::lighting::properties(id).emission);
+            self.prism_environment.held_item = _inventory
+                .held()
+                .and_then(|stack| u16::try_from(stack.id).ok())
+                .unwrap_or_default();
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.prism_hand_batches = None;
         }
         if !visible {
             self.hand.count = 0;
@@ -381,6 +750,23 @@ impl Renderer {
             let own = crate::lighting::properties(block).emission;
             brightness = brightness.max(crate::lighting::display_brightness(own, 0));
         }
+        // A pack's hand program lights the hand itself: give it the model's
+        // own colour and the light levels at the eye, before brightness is
+        // baked in for the native shader.
+        #[cfg(debug_assertions)]
+        {
+            let [block, sky] = self
+                .prism_environment
+                .eye_light
+                .unwrap_or([0, if self.debug_dimension == -1 { 0 } else { 15 }]);
+            for vertex in &mut mesh.vertices {
+                let [r, g, b] = vertex
+                    .tint
+                    .map(|c| ((c * vertex.shade).clamp(0., 1.) * 255.).round() as u8);
+                vertex.prism.color = [r, g, b, 255];
+                vertex.prism.light = [block, sky].map(|level| 8 + 16 * level);
+            }
+        }
         for vertex in &mut mesh.vertices {
             vertex.shade *= brightness;
             vertex.position = self
@@ -390,6 +776,23 @@ impl Renderer {
         }
         if hud.on_fire && !hud.third_person && !hud.sleeping {
             crate::visual_effects::first_person_fire(&mut mesh);
+        }
+        #[cfg(debug_assertions)]
+        {
+            let indices = std::mem::take(&mut mesh.indices);
+            if let Some((sorted, batches)) =
+                self.sort_for_pack(&mut mesh.vertices, &indices, PackMesh::Hand)
+            {
+                upload_dynamic(
+                    &self.device,
+                    &self.queue,
+                    &mut self.prism_hand_indices,
+                    bytemuck::cast_slice(&sorted),
+                    wgpu::BufferUsages::INDEX,
+                );
+                self.prism_hand_batches = Some(batches);
+            }
+            mesh.indices = indices;
         }
         upload_mesh(&self.device, &self.queue, &mut self.hand, &mesh);
     }

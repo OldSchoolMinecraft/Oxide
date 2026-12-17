@@ -50,7 +50,7 @@ impl FinalPass {
         source: &str,
         input: Option<&wgpu::TextureView>,
     ) -> Result<Self> {
-        if !source.starts_with("// prism-final-v1\n") {
+        if !source.starts_with(crate::debug_shaders::abi::FINAL_HEADER) {
             bail!("Expected a Prism final-pass v1 artifact");
         }
         if !matches!(
