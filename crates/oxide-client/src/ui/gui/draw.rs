@@ -943,23 +943,6 @@ impl Gui {
             },
             [1.; 3],
         );
-        if self.screen == Screen::OxideSettings && self.discord_unconfigured {
-            // Under the last row of buttons, over Done.
-            for (row, line) in [
-                "Discord Status has nothing to show: no Discord application ID.",
-                "Put one in discord-app-id.txt in the data folder (see the README).",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                b.center(
-                    line,
-                    w / 2.,
-                    h / 6. + 153. + row as f32 * 10.,
-                    [1., 0.82, 0.4],
-                );
-            }
-        }
         if self.screen == Screen::MultiplayerSettings {
             b.center("Chat Settings", w / 2., h / 6. - 12., [1.; 3]);
             b.center("Player Appearance", w / 2., h / 6. + 124., [1.; 3]);
@@ -1347,6 +1330,27 @@ impl Gui {
         h: f32,
         chat: Option<&VecDeque<(String, Instant)>>,
     ) {
+        // An Oxide player's line starts with the Oxide mark only while Chat Omega is on. Lines
+        // keep their mark, so turning it on shows it on those already in chat.
+        let unmarked;
+        let chat = match chat {
+            Some(lines)
+                if !self.options.chat_oxide_mark
+                    && lines
+                        .iter()
+                        .any(|(line, _)| line.starts_with(crate::hud::OXIDE_MARK)) =>
+            {
+                unmarked = lines
+                    .iter()
+                    .map(|(line, at)| {
+                        let line = line.strip_prefix(crate::chat_sender::MARK).unwrap_or(line);
+                        (line.to_owned(), *at)
+                    })
+                    .collect::<VecDeque<_>>();
+                Some(&unmarked)
+            }
+            chat => chat,
+        };
         let scale = b.scale;
         let open = matches!(self.screen, Screen::Chat | Screen::Sleep);
         let chat_scale = f32::from(self.options.chat_scale) / 100.;

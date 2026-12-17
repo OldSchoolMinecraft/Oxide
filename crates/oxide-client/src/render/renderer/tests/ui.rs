@@ -2966,6 +2966,8 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
     let mut hud = Hud::new(20);
     let mut gui = Gui::new(false);
     gui.screen = Screen::Game;
+    // Chat Omega is off at first; the tab list has the mark either way.
+    gui.options.chat_oxide_mark = true;
     let now = Instant::now();
     let chat = VecDeque::from([
         (
@@ -3005,5 +3007,22 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
         heads: heads[..3].to_vec(),
     });
     capture(&hud, "nearby-only.png")?;
+    // Oxide Settings with Chat Omega on its eighth row, at the smallest screen.
+    let small = (320, 240);
+    let (settings_ui, screen) = {
+        let mut settings = Gui::new(true);
+        settings.screen = Screen::OxideSettings;
+        settings.discord_unconfigured = true;
+        settings.build_layers(small, [0.; 2], &atlas.ui.glyph_widths, None, None)
+    };
+    let mut ui = settings_ui;
+    ui.append(screen);
+    let mut small_renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, small))?;
+    small_renderer.update_camera(&Camera::new(&terrain));
+    small_renderer.replace_ui(&ui, true);
+    small_renderer
+        .capture_image()?
+        .save(dir.join("oxide-settings.png"))?;
     Ok(())
 }

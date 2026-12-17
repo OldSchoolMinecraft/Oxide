@@ -492,10 +492,13 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   frame limit, low latency, particles, clouds and entity shadows.
 - **Multiplayer Settings:** the chat's size, width, height, opacity and colors, and whether links
   can be clicked.
-- **Oxide Settings:** 3D dropped items, the classic walking animation and the title screen's logo.
+- **Oxide Settings:** 3D dropped items, the classic walking animation, the title screen's logo
+  and **Chat Omega**.
 - **Statistics and achievements** are on the pause menu.
-- **Other Oxide players** have a white Ω before their name on servers that run HydraProtocol:
-  over their head, in their chat messages and in the player list.
+- **Other Oxide players** have a white Ω on servers that run HydraProtocol: before their name
+  over their head, and before their head in the player list. Your own row in the list has it on
+  any server. Turn on **Chat Omega** in Oxide Settings to also start Oxide players' chat messages
+  with it.
 - **Player list:** hold **Tab** to see who is online, each with their head. Beta servers do not
   send a player list, so only servers that run HydraProtocol show everyone; on other servers the
   list shows the players near you. On HydraProtocol servers the bars at the end of each row show

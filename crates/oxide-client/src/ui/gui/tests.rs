@@ -387,6 +387,83 @@ fn chat_preferences_apply() {
     assert_eq!(gui.chat_max_scroll.get(), 0);
 }
 
+/// Chat Omega is off at first: an Oxide player's line is drawn without its mark, and as if it
+/// had never had one. On, the mark is drawn, on the lines already in chat too.
+#[test]
+fn chat_omega_is_an_option() {
+    let mut gui = Gui::new(false);
+    gui.screen = Screen::Game;
+    let size = (320, 240);
+    let widths = [6; 256];
+    let now = Instant::now();
+    let marked = format!("{}<Alice> hi", crate::chat_sender::MARK);
+    let chat: VecDeque<_> = [(marked, now)].into();
+    let bare: VecDeque<_> = [("<Alice> hi".to_owned(), now)].into();
+    assert!(!gui.options.chat_oxide_mark);
+    let off = gui.build(size, [0.; 2], &widths, Some(&chat));
+    let positions = |mesh: &Mesh| -> Vec<[f32; 3]> {
+        mesh.vertices.iter().map(|vertex| vertex.position).collect()
+    };
+    let without = gui.build(size, [0.; 2], &widths, Some(&bare));
+    assert_eq!(positions(&off), positions(&without));
+    gui.options.change(Setting::ChatOxideMark);
+    assert_eq!(gui.options.label(Setting::ChatOxideMark), "Chat Omega: ON");
+    let on = gui.build(size, [0.; 2], &widths, Some(&chat));
+    // The omega's nine rectangles and the space after it, each with its shadow.
+    assert_eq!(
+        on.vertices.len(),
+        off.vertices.len() + 2 * 4 * (crate::hud::OMEGA.len() + 1)
+    );
+}
+
+/// Chat Omega has the eighth row of Oxide Settings to itself, over Done; Discord Status says
+/// why it shows nothing when the pointer is over it.
+#[test]
+fn chat_omega_sits_in_oxide_settings() {
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::OxideSettings;
+    for (w, h) in [(320., 240.), (427., 267.), (640., 480.)] {
+        let all = buttons(&gui, w, h);
+        let omega = all
+            .iter()
+            .find(|button| button.action == Action::Change(Setting::ChatOxideMark))
+            .expect("a Chat Omega button");
+        assert_eq!(omega.label, "Chat Omega: OFF");
+        assert_eq!(omega.rect[1], (h / 6.) - 14. + 7. * 24.);
+        let done = all
+            .iter()
+            .find(|button| button.action == Action::SettingsDone)
+            .expect("Done");
+        assert!(omega.rect[1] + 20. <= done.rect[1] && done.rect[1] + 20. <= h);
+        for button in &all {
+            if button.action != omega.action {
+                assert!(
+                    button.rect[1] + button.rect[3] <= omega.rect[1]
+                        || button.rect[1] >= omega.rect[1] + 20.
+                        || button.rect[0] >= omega.rect[0] + omega.rect[2],
+                    "{} overlaps Chat Omega",
+                    button.label
+                );
+            }
+        }
+    }
+    let b = Builder {
+        mesh: Mesh::default(),
+        scale: 1.,
+        glyph_widths: &[6; 256],
+    };
+    let discord = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|button| button.action == Action::Change(Setting::DiscordPresence))
+        .expect("Discord Status")
+        .rect;
+    let over = [discord[0] + 2., discord[1] + 2.];
+    assert!(hint_lines(&gui, &b, 320., 240., over).is_none());
+    gui.discord_unconfigured = true;
+    let lines = hint_lines(&gui, &b, 320., 240., over).expect("a hint");
+    assert!(lines.join(" ").contains("discord-app-id.txt"));
+}
+
 #[test]
 fn screenshot_lines_link_to_the_folder() {
     use super::*;
@@ -2120,43 +2197,30 @@ fn oxide_settings_says_when_discord_has_nothing_to_show() {
     let mut gui = Gui::new(true);
     gui.screen = Screen::OxideSettings;
     let widths = [6; 256];
-    let quiet = gui
-        .build((320, 240), [1., 1.], &widths, None)
-        .vertices
-        .len();
-    // With no Discord application to show a status as, two lines under the buttons say so.
+    let discord = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|button| button.action == Action::Change(Setting::DiscordPresence))
+        .unwrap()
+        .rect;
+    let over = [discord[0] + 2., discord[1] + 2.];
+    let quiet = gui.build((320, 240), over, &widths, None).vertices.len();
+    // With no Discord application to show a status as, the pointer over Discord Status says
+    // so, where the buttons leave no room for it on the screen itself.
     gui.discord_unconfigured = true;
-    let said = gui.build((320, 240), [1., 1.], &widths, None);
+    let said = gui.build((320, 240), over, &widths, None);
     assert!(said.vertices.len() > quiet);
-    // They are clear of every button: under the last row and over Done.
-    let rows = buttons(&gui, 320., 240.);
-    let done = rows
-        .iter()
-        .find(|button| button.action == Action::SettingsDone)
-        .unwrap();
-    let lowest = rows
-        .iter()
-        .filter(|button| button.action != Action::SettingsDone)
-        .map(|button| button.rect[1] + button.rect[3])
-        .fold(0., f32::max);
-    let (first, last) = (240. / 6. + 153., 240. / 6. + 163. + 8.);
-    assert!(
-        first >= lowest && last <= done.rect[1],
-        "{lowest} {first} {last} {}",
-        done.rect[1]
-    );
-    // On another screen it says nothing.
-    gui.screen = Screen::VideoSettings;
-    let video = gui
+    gui.discord_unconfigured = false;
+    let away = gui
         .build((320, 240), [1., 1.], &widths, None)
         .vertices
         .len();
-    gui.discord_unconfigured = false;
+    gui.discord_unconfigured = true;
     assert_eq!(
         gui.build((320, 240), [1., 1.], &widths, None)
             .vertices
             .len(),
-        video
+        away,
+        "nothing is said away from the button"
     );
 }
 

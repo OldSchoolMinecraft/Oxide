@@ -9,13 +9,16 @@ use crate::{chat_links::plain, hud::OXIDE_MARK, hydra_flags::ListedPlayer};
 /// name. A line whose first `> ` or `: ` comes later says no sender.
 const MAX_HEAD: usize = 64;
 
+/// What a marked line starts with: the mark and a space.
+pub const MARK: &str = "\u{e000} ";
+
 /// `message` with the Oxide mark and a space at its start, before the sender's rank and name,
 /// when the sender is one of `players` who is on the Oxide client; otherwise as it came. A mark
 /// the server put in a line is taken out first, so the only mark in a line is this one.
 pub fn mark_oxide_sender(message: &str, players: &[ListedPlayer]) -> String {
     let message: String = message.chars().filter(|&c| c != OXIDE_MARK).collect();
     match sender(&message, players) {
-        Some((_, player)) if player.oxide() => format!("{OXIDE_MARK} {message}"),
+        Some((_, player)) if player.oxide() => format!("{MARK}{message}"),
         _ => message,
     }
 }

@@ -152,6 +152,7 @@ pub enum Setting {
     DebugPerformance,
     DisableOsmCosmetics,
     ClassicWalk,
+    ChatOxideMark,
     ItemTooltips,
     CreativeMenu,
     DroppedItems,
@@ -273,7 +274,7 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 7] = [
+    pub const OXIDE: [Self; 8] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
@@ -281,6 +282,7 @@ impl Setting {
         Self::ItemTooltips,
         Self::CreativeMenu,
         Self::DroppedItems,
+        Self::ChatOxideMark,
     ];
     /// The Raytraced Audio screen's sliders, in its order; its switch is over them.
     pub const RAYTRACED: [Self; 4] = [
@@ -534,6 +536,9 @@ pub struct Settings {
     /// This player walks with the classic animation. A Hydra server passes it on, so other
     /// Oxide players see it too.
     pub classic_walk: bool,
+    /// An Oxide player's chat lines start with the Oxide mark, as their head does in the tab
+    /// list. Off by default; the tab list and nameplates have the mark whatever this says.
+    pub chat_oxide_mark: bool,
     /// The note that names the item under the pointer is release 1.6.4's, a dark box with a
     /// purple edge, on every screen that has one; off, it is Beta's on every one (`tooltip`).
     pub modern_tooltips: bool,
@@ -726,6 +731,7 @@ impl Default for Settings {
             debug_performance: false,
             disable_osm_cosmetics: false,
             classic_walk: false,
+            chat_oxide_mark: false,
             modern_tooltips: false,
             classic_creative: false,
             dropped_items_3d: false,
@@ -1123,6 +1129,7 @@ impl Settings {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
             ClassicWalk => format!("Classic Walk: {}", on(self.classic_walk)),
+            ChatOxideMark => format!("Chat Omega: {}", on(self.chat_oxide_mark)),
             ItemTooltips => format!(
                 "Item Tooltips: {}",
                 if self.modern_tooltips {
@@ -1398,6 +1405,7 @@ impl Settings {
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
             ClassicWalk => self.classic_walk = !self.classic_walk,
+            ChatOxideMark => self.chat_oxide_mark = !self.chat_oxide_mark,
             ItemTooltips => self.modern_tooltips = !self.modern_tooltips,
             CreativeMenu => self.classic_creative = !self.classic_creative,
             DroppedItems => self.dropped_items_3d = !self.dropped_items_3d,
@@ -1621,6 +1629,7 @@ impl Settings {
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(classic_walk, "classic_walk");
+        boolean!(chat_oxide_mark, "chat_oxide_mark");
         boolean!(modern_tooltips, "modern_tooltips");
         boolean!(classic_creative, "classic_creative");
         boolean!(dropped_items_3d, "dropped_items_3d");
@@ -1880,6 +1889,7 @@ impl Settings {
             debug_performance,
             disable_osm_cosmetics,
             classic_walk,
+            chat_oxide_mark,
             modern_tooltips,
             classic_creative,
             dropped_items_3d,

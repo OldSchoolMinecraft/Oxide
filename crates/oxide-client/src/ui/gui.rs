@@ -1521,6 +1521,10 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
         (Screen::Performance, Action::Change(setting)) => performance_hint(setting),
         (Screen::VideoSettings, Action::Change(setting)) => video_hint(setting),
         (Screen::RaytracedAudio, Action::Change(setting)) => raytraced_hint(setting),
+        (Screen::OxideSettings, Action::Change(Setting::ChatOxideMark)) => Some(
+            "Start the chat lines of players on Oxide with \u{e000}, before their rank and \
+             name. The tab list and nameplates always show it.",
+        ),
         (Screen::VideoSettings, Action::ToggleSmoothLighting) => {
             video_hint(Setting::SmoothLighting)
         }
@@ -1543,7 +1547,10 @@ const HINT_WIDTH: f32 = 170.;
 fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Option<Vec<String>> {
     if !matches!(
         gui.screen,
-        Screen::Performance | Screen::VideoSettings | Screen::RaytracedAudio
+        Screen::Performance
+            | Screen::VideoSettings
+            | Screen::RaytracedAudio
+            | Screen::OxideSettings
     ) || gui.active_slider.is_some()
     {
         return None;
@@ -1551,6 +1558,16 @@ fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Op
     let hint = buttons(gui, w, h).into_iter().find_map(|button| {
         if !inside(mouse, button.rect) {
             return None;
+        }
+        // Why Discord Status shows nothing, where there is no room for it under the buttons.
+        if gui.screen == Screen::OxideSettings
+            && gui.discord_unconfigured
+            && button.action == Action::Change(Setting::DiscordPresence)
+        {
+            return Some(
+                "Discord Status has nothing to show: no Discord application ID. Put one in \
+                 discord-app-id.txt in the data folder (see the README).",
+            );
         }
         button_hint(gui.screen, button.action)
     })?;
