@@ -221,14 +221,6 @@ fn glow_normal(relative: vec3<f32>) -> vec3<f32> {
     return select(normal, -normal, dot(normal, relative) > 0.0);
 }
 
-fn glow_face(normal: vec3<f32>) -> f32 {
-    if normal.y > 0.98 {return glow.faces.x;}
-    if normal.y < -0.98 {return glow.faces.w;}
-    if abs(normal.z) > 0.98 {return glow.faces.y;}
-    if abs(normal.x) > 0.98 {return glow.faces.z;}
-    return 1.0;
-}
-
 // A surface in the light of the sky and of lamps. They add up nearly as light does (the root
 // of their squares' sum, without the root), and the eye is used to the brighter: by day a lamp
 // warms what is near it and no more. What lamps add draws near to white's edge in a curve and
@@ -242,6 +234,18 @@ fn glow_lit(surface: vec3<f32>, sky: f32, lamps: vec3<f32>) -> vec3<f32> {
     let past = max(want - 0.7, vec3(0.0));
     let was = max(base - 0.7, vec3(0.0));
     return want - 0.833 * (past * past - was * was);
+}
+
+// Lamps as bright as the game has them, in the colour the spread light gives them there. How
+// bright is Beta's block light at the face (`block`, from the mesh): it falls off as Beta's
+// does, darkens corners as smooth lighting does, and is no more where many lamps of different
+// colours meet. The spread light only says what colour it is, and that there is any: where it
+// has none, a wall or a corner keeps it out. Near a lamp its light is nearly white; its colour
+// deepens as it fades.
+fn glow_tinted(lamps: vec3<f32>, block: f32) -> vec3<f32> {
+    let most = max(max(lamps.r, lamps.g), lamps.b);
+    if most <= 0.0 {return vec3(0.0);}
+    return mix(lamps / most, vec3(1.0), 0.35 * min(block, 1.0)) * block;
 }
 
 // What light of lamps makes of the colours of a thing whose mesh holds its light: the hue of
@@ -350,15 +354,13 @@ fn glow_on_chunk(in: VertexOut, shared_by_all: u32, unknown: vec3<f32>) -> vec3<
 // Chunks: every surface here has its light apart from its colour but the models of signs.
 fn glow_chunk(in: VertexOut, surface: vec3<f32>, e: f32) -> vec4<f32> {
     let shared_by_all = u32(in.white);
-    let face = in.hurt_red;
     let sky = in.prism_light.x;
     var color = surface;
     if sky >= 0.0 {
-        let unknown = glow.lamp.rgb * in.prism_light.y / max(face, 0.01);
-        let lamps = glow_on_chunk(in, shared_by_all, unknown);
+        let lamps = glow_tinted(glow_on_chunk(in, shared_by_all, glow.lamp.rgb), in.prism_light.y);
         color = surface * sky;
         if lamps.r + lamps.g + lamps.b > 0.0 {
-            color = glow_lit(surface, sky, glow_lifted(lamps) * face);
+            color = glow_lit(surface, sky, lamps);
         }
         color = mix(color, surface, e);
     } else {
@@ -405,13 +407,12 @@ fn fs_glow_terrain(in: VertexOut) -> @location(0) vec4<f32> {
     if in.hurt_red>=0.0 { color=vec4(mix(color.rgb,vec3(in.hurt_red,0.0,0.0),0.4),color.a); }
     let e = glow_emission(in);
     let sky = in.prism_light.x;
-    let face = glow_face(normal);
     if sky >= 0.0 {
-        let unknown = glow.lamp.rgb * in.prism_light.y / max(face, 0.01);
         // Water takes the light above it, as BlockFluid.getBlockBrightness does: in it the
         // light is three steps dimmer.
         let above = vec3(0.0, select(0.0, 0.2, in.mode == 11.0), 0.0);
-        let lamps = glow_lifted(glow_on(in.prism_view_position + above, normal, unknown)) * face;
+        let lamps = glow_tinted(glow_on(in.prism_view_position + above, normal, glow.lamp.rgb),
+            in.prism_light.y);
         color = vec4(mix(glow_lit(color.rgb, sky, lamps), color.rgb, e), color.a);
     } else {
         // Its mesh has the game's light for it, with a share of it for each face: 0.75 is

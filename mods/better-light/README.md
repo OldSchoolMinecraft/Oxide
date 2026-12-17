@@ -1,8 +1,8 @@
 # BetterLight
 
-Light in colour, and lamps that glow. A torch fills a cave with warm light that fades in a
-round and goes round corners; redstone burns red, a portal violet, lava orange. The flame, the
-lava and the mouth of the furnace shine by themselves with a soft halo.
+Light in colour, and lamps that glow. A torch lights a cave in warm light that fades as the
+game's own does and goes round corners; redstone burns red, a portal violet, lava orange. The
+flame, the lava and the mouth of the furnace shine by themselves with a soft halo.
 
 Up to 0.11.0 this mod was a port of **BetterLight for Minecraft Beta 1.7.3**, which painted the
 corners of the blocks touching a light in one flat colour. 1.0.0 keeps the name and the idea and
@@ -30,6 +30,10 @@ It needs the mod API 0.8 (`oxide.blocks.halo`).
 
 - **Light is added, not painted.** What a surface has of the sky and what it has of lamps are
   kept apart and added as light adds up, so a blue wall by a torch is a blue wall in warm light.
+- **As bright as Beta's light.** How bright a lamp leaves a block is the game's own block light
+  there, which fades with distance and darkens corners as it always has; the mod gives it only
+  its colour. Away from a lamp, at night or underground, it is as dark as without the mod, and
+  many lamps of different colours together are no brighter than one.
 - **Where colours meet they mix.** Near a light it is strong and nearly white; its colour
   deepens as it fades.
 - **It never leaks.** Walls stop it, and so do two blocks that touch only along an edge.
