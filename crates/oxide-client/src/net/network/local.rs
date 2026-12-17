@@ -434,6 +434,16 @@ impl Session {
         }
     }
 
+    /// The benchmark's scene of lamps about the player, in the world as it is: the session
+    /// holds its terrain between ticks.
+    pub fn build_benchmark_lights(&mut self) {
+        let placed = self.with_world(|_, world| world.build_benchmark_lights());
+        println!(
+            "Benchmark: {} blocks of the scene of lamps placed.",
+            placed.unwrap_or(0)
+        );
+    }
+
     /// World.saveWorld(true) when leaving a singleplayer world.
     pub fn save_local(&mut self) -> Result<()> {
         let slots = self.inventory.slots;

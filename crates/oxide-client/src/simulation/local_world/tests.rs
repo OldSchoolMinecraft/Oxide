@@ -3530,3 +3530,48 @@ fn work_waits_for_another_frame_only_while_there_are_many() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn the_benchmark_scene_of_lamps_is_built() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-lamps-{}-{}", std::process::id(), clock()));
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        crate::benchmark::WORLD_NAME,
+        crate::benchmark::WORLD_SEED,
+        crate::benchmark::DIFFICULTY,
+        &cancel,
+        crate::benchmark::RANDOM_SEED,
+    )?;
+    while world.building().is_some() {
+        world.build_some(Duration::from_millis(50))?;
+    }
+    let centre = world.player.feet.floor().as_ivec3();
+    // As the game holds it: the session has the world's terrain between ticks.
+    let mut session = crate::network::Session::singleplayer(world);
+    session.build_benchmark_lights();
+    let reach = crate::benchmark::lights::REACH;
+    let mut lamps = 0;
+    for x in -reach..=reach {
+        for z in -reach..=reach {
+            for y in 1..127 {
+                let id = session
+                    .terrain
+                    .block(IVec3::new(centre.x + x, y, centre.z + z));
+                lamps += usize::from(matches!(
+                    id,
+                    block::TORCH
+                        | block::GLOWSTONE
+                        | block::PUMPKIN_LIT
+                        | block::REDSTONE_TORCH_LIT
+                ));
+            }
+        }
+    }
+    assert!(lamps > 300, "{lamps} lamps about {centre}");
+    // And the land about them is to be drawn again.
+    assert!(!session.dirty.is_empty());
+    drop(session);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

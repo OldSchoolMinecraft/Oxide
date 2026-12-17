@@ -777,6 +777,29 @@ impl LocalWorld {
         self.terrain.block_state(p) != before
     }
 
+    /// Builds the scene of lamps of `--benchmark-lights` about the player, at night.
+    pub(crate) fn build_benchmark_lights(&mut self) -> usize {
+        self.time = crate::benchmark::lights::TIME;
+        let centre = self.player.feet.floor().as_ivec3();
+        let scene = {
+            let terrain = &self.terrain;
+            crate::benchmark::lights::scene(centre, |x, z| {
+                (1..127)
+                    .rev()
+                    .find(|&y| {
+                        let id = terrain.block(IVec3::new(x, y, z));
+                        id != block::AIR && !matches!(id, block::LEAVES | block::LOG)
+                    })
+                    .unwrap_or(63)
+            })
+        };
+        let mut placed = 0;
+        for (at, id, meta) in scene {
+            placed += usize::from(self.set_block(at, id, meta) && self.terrain.block(at) == id);
+        }
+        placed
+    }
+
     /// Whether the frames are coming fast enough for one to leave work to the next. Asked
     /// once a frame: it is told by how long ago it was last asked.
     pub(crate) fn frames_are_many(&mut self, now: Instant) -> bool {

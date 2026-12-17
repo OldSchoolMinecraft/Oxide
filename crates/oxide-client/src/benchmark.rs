@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod lights;
 mod report;
 mod system;
 
@@ -51,18 +52,29 @@ pub struct Scenario {
     /// Render distance in chunks, or the default settings' if not given.
     pub view: Option<i32>,
     pub flight: bool,
+    /// Build the scene of lamps about the spawn, at night (`lights`).
+    pub lights: bool,
+    /// Lua mods are loaded: the one `--mod-dev` names.
+    pub mods: bool,
 }
 
 impl Scenario {
     pub fn name(self) -> String {
-        match (self.view, self.flight) {
+        let mut name = match (self.view, self.flight) {
             (None, false) => SCENARIO.into(),
             (view, flight) => format!(
                 "view-{}-{}",
                 if flight { "flight" } else { "orbit" },
                 view.map_or("default".into(), |view| view.to_string())
             ),
+        };
+        if self.lights {
+            name += "-lights";
         }
+        if self.mods {
+            name += "-mods";
+        }
+        name
     }
     pub fn version(self) -> u32 {
         if self == Self::default() {
@@ -284,6 +296,11 @@ pub struct Benchmark {
     frame_log: bool,
     /// When the route was set out on.
     airborne: Option<Instant>,
+    /// The scene of lamps has been asked for.
+    scene_built: bool,
+    /// A picture of the frame to save beside the record, once the camera is on its path; and
+    /// whether it was.
+    shot: Option<PathBuf>,
 }
 
 impl Benchmark {
@@ -327,12 +344,50 @@ impl Benchmark {
             resident_start: None,
             frame_log,
             airborne: None,
+            scene_built: false,
+            shot: None,
         })
     }
 
     pub fn scenario(mut self, scenario: Scenario) -> Self {
         self.scenario = scenario;
         self
+    }
+
+    /// Saves a picture of a frame beside the record (`--benchmark-shot`): the record's path
+    /// with `.png` in place of `.json`.
+    pub fn with_shot(mut self, shot: bool) -> Self {
+        self.shot = shot.then(|| self.output.with_extension("png"));
+        self
+    }
+
+    /// Where to save the picture now, once: three seconds into the warmup.
+    pub fn take_shot(&mut self, now: Instant) -> Option<PathBuf> {
+        if self.phase == Phase::Warmup && now - self.phase_started >= Duration::from_secs(3) {
+            return self.shot.take();
+        }
+        None
+    }
+
+    /// Whether the scene of lamps is to be built now: once, when the land it stands on has
+    /// come to rest. The run settles again after it.
+    pub fn take_scene(&mut self, now: Instant) -> bool {
+        let Phase::Settling {
+            quiet_since: Some(quiet),
+            chunks,
+        } = self.phase
+        else {
+            return false;
+        };
+        if !self.scenario.lights || self.scene_built || now - quiet < SETTLE_QUIET / 2 {
+            return false;
+        }
+        self.scene_built = true;
+        self.phase = Phase::Settling {
+            quiet_since: None,
+            chunks,
+        };
+        true
     }
 
     /// The temporary folder holding the world and the run's statistics; removed afterwards.

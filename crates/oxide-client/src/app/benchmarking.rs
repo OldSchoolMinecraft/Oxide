@@ -131,8 +131,23 @@ impl App {
             }
             self.camera.look_at(position, position + pose.direction);
         }
+        if let Some(path) = b.take_shot(now) {
+            let view = self.camera.clone();
+            if let Some(renderer) = &mut self.renderer
+                && let Err(error) = renderer.snapshot(&view, &path)
+            {
+                eprintln!("The benchmark's picture was not saved: {error:#}");
+            }
+        }
+        let Some(b) = &mut self.benchmark else {
+            return;
+        };
         if b.finished() {
             self.finish_benchmark(event_loop);
+        } else if b.take_scene(now)
+            && let Some(session) = &mut self.remote
+        {
+            session.build_benchmark_lights();
         }
     }
 
