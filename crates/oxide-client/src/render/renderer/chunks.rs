@@ -48,6 +48,11 @@ impl Renderer {
             );
         }
         self.upload_water_source(Some(key));
+        if prepared.portal {
+            self.portals.insert(key);
+        } else {
+            self.portals.remove(&key);
+        }
         let packed = &prepared.packed;
         let previous = self.chunks.get(&key).and_then(|gpu| gpu.storage);
         let storage = self.chunk_pages.upload(
@@ -98,6 +103,8 @@ impl Renderer {
     }
 
     pub fn remove_chunk(&mut self, key: ChunkPos) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.forget_glow(key);
         if self.section_graphs.remove(&key).is_some() {
             self.columns_changed += 1;
         }
@@ -148,6 +155,7 @@ impl Renderer {
         self.sky_baked_chunks.remove(&key);
         self.visibility_settings = None;
         self.water.remove(Some(key));
+        self.portals.remove(&key);
         #[cfg(debug_assertions)]
         if let Some(pipeline) = &mut self.prism_terrain {
             pipeline.update_shadow_water(&self.device, Some(key), None);

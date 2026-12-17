@@ -414,7 +414,11 @@ pub fn append_entity(
         ArrowLook::append(&mut look, mesh, entity, terrain, pos, turn);
         return true;
     }
-    let brightness = terrain.map_or(1., |t| crate::lighting::entity_brightness(t, entity));
+    let mut brightness = terrain.map_or(1., |t| crate::lighting::entity_brightness(t, entity));
+    // A lamp whose light a mod has coloured shines dropped as it does placed, by its own light.
+    if let Kind::Item { id, .. } = entity.kind {
+        brightness = crate::mesh::own_light(u16::try_from(id).unwrap_or(0), brightness);
+    }
     if entity.drop_motion.landed && matches!(entity.kind, Kind::Object { kind: 70 | 71 }) {
         return true;
     }

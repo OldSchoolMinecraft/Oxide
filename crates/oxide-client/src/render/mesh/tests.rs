@@ -260,7 +260,7 @@ fn packed_vertices_round_trip() {
         Arc::make_mut(terrain.chunks.get_mut(&key).unwrap()).set_block(pos, id, meta);
     }
     let keys: Vec<_> = terrain.chunks.keys().copied().collect();
-    let mut checked = 0;
+    let (mut checked, mut ways) = (0, 0);
     for key in keys {
         let prepared = PreparedChunk::new(&Mesh::build_chunk(&terrain, key));
         let (mesh, packed) = (&prepared.opaque, &prepared.packed);
@@ -284,11 +284,44 @@ fn packed_vertices_round_trip() {
                 );
             }
             assert_eq!(f32::from(p.tint_mode[3]), v.mode);
-            assert_eq!((p.shade, p.tile), (v.shade, v.tile));
+            assert_eq!(p.tile, v.tile);
+            // A packed shade may also say which way its face looks, in bits the game's own
+            // shader shifts out: what it reads of the shade is the same.
+            if v.shade < 0. {
+                let (code, packed) = ((-v.shade) as u32 - 1, (-p.shade) as u32 - 1);
+                assert_eq!((packed & 3, (packed >> 2) & 255), (code & 3, code >> 2));
+                assert!(packed >> 10 <= 6, "{packed}");
+                ways += usize::from(packed >> 10 != 0);
+            } else {
+                assert_eq!(p.shade, v.shade);
+            }
             checked += 1;
         }
     }
     assert!(checked > 10_000, "{checked}");
+    assert!(
+        ways > checked / 2,
+        "{ways} of {checked} know their face's way"
+    );
+}
+
+#[test]
+fn a_packed_face_knows_which_way_it_looks() {
+    let up = [Vec3::ZERO, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 1.)];
+    let ways: Vec<u32> = [
+        [Vec3::ZERO, Vec3::Y, Vec3::new(0., 1., 1.)],
+        [Vec3::ZERO, Vec3::new(0., 1., 1.), Vec3::Y],
+        up,
+        [up[0], up[2], up[1]],
+        [Vec3::ZERO, Vec3::X, Vec3::new(1., 1., 0.)],
+        [Vec3::ZERO, Vec3::new(1., 1., 0.), Vec3::X],
+        // Across the axes, as a plant's planes are.
+        [Vec3::ZERO, Vec3::Y, Vec3::new(1., 1., 1.)],
+    ]
+    .into_iter()
+    .map(super::face_way)
+    .collect();
+    assert_eq!(ways, [1, 2, 3, 4, 5, 6, 0]);
 }
 
 fn fixture(blocks: &[(IVec3, u8)]) -> Terrain {

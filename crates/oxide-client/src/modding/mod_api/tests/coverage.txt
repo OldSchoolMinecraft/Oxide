@@ -75,6 +75,7 @@ blocks.shape|oxide.blocks.shape(50, { boxes = { { 0, 0, 0, 1, 0.5, 1, tile = 4 }
 blocks.light|oxide.blocks.light(50, 0xFF0000) return true
 blocks.glow|oxide.blocks.glow(50, 0xFF0000, 5) return true
 blocks.shading|oxide.blocks.shading({ bottom = 1 }) oxide.blocks.shading(nil) return true
+blocks.halo|oxide.blocks.halo({ strength = 0.5, spread = 1, sky = 2 }) oxide.blocks.halo({}) oxide.blocks.halo(nil) return true
 blocks.on_display_tick|oxide.blocks.on_display_tick({ 50 }, function() end) return true
 particles.spawn|return oxide.particles.spawn({ x = 8, y = 65, z = 8, tile = 4 }) and oxide.particles.spawn({ x = 8, y = 65, z = 8, image = oxide.assets.image("dot.png") })
 audio.play|return oxide.audio.play("random.click")

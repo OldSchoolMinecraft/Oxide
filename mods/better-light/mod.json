@@ -2,10 +2,10 @@
   "format": 1,
   "id": "better-light",
   "name": "BetterLight",
-  "version": "0.11.0",
-  "authors": ["ChessChicken and GameHerobrine (BetterLight for Beta 1.7.3)", "Oxide (this port)"],
-  "description": "Coloured light: torches, fire, lava and glowstone glow warm on the blocks beside them, redstone torches red.",
-  "api": "0.3",
+  "version": "1.0.0",
+  "authors": ["Oxide", "ChessChicken and GameHerobrine (the idea)"],
+  "description": "Light in colour that fills the dark, and torches, lava, fire and lamps that glow with a soft halo.",
+  "api": "0.8",
   "entry": "scripts/main.luau",
   "uses": ["world.draw"]
 }

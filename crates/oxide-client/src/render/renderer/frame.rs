@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// The halo the HUD's pass still has to lay over the frame (`HaloPass::compose`).
+#[cfg(not(target_arch = "wasm32"))]
+type Owed<'a> = Option<&'a glow::HaloPass>;
+#[cfg(target_arch = "wasm32")]
+type Owed<'a> = Option<&'a ()>;
+
+/// The pipelines of what the light falls on.
+struct Lit<'a> {
+    terrain: &'a wgpu::RenderPipeline,
+    chunk: &'a wgpu::RenderPipeline,
+    chunk_opaque: &'a wgpu::RenderPipeline,
+    entity: &'a wgpu::RenderPipeline,
+    particles: &'a wgpu::RenderPipeline,
+    water: &'a wgpu::RenderPipeline,
+    hand: &'a wgpu::RenderPipeline,
+    breaking: &'a wgpu::RenderPipeline,
+    /// What of them glows, drawn after them into the scene's alpha.
+    terrain_glow: Option<&'a wgpu::RenderPipeline>,
+    entity_glow: Option<&'a wgpu::RenderPipeline>,
+    hand_glow: Option<&'a wgpu::RenderPipeline>,
+    /// How much the sky's lights glow, drawn after each.
+    #[cfg(not(target_arch = "wasm32"))]
+    sky_glow: Option<&'a glow::SkyGlow>,
+}
+
 impl Renderer {
     pub(super) fn update_camera(&mut self, camera: &Camera) {
         self.stats.scaled_scene_size = self.active_scaled_scene().map(|scene| scene.size);
@@ -104,6 +129,8 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&value));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prepare_glow();
         if self.anaglyph {
             self.stereo
                 .get_or_insert_with(|| StereoComposite::new(&self.device, self.format))
@@ -134,6 +161,7 @@ impl Renderer {
         }
     }
 
+    /// Draws the scene; where something in it may glow, aside first and then with its halo.
     pub(super) fn encode_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -141,6 +169,41 @@ impl Renderer {
         bindings: &wgpu::BindGroup,
         depth: &wgpu::TextureView,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(halo) = self.glow().and_then(|glow| glow.halo()) {
+            self.encode_world(encoder, halo.scene(), bindings, depth);
+            halo.encode(encoder, view);
+            return;
+        }
+        self.encode_world(encoder, view, bindings, depth);
+    }
+
+    /// `encode_scene` for a frame's own target, whose last pass, the HUD's, lays the halo:
+    /// the halo owed, if there is one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn encode_scene_owing(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> Option<&glow::HaloPass> {
+        let Some(halo) = self.glow().and_then(|glow| glow.halo()) else {
+            self.encode_world(encoder, view, &self.bindings, depth);
+            return None;
+        };
+        self.encode_world(encoder, halo.scene(), &self.bindings, depth);
+        halo.gather(encoder);
+        Some(halo)
+    }
+
+    fn encode_world(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        bindings: &wgpu::BindGroup,
+        depth: &wgpu::TextureView,
+    ) {
+        let lit = self.lit_pipelines();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oxide frame"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -163,7 +226,11 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, bindings, &[]);
-        pass.set_pipeline(&self.terrain_pipeline);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(glow) = self.glow() {
+            pass.set_bind_group(2, &glow.bindings, &[]);
+        }
+        pass.set_pipeline(lit.terrain);
         if self.index_count > 0 {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -175,10 +242,7 @@ impl Renderer {
         // Buffers stay bound across both pipelines; a page's buffers are
         // bound again only when the next section lies in another page.
         let mut bound = None;
-        for (pipeline, alpha_tested) in [
-            (&self.chunk_opaque_pipeline, false),
-            (&self.chunk_pipeline, true),
-        ] {
+        for (pipeline, alpha_tested) in [(lit.chunk_opaque, false), (lit.chunk, true)] {
             pass.set_pipeline(pipeline);
             for gpu in visible.iter() {
                 let range = if alpha_tested {
@@ -202,24 +266,52 @@ impl Renderer {
         // RenderGlobal.renderSky order: sunrise fan, sun and moon, then stars.
         if self.sky_drawn() {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
-            pass.set_pipeline(&self.atmosphere.sunrise_pipeline);
-            draw_dynamic(&mut pass, &self.atmosphere.sunrise);
-            pass.set_pipeline(&self.atmosphere.celestial_pipeline);
-            if self.atmosphere.sun_and_moon.count > 0 {
-                pass.draw(0..3, 0..1);
+            // Each piece, and then what of it glows (`glow::SkyGlow`), where anything does.
+            #[cfg(not(target_arch = "wasm32"))]
+            let glows = lit.sky_glow;
+            #[cfg(target_arch = "wasm32")]
+            let glows: Option<&()> = None;
+            let atmosphere = &self.atmosphere;
+            pass.set_pipeline(&atmosphere.sunrise_pipeline);
+            draw_dynamic(&mut pass, &atmosphere.sunrise);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(glow) = glows {
+                pass.set_pipeline(&glow.sunrise);
+                draw_dynamic(&mut pass, &atmosphere.sunrise);
             }
-            if self.atmosphere.brightness > 0. && !self.atmosphere.mod_stars_replace {
-                pass.set_pipeline(&self.atmosphere.star_pipeline);
-                draw_dynamic(&mut pass, &self.atmosphere.stars);
+            if atmosphere.sun_and_moon.count > 0 {
+                pass.set_pipeline(&atmosphere.celestial_pipeline);
+                pass.draw(0..3, 0..1);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(glow) = glows {
+                    pass.set_pipeline(&glow.celestial);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            if atmosphere.brightness > 0. && !atmosphere.mod_stars_replace {
+                pass.set_pipeline(&atmosphere.star_pipeline);
+                draw_dynamic(&mut pass, &atmosphere.stars);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(glow) = glows {
+                    pass.set_pipeline(&glow.stars);
+                    draw_dynamic(&mut pass, &atmosphere.stars);
+                }
             }
             // A mod's sky: the stars and lines it fixed, then this frame's sprites.
-            if self.atmosphere.mod_stars.count > 0 || self.atmosphere.mod_sprites.count > 0 {
-                pass.set_pipeline(&self.atmosphere.mod_sky_pipeline);
-                draw_dynamic(&mut pass, &self.atmosphere.mod_stars);
-                draw_dynamic(&mut pass, &self.atmosphere.mod_sprites);
+            if atmosphere.mod_stars.count > 0 || atmosphere.mod_sprites.count > 0 {
+                pass.set_pipeline(&atmosphere.mod_sky_pipeline);
+                draw_dynamic(&mut pass, &atmosphere.mod_stars);
+                draw_dynamic(&mut pass, &atmosphere.mod_sprites);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(glow) = glows {
+                    pass.set_pipeline(&glow.mod_sky);
+                    draw_dynamic(&mut pass, &atmosphere.mod_stars);
+                    draw_dynamic(&mut pass, &atmosphere.mod_sprites);
+                }
             }
+            let _ = glows;
         }
-        self.draw_entities(&mut pass);
+        self.draw_entities(&mut pass, &lit);
         #[cfg(not(target_arch = "wasm32"))]
         (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Solid);
         if self.shadows.count > 0 {
@@ -252,22 +344,30 @@ impl Renderer {
             pass.draw_indexed(self.label_background_count..self.labels.count, 0, 0..1);
         }
         if self.particles.count > 0 {
-            pass.set_pipeline(&self.particles_pipeline);
+            pass.set_pipeline(lit.particles);
             draw_dynamic(&mut pass, &self.particles);
+            if let Some(glow) = lit.entity_glow {
+                pass.set_pipeline(glow);
+                draw_dynamic(&mut pass, &self.particles);
+            }
         }
         if self.underwater {
-            self.draw_effects(&mut pass);
+            self.draw_effects(&mut pass, &lit);
         }
         if self.water_mesh.count > 0 {
             if self.atmosphere.fancy {
                 pass.set_pipeline(&self.water_depth_pipeline);
                 draw_dynamic(&mut pass, &self.water_mesh);
             }
-            pass.set_pipeline(&self.water_pipeline);
+            pass.set_pipeline(lit.water);
             draw_dynamic(&mut pass, &self.water_mesh);
+            if let Some(glow) = lit.terrain_glow.filter(|_| !self.portals.is_empty()) {
+                pass.set_pipeline(glow);
+                draw_dynamic(&mut pass, &self.water_mesh);
+            }
         }
         if !self.underwater {
-            self.draw_effects(&mut pass);
+            self.draw_effects(&mut pass, &lit);
         }
         if self.lightning_mesh.count > 0 {
             pass.set_pipeline(&self.lightning_pipeline);
@@ -303,7 +403,7 @@ impl Renderer {
         #[cfg(not(target_arch = "wasm32"))]
         (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Through);
         drop(pass);
-        self.encode_first_person_hand(encoder, view, bindings, depth);
+        self.encode_first_person_hand(encoder, view, bindings, depth, &lit);
         if self.view_overlays.count > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("First-person environmental overlays"),
@@ -323,14 +423,57 @@ impl Renderer {
             draw_dynamic(&mut pass, &self.view_overlays);
         }
     }
-    fn draw_entities(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_entities(&self, pass: &mut wgpu::RenderPass<'_>, lit: &Lit<'_>) {
         if self.entities.count > 0 {
-            pass.set_pipeline(if self.entity_origin.is_some() {
-                &self.entity_pipeline
-            } else {
-                &self.terrain_pipeline
-            });
+            let placed = self.entity_origin.is_some();
+            pass.set_pipeline(if placed { lit.entity } else { lit.terrain });
             draw_dynamic(pass, &self.entities);
+            if let Some(glow) = lit.entity_glow.filter(|_| placed) {
+                pass.set_pipeline(glow);
+                draw_dynamic(pass, &self.entities);
+            }
+        }
+    }
+
+    /// The game's own pipelines, or those that light the scene in colour.
+    fn lit_pipelines(&self) -> Lit<'_> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(glow) = self.glow()
+            && let Some(own) = glow.pipelines()
+        {
+            let halo = glow.halo().is_some();
+            return Lit {
+                terrain: &own.terrain,
+                chunk: &own.chunk,
+                chunk_opaque: &own.chunk_opaque,
+                entity: &own.entity,
+                particles: &own.particles,
+                water: &own.water,
+                hand: &own.hand,
+                breaking: &own.breaking,
+                terrain_glow: halo.then_some(&own.terrain_glow),
+                entity_glow: halo.then_some(&own.entity_glow),
+                hand_glow: halo.then_some(&own.hand_glow),
+                sky_glow: glow.sky(),
+            };
+        }
+        self.plain_pipelines()
+    }
+    fn plain_pipelines(&self) -> Lit<'_> {
+        Lit {
+            terrain: &self.terrain_pipeline,
+            chunk: &self.chunk_pipeline,
+            chunk_opaque: &self.chunk_opaque_pipeline,
+            entity: &self.entity_pipeline,
+            particles: &self.particles_pipeline,
+            water: &self.water_pipeline,
+            hand: &self.hand_pipeline,
+            breaking: &self.breaking_pipeline,
+            terrain_glow: None,
+            entity_glow: None,
+            hand_glow: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            sky_glow: None,
         }
     }
 
@@ -369,7 +512,7 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.bindings, &[]);
         if native_entities {
-            self.draw_entities(&mut pass);
+            self.draw_entities(&mut pass, &self.plain_pipelines());
         }
         if self.breaking_count > 0 {
             pass.set_pipeline(&self.prism_breaking_pipeline);
@@ -382,9 +525,9 @@ impl Renderer {
     pub(super) fn sky_drawn(&self) -> bool {
         self.atmosphere.enabled && self.storm.1 < 2
     }
-    fn draw_effects(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_effects(&self, pass: &mut wgpu::RenderPass<'_>, lit: &Lit<'_>) {
         if self.breaking_count > 0 {
-            pass.set_pipeline(&self.breaking_pipeline);
+            pass.set_pipeline(lit.breaking);
             draw_dynamic_range(pass, &self.effects, 0..self.breaking_count);
         }
         if self.breaking_count < self.effects.count {
@@ -399,6 +542,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         bindings: &wgpu::BindGroup,
         depth: &wgpu::TextureView,
+        lit: &Lit<'_>,
     ) {
         if self.hand.count > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -423,8 +567,16 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, bindings, &[]);
-            pass.set_pipeline(&self.hand_pipeline);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(glow) = self.glow() {
+                pass.set_bind_group(2, &glow.bindings, &[]);
+            }
+            pass.set_pipeline(lit.hand);
             draw_dynamic(&mut pass, &self.hand);
+            if let Some(glow) = lit.hand_glow {
+                pass.set_pipeline(glow);
+                draw_dynamic(&mut pass, &self.hand);
+            }
         }
     }
 
@@ -436,20 +588,27 @@ impl Renderer {
                 && (self.index_count > 0 || !self.chunks.is_empty())
         });
         #[cfg(debug_assertions)]
-        if let Some(pipeline) = terrain_pipeline {
+        let owed = if let Some(pipeline) = terrain_pipeline {
             pipeline.encode(self, encoder, view);
             self.encode_prism_world_additions(pipeline, encoder, view);
-            self.encode_first_person_hand(encoder, view, &self.bindings, &self.depth_view);
+            self.encode_first_person_hand(
+                encoder,
+                view,
+                &self.bindings,
+                &self.depth_view,
+                &self.plain_pipelines(),
+            );
+            None
         } else {
-            self.encode_native_scene(encoder, view);
-        }
+            self.encode_native_scene(encoder, view)
+        };
         #[cfg(not(debug_assertions))]
-        self.encode_native_scene(encoder, view);
+        let owed = self.encode_native_scene(encoder, view);
         #[cfg(not(target_arch = "wasm32"))]
         let mods = self.mods_drawn();
         #[cfg(target_arch = "wasm32")]
         let mods = false;
-        if self.hud.count > 0 || self.crosshair.count > 0 || mods {
+        if self.hud.count > 0 || self.crosshair.count > 0 || mods || owed.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HUD"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -464,6 +623,10 @@ impl Renderer {
                 ..Default::default()
             });
             #[cfg(not(target_arch = "wasm32"))]
+            if let Some(halo) = owed {
+                halo.compose(&mut pass);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             self.draw_ui_with_mods(&mut pass);
             #[cfg(target_arch = "wasm32")]
             {
@@ -476,11 +639,21 @@ impl Renderer {
         }
     }
 
-    fn encode_native_scene(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    /// The world, onto `view` or, where a halo is owed, aside for the HUD's pass to lay.
+    fn encode_native_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+    ) -> Owed<'_> {
         if let Some(scaled) = self.active_scaled_scene() {
+            // The halo's last step brings the scene to the window's size as it is laid on it.
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.glow().is_some_and(|glow| glow.halo().is_some()) {
+                return self.encode_scene_owing(encoder, view, &scaled.depth);
+            }
             self.encode_scene(encoder, &scaled.color, &self.bindings, &scaled.depth);
             scaled.upscale(encoder, view);
-            return;
+            return None;
         }
         #[cfg(debug_assertions)]
         let scene_view = self.prism_final.as_ref().map_or(view, |p| &p.scene);
@@ -494,6 +667,8 @@ impl Renderer {
         let scene_view = debug_pipeline.map_or(scene_view, |pipeline| &pipeline.scene);
         #[cfg(not(debug_assertions))]
         let scene_view = view;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut owed = None;
         if self.anaglyph
             && let Some((stereo, targets)) = self
                 .stereo
@@ -525,6 +700,11 @@ impl Renderer {
             pass.set_bind_group(0, &targets.bindings, &[]);
             pass.draw(0..3, 0..1);
         } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                owed = self.encode_scene_owing(encoder, scene_view, &self.depth_view);
+            }
+            #[cfg(target_arch = "wasm32")]
             self.encode_scene(encoder, scene_view, &self.bindings, &self.depth_view);
         }
         #[cfg(debug_assertions)]
@@ -535,6 +715,7 @@ impl Renderer {
         if let Some(pipeline) = debug_pipeline {
             pipeline.encode(encoder, view);
         }
+        owed
     }
 
     pub fn draw(&mut self, camera: &Camera, log_timings: bool) -> Result<()> {

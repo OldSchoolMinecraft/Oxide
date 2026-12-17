@@ -134,10 +134,13 @@ fn a_mod_draws_in_the_world() -> Result<()> {
     let plain = renderer.capture_image()?;
     plain.save(dir.join("plain.png"))?;
 
-    crate::mesh::set_looks(looks);
+    crate::mesh::set_looks(looks.looks);
     let mesh = Mesh::build(&terrain);
     crate::mesh::set_looks(None);
     let mut renderer = pollster::block_on(Renderer::new(None, &mesh, &atlas, size))?;
+    renderer.set_glow(Some(super::glow::look(&looks.glows, None)), &atlas);
+    renderer.wait_for_glow();
+    super::glow::light_up(&mut renderer, &terrain, &looks.glows);
     renderer.set_environment(&terrain, 18_000, 0., place);
     renderer.update_camera(&camera);
     let looked = renderer.capture_image()?;

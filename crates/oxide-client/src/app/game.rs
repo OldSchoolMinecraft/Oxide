@@ -210,6 +210,8 @@ impl App {
             let chunk_started = Instant::now();
             for (key, sections) in std::mem::take(&mut session.dirty) {
                 stream.invalidate_sections(&session.terrain, key, sections);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.mod_draw.glow_chunk(&session.terrain, key);
                 if !session.terrain.chunks.contains_key(&key) {
                     renderer.remove_chunk(key);
                 }
@@ -756,6 +758,8 @@ impl App {
                         return true;
                     }
                     stream.invalidate_sections(&session.terrain, key, sections);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.mod_draw.glow_chunk(&session.terrain, key);
                     false
                 });
                 for pos in edited {

@@ -215,168 +215,15 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &WORLD_VERTEX_ATTRIBUTES,
         })];
-        let chunk_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<crate::mesh::ChunkVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &CHUNK_VERTEX_ATTRIBUTES,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 16,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &CHUNK_ORIGIN_ATTRIBUTES,
-            }),
-        ];
-        let create_pipeline = |kind: u8| {
-            let sky = kind == 1;
-            let hand = kind == 2 || kind == 16;
-            let hud = kind == 3 || kind == 4;
-            let breaking = matches!(kind, 14 | 18);
-            // 19 draws chunks with the alpha test, 20 the faces that need none.
-            let chunk = matches!(kind, 19 | 20);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(if sky { "Sky" } else { "Terrain" }),
-                layout: Some(if kind == 9 {
-                    &sign_pipeline_layout
-                } else {
-                    &pipeline_layout
-                }),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(if kind == 12 {
-                        "vs_weather"
-                    } else if kind == 15 {
-                        "vs_water_depth"
-                    } else if kind == 18 {
-                        "vs_prism_crack"
-                    } else if kind == 9 {
-                        "vs_sign_text"
-                    } else if matches!(kind, 7 | 8 | 10 | 11 | 13 | 17) {
-                        "vs_entities"
-                    } else if sky {
-                        "vs_sky"
-                    } else if hand {
-                        "vs_hand"
-                    } else if hud {
-                        "vs_hud"
-                    } else if chunk {
-                        "vs_chunk"
-                    } else {
-                        "vs_terrain"
-                    }),
-                    compilation_options: Default::default(),
-                    buffers: if sky {
-                        &[]
-                    } else if chunk {
-                        &chunk_buffers
-                    } else {
-                        &buffers
-                    },
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: if sky
-                        || hud
-                        || matches!(kind, 6 | 7 | 8 | 10 | 11 | 12 | 13 | 15 | 16 | 17)
-                    {
-                        None
-                    } else {
-                        Some(wgpu::Face::Back)
-                    },
-                    ..Default::default()
-                },
-                depth_stencil: if hud || kind == 16 {
-                    None
-                } else {
-                    Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
-                        // RenderLiving.renderLivingLabel: the visible glyph pass writes depth.
-                        depth_write_enabled: Some(
-                            !sky && !breaking && !matches!(kind, 5 | 9 | 10 | 12 | 13),
-                        ),
-                        depth_compare: Some(if sky {
-                            wgpu::CompareFunction::GreaterEqual
-                        } else if kind == 10 {
-                            wgpu::CompareFunction::Always
-                        } else if kind == 6 || kind == 15 {
-                            wgpu::CompareFunction::GreaterEqual
-                        } else {
-                            wgpu::CompareFunction::Greater
-                        }),
-                        stencil: Default::default(),
-                        bias: if breaking {
-                            // Reversed depth: Java's glPolygonOffset(-3,-3).
-                            wgpu::DepthBiasState {
-                                constant: 3,
-                                slope_scale: 3.,
-                                clamp: 0.,
-                            }
-                        } else {
-                            Default::default()
-                        },
-                    })
-                },
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if kind == 12 {
-                        "fs_weather"
-                    } else if kind == 15 {
-                        "fs_water_depth"
-                    } else if sky {
-                        "fs_sky"
-                    } else if hand || hud || kind == 5 || breaking {
-                        "fs_overlay"
-                    } else if kind == 20 {
-                        "fs_chunk_opaque"
-                    } else {
-                        "fs_terrain"
-                    }),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: if kind == 17 {
-                            Some(wgpu::BlendState {
-                                color: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::SrcAlpha,
-                                    dst_factor: wgpu::BlendFactor::One,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                                alpha: wgpu::BlendComponent::OVER,
-                            })
-                        } else if breaking {
-                            Some(wgpu::BlendState {
-                                color: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::Dst,
-                                    dst_factor: wgpu::BlendFactor::Src,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                                alpha: wgpu::BlendComponent::REPLACE,
-                            })
-                        } else if kind == 4 {
-                            Some(wgpu::BlendState {
-                                color: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::OneMinusDst,
-                                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                                alpha: wgpu::BlendComponent::REPLACE,
-                            })
-                        } else if hand || hud || matches!(kind, 5..=13) {
-                            Some(wgpu::BlendState::ALPHA_BLENDING)
-                        } else {
-                            None
-                        },
-                        write_mask: if kind == 15 {
-                            wgpu::ColorWrites::empty()
-                        } else {
-                            wgpu::ColorWrites::ALL
-                        },
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+        let make = ScenePipelines {
+            device: &device,
+            module: &shader,
+            layout: &pipeline_layout,
+            sign_layout: &sign_pipeline_layout,
+            format,
+            glow: false,
         };
+        let create_pipeline = |kind: u8| make.create(kind);
         let water_pipeline = create_pipeline(6);
         let water_depth_pipeline = create_pipeline(15);
         let view_overlay_pipeline = create_pipeline(16);
@@ -500,6 +347,7 @@ impl Renderer {
             underwater: false,
             water_mesh: DynamicMesh::default(),
             water,
+            portals: Default::default(),
             water_full_reported: false,
             water_texture_initialized: false,
             water_animation: crate::fluid::Water::default(),
@@ -516,6 +364,10 @@ impl Renderer {
             light_table_shading: crate::lighting::shading(),
             sky_subtracted: 0,
             sky_baked_chunks: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            glow: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            flat_light: false,
             water_last_tick: web_time::Instant::now(),
             atlas_texture,
             sky_pipeline,
@@ -571,6 +423,226 @@ impl Renderer {
             eprintln!("Experimental Prism final disabled; retaining normal rendering: {error:#}");
         }
         Ok(renderer)
+    }
+}
+
+/// The pipelines that draw the scene, by a number each. A shader module of the same names
+/// makes the same pipelines; `glow` takes glow.wgsl's shaders where it has its own.
+pub(super) struct ScenePipelines<'a> {
+    pub device: &'a wgpu::Device,
+    pub module: &'a wgpu::ShaderModule,
+    pub layout: &'a wgpu::PipelineLayout,
+    pub sign_layout: &'a wgpu::PipelineLayout,
+    pub format: wgpu::TextureFormat,
+    pub glow: bool,
+}
+
+impl ScenePipelines<'_> {
+    pub fn create(&self, kind: u8) -> wgpu::RenderPipeline {
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &WORLD_VERTEX_ATTRIBUTES,
+        })];
+        let chunk_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<crate::mesh::ChunkVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &CHUNK_VERTEX_ATTRIBUTES,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &CHUNK_ORIGIN_ATTRIBUTES,
+            }),
+        ];
+        let sky = kind == 1;
+        let hand = matches!(kind, 2 | 16 | 23);
+        let hud = kind == 3 || kind == 4;
+        let breaking = matches!(kind, 14 | 18);
+        // 21 to 23 draw again what was blended, for how much of it glows: into the
+        // scene's alpha alone, where nothing has come before it since.
+        let only_glow = matches!(kind, 21..=23);
+        // 19 draws chunks with the alpha test, 20 the faces that need none.
+        let chunk = matches!(kind, 19 | 20);
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if sky { "Sky" } else { "Terrain" }),
+                layout: Some(if kind == 9 {
+                    self.sign_layout
+                } else {
+                    self.layout
+                }),
+                vertex: wgpu::VertexState {
+                    module: self.module,
+                    entry_point: Some(if self.glow && chunk {
+                        "vs_glow_chunk"
+                    } else if self.glow && matches!(kind, 0 | 6 | 21) {
+                        "vs_glow_terrain"
+                    } else if self.glow && matches!(kind, 7 | 8 | 22) {
+                        "vs_glow_entities"
+                    } else if self.glow && hand {
+                        "vs_glow_hand"
+                    } else if kind == 12 {
+                        "vs_weather"
+                    } else if kind == 15 {
+                        "vs_water_depth"
+                    } else if kind == 18 {
+                        "vs_prism_crack"
+                    } else if kind == 9 {
+                        "vs_sign_text"
+                    } else if matches!(kind, 7 | 8 | 10 | 11 | 13 | 17) {
+                        "vs_entities"
+                    } else if sky {
+                        "vs_sky"
+                    } else if hand {
+                        "vs_hand"
+                    } else if hud {
+                        "vs_hud"
+                    } else if chunk {
+                        "vs_chunk"
+                    } else {
+                        "vs_terrain"
+                    }),
+                    compilation_options: Default::default(),
+                    buffers: if sky {
+                        &[]
+                    } else if chunk {
+                        &chunk_buffers
+                    } else {
+                        &buffers
+                    },
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: if sky
+                        || hud
+                        || matches!(kind, 6 | 7 | 8 | 10 | 11 | 12 | 13 | 15 | 16 | 17 | 21 | 22)
+                    {
+                        None
+                    } else {
+                        Some(wgpu::Face::Back)
+                    },
+                    ..Default::default()
+                },
+                depth_stencil: if hud || kind == 16 {
+                    None
+                } else {
+                    Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        // RenderLiving.renderLivingLabel: the visible glyph pass writes depth.
+                        depth_write_enabled: Some(
+                            !sky && !breaking
+                                && !only_glow
+                                && !matches!(kind, 5 | 9 | 10 | 12 | 13),
+                        ),
+                        depth_compare: Some(if sky {
+                            wgpu::CompareFunction::GreaterEqual
+                        } else if kind == 10 {
+                            wgpu::CompareFunction::Always
+                        } else if kind == 6 || kind == 15 || only_glow {
+                            wgpu::CompareFunction::GreaterEqual
+                        } else {
+                            wgpu::CompareFunction::Greater
+                        }),
+                        stencil: Default::default(),
+                        bias: if breaking {
+                            // Reversed depth: Java's glPolygonOffset(-3,-3).
+                            wgpu::DepthBiasState {
+                                constant: 3,
+                                slope_scale: 3.,
+                                clamp: 0.,
+                            }
+                        } else {
+                            Default::default()
+                        },
+                    })
+                },
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: self.module,
+                    entry_point: Some(if matches!(kind, 21 | 22) {
+                        "fs_glow_only"
+                    } else if kind == 23 {
+                        "fs_glow_only_hand"
+                    } else if self.glow && kind == 20 {
+                        "fs_glow_chunk_opaque"
+                    } else if self.glow && kind == 19 {
+                        "fs_glow_chunk"
+                    } else if self.glow && matches!(kind, 0 | 6 | 7 | 8) {
+                        "fs_glow_terrain"
+                    } else if self.glow && hand {
+                        "fs_glow_hand"
+                    } else if kind == 12 {
+                        "fs_weather"
+                    } else if kind == 15 {
+                        "fs_water_depth"
+                    } else if sky {
+                        "fs_sky"
+                    } else if hand || hud || kind == 5 || breaking {
+                        "fs_overlay"
+                    } else if kind == 20 {
+                        "fs_chunk_opaque"
+                    } else {
+                        "fs_terrain"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: if kind == 17 {
+                            Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::One,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent::OVER,
+                            })
+                        } else if breaking {
+                            Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::Dst,
+                                    dst_factor: wgpu::BlendFactor::Src,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: if self.glow {
+                                    // Cracks say nothing of how much the block glows.
+                                    wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::Zero,
+                                        dst_factor: wgpu::BlendFactor::One,
+                                        operation: wgpu::BlendOperation::Add,
+                                    }
+                                } else {
+                                    wgpu::BlendComponent::REPLACE
+                                },
+                            })
+                        } else if only_glow {
+                            None
+                        } else if kind == 4 {
+                            Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::OneMinusDst,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent::REPLACE,
+                            })
+                        } else if hand || hud || matches!(kind, 5..=13) {
+                            Some(wgpu::BlendState::ALPHA_BLENDING)
+                        } else {
+                            None
+                        },
+                        write_mask: if kind == 15 {
+                            wgpu::ColorWrites::empty()
+                        } else if only_glow {
+                            wgpu::ColorWrites::ALPHA
+                        } else {
+                            wgpu::ColorWrites::ALL
+                        },
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
     }
 }
 

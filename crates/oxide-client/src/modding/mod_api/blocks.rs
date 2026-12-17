@@ -4,6 +4,7 @@
 //! A mod never runs while the terrain is meshed, which is done on workers: it says how a
 //! block is to be drawn and the game's mesher draws it so.
 
+use crate::glow::Halo;
 use mlua::{Function, Lua, Table, Value};
 
 use super::Context;
@@ -118,6 +119,24 @@ fn shading(table: &Table) -> mlua::Result<Shading> {
             share("bottom", bottom)?,
         ],
         corners: share("corners", 1.)?,
+    })
+}
+
+/// A `Halo` from the script's table.
+fn halo(table: &Table) -> mlua::Result<Halo> {
+    let number = |key: &str, usual: f32, most: f32| -> mlua::Result<f32> {
+        match table.get::<Option<f32>>(key)? {
+            None => Ok(usual),
+            Some(value) if value.is_finite() => Ok(value.clamp(0., most)),
+            Some(_) => Err(mlua::Error::runtime(format!(
+                "{key} is a number from 0 to {most}"
+            ))),
+        }
+    };
+    Ok(Halo {
+        strength: number("strength", 1., 4.)?,
+        spread: number("spread", 0.8, 1.)?,
+        sky: number("sky", 1., 4.)?,
     })
 }
 
@@ -460,6 +479,15 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         lua.create_function(move |_, spec: Option<Table>| {
             let spec = spec.as_ref().map(shading).transpose()?;
             shades.borrow_mut().shading = spec.map(|spec| (next_sequence(), spec));
+            Ok(())
+        })?,
+    )?;
+    let halos = context.state.clone();
+    blocks.raw_set(
+        "halo",
+        lua.create_function(move |_, spec: Option<Table>| {
+            let spec = spec.as_ref().map(halo).transpose()?;
+            halos.borrow_mut().halo = spec.map(|spec| (next_sequence(), spec));
             Ok(())
         })?,
     )?;

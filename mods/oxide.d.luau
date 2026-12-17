@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.7. Written by the client from its API list
+-- The Oxide mod API, version 0.8. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type Movement = {
@@ -100,6 +100,15 @@ export type Shading = {
 	bottom: number?,
 	-- How dark smooth lighting makes the corners between blocks: 1 as the game has them, 0 not at all.
 	corners: number?,
+}
+
+export type Halo = {
+	-- How bright it is, from 0 to 4; 1 if left out. At 0 the blocks glow without one.
+	strength: number?,
+	-- How much of it lies far out, from 0, close about the light, to 1; 0.8 if left out.
+	spread: number?,
+	-- How much the sky's lights glow beside the blocks, from 0 to 4; 1 if left out: the sun, the moon, the stars and the glow of sunrise and sunset, and the bodies of a mod's sky (`oxide.sky`).
+	sky: number?,
 }
 
 export type Particle = {
@@ -650,14 +659,16 @@ declare oxide: {
 	blocks: {
 		-- Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below.
 		model: (id: number, model: BlockModel?) -> (),
-		-- Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts.
+		-- Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as the original BetterLight painted a torch's glow. `blocks.glow` spreads the light itself. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts.
 		light: (id: number, color: number?, metadata: number?) -> (),
-		-- Has the light of a block spread in a colour, in `0xRRGGBB`, as far as the light itself goes and round the same corners; where several meet they mix, and daylight washes them out. With `metadata` only that kind of the block; nil for the plain light again. `blocks.light` colours only the faces that touch the block, as BetterLight does. 64 blocks, or kinds of one, a mod. The land near one costs more to build.
+		-- Has the light of a block spread in a colour, in `0xRRGGBB`, as far as the light itself goes and round the same corners; fading in a round; where several meet they add up, and by day they warm no more than what is near them. Everything in the light takes it: land, plants, water, creatures and what the player holds. With `metadata` only that kind of the block; nil for the plain light again. While any block has a colour, the light of the others spreads the same way in white. `blocks.halo` has the blocks glow themselves, and `blocks.light` colours only the faces that touch the block, as BetterLight did. 64 blocks, or kinds of one, a mod. The land is not meshed again for it, nor when lights come and go, so colours may be changed at any time.
 		glow: (id: number, color: number?, metadata: number?) -> (),
 		-- Draws every block of this id as boxes of the mod's own, in place of the game's way; nil gives the block back. Any block that is not a whole opaque cube or a liquid can have one: torches, plants, fences, slabs, leaves. What the player bumps into and can point at stays the game's. 32 blocks a mod.
 		shape: (id: number, shape: BlockShape?) -> (),
 		-- How the faces of blocks are shaded, all over the world: how bright each side is beside the top, and how dark smooth lighting makes the corners. nil gives the game's back. If several mods say, the one that spoke last wins. It costs nothing to change.
 		shading: (shading: Shading?) -> (),
+		-- Has the blocks `blocks.glow` names glow themselves: the flame of a torch, the mouth of a lit furnace, the grains of glowstone and all of a lava lake are drawn bright in any dark, in the world, in the hand and dropped, and shed a soft halo on the screen. So do the eyes of spiders, and the sky's lights as much as `sky` says. Nothing else does, however bright, and what is in front of a light hides its glow. nil for none, as there is until a mod asks. If several mods say, the one that spoke last wins. It costs one pass over the screen at a quarter of its size and a little more where the scene is laid on it, and nothing where no coloured light is loaded; at strength 0 the blocks still glow and the halo costs nothing.
+		halo: (halo: Halo?) -> (),
 		-- Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options.
 		on_display_tick: (ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> (),
 	},

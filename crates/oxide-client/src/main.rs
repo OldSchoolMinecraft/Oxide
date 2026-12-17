@@ -90,6 +90,13 @@ struct Options {
     /// Fly the benchmark's route, streaming the world, instead of turning above spawn.
     #[arg(long, requires = "benchmark")]
     benchmark_flight: bool,
+    /// Build a night scene of torches, lava and lamps in the benchmark's world. With
+    /// `--mod-dev` the benchmark runs with that mod.
+    #[arg(long, requires = "benchmark")]
+    benchmark_lights: bool,
+    /// Save a picture of a frame beside the benchmark's record, as a PNG of the same name.
+    #[arg(long, requires = "benchmark")]
+    benchmark_shot: bool,
     /// Draw this many chunks in full in the benchmark, and the rest at less detail.
     #[arg(long, value_name = "CHUNKS", requires = "benchmark")]
     benchmark_full: Option<i32>,
@@ -183,7 +190,10 @@ fn main() -> Result<()> {
             run.scenario(benchmark::Scenario {
                 view: options.benchmark_view,
                 flight: options.benchmark_flight,
+                lights: options.benchmark_lights,
+                mods: options.mod_dev.is_some() && !options.no_mods,
             })
+            .with_shot(options.benchmark_shot)
         });
     if benchmark.is_some() {
         options.username = benchmark::USERNAME.into();
@@ -509,9 +519,12 @@ fn main() -> Result<()> {
     // mod_HowManyItems: Config.init.
     let item_config = item_browser::Config::load(&item_browser::Config::path());
     let spc = commands::Spc::new(commands::Spc::folder());
-    // Lua mods. The benchmark and the previews run without them.
+    // Lua mods. The previews run without them, and so does the benchmark unless it is given one.
     #[cfg(not(target_arch = "wasm32"))]
-    let mods = if benchmark.is_some() || options.entity_preview || options.no_mods {
+    let mods = if benchmark.is_some() && options.mod_dev.is_none()
+        || options.entity_preview
+        || options.no_mods
+    {
         mod_host::ModHost::inactive()
     } else {
         mod_host::ModHost::with_keys(

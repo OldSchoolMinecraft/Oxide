@@ -220,6 +220,7 @@ fn sound(state: &ModState) -> Result<(), String> {
     let held = [
         format!("{:?} {:?}", state.movement, state.view),
         format!("{:?} {:?}", state.shakes, state.shading),
+        format!("{:?} {:?}", state.halo, state.glows),
         format!("{:?} {:?}", state.shapes, state.models),
         format!("{:?} {:?}", state.fog, state.particles),
         format!("{:?} {:?}", state.pictures, state.sounds),

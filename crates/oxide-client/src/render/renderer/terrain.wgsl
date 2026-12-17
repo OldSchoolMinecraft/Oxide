@@ -665,6 +665,9 @@ fn vs_stars(@location(0) position: vec3<f32>) -> SkyVertex {
 }
 @fragment
 fn fs_stars(in: SkyVertex) -> @location(0) vec4<f32> {
+    return stars_color(in);
+}
+fn stars_color(in: SkyVertex) -> vec4<f32> {
     if in.distance<0.0 {discard;}
     return vec4(vec3(atmosphere.stars.y),atmosphere.stars.y);
 }
@@ -677,6 +680,9 @@ fn vs_celestial(@builtin(vertex_index) index: u32) -> SkyRay {
 }
 @fragment
 fn fs_celestial(in: SkyRay) -> @location(0) vec4<f32> {
+    return celestial_color(in);
+}
+fn celestial_color(in: SkyRay) -> vec4<f32> {
     if atmosphere.stars.z <= 0.0 {discard;}
     let point=camera.inverse_view_projection*vec4(in.ndc,1.0,1.0);
     let ray=normalize(point.xyz/point.w);
@@ -714,6 +720,9 @@ fn vs_sunrise(@location(0) position: vec3<f32>, @location(2) tint: vec3<f32>, @l
 }
 @fragment
 fn fs_sunrise(in: SunriseVertex) -> @location(0) vec4<f32> {
+    return sunrise_color(in);
+}
+fn sunrise_color(in: SunriseVertex) -> vec4<f32> {
     if in.height<0.0 {discard;}
     return in.color;
 }
@@ -761,6 +770,9 @@ fn vs_mod_sky(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @loc
 }
 @fragment
 fn fs_mod_sky(in: ModSkyVertex) -> @location(0) vec4<f32> {
+    return mod_sky_color(in);
+}
+fn mod_sky_color(in: ModSkyVertex) -> vec4<f32> {
     if in.height<0.0 {discard;}
     let kind=in.bits & 15u;
     let picture=(in.bits>>8u) & 255u;

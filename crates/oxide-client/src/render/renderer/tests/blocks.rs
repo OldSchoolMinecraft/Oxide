@@ -1167,23 +1167,28 @@ fn better_leaves_mod_renders() -> Result<()> {
     Ok(())
 }
 
-/// The BetterLight mod from `mods/`, run by the real mod host: a floor with a torch, a lit
-/// redstone torch, glowstone and lava, as the game draws it and as the mod does, at night.
-/// The pictures go to `.local/screenshots/better-light/`. It sets the mesher's light
+/// `oxide.blocks.light` as better-light used it up to 0.11.0, run by the real mod host: a floor
+/// with a torch, a lit redstone torch, glowstone and lava, as the game draws it and as the mod
+/// does, at night. The pictures go to `.local/screenshots/painted-light/`. It sets the mesher's light
 /// colours, which every mesh in the process reads: run it by itself.
 #[test]
-#[ignore = "GPU: captures the BetterLight mod's coloured glow; run it by itself"]
-fn better_light_mod_renders() -> Result<()> {
+#[ignore = "GPU: captures the corners a mod paints in a light's colour; run it by itself"]
+fn painted_light_renders() -> Result<()> {
     use crate::modding::mod_host::ModHost;
     use glam::{IVec3, Vec3};
     let atlas = vanilla_test_atlas()?;
-    let root = std::env::temp_dir().join(format!("oxide-gpu-better-light-{}", std::process::id()));
-    let installed = root.join("mods/local/better-light");
+    let root = std::env::temp_dir().join(format!("oxide-gpu-painted-light-{}", std::process::id()));
+    let installed = root.join("mods/local/painter");
     std::fs::create_dir_all(installed.join("scripts"))?;
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/better-light");
-    for file in ["mod.json", "scripts/main.luau"] {
-        std::fs::copy(source.join(file), installed.join(file))?;
-    }
+    std::fs::write(
+        installed.join("mod.json"),
+        r#"{"format":1,"id":"painter","name":"Painter","version":"1.0.0","api":"0.3"}"#,
+    )?;
+    std::fs::write(
+        installed.join("scripts/main.luau"),
+        "for _, id in { 51, 50, 89, 10, 11 } do oxide.blocks.light(id, 0xFFD249) end\n\
+         oxide.blocks.light(76, 0xFF0000)\n",
+    )?;
     let mut host = ModHost::new(root.join("mods"), None, Vec::new());
     let lights = host.take_light_colors().context("the mod set no colours")?;
 
@@ -1210,7 +1215,7 @@ fn better_light_mod_renders() -> Result<()> {
     terrain.set_remote_block(IVec3::new(8, 65, 6), crate::block::TORCH, 3);
     let mut camera = Camera::new(&terrain);
     camera.look_at(Vec3::new(8., 70., 17.), Vec3::new(8., 63., 8.));
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/better-light");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/painted-light");
     std::fs::create_dir_all(&dir)?;
     let capture = |mesh: &Mesh| -> Result<image::RgbaImage> {
         let mut renderer = pollster::block_on(Renderer::new(None, mesh, &atlas, (854, 480)))?;
