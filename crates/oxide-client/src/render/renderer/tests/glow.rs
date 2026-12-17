@@ -188,6 +188,26 @@ fn scenes() -> Vec<Scene> {
         hall.push((at(x + 9, 63, 2), block::WATER_STILL, 0));
     }
 
+    // Signs on a wall of planks and on posts, by torches: their boards are planks too, so
+    // they should take the light as the wall does.
+    let mut signs = Vec::new();
+    for x in -5..=5_i32 {
+        for y in 64..=67 {
+            signs.push((at(x, y, -3), block::WOOD, 0));
+        }
+    }
+    for x in [-4, -1, 2] {
+        signs.push((at(x, 65, -2), block::WALL_SIGN, 3));
+    }
+    for x in [-3, 3] {
+        signs.push((at(x, 64, 0), block::SIGN, 0));
+    }
+    for x in [-2, 1, 4] {
+        signs.push((at(x, 64, -2), block::TORCH, 5));
+    }
+    // And one sign right by a bright lamp.
+    signs.push((at(0, 66, -3), block::GLOWSTONE, 0));
+
     let village = crate::benchmark::lights::scene(IVec3::new(0, 64, 0), |_, _| 63);
     let village: Vec<_> = village
         .into_iter()
@@ -211,6 +231,12 @@ fn scenes() -> Vec<Scene> {
             terrain: land(2, block::GRASS, &hall),
             eye: Vec3::new(0.5, 67.5, 7.5),
             target: Vec3::new(0., 65., -6.),
+        },
+        Scene {
+            name: "signs",
+            terrain: land(1, block::GRASS, &signs),
+            eye: Vec3::new(0.5, 65.6, 4.),
+            target: Vec3::new(0.5, 65., -2.),
         },
         Scene {
             name: "village",

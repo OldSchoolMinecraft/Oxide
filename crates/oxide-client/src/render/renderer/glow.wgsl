@@ -364,8 +364,21 @@ fn glow_chunk(in: VertexOut, surface: vec3<f32>, e: f32) -> vec4<f32> {
         }
         color = mix(color, surface, e);
     } else {
-        let lamps = glow_lifted(glow_on_chunk(in, shared_by_all, vec3(0.0)));
-        color = surface * glow_hue(lamps, in.prism_light.y);
+        // The models of signs: their mesh holds their light, the brightness in the tint and
+        // the model's shading of the face in the shade. They take the lamps' colour as the
+        // blocks around them do (`glow_tinted`), where lamps and not the sky light them, but
+        // half as much: a sign is lit evenly all over and carries text, and in the lamps' full
+        // colour it stood out from what is around it.
+        let lamps = glow_on_chunk(in, shared_by_all, vec3(0.0));
+        let most = max(max(lamps.r, lamps.g), lamps.b);
+        if most > 0.0 {
+            let light = max(max(in.tint.r, in.tint.g), in.tint.b) * in.prism_light.y;
+            let lifted = glow_lifted(lamps);
+            let lamp = max(max(lifted.r, lifted.g), lifted.b);
+            let share = clamp((1.3 * lamp - light) / (0.3 * lamp + 0.001), 0.0, 1.0);
+            let hue = mix(lamps / most, vec3(1.0), 0.35 * min(light, 1.0));
+            color = surface * mix(vec3(1.0), hue, 0.5 * share);
+        }
     }
     let fog = fog_amount(length(in.fog_relative));
     // In the sun a lamp's halo is lost, as its light is.
