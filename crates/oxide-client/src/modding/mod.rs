@@ -2,6 +2,7 @@
 //! Native builds only; the browser build has no mods.
 
 pub mod mod_api;
+pub mod mod_catalog;
 pub mod mod_console;
 pub mod mod_events;
 pub mod mod_host;

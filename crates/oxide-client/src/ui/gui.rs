@@ -63,6 +63,8 @@ pub enum Screen {
     TexturePacks,
     /// The Lua mods: which are installed, and which are on.
     Mods,
+    /// The Mods screen's Get Mods...: the mods in Oxide's repository, to install with a click.
+    ModCatalog,
     /// Release 1.6.4's GuiLanguage.
     Language,
     Singleplayer,
@@ -264,6 +266,12 @@ pub enum Action {
     CheckAllMods,
     OpenModsFolder,
     ModsDone,
+    /// The Mods screen's Get Mods...; on its screen, a mod of the list chosen, the chosen one
+    /// installed (or updated), the list read again, and back to the Mods screen.
+    OpenCatalog,
+    CatalogInstall,
+    CatalogRefresh,
+    CatalogBack,
     /// The missing-textures screen: download the default pack again, then look for added packs.
     RetryTextures,
     /// The missing-textures screen: install the bundled Legacypack and continue with it.
@@ -358,6 +366,8 @@ pub struct Gui {
     pub voice: VoicePanel,
     pub waypoint_page: usize,
     pub pack_parent: Screen,
+    /// The screen the Mods screen goes back to: the title screen or the pause menu.
+    pub mods_parent: Screen,
     /// HowManyItems' config, and the screen its options go back to.
     pub items: crate::item_browser::Config,
     pub items_parent: Screen,
@@ -393,6 +403,12 @@ pub struct Gui {
     /// The Mods screen's rows, and the line under them when something needs saying.
     pub mods: Vec<crate::menus::ModRow>,
     pub mods_notice: String,
+    /// The Get Mods screen: the repository's mods, the one chosen, what it says under them
+    /// (true for a failure), and whether a list or an install is under way.
+    pub catalog: Vec<crate::menus::CatalogRow>,
+    pub catalog_selected: Option<usize>,
+    pub catalog_notice: (String, bool),
+    pub catalog_busy: bool,
     /// The mods' keys, the page of them shown, and the one waiting for a key.
     pub mod_keys: Vec<crate::menus::ModKey>,
     pub mod_keys_page: usize,
@@ -458,6 +474,7 @@ impl Gui {
             Screen::ItemsOptions | Screen::ItemsControls | Screen::ItemsTabs => {
                 self.items_parent == Screen::Game || self.options_parent != Screen::Main
             }
+            Screen::Mods | Screen::ModCatalog => self.mods_parent != Screen::Main,
             Screen::TexturePacks => {
                 self.pack_parent != Screen::Main
                     && (self.pack_parent != Screen::Options || self.options_parent != Screen::Main)
@@ -622,6 +639,7 @@ impl Gui {
             voice: VoicePanel::default(),
             waypoint_page: 0,
             pack_parent: Screen::Main,
+            mods_parent: Screen::Main,
             items: Default::default(),
             items_parent: Screen::Game,
             item_tabs: crate::item_browser::Config::default().tab_rows(),
@@ -649,6 +667,10 @@ impl Gui {
             settings_error: String::new(),
             mods: Vec::new(),
             mods_notice: String::new(),
+            catalog: Vec::new(),
+            catalog_selected: None,
+            catalog_notice: (String::new(), false),
+            catalog_busy: false,
             mod_keys: Vec::new(),
             mod_keys_page: 0,
             pending_mod_key: None,

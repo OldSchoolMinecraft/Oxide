@@ -152,6 +152,7 @@ impl ApplicationHandler for App {
         self.sync_creative_screen();
         self.poll_creative_textures();
         self.poll_language();
+        self.poll_catalog();
         #[cfg(target_arch = "wasm32")]
         {
             self.poll_web_renderer(event_loop);

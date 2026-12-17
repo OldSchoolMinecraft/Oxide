@@ -220,6 +220,7 @@ impl App {
             | gui::Screen::TexturePacks
             | gui::Screen::Language
             | gui::Screen::Mods
+            | gui::Screen::ModCatalog
             | gui::Screen::Dogs
             | gui::Screen::Statistics => self.scroll_list(delta),
             gui::Screen::Chat | gui::Screen::Sleep => self.scroll_chat(delta),

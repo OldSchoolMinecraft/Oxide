@@ -447,3 +447,44 @@ fn pings_go_back_as_they_came() -> Result<()> {
     assert_eq!(ping(-12345), bytes, "the answer is the same frame");
     Ok(())
 }
+
+#[test]
+fn emote_denied_is_read() -> Result<()> {
+    let bytes = server::emote_denied("wave", "Not here.")?;
+    let frame = read_frame(&mut &bytes[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(frame.kind, EMOTE_DENIED);
+    assert_eq!(
+        decode(&frame)?,
+        Some(Event::EmoteDenied {
+            id: "wave".into(),
+            message: "Not here.".into()
+        })
+    );
+    Ok(())
+}
+
+/// The same vector `EmoteHashTest` checks on the plugin's side: what decides is the clip's
+/// tokens, not how it is laid out.
+#[test]
+fn emote_fingerprints_match_the_plugin() {
+    const EXPECTED: &str = "6469ab72c760d651e13393c9749200490f5975c1c9e89b0c1aa50b73c4f63555";
+    let laid_out = "\u{feff}{\r\n  \"name\": \"Big Wave\",\r\n  \"length\": [1, 2]\r\n}\n";
+    let packed = "{\"name\":\"Big Wave\",\"length\":[1,2]}";
+    assert_eq!(emote_fingerprint(packed), EXPECTED);
+    assert_eq!(emote_fingerprint(laid_out), EXPECTED);
+    // Escaped quotes do not end a string early.
+    assert_ne!(
+        emote_fingerprint(r#"{"a":"x\" y"}"#),
+        emote_fingerprint(r#"{"a":"x\"y"}"#)
+    );
+}
+
+/// Writes the fingerprints of the built-in emotes as this client sends them, for the plugin's
+/// `builtin-emotes.txt`: `cargo test -- --ignored builtin_emote_fingerprints --nocapture`.
+#[test]
+#[ignore]
+fn builtin_emote_fingerprints() {
+    for clip in &crate::emote::Library::built_in().clips {
+        println!("{} {}", emote_fingerprint(&clip.source), clip.id);
+    }
+}

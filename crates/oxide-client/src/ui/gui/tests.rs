@@ -2241,12 +2241,83 @@ fn mods_button_shares_the_texture_packs_row() {
         gui.click([150., 160.], (320, 240)),
         Some(Action::TexturePacks)
     );
-    // The pause menu has no Mods button.
+}
+
+#[test]
+fn the_pause_menu_opens_the_mods_in_beta_s_empty_row() {
+    use super::*;
+    let mut gui = Gui::new(false);
     gui.screen = Screen::Pause;
-    assert!(
-        buttons(&gui, 320., 240.)
-            .iter()
-            .all(|b| b.action != Action::Mods)
+    let controls = buttons(&gui, 320., 240.);
+    let rect = |action| controls.iter().find(|b| b.action == action).unwrap().rect;
+    // Between Achievements and Statistics' row and Options and Texture Packs'.
+    assert_eq!(rect(Action::Achievements), [60., 92., 98., 20.]);
+    assert_eq!(rect(Action::Mods), [60., 116., 200., 20.]);
+    assert_eq!(rect(Action::Options), [60., 140., 98., 20.]);
+    assert_eq!(gui.click([160., 120.], (320, 240)), Some(Action::Mods));
+    // Opened from there, the Mods screen and Get Mods show the world behind and go back to it.
+    gui.mods_parent = Screen::Pause;
+    for screen in [Screen::Mods, Screen::ModCatalog] {
+        gui.screen = screen;
+        assert!(gui.shows_world(), "{screen:?}");
+    }
+    gui.mods_parent = Screen::Main;
+    assert!(!gui.shows_world());
+}
+
+#[test]
+fn get_mods_installs_the_chosen_mod() {
+    use super::*;
+    use crate::menus::{CatalogRow, CatalogState};
+    let row = |name: &str, state| CatalogRow {
+        name: name.into(),
+        version: "1.0.0".into(),
+        description: String::new(),
+        detail: String::new(),
+        state,
+    };
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::ModCatalog;
+    let install = |gui: &Gui| {
+        buttons(gui, 320., 240.)
+            .into_iter()
+            .find(|b| b.action == Action::CatalogInstall)
+            .map(|b| (b.label, b.enabled))
+            .unwrap()
+    };
+    // Nothing chosen, nothing to install.
+    assert_eq!(install(&gui), ("Install".into(), false));
+    gui.catalog = vec![
+        row("A", CatalogState::New),
+        row("B", CatalogState::Update),
+        row("C", CatalogState::Installed),
+        row("D", CatalogState::Unusable),
+    ];
+    for (chosen, expected) in [
+        (0, ("Install", true)),
+        (1, ("Update", true)),
+        (2, ("Reinstall", true)),
+        (3, ("Install", false)),
+    ] {
+        gui.catalog_selected = Some(chosen);
+        assert_eq!(
+            install(&gui),
+            (expected.0.into(), expected.1),
+            "row {chosen}"
+        );
+    }
+    // Nothing more is started while a list or a download is under way.
+    gui.catalog_selected = Some(0);
+    gui.catalog_busy = true;
+    assert_eq!(install(&gui), ("Install".into(), false));
+    let refresh = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|b| b.action == Action::CatalogRefresh)
+        .unwrap();
+    assert!(!refresh.enabled);
+    assert_eq!(
+        gui.click([160., 220.], (320, 240)),
+        Some(Action::CatalogBack)
     );
 }
 
@@ -2284,7 +2355,8 @@ fn mods_screen_ticks_and_switches() {
             ("Enable", false),
             ("Disable", false),
             ("Select all", false),
-            ("Open mods folder", true),
+            ("Open folder", true),
+            ("Get Mods...", true),
             ("Done", true),
         ])
     );
@@ -2292,11 +2364,16 @@ fn mods_screen_ticks_and_switches() {
     assert_eq!(controls[0].rect, [6., 188., 100., 20.]);
     assert_eq!(controls[1].rect, [110., 188., 100., 20.]);
     assert_eq!(controls[2].rect, [214., 188., 100., 20.]);
-    assert_eq!(controls[3].rect, [6., 212., 150., 20.]);
-    assert_eq!(controls[4].rect, [164., 212., 150., 20.]);
+    assert_eq!(controls[3].rect, [6., 212., 100., 20.]);
+    assert_eq!(controls[4].rect, [110., 212., 100., 20.]);
+    assert_eq!(controls[5].rect, [214., 212., 100., 20.]);
     assert_eq!(
         gui.click([80., 220.], (320, 240)),
         Some(Action::OpenModsFolder)
+    );
+    assert_eq!(
+        gui.click([160., 220.], (320, 240)),
+        Some(Action::OpenCatalog)
     );
     assert_eq!(gui.click([240., 220.], (320, 240)), Some(Action::ModsDone));
     assert_eq!(gui.click([20., 195.], (320, 240)), None);

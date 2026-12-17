@@ -202,6 +202,7 @@ impl Gui {
                 | Screen::DeleteWorld
                 | Screen::TexturePacks
                 | Screen::Mods
+                | Screen::ModCatalog
                 | Screen::Language
                 | Screen::Travelling
         ) || (self.screen.is_shaders() && !self.shows_world())
@@ -334,6 +335,7 @@ impl Gui {
             Screen::Singleplayer => self.draw_world_list(b, w, h),
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
             Screen::Mods => self.draw_mods(b, w, h),
+            Screen::ModCatalog => self.draw_catalog(b, w, h),
             Screen::ModControls => self.draw_mod_controls(b, w, h),
             Screen::Language => self.draw_languages(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
@@ -1092,6 +1094,36 @@ impl Gui {
         }
     }
 
+    /// Get Mods: the repository's mods, and under them what is happening or where they are from.
+    fn draw_catalog(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let l = crate::menus::Layout::catalog(w, h, self.catalog.len());
+        crate::menus::catalog(
+            b,
+            &l,
+            self.list.scrolled,
+            &self.catalog,
+            self.catalog_selected,
+        );
+        let middle = (w / 2.).floor();
+        b.center("Get Mods", middle, 16., [1.; 3]);
+        if self.catalog.is_empty() {
+            let y = ((l.top + l.bottom) / 2.).floor();
+            let empty = if self.catalog_busy {
+                "Reading the list of mods..."
+            } else {
+                "No mods to show"
+            };
+            b.center(empty, middle, y - 4., [128. / 255.; 3]);
+        }
+        let (notice, color) = match &self.catalog_notice {
+            (notice, _) if notice.is_empty() => (catalog_source(), [128. / 255.; 3]),
+            (notice, true) => (notice.clone(), [1., 0.4, 0.4]),
+            (notice, false) => (notice.clone(), [1.; 3]),
+        };
+        let notice = crate::hud::fit(&notice, b, w - 8.);
+        b.center(&notice, middle, h - 62., color);
+    }
+
     /// GuiLanguage: the list, its title, and the warning under it (or what is being
     /// fetched).
     fn draw_languages(&self, b: &mut Builder<'_>, w: f32, h: f32) {
@@ -1549,4 +1581,17 @@ fn item_option_tip(action: Action) -> Option<&'static [&'static str]> {
         ],
         _ => return None,
     })
+}
+
+/// Where the Get Mods screen's mods come from, for the line under its list.
+fn catalog_source() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use crate::mod_catalog::{BRANCH, REPOSITORY};
+        format!("From github.com/{REPOSITORY} ({BRANCH})")
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        String::new()
+    }
 }
