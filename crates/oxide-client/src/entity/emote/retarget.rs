@@ -17,11 +17,15 @@
 //!   as the fold that points the player's forearm or shin at it.
 //! - The hips' travel is scaled by leg length, so a crouch is as deep on the player.
 //!
+//! A motion of the player itself needs none of that: the bending player that Blockbench
+//! animates for Player Animation Library (`right_arm` with `right_arm_bend` under it, and no
+//! hands or feet) has this client's own bones, and is read bone for bone (`player_tracks`).
+//!
 //! Everything is worked out in the player's model axes (X to its left, Y down, Z to its back),
 //! found from the rest pose: up from the file, left from one shoulder to the other.
 
-use super::{Bone, Channel, Clip, Ease, Key, Target, Track};
-use anyhow::{Context, Result, ensure};
+use super::{Bone, Channel, Clip, Ease, Key, Target, Track, pal::player_part};
+use anyhow::{Context, Result, bail, ensure};
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use std::sync::Arc;
 
@@ -328,6 +332,185 @@ fn simplify(values: &[[f32; 3]], tolerance: f32) -> Vec<usize> {
     (0..values.len()).filter(|index| keep[*index]).collect()
 }
 
+/// A turn as a lean about a level hinge over a twist about the bone's length: `[lean, the
+/// hinge's turn, twist]` in degrees, the hinge at turn t being (cos t, 0, -sin t).
+fn lean_and_twist(turn: Quat) -> [f32; 3] {
+    let twist = Quat::from_xyzw(0., turn.y, 0., turn.w);
+    let twist = if twist.length_squared() > 1e-12 {
+        twist.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    let (axis, lean) = (turn * twist.inverse()).to_axis_angle();
+    let (twist_axis, twist_angle) = twist.to_axis_angle();
+    [
+        lean.to_degrees(),
+        (-axis.z).atan2(axis.x).to_degrees(),
+        (twist_angle * twist_axis.y.signum()).to_degrees(),
+    ]
+}
+
+/// The turn of a bone's folded half against the rest of it, as that bone's bend. The hinge
+/// is kept within a quarter turn of straight across, so a fold the unnatural way is a
+/// negative one.
+pub(super) fn fold(bone: Bone, turn: Quat) -> [f32; 3] {
+    let [lean, mut hinge, mut twist] = lean_and_twist(turn.normalize());
+    if twist.abs() > 180. {
+        twist -= 360. * twist.signum();
+    }
+    // Hardly a fold: its hinge is anyone's guess.
+    if lean < 0.01 {
+        return [0., 0., twist];
+    }
+    // A forearm folds toward the front, a shin and the chest the other way about.
+    let mut angle = match bone {
+        Bone::RightArm | Bone::LeftArm => -lean,
+        _ => lean,
+    };
+    if hinge.abs() > 90.01 {
+        hinge -= 180. * hinge.signum();
+        angle = -angle;
+    }
+    [angle, hinge, twist]
+}
+
+/// The turn from a motion's world to the player's model (X to its left, Y down, Z to its
+/// back), from which way is up and where the right and the left shoulder rest.
+fn model_axes(up: Vec3, right: Vec3, left: Vec3) -> Result<Mat3> {
+    let up = up.normalize_or_zero();
+    ensure!(up != Vec3::ZERO, "the motion does not say which way is up");
+    let across = left - right;
+    let left = (across - up * across.dot(up)).normalize_or_zero();
+    ensure!(
+        left != Vec3::ZERO,
+        "the skeleton's shoulders are on top of one another"
+    );
+    let forward = left.cross(up);
+    Ok(Mat3::from_cols(left, -up, -forward).transpose())
+}
+
+/// Adds the track of these values, one a tick, unless they never leave rest.
+fn add_track(
+    tracks: &mut Vec<Track>,
+    bone: Bone,
+    channel: Channel,
+    values: &[[f32; 3]],
+    tolerance: f32,
+) {
+    let rest = channel.rest();
+    if values
+        .iter()
+        .all(|value| (0..3).all(|axis| (value[axis] - rest[axis]).abs() <= tolerance))
+    {
+        return;
+    }
+    let keys = simplify(values, tolerance)
+        .into_iter()
+        .map(|index| Key {
+            tick: index as f32,
+            value: values[index].map(|v| (v * 100.).round() / 100.),
+            ease: Ease::Linear,
+        })
+        .collect();
+    tracks.push(Track {
+        target: Target::Bone(bone),
+        channel,
+        keys,
+    });
+}
+
+/// The joints of the player's own skeleton: each bone's, and that of its folded half.
+type Player = [(Bone, Option<usize>, Option<usize>); super::BONES];
+
+/// The player's own bones, if that is what the skeleton is: it has every limb, each with its
+/// folded half.
+fn find_player(joints: &[Joint]) -> Option<Player> {
+    let find = |part: (Bone, bool)| {
+        joints
+            .iter()
+            .enumerate()
+            .filter(|(_, joint)| player_part(&joint.name) == Some(part))
+            .min_by_key(|(index, _)| depth(joints, *index))
+            .map(|(index, _)| index)
+    };
+    let player = Bone::ALL.map(|bone| {
+        let joint = find((bone, false));
+        // A half counts only where it hangs from its own bone.
+        let half =
+            find((bone, true)).filter(|half| joint.is_some() && joints[*half].parent == joint);
+        (bone, joint, half)
+    });
+    player
+        .iter()
+        .all(|(bone, _, half)| {
+            matches!(bone, Bone::Root | Bone::Head | Bone::Torso) || half.is_some()
+        })
+        .then_some(player)
+}
+
+/// The tracks of a motion of the player itself: each bone's turn and offset since rest,
+/// against the joint it hangs from, and its folded half's turn against it.
+fn player_tracks(motion: &Motion, player: &Player) -> Result<Vec<Track>> {
+    let rest = |joint: usize| position(&motion.rest[joint]);
+    let joint_of = |bone: Bone| player[bone as usize].1.context("a limb is missing");
+    let to_model = model_axes(
+        motion.up,
+        rest(joint_of(Bone::RightArm)?),
+        rest(joint_of(Bone::LeftArm)?),
+    )?;
+    // A leg's halves are 6 pixels each.
+    let (_, Some(hip), Some(knee)) = player[Bone::RightLeg as usize] else {
+        bail!("a leg is missing");
+    };
+    let thigh = (rest(knee) - rest(hip)).length();
+    ensure!(thigh > 1e-6, "the skeleton's legs have no length");
+    let pixels = 6. / thigh;
+
+    let since_rest = |frame: &[Mat4], joint: Option<usize>| {
+        joint.map_or(Mat3::IDENTITY, |joint| {
+            to_model
+                * turn(&frame[joint])
+                * turn(&motion.rest[joint]).transpose()
+                * to_model.transpose()
+        })
+    };
+    // Where a joint is from the one it hangs from, in the player's axes.
+    let from_parent = |pose: &[Mat4], joint: usize| {
+        let parent = motion.joints[joint]
+            .parent
+            .map_or(Vec3::ZERO, |parent| position(&pose[parent]));
+        to_model * (position(&pose[joint]) - parent)
+    };
+    let mut tracks = Vec::new();
+    for &(bone, joint, half) in player {
+        let Some(joint) = joint else {
+            continue;
+        };
+        let mut rot = Vec::with_capacity(motion.frames.len());
+        let mut pos = Vec::with_capacity(motion.frames.len());
+        let mut bend = Vec::with_capacity(motion.frames.len());
+        for frame in &motion.frames {
+            let own = since_rest(frame, Some(joint));
+            let parent = since_rest(frame, motion.joints[joint].parent).transpose();
+            rot.push(angles(parent * own));
+            let moved = parent * from_parent(frame, joint) - from_parent(&motion.rest, joint);
+            pos.push((moved * pixels).to_array());
+            if half.is_some() {
+                let turned = own.transpose() * since_rest(frame, half);
+                bend.push(fold(bone, Quat::from_mat3(&turned)));
+            }
+        }
+        unwrap(&mut rot, 0..3);
+        unwrap(&mut bend, 2..3);
+        steady_folds(&mut bend);
+        // Keyed by hand for this very body: nothing to smooth, and little to leave out.
+        add_track(&mut tracks, bone, Channel::Rot, &rot, 0.1);
+        add_track(&mut tracks, bone, Channel::Pos, &pos, 0.02);
+        add_track(&mut tracks, bone, Channel::Bend, &bend, 0.1);
+    }
+    Ok(tracks)
+}
+
 /// Fits `motion` to the player, as a clip named `name` filed under `id`.
 pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
     let joints = &motion.joints;
@@ -343,21 +526,54 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
         motion.frames.len() >= 2,
         "the motion has less than two moments"
     );
-    let rig = find_rig(joints)?;
+    let tracks = match find_player(joints) {
+        Some(player) => player_tracks(motion, &player)?,
+        None => fitted_tracks(motion)?,
+    };
+    ensure!(!tracks.is_empty(), "the motion does not move the skeleton");
+
+    // A motion that ends as it began comes round again.
+    let length = (motion.frames.len() - 1) as f32;
+    let mut clip = Clip {
+        id: id.to_owned(),
+        name: super::display_name(name),
+        length,
+        looping: false,
+        loop_start: 0.,
+        hold: false,
+        replay: false,
+        particles: Vec::new(),
+        first_person: super::FirstPerson::No,
+        fade_in: 3.,
+        fade_out: 4.,
+        cancel_on_move: true,
+        // The motion has the head where it wants it.
+        head_follows_look: false,
+        tracks,
+        models: Vec::new(),
+        source: Arc::from(""),
+    };
+    let (first, last) = (clip.sample(0.), clip.sample(length));
+    clip.looping = first.iter().zip(&last).all(|(a, b)| {
+        let near = |a: Option<[f32; 3]>, b: Option<[f32; 3]>, within: f32| {
+            let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= within)
+        };
+        near(a.rot, b.rot, 0.2) && near(a.pos, b.pos, 1.) && near(a.bend, b.bend, 0.3)
+    });
+    clip.source = Arc::from(clip.to_json(true));
+    Ok(clip)
+}
+
+/// The tracks of another skeleton's motion, fitted to the player as the top of this file
+/// tells.
+fn fitted_tracks(motion: &Motion) -> Result<Vec<Track>> {
+    let rig = find_rig(&motion.joints)?;
     let rest = |joint: usize| position(&motion.rest[joint]);
 
     // The player's axes in the motion's world, from the rest pose.
     let up = motion.up.normalize_or_zero();
-    ensure!(up != Vec3::ZERO, "the motion does not say which way is up");
-    let across = rest(rig.arms[1].upper) - rest(rig.arms[0].upper);
-    let left = (across - up * across.dot(up)).normalize_or_zero();
-    ensure!(
-        left != Vec3::ZERO,
-        "the skeleton's shoulders are on top of one another"
-    );
-    let forward = left.cross(up);
-    // World to the player's model: X to its left, Y down, Z to its back.
-    let to_model = Mat3::from_cols(left, -up, -forward).transpose();
+    let to_model = model_axes(up, rest(rig.arms[0].upper), rest(rig.arms[1].upper))?;
     // A joint's turn since rest, seen in the player's axes.
     let rest_turns: Vec<Mat3> = motion.rest.iter().map(turn).collect();
     let since_rest = |frame: &[Mat4], joint: usize| {
@@ -411,20 +627,7 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
 
         // The chest over the hips: a twist about the spine, then a lean about a level hinge.
         let over = Quat::from_mat3(&(hips.transpose() * chest)).normalize();
-        let twist = Quat::from_xyzw(0., over.y, 0., over.w);
-        let twist = if twist.length_squared() > 1e-12 {
-            twist.normalize()
-        } else {
-            Quat::IDENTITY
-        };
-        let (axis, lean) = (over * twist.inverse()).to_axis_angle();
-        let (twist_axis, twist_angle) = twist.to_axis_angle();
-        // The hinge at turn t is (cos t, 0, -sin t).
-        waist[index] = [
-            lean.to_degrees(),
-            (-axis.z).atan2(axis.x).to_degrees(),
-            (twist_angle * twist_axis.y.signum()).to_degrees(),
-        ];
+        waist[index] = lean_and_twist(over);
         if let Some(joint) = rig.head {
             head[index] = angles(chest.transpose() * since_rest(frame, joint));
         }
@@ -464,27 +667,7 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
             _ => {}
         }
         smooth(&mut values);
-        // A track that never leaves rest says nothing.
-        let rest = channel.rest();
-        if values
-            .iter()
-            .all(|value| (0..3).all(|axis| (value[axis] - rest[axis]).abs() <= tolerance))
-        {
-            return;
-        }
-        let keys = simplify(&values, tolerance)
-            .into_iter()
-            .map(|index| Key {
-                tick: index as f32,
-                value: values[index].map(|v| (v * 100.).round() / 100.),
-                ease: Ease::Linear,
-            })
-            .collect();
-        tracks.push(Track {
-            target: Target::Bone(bone),
-            channel,
-            keys,
-        });
+        add_track(&mut tracks, bone, channel, &values, tolerance);
     };
     let [right_arm, left_arm, right_leg, left_leg] = limb_rot;
     let [right_elbow, left_elbow, right_knee, left_knee] = limb_bend;
@@ -503,39 +686,7 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
         track(bone, Channel::Rot, rot, 0.6);
         track(bone, Channel::Bend, bend, 0.6);
     }
-    ensure!(!tracks.is_empty(), "the motion does not move the skeleton");
-
-    // A motion that ends as it began comes round again.
-    let length = (count - 1) as f32;
-    let mut clip = Clip {
-        id: id.to_owned(),
-        name: super::display_name(name),
-        length,
-        looping: false,
-        loop_start: 0.,
-        hold: false,
-        replay: false,
-        particles: Vec::new(),
-        first_person: super::FirstPerson::No,
-        fade_in: 3.,
-        fade_out: 4.,
-        cancel_on_move: true,
-        // The motion has the head where it wants it.
-        head_follows_look: false,
-        tracks,
-        models: Vec::new(),
-        source: Arc::from(""),
-    };
-    let (first, last) = (clip.sample(0.), clip.sample(length));
-    clip.looping = first.iter().zip(&last).all(|(a, b)| {
-        let near = |a: Option<[f32; 3]>, b: Option<[f32; 3]>, within: f32| {
-            let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
-            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= within)
-        };
-        near(a.rot, b.rot, 0.2) && near(a.pos, b.pos, 1.) && near(a.bend, b.bend, 0.3)
-    });
-    clip.source = Arc::from(clip.to_json(true));
-    Ok(clip)
+    Ok(tracks)
 }
 
 #[cfg(test)]

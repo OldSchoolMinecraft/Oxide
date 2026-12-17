@@ -86,7 +86,9 @@ or right click an empty slot for a new one. In the editor:
   `.glb` (binary glTF; its first animation) put in the `emotes` folder, or dropped on the
   window. The skeleton's joints are found by name
   (Unreal, Mixamo, 3ds Max Biped and Blender-style names are known) and its motion is refitted to the
-  player's proportions and bends. **Blend end to start**, under **Clip**, closes a motion that
+  player's proportions and bends. Blockbench's own bending player (`right_arm` with
+  `right_arm_bend` under it) is read as it is, but export it as animation JSON where you can:
+  Blockbench can write an `.fbx` with the motion missing. **Blend end to start**, under **Clip**, closes a motion that
   does not quite loop.
 
 Emotes are saved as `.json` files in the `emotes` folder of the client's data folder, and files

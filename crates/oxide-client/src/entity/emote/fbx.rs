@@ -437,6 +437,8 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
     }
 
     let mut curves: Vec<Curve> = Vec::new();
+    // Curves of which a key's time or value is no number, as a failed export leaves them.
+    let (mut listed, mut broken) = (0, 0);
     let mut curve_of: HashMap<i64, usize> = HashMap::new();
     for curve in objects.all("AnimationCurve") {
         let (Some(id), Some(times), Some(values)) = (
@@ -456,9 +458,13 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
             .map(|time| time / TIME)
             .collect();
         let values = values.numbers()?;
+        listed += 1;
+        if !times.iter().chain(&values).all(|value| value.is_finite()) {
+            broken += 1;
+            continue;
+        }
         if times.is_empty()
             || times.len() != values.len()
-            || !values.iter().all(|value| value.is_finite())
             || !times.windows(2).all(|pair| pair[0] <= pair[1])
         {
             continue;
@@ -466,6 +472,16 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
         curve_of.insert(id, curves.len());
         curves.push(Curve { times, values });
     }
+    // What is left may still be a motion; if none of it moves, the motion was in the rest.
+    ensure!(
+        broken == 0
+            || curves
+                .iter()
+                .any(|curve| curve.values.iter().any(|value| *value != curve.values[0])),
+        "the animation was lost when the file was exported: {broken} of its {listed} curves \
+         hold no numbers. If it was made in Blockbench, use Animation > Export Animations and \
+         put that .json in the emotes folder instead"
+    );
     let curve_nodes: std::collections::HashSet<i64> = objects
         .all("AnimationCurveNode")
         .filter_map(Node::id)

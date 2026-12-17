@@ -22,6 +22,9 @@
 //!   folds with a negative angle and a knee with a positive one. Here every natural fold is
 //!   positive, so an arm's and the torso's change sign. Its other two numbers, where a file
 //!   has them, lean the fold to the side (the hinge's turn here) and twist the lower half.
+//! - Blockbench's bending player has the folded halves as bones of their own, under the
+//!   others (`right_arm_bend`, `torso_bend`): the rotation of one is its bone's bend here, the
+//!   turn of the half itself. What else such a bone does has no like here.
 //! - The head's rotation there replaces where the player looks.
 //! - `"loop": "hold_on_last_frame"` is a clip that holds here, and is walked about with.
 //! - An easing there shapes the way into its keyframe, as here; the named curves become the
@@ -37,6 +40,7 @@
 //! out, as are sounds and particles.
 
 use super::*;
+use glam::{EulerRot, Quat};
 
 pub(super) mod molang;
 
@@ -99,6 +103,20 @@ fn bone_named(name: &str) -> Option<Bone> {
         "left_leg" => Bone::LeftLeg,
         _ => return None,
     })
+}
+
+/// The player's bone a name means, and whether it is that bone's folded half
+/// (`right_arm_bend`).
+pub(super) fn player_part(name: &str) -> Option<(Bone, bool)> {
+    let half = name
+        .strip_suffix("_bend")
+        .or_else(|| name.strip_suffix("Bend"));
+    match half {
+        Some(whole) => bone_named(whole)
+            .filter(|bone| Channel::Bend.fits(Target::Bone(*bone)))
+            .map(|bone| (bone, true)),
+        None => bone_named(name).map(|bone| (bone, false)),
+    }
 }
 
 /// A number, or text that is one or a Molang expression.
@@ -248,9 +266,31 @@ fn frames(keys: &Value, channel: Channel) -> Result<Vec<Frame>> {
     Ok(frames)
 }
 
+/// Where a channel's values come from, which says how they are read.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    /// The bone's own channel.
+    Bone,
+    /// The rotation of its folded half, a bone of its own in the file: a bend here.
+    Half,
+}
+
 /// A value of the file in this client's terms.
-fn converted(bone: Target, channel: Channel, [x, y, z]: [f32; 3]) -> [f32; 3] {
+fn converted(bone: Target, channel: Channel, from: Source, [x, y, z]: [f32; 3]) -> [f32; 3] {
     let value = match channel {
+        Channel::Bend if from == Source::Half => {
+            let Target::Bone(bone) = bone else {
+                unreachable!("only the player's bones have halves");
+            };
+            if (y, z) == (0., 0.) {
+                // A plain fold, which may be more than half a turn.
+                let arm = matches!(bone, Bone::RightArm | Bone::LeftArm);
+                [if arm { -x } else { x }, 0., 0.]
+            } else {
+                let [x, y, z] = [x, y, z].map(f32::to_radians);
+                super::retarget::fold(bone, Quat::from_euler(EulerRot::ZYX, z, y, x))
+            }
+        }
         Channel::Pos => [x, -y, z],
         Channel::Bend => {
             // The fold's own angle, the natural way positive; its lean to the side turns the
@@ -347,7 +387,7 @@ fn value_at(frames: &[Frame], tick: f32) -> [f32; 3] {
 
 /// The keys of a track: the keyframes as they are where this client's own curves will do,
 /// or else the channel sampled once a tick as far as `length`.
-fn keys(frames: &[Frame], bone: Target, channel: Channel, length: f32) -> Vec<Key> {
+fn keys(frames: &[Frame], bone: Target, channel: Channel, from: Source, length: f32) -> Vec<Key> {
     let moving = frames
         .iter()
         .any(|frame| frame.value.iter().any(|value| !value.is_constant()));
@@ -360,7 +400,7 @@ fn keys(frames: &[Frame], bone: Target, channel: Channel, length: f32) -> Vec<Ke
             .iter()
             .map(|frame| Key {
                 tick: frame.tick,
-                value: converted(bone, channel, frame.at(frame.tick)),
+                value: converted(bone, channel, from, frame.at(frame.tick)),
                 ease: match frame.curve {
                     Curve::Ease(ease) => ease,
                     _ => Ease::Linear,
@@ -386,7 +426,7 @@ fn keys(frames: &[Frame], bone: Target, channel: Channel, length: f32) -> Vec<Ke
         .into_iter()
         .map(|tick| Key {
             tick,
-            value: converted(bone, channel, value_at(frames, tick)),
+            value: converted(bone, channel, from, value_at(frames, tick)),
             ease: Ease::Linear,
         })
         .collect();
@@ -504,40 +544,47 @@ fn animation_clip(
     files: &dyn ModelFiles,
 ) -> Result<Clip> {
     // The channels there are, before any is laid out: the clip's length is theirs too.
-    let mut channels: Vec<(Target, Channel, Vec<Frame>)> = Vec::new();
+    let mut channels: Vec<(Target, Channel, Source, Vec<Frame>)> = Vec::new();
     let mut models: Vec<Attached> = Vec::new();
     for (name, bone_channels) in animation["bones"].as_object().context("has no bones")? {
         // One of the player's bones, or one of a model's in the models folder.
-        let target = match bone_named(name) {
-            Some(bone) => Target::Bone(bone),
+        let (target, half) = match player_part(name) {
+            Some((bone, half)) => (Target::Bone(bone), half),
             None => match model_with(name, id, &mut models, files) {
-                Some(target) => target,
+                Some(target) => (target, false),
                 None => continue,
             },
         };
-        for (field, channel) in [
-            ("rotation", Channel::Rot),
-            ("position", Channel::Pos),
-            ("bend", Channel::Bend),
-            ("scale", Channel::Scale),
-        ] {
+        let fields: &[(&str, Channel, Source)] = if half {
+            &[("rotation", Channel::Bend, Source::Half)]
+        } else {
+            &[
+                ("rotation", Channel::Rot, Source::Bone),
+                ("position", Channel::Pos, Source::Bone),
+                ("bend", Channel::Bend, Source::Bone),
+                ("scale", Channel::Scale, Source::Bone),
+            ]
+        };
+        for &(field, channel, from) in fields {
             if bone_channels[field].is_null() || !channel.fits(target) {
                 continue;
             }
-            let frames = frames(&bone_channels[field], channel)
-                .with_context(|| format!("{name}'s {field}"))?;
+            // A half's rotation is three numbers as any rotation is.
+            let kind = if half { Channel::Rot } else { channel };
+            let frames =
+                frames(&bone_channels[field], kind).with_context(|| format!("{name}'s {field}"))?;
             let known = channels
                 .iter()
-                .any(|(t, c, _)| (*t, *c) == (target, channel));
+                .any(|(t, c, _, _)| (*t, *c) == (target, channel));
             if !frames.is_empty() && !known {
-                channels.push((target, channel, frames));
+                channels.push((target, channel, from, frames));
             }
         }
     }
     ensure!(!channels.is_empty(), "moves no part this client knows");
     let last = channels
         .iter()
-        .filter_map(|(_, _, frames)| frames.last())
+        .filter_map(|(_, _, _, frames)| frames.last())
         .fold(0_f32, |last, frame| last.max(frame.tick));
     let length = match animation["animation_length"].as_f64() {
         Some(seconds) => seconds as f32 * TICKS_PER_SECOND,
@@ -549,7 +596,7 @@ fn animation_clip(
     let length = length.max(last).max(1.);
 
     // In this client's order of bones, as its own clips are written.
-    channels.sort_by_key(|(target, channel, _)| {
+    channels.sort_by_key(|(target, channel, _, _)| {
         let place = match target {
             Target::Bone(bone) => (0, *bone as usize, 0),
             Target::Model(model) => (1, *model, 0),
@@ -559,10 +606,10 @@ fn animation_clip(
     });
     let tracks: Vec<Track> = channels
         .iter()
-        .map(|(target, channel, frames)| Track {
+        .map(|(target, channel, from, frames)| Track {
             target: *target,
             channel: *channel,
-            keys: keys(frames, *target, *channel, length),
+            keys: keys(frames, *target, *channel, *from, length),
         })
         .collect();
 

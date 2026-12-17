@@ -190,6 +190,11 @@ fn connection(wide: bool, kind: &str, child: i64, parent: i64, property: Option<
 /// Two bones, the second two units up the first, which stands one unit up and turns a
 /// quarter about Z over one second. The skin says the second rests somewhere of its own.
 pub(crate) fn two_bones(version: u32, deflate: bool) -> Vec<u8> {
+    two_bones_turning(version, deflate, [0., 90.])
+}
+
+/// `two_bones` with the two values the turn's curve has.
+fn two_bones_turning(version: u32, deflate: bool, turn: [f64; 2]) -> Vec<u8> {
     let wide = version >= 7500;
     let settings = node(
         wide,
@@ -231,7 +236,7 @@ pub(crate) fn two_bones(version: u32, deflate: bool) -> Vec<u8> {
             node(
                 wide,
                 "KeyValueFloat",
-                &[array(b'f', &[0., 90.], deflate)],
+                &[array(b'f', &turn, deflate)],
                 &[],
                 0,
             ),
@@ -375,6 +380,18 @@ fn files_that_are_not_fbx_animations_are_refused() {
     let error = format!("{:#}", crate::emote::import("x", "X", &file).unwrap_err());
     assert!(
         error.contains("FBX file") && error.contains("arm"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_export_that_lost_its_motion_says_so() {
+    // Blockbench has written files whose keys are all NaN: the motion is not in the file,
+    // whatever the skeleton.
+    let file = two_bones_turning(7300, true, [f64::NAN, f64::NAN]);
+    let error = format!("{:#}", read(&file, 20.).unwrap_err());
+    assert!(
+        error.contains("lost when the file was exported") && error.contains("1 of its 1 curves"),
         "{error}"
     );
 }

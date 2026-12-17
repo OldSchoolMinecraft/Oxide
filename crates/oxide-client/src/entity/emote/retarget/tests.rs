@@ -349,3 +349,96 @@ fn smoothing_takes_out_a_shake_and_keeps_the_ends() {
     smooth(&mut climb);
     assert_eq!(climb, before);
 }
+
+/// Blockbench's bending player at rest, as it exports it: 6.25 units to the pixel, facing
+/// -Z with its left at -X, every part loose but for the halves under their own.
+fn player() -> (Vec<Joint>, Vec<Vec3>) {
+    let listed: [(&str, Option<usize>, [f32; 3]); 12] = [
+        ("torso", None, [0., 150., 0.]),
+        ("torso_bend", Some(0), [0., 112.5, 0.]),
+        ("head", None, [0., 150., 0.]),
+        ("right_arm", None, [31.25, 137.5, 0.]),
+        ("right_arm_bend", Some(3), [31.25, 112.5, 0.]),
+        ("right_item", Some(4), [37.5, 75., -12.5]),
+        ("left_arm", None, [-31.25, 137.5, 0.]),
+        ("left_arm_bend", Some(6), [-31.25, 112.5, 0.]),
+        ("right_leg", None, [12.5, 75., 0.]),
+        ("right_leg_bend", Some(8), [12.5, 37.5, 0.]),
+        ("left_leg", None, [-12.5, 75., 0.]),
+        ("left_leg_bend", Some(10), [-12.5, 37.5, 0.]),
+    ];
+    (
+        listed
+            .iter()
+            .map(|(name, parent, _)| Joint {
+                name: (*name).to_owned(),
+                parent: *parent,
+            })
+            .collect(),
+        listed.iter().map(|(_, _, at)| Vec3::from(*at)).collect(),
+    )
+}
+
+#[test]
+fn the_players_own_skeleton_is_read_bone_for_bone() {
+    let (joints, rest) = player();
+    // Each joint's own turn and offset, in the file's world, carried down to its children.
+    let posed = |moves: &[(&str, Quat, Vec3)]| -> Vec<Mat4> {
+        let mut frame: Vec<Mat4> = Vec::new();
+        for (index, joint) in joints.iter().enumerate() {
+            let (parent, from) = joint
+                .parent
+                .map_or((Mat4::IDENTITY, Vec3::ZERO), |p| (frame[p], rest[p]));
+            let (turn, offset) = moves
+                .iter()
+                .find(|(name, _, _)| *name == joint.name)
+                .map_or((Quat::IDENTITY, Vec3::ZERO), |(_, turn, offset)| {
+                    (*turn, *offset)
+                });
+            frame.push(parent * Mat4::from_rotation_translation(turn, rest[index] - from + offset));
+        }
+        frame
+    };
+    // About +X here a part turns the other way from the model's, whose X and Y are reversed.
+    let pitch = |degrees: f32| Quat::from_rotation_x(-degrees.to_radians());
+    let still = posed(&[]);
+    let raised = posed(&[
+        ("right_arm", pitch(-90.), Vec3::Y * 6.25),
+        ("right_arm_bend", pitch(-30.), Vec3::ZERO),
+        ("right_leg_bend", pitch(25.), Vec3::ZERO),
+        ("torso_bend", pitch(20.), Vec3::ZERO),
+        (
+            "left_arm_bend",
+            Quat::from_rotation_z(40_f32.to_radians()),
+            Vec3::ZERO,
+        ),
+    ]);
+    let motion = Motion {
+        joints: player().0,
+        rest: pose(&rest),
+        frames: vec![still.clone(), raised.clone(), raised],
+        up: Vec3::Y,
+    };
+    let clip = retarget(&motion, "test", "Test").unwrap();
+    // The arm is lifted forward and a pixel up, and its elbow, the knee and the waist fold
+    // the natural way; there is no smoothing between one tick and the next.
+    let at = |bone, channel| value(&clip, bone, channel, 1.);
+    assert!(near(at(Bone::RightArm, Channel::Rot), [-90., 0., 0.]));
+    assert!(near(at(Bone::RightArm, Channel::Pos), [0., -1., 0.]));
+    assert!(near(at(Bone::RightArm, Channel::Bend), [30., 0., 0.]));
+    assert!(near(at(Bone::RightLeg, Channel::Bend), [25., 0., 0.]));
+    assert!(near(at(Bone::Torso, Channel::Bend), [20., 0., 0.]));
+    // An elbow folded to the side is the same fold with its hinge turned a quarter.
+    let [angle, hinge, twist] = at(Bone::LeftArm, Channel::Bend);
+    assert!((angle.abs() - 40.).abs() < 0.05 && (hinge.abs() - 90.).abs() < 0.05);
+    assert!(twist.abs() < 0.05);
+    assert_eq!(value(&clip, Bone::RightArm, Channel::Rot, 0.), [0.; 3]);
+    assert_eq!(clip.tracks().len(), 6);
+
+    // Without the halves it is no such skeleton, and the missing bone is named.
+    let (mut joints, _) = player();
+    joints[4].name = "whatever".into();
+    let motion = Motion { joints, ..motion };
+    let error = format!("{:#}", retarget(&motion, "x", "X").unwrap_err());
+    assert!(error.contains("no right arm lower bone"), "{error}");
+}

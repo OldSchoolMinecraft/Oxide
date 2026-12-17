@@ -1292,3 +1292,43 @@ fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
     let again = Clip::parse("smoking", &clip.to_json(true)).unwrap();
     assert_eq!(again.particles, clip.particles);
 }
+
+#[test]
+fn the_folded_halves_of_blockbenchs_player_are_bends() {
+    let text = r#"{"format_version": "1.8.0", "animations": {"Triumph": {
+        "animation_length": 0.9583,
+        "bones": {
+            "torso_bend": {"rotation": {"0.0": [0, 0, 0], "0.5": [20, 0, 0]},
+                           "scale": {"0.5": [1, 1.1, 1]}},
+            "right_arm": {"rotation": {"0.0": [0, 0, 0], "0.5": [-135, 0, 0]}},
+            "right_arm_bend": {"rotation": {"0.0": [0, 0, 0], "0.5": [-30, 0, 0]},
+                               "position": {"0.0": [0, 0, 0]}},
+            "left_arm_bend": {"rotation": {"0.5": [-30, 20, 40]}},
+            "right_leg_bend": {"rotation": {"0.5": [25, 0, 0]}},
+            "left_leg_bend": {"rotation": [0, 0, 0], "scale": 1},
+            "head_bend": {"rotation": [50, 0, 0]},
+            "right_item": {"rotation": {"0.5": [47.5, 0, 0]}}
+        }
+    }}}"#;
+    let clip = Clip::parse("triumph", text).unwrap();
+    let bend = |bone: Bone| clip.value_at(Target::Bone(bone), Channel::Bend, 10.);
+    // The turn is the half's own: a forearm's is negative to the front, a shin's positive to
+    // the back and the chest's positive for a bow. All three are natural folds here.
+    assert_eq!(bend(Bone::RightArm), [30., 0., 0.]);
+    assert_eq!(bend(Bone::RightLeg), [25., 0., 0.]);
+    assert_eq!(bend(Bone::Torso), [20., 0., 0.]);
+    assert_eq!(
+        clip.value_at(Target::Bone(Bone::RightArm), Channel::Bend, 5.),
+        [15., 0., 0.]
+    );
+    // A turn about more than one axis comes out the same turn, as the player model folds a
+    // forearm: a twist about its length, then back about its hinge.
+    let [angle, hinge, twist] = bend(Bone::LeftArm).map(f32::to_radians);
+    let axis = glam::Vec3::new(hinge.cos(), 0., -hinge.sin());
+    let drawn = glam::Quat::from_axis_angle(axis, -angle) * glam::Quat::from_rotation_y(twist);
+    let [x, y, z] = [-30_f32, 20., 40.].map(f32::to_radians);
+    let filed = glam::Quat::from_euler(glam::EulerRot::ZYX, z, y, x);
+    assert!(drawn.dot(filed).abs() > 0.99999, "{drawn:?} {filed:?}");
+    // The halves' other channels, the items and a head that folds have no like here.
+    assert_eq!(clip.tracks().len(), 6);
+}
