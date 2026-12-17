@@ -18,21 +18,21 @@ fn players() -> Vec<ListedPlayer> {
     ]
 }
 
-/// An Oxide player's line has the mark before their name, a space between, whatever the
-/// server's chat format is; their colour codes stay where they were.
+/// An Oxide player's line starts with the mark and a space, before the rank and the name,
+/// whatever the server's chat format is; its colour codes stay where they were.
 #[test]
 fn an_oxide_players_line_is_marked_before_their_name() {
     let players = players();
     let marked = |line: &str| mark_oxide_sender(line, &players);
-    assert_eq!(marked("<Alice> hi"), "<\u{e000} Alice> hi");
-    assert_eq!(marked("<alice> hi"), "<\u{e000} alice> hi", "in any case");
+    assert_eq!(marked("<Alice> hi"), "\u{e000} <Alice> hi");
+    assert_eq!(marked("<alice> hi"), "\u{e000} <alice> hi", "in any case");
     assert_eq!(
         marked("\u{a7}7[Admin] \u{a7}cAlice\u{a7}f: hello"),
-        "\u{a7}7[Admin] \u{a7}c\u{e000} Alice\u{a7}f: hello"
+        "\u{e000} \u{a7}7[Admin] \u{a7}cAlice\u{a7}f: hello"
     );
     // By the name chat shows for them, a nickname without its colours.
-    assert_eq!(marked("<~Caz> yo"), "<\u{e000} ~Caz> yo");
-    assert_eq!(marked("[12:30] <Alice> hi"), "[12:30] <\u{e000} Alice> hi");
+    assert_eq!(marked("<~Caz> yo"), "\u{e000} <~Caz> yo");
+    assert_eq!(marked("[12:30] <Alice> hi"), "\u{e000} [12:30] <Alice> hi");
 }
 
 /// Only the sender, and only one on Oxide: not another player's line, not a name in the
@@ -71,6 +71,6 @@ fn a_mark_from_the_server_is_taken_out() {
     );
     assert_eq!(
         mark_oxide_sender("<Alice\u{e000}> hi", &players),
-        "<\u{e000} Alice> hi"
+        "\u{e000} <Alice> hi"
     );
 }

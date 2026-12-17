@@ -2969,11 +2969,11 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
     let now = Instant::now();
     let chat = VecDeque::from([
         (
-            format!("\u{a7}7[Admin] \u{a7}c{OXIDE_MARK} Leo\u{a7}f: and it fades with its line"),
+            format!("{OXIDE_MARK} \u{a7}7[Admin] \u{a7}cLeo\u{a7}f: and it fades with its line"),
             now - Duration::from_millis(9500),
         ),
         ("<Notch> no mark for another client".to_owned(), now),
-        (format!("<{OXIDE_MARK} Alice> the omega is white"), now),
+        (format!("{OXIDE_MARK} <Alice> the omega is white"), now),
     ]);
     let mut capture = |hud: &Hud, name: &str| -> Result<image::RgbaImage> {
         let (mut ui, _, window) = hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);

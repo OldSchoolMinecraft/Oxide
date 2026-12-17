@@ -4120,8 +4120,8 @@ fn the_player_list_falls_back_to_the_players_in_view() -> Result<()> {
     assert_eq!(listed(&session), (in_view, false), "no channel, no list");
 
     for (line, shown) in [
-        ("<Alice> hi", "<\u{e000} Alice> hi"),
-        ("<Me> my own", "<\u{e000} Me> my own"),
+        ("<Alice> hi", "\u{e000} <Alice> hi"),
+        ("<Me> my own", "\u{e000} <Me> my own"),
         ("<Bob> Alice: hi", "<Bob> Alice: hi"),
         ("\u{e000}<Bob> hi", "<Bob> hi"),
     ] {

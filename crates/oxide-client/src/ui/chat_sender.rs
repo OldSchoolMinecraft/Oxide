@@ -1,6 +1,7 @@
 //! Who a chat line is from, as far as the line itself says: a Beta server sends chat as plain
 //! text, so the sender is found by their name in it. A player on the Oxide client has the Oxide
-//! mark ([`OXIDE_MARK`], an omega) before their name in their lines, as on their nameplate.
+//! mark ([`OXIDE_MARK`], an omega) at the start of their lines, before any rank the server puts
+//! before their name, as it is before their head in the tab list.
 
 use crate::{chat_links::plain, hud::OXIDE_MARK, hydra_flags::ListedPlayer};
 
@@ -8,17 +9,15 @@ use crate::{chat_links::plain, hud::OXIDE_MARK, hydra_flags::ListedPlayer};
 /// name. A line whose first `> ` or `: ` comes later says no sender.
 const MAX_HEAD: usize = 64;
 
-/// `message` with the Oxide mark and a space before its sender's name when the sender is one of
-/// `players` who is on the Oxide client; otherwise as it came. A mark the server put in a line is
-/// taken out first, so the only mark in a line is this one.
+/// `message` with the Oxide mark and a space at its start, before the sender's rank and name,
+/// when the sender is one of `players` who is on the Oxide client; otherwise as it came. A mark
+/// the server put in a line is taken out first, so the only mark in a line is this one.
 pub fn mark_oxide_sender(message: &str, players: &[ListedPlayer]) -> String {
-    let mut message: String = message.chars().filter(|&c| c != OXIDE_MARK).collect();
-    if let Some((at, player)) = sender(&message, players)
-        && player.oxide()
-    {
-        message.insert_str(at, &format!("{OXIDE_MARK} "));
+    let message: String = message.chars().filter(|&c| c != OXIDE_MARK).collect();
+    match sender(&message, players) {
+        Some((_, player)) if player.oxide() => format!("{OXIDE_MARK} {message}"),
+        _ => message,
     }
-    message
 }
 
 /// Where in `message` (a byte offset) the name of the player it is from starts, and who of
