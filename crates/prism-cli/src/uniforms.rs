@@ -64,7 +64,7 @@ fn encode(value: &UniformValue) -> Value {
     }
 }
 
-pub fn run(args: Vec<String>) -> Result<()> {
+pub fn run(args: Vec<String>, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()> {
     let mut args = args.into_iter();
     let archive = args
         .next()
@@ -110,7 +110,6 @@ pub fn run(args: Vec<String>) -> Result<()> {
             (name.to_owned(), value)
         })
         .collect();
-    let mut output = std::io::stdout().lock();
     let mut reply = |value: Value| -> Result<()> {
         writeln!(output, "{value}")?;
         output.flush()?;
@@ -120,7 +119,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         "uniforms": expressions.uniforms().collect::<Vec<_>>(),
         "inputs": expressions.inputs().collect::<Vec<_>>(),
     }))?;
-    for line in std::io::stdin().lock().lines() {
+    for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;

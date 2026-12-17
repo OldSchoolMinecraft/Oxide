@@ -206,7 +206,7 @@ fn gpu_bindings(pass: &ImportedPass, attachments: &BTreeMap<String, TargetFormat
     bindings
 }
 
-pub fn run(args: Vec<String>) -> Result<()> {
+pub fn run(args: Vec<String>, stdout: &mut dyn std::io::Write) -> Result<()> {
     if args.len() != 3 {
         return Err(Error::new(
             "cli",
@@ -317,10 +317,11 @@ pub fn run(args: Vec<String>) -> Result<()> {
         let _ = std::fs::remove_dir_all(&staging);
     }
     result?;
-    println!(
+    writeln!(
+        stdout,
         "Imported {} passes into {}",
         pack.passes.len(),
         target.display()
-    );
+    )?;
     Ok(())
 }

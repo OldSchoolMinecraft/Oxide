@@ -28,7 +28,7 @@ const GEOMETRY_HOOKS: [&str; 20] = [
     "gbuffers_line",
     "gbuffers_lightning",
 ];
-pub fn run(args: Vec<String>) -> Result<()> {
+pub fn run(args: Vec<String>, stdout: &mut dyn std::io::Write) -> Result<()> {
     let mut args = args.into_iter();
     let archive = args
         .next()
@@ -177,7 +177,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     if let Some(output) = output {
         std::fs::write(output, text)?;
     } else {
-        println!("{text}");
+        writeln!(stdout, "{text}")?;
     }
     Ok(())
 }

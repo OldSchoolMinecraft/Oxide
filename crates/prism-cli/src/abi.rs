@@ -42,8 +42,9 @@ pub fn final_header() -> Vec<u8> {
     format!("// {FINAL}\n").into_bytes()
 }
 
-pub fn print() {
-    println!(
+pub fn print(output: &mut dyn std::io::Write) -> prism_core::Result<()> {
+    writeln!(
+        output,
         "{}",
         serde_json::json!({
             "final": FINAL,
@@ -54,5 +55,6 @@ pub fn print() {
             "vertex_offset": VERTEX_OFFSET,
             "mc_version": MC_VERSION,
         })
-    );
+    )?;
+    Ok(())
 }
