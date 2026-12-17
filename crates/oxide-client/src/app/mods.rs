@@ -78,6 +78,9 @@ pub(crate) struct Drawing {
     /// How wide the mods have the view just now, beside the player's field of view, while
     /// it glides to where they want it.
     fov: Option<f32>,
+    /// What spreads the light mods gave a colour, while one has, and how it is shown.
+    glow: Option<crate::glow::Worker>,
+    glow_look: Option<crate::renderer::GlowLook>,
     /// The emotes the client knows, as the mods are given them.
     emotes: Arc<Vec<(String, String)>>,
 }
@@ -93,8 +96,20 @@ const MOD_WORLD_AGE: Duration = Duration::from_millis(50);
 #[cfg(not(target_arch = "wasm32"))]
 const MOD_TILE_SIDE: u32 = 64;
 
+/// Lit sections given to the renderer in one frame, at least: a batch is not split. Each is
+/// 23 KB.
+#[cfg(not(target_arch = "wasm32"))]
+const GLOW_SECTIONS: usize = 24;
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Drawing {
+    /// Tells the coloured light, if there is any, of a chunk that changed, came or went.
+    pub(crate) fn glow_chunk(&self, terrain: &Terrain, key: crate::terrain::ChunkPos) {
+        if let Some(worker) = &self.glow {
+            worker.chunk(key, terrain.chunks.get(&key).cloned());
+        }
+    }
+
     /// The atlas tiles the mods have filled now. `paint` puts them into an atlas.
     pub(crate) fn set_tiles(&mut self, tiles: Vec<mod_events::TileSlot>) {
         self.tiles = tiles;
@@ -497,11 +512,14 @@ impl App {
         let lights = self.mods.take_light_colors();
         let looks = self.mods.take_looks();
         crate::lighting::set_shading(self.mods.shading());
-        if tiles.is_none() && models.is_none() && lights.is_none() && looks.is_none() {
-            return;
+        let mut remesh = tiles.is_some() || models.is_some() || lights.is_some();
+        if let Some(looked) = looks {
+            remesh |= mesh::set_looks(looked.looks);
+            self.set_glows(looked.glows);
         }
-        if let Some(looks) = looks {
-            mesh::set_looks(looks);
+        self.update_glow();
+        if !remesh {
+            return;
         }
         if let Some(lights) = lights {
             mesh::set_light_colors((!lights.is_empty()).then(|| {
@@ -539,6 +557,93 @@ impl App {
         if let (Some(terrain), Some(renderer)) = (&self.offline, &mut self.renderer) {
             for key in terrain.chunks.keys().copied() {
                 renderer.rebuild_column(terrain, key);
+            }
+        }
+    }
+
+    /// Starts the coloured light over with these colours, or ends it when there are none.
+    fn set_glows(&mut self, glows: Vec<((u8, Option<u8>), [f32; 3])>) {
+        self.mod_draw.glow_look = None;
+        if glows.is_empty() {
+            self.mod_draw.glow = None;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_glow(None, &self.atlas);
+            }
+            return;
+        }
+        let mut blocks: Vec<u8> = glows.iter().map(|((id, _), _)| *id).collect();
+        blocks.dedup();
+        let lamps = crate::glow::Lamps::new(glows);
+        self.mod_draw.glow_look = Some(crate::renderer::GlowLook {
+            // Most light out there is a torch's.
+            lamp: lamps.color(block::TORCH, 5),
+            lamps: blocks,
+            halo: None,
+        });
+        match &mut self.mod_draw.glow {
+            Some(worker) => worker.restart(lamps),
+            None => match crate::glow::Worker::new(lamps) {
+                Ok(worker) => self.mod_draw.glow = Some(worker),
+                Err(error) => eprintln!("Light stays without colour: {error}"),
+            },
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.clear_glow();
+        }
+        self.feed_glow();
+    }
+
+    /// Tells the light of every chunk there is.
+    fn feed_glow(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.take_glow_cleared();
+        }
+        let terrain =
+            (self.remote.as_ref().map(|session| &session.terrain)).or(self.offline.as_ref());
+        if let (Some(worker), Some(terrain)) = (&self.mod_draw.glow, terrain) {
+            for (&key, chunk) in &terrain.chunks {
+                worker.chunk(key, Some(Arc::clone(chunk)));
+            }
+        }
+    }
+
+    /// Takes what light has been worked out, and has the light nearest the eye done first.
+    fn update_glow(&mut self) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let Some(look) = &mut self.mod_draw.glow_look else {
+            return;
+        };
+        look.halo = self.mods.halo();
+        renderer.set_glow(Some(look.clone()), &self.atlas);
+        // The world was left: its light goes with it.
+        if renderer.take_glow_cleared() {
+            if let Some(worker) = &mut self.mod_draw.glow {
+                worker.forget();
+            }
+            self.feed_glow();
+        }
+        let (Some(worker), Some(renderer)) = (&mut self.mod_draw.glow, &mut self.renderer) else {
+            return;
+        };
+        let eye = self.camera.position.floor().as_ivec3();
+        worker.centre((eye.x >> 4, eye.z >> 4));
+        if let Some(section) = renderer.glow_wanted() {
+            worker.redo(section);
+        }
+        let terrain =
+            (self.remote.as_ref().map(|session| &session.terrain)).or(self.offline.as_ref());
+        let mut sections = 0;
+        while sections < GLOW_SECTIONS
+            && let Some(done) = worker.next_done()
+        {
+            for (key, brick) in done.sections {
+                // Of a chunk that went meanwhile: nothing is to be kept for it.
+                if terrain.is_some_and(|terrain| terrain.chunks.contains_key(&key.0)) {
+                    renderer.set_glow_section(key, brick.as_ref());
+                    sections += usize::from(brick.is_some());
+                }
             }
         }
     }

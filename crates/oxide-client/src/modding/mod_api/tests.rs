@@ -691,7 +691,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true true false", "nil 0 7 0.7"]);
+    assert_eq!(log_of(&state), ["true true true false", "nil 0 8 0.8"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.

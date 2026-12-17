@@ -6,6 +6,8 @@ pub mod chunk_stream;
 pub mod debug_shaders;
 pub mod fluid;
 pub mod frame_metrics;
+#[cfg(not(target_arch = "wasm32"))] // for the mods, of which the browser has none
+pub mod glow;
 pub mod item_animation;
 pub mod lava;
 pub mod mesh;

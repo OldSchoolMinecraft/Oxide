@@ -1714,28 +1714,41 @@ fn the_cave_sounds_port_plays_in_the_dark_on_servers() {
 }
 
 #[test]
-fn the_better_light_port_colours_the_lights() {
+fn better_light_colours_every_light_and_has_them_glow() {
     let (root, mut host) = bundled("host-better-light", "better-light");
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("BetterLight", "0.11.0", &Status::Enabled),
+        ("BetterLight", "1.0.0", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );
-    // DeMixined.inject$Minecraft$1: fire, torch, glowstone and both lavas warm, the lit
-    // redstone torch red.
-    let lights = host.take_light_colors().expect("the mod set colours");
-    let expected: BTreeMap<(u8, Option<u8>), u32> = [10, 11, 50, 51, 89]
-        .into_iter()
-        .map(|id| ((id, None), 0xFFD249))
-        .chain([((76, None), 0xFF0000)])
+    // Every block that gives light in Beta, and no other.
+    let looked = host.take_looks().expect("the mod set colours");
+    let mut coloured: Vec<u8> = looked.glows.iter().map(|((id, _), _)| *id).collect();
+    coloured.sort_unstable();
+    let lights: Vec<u8> = (0..=255)
+        .filter(|id| crate::lighting::properties(*id).emission > 0)
         .collect();
-    assert_eq!(lights, expected);
-    assert!(host.take_light_colors().is_none(), "taken once");
+    assert_eq!(coloured, lights);
+    // A light is as bright as it was: its strongest channel is all there.
+    for ((id, _), color) in &looked.glows {
+        let most = color.iter().copied().fold(0., f32::max);
+        assert!(most > 0.6 && (most == 1. || *id == 39), "{id}");
+    }
+    assert!(host.take_looks().is_none(), "taken once");
+    let halo = host.halo().expect("the mod set a halo");
+    assert!(halo.strength > 0. && (0. ..=1.).contains(&halo.spread));
+    // It paints no corner any more: nothing it does is the mesher's.
+    assert!(
+        host.take_light_colors()
+            .is_none_or(|lights| lights.is_empty())
+    );
     // Switched off, the game is given its own light back.
     assert!(host.set_enabled("better-light", false).is_ok());
-    assert_eq!(host.take_light_colors(), Some(BTreeMap::new()));
+    let looked = host.take_looks().expect("the colours are taken back");
+    assert!(looked.glows.is_empty() && looked.looks.is_none());
+    assert!(host.halo().is_none());
     drop(host);
     cleanup(&root);
 }

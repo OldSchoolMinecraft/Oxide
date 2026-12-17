@@ -33,7 +33,9 @@ pub struct Vertex {
 impl Vertex {
     /// Terrain light resolved on the GPU, so sky darkening needs no remesh.
     /// Atlas tiles fit in 8 bits, so the upper `tile` bits hold light samples
-    /// 0-2. A negative `shade` is -(1 + factor index + 4 * sample 3).
+    /// 0-2. A negative `shade` is -(1 + factor index + 4 * sample 3), to which a chunk's
+    /// packing adds 1024 times the way the face looks (`face_way`): bits the game's own
+    /// shaders shift out.
     /// Returns `(shade, tile)`; samples are block << 4 | sky.
     pub(crate) fn gpu_lit(factor: f32, samples: [u8; 4], tile: u32) -> (f32, u32) {
         let index = crate::lighting::FACE_FACTORS
@@ -381,9 +383,23 @@ fn skips_alpha_test(vertex: &Vertex, opaque: &[u64; 4]) -> bool {
         && opaque[tile as usize / 64] >> (tile % 64) & 1 != 0
 }
 
+/// The way a triangle looks, for coloured light: 1 and 2 to +X and -X, 3 and 4 to +Y and -Y, 5
+/// and 6 to +Z and -Z, and 0 for one that lies across the axes.
+fn face_way([a, b, c]: [glam::Vec3; 3]) -> u32 {
+    let normal = (b - a).cross(c - a);
+    let size = normal.abs();
+    let most = size.max_element();
+    if size.element_sum() > most * 1.001 || most == 0. {
+        return 0;
+    }
+    let axis = size.max_position();
+    1 + 2 * axis as u32 + u32::from(normal[axis] < 0.)
+}
+
 pub struct PackedChunk {
     pub vertices: Vec<ChunkVertex>,
-    /// Integer world position the local positions are relative to.
+    /// Integer world position the local positions are relative to, and in the fourth which
+    /// section this is, for coloured light alone (`section_number`).
     pub origin: [f32; 4],
     /// Triangles that skip the alpha test come first; the alpha-tested
     /// remainder starts at `cutout_start`.
@@ -405,7 +421,7 @@ impl PackedChunk {
             .reduce(glam::Vec3::min)
             .unwrap_or_default()
             .floor();
-        let vertices = mesh
+        let mut vertices: Vec<_> = mesh
             .vertices
             .iter()
             .map(|v| ChunkVertex {
@@ -421,6 +437,17 @@ impl PackedChunk {
                 tile: v.tile,
             })
             .collect();
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let corners = triangle.map(|i| glam::Vec3::from_array(vertices[i as usize].local));
+            let way = face_way(corners) as f32 * 1024.;
+            for &i in triangle {
+                let shade = &mut vertices[i as usize].shade;
+                // Once for each vertex: the second triangle of a quad shares two.
+                if *shade < 0. && *shade > -1024.5 {
+                    *shade -= way;
+                }
+            }
+        }
         // Apple and other tile-based GPUs drop hidden-surface removal for a
         // whole pipeline that can discard, so opaque faces draw separately.
         let mut ordered = Vec::with_capacity(mesh.indices.len());
@@ -461,6 +488,16 @@ pub struct MeshedSection {
     pub visibility: crate::render_scene::Visibility,
 }
 
+/// How many chunks the index of coloured light (`renderer::glow`) holds along X and Z before
+/// it comes round again: a power of two.
+pub const GLOW_ROUND: i32 = 128;
+
+/// Where a section is in the index of coloured light, plus one: 0 is a mesh of no one section.
+fn section_number((cx, cz): ChunkPos, section: usize) -> f32 {
+    let round = |chunk: i32| chunk & (GLOW_ROUND - 1);
+    (1 + section as i32 + 8 * (round(cx) + GLOW_ROUND * round(cz))) as f32
+}
+
 /// Meshes the sections of `key` set in `sections`, or returns `None` once
 /// `cancelled` reports true.
 pub fn mesh_sections(
@@ -484,10 +521,12 @@ pub fn mesh_sections(
         if cancelled() {
             return None;
         }
+        let mut prepared = PreparedChunk::new(&mesh);
+        prepared.packed.origin[3] = section_number(key, section);
         meshed.push(MeshedSection {
             section: section as u8,
             greedy,
-            prepared: PreparedChunk::new(&mesh),
+            prepared,
             visibility: crate::render_scene::Visibility::of_section(chunk, section),
         });
     }
@@ -502,13 +541,17 @@ pub struct PreparedChunk {
     pub bounds: Option<crate::render_scene::Bounds>,
     /// Some vertices (sign models) bake the current sky darkening on the CPU.
     pub sky_baked: bool,
+    /// A portal is among what is drawn with the water.
+    pub portal: bool,
 }
 impl PreparedChunk {
     pub fn new(mesh: &Mesh) -> Self {
         let (opaque, water) = mesh.split_water();
         let bounds = crate::render_scene::Bounds::of(&opaque);
         let sky_baked = opaque.vertices.iter().any(|v| v.shade >= 0.);
+        let portal = water.vertices.iter().any(|v| v.mode == 19.);
         Self {
+            portal,
             packed: PackedChunk::new(&opaque),
             opaque,
             water: crate::render_scene::WaterSource::new(water),
@@ -845,6 +888,8 @@ fn face_material(
             tile += 1;
         }
         tint = terrain.vegetation_in(|| climate.at(terrain, pos), true, state);
+    } else if id == block::REDSTONE_ORE_LIT {
+        tint = looks::lit_ore_tint();
     } else if id == block::GRASS {
         // Alpha's RenderBlocks tints only the top.
         if terrain.lighting.alpha && face.normal.y == 0 {
@@ -1000,12 +1045,9 @@ impl Mesh {
             (ys.start / 16..ys.end.div_ceil(16))
                 .any(|section| colors.near_section(terrain, (cx, cz), section))
         });
-        // So it is where a light's own colour spreads.
         let looks = looks::looks();
-        let glow = (looks.as_deref())
-            .and_then(|looks| looks::Glow::spread(looks, terrain, (cx, cz), ys.clone()));
         let shaped = |id: u8| looks.as_deref().and_then(|looks| looks.shape(id));
-        let greedy = terrain.lighting.greedy && climate.1.is_none() && glow.is_none();
+        let greedy = terrain.lighting.greedy && climate.1.is_none();
         let models = block_models();
         let modelled = |id: u8| models.as_deref().and_then(|models| models.get(id));
         let mut rects = Vec::new();
@@ -1095,7 +1137,6 @@ impl Mesh {
                     let state = chunk.metadata.get(index);
                     #[cfg(debug_assertions)]
                     let start = (mesh.vertices.len(), mesh.indices.len());
-                    let first = mesh.vertices.len();
                     if let Some(shape) = shaped(id) {
                         mesh.shaped_block(terrain, climate, pos, (id, state), shape);
                     } else if let Some(model) = modelled(id) {
@@ -1185,9 +1226,6 @@ impl Mesh {
                         ) {
                             mesh.liquid_block(terrain, pos);
                         }
-                    }
-                    if let Some(glow) = &glow {
-                        glow.tint(terrain, &mut mesh.vertices[first..]);
                     }
                     #[cfg(debug_assertions)]
                     mesh.set_prism_attributes(terrain, pos, id, start);

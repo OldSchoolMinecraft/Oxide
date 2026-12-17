@@ -22,7 +22,7 @@ lets the player fly as in Creative by pressing jump twice, in any game mode, and
 `toggle-sneak`, a small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
 API; `cave-sounds`, which reads blocks and light and plays a sound; `better-leaves`,
 which grows leaf blocks past their edges and drops particles from them; `better-light`,
-which colours the light of torches and lava; `better-weather`, which puts clouds with
+which fills the dark with coloured light and has lamps glow; `better-weather`, which puts clouds with
 depth and rain of its own in the game's place and plays a sound from its own pack;
 `better-night-sky`, which puts the real stars in the sky and moves a sun, a moon and
 planets among them; and `no-fog`, one line that takes the fog off the land.
@@ -353,9 +353,12 @@ end)
 - `oxide.audio.play` plays the game's own sounds, by Beta's names. A sound of the mod's own,
   an `.ogg` under `assets/`, is played once by `oxide.audio.play_file` and over and over, as
   rain or wind is, by `oxide.audio.loop`.
-- `oxide.blocks.light(50, 0xFFD249)` colours a torch's light as BetterLight does: the corners
-  of the cube faces that touch a torch are drawn in that colour, fading out a block away.
-  `oxide.blocks.glow(50, 0xFFD249)` has the light itself in that colour, as far as it reaches.
+- `oxide.blocks.glow(50, 0xFFB765)` has a torch's light in that colour, as far as it reaches:
+  on the land, the water, creatures and what the player holds. `oxide.blocks.halo({})` has the
+  blocks so named glow themselves, with a soft halo on the screen. Both are drawn by the
+  graphics card from light worked out apart from the terrain, so nothing is meshed again and
+  either may be changed as the game runs. `oxide.blocks.light(50, 0xFFD249)` is the older way,
+  the original BetterLight's: it paints the corners of the cube faces that touch a torch.
 - `oxide.blocks.model` is for whole cubes. Any other block can be drawn as boxes instead
   (`oxide.blocks.shape`): a lantern for a torch, a table for a fence. How the faces of all
   blocks are shaded is `oxide.blocks.shading`'s.
@@ -516,7 +519,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
 <!-- api:begin -->
-API version 0.7.
+API version 0.8.
 
 | Function | Feature | What it does |
 | --- | --- | --- |
@@ -593,10 +596,11 @@ API version 0.7.
 | `oxide.world.collides(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> boolean?` | `world.read` | Whether a box between two corners, 16 blocks a side at most, touches a block that stops the player; nil where a chunk is not loaded. |
 | `oxide.world.map(side: number?) -> Map` | `world.read` | A map of the terrain: a texture `side` texels square (64, 128, 256 or 512; 256 if left out), one texel a block, which the game draws on request (`map:render`). It draws as an image does. A mod has at most 4. |
 | `oxide.blocks.model(id: number, model: BlockModel?) -> ()` | `world.draw` | Draws every block of this id the way `model` says, in place of the game's own way; nil gives the block back. Only whole cubes can be given a model (the opaque ones, and leaves, glass, ice and the spawner), 32 blocks a mod. The terrain in view is drawn again, so set models once as the mod starts, not as the game runs. If two mods give a block a model, the one that started last wins. The model's fields are listed below. |
-| `oxide.blocks.light(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as BetterLight draws a torch's glow. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts. |
-| `oxide.blocks.glow(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Has the light of a block spread in a colour, in `0xRRGGBB`, as far as the light itself goes and round the same corners; where several meet they mix, and daylight washes them out. With `metadata` only that kind of the block; nil for the plain light again. `blocks.light` colours only the faces that touch the block, as BetterLight does. 64 blocks, or kinds of one, a mod. The land near one costs more to build. |
+| `oxide.blocks.light(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Colours the light of a block that gives light, in `0xRRGGBB`: the corners of the cube faces that touch such a block take its colour in place of their own light, fading to nothing a block away, as the original BetterLight painted a torch's glow. `blocks.glow` spreads the light itself. With `metadata`, only for that kind of the block; nil for the colour takes it away. 64 a mod. The terrain in view is drawn again, so set colours once as the mod starts. |
+| `oxide.blocks.glow(id: number, color: number?, metadata: number?) -> ()` | `world.draw` | Has the light of a block spread in a colour, in `0xRRGGBB`, as far as the light itself goes and round the same corners; fading in a round; where several meet they add up, and by day they warm no more than what is near them. Everything in the light takes it: land, plants, water, creatures and what the player holds. With `metadata` only that kind of the block; nil for the plain light again. While any block has a colour, the light of the others spreads the same way in white. `blocks.halo` has the blocks glow themselves, and `blocks.light` colours only the faces that touch the block, as BetterLight did. 64 blocks, or kinds of one, a mod. The land is not meshed again for it, nor when lights come and go, so colours may be changed at any time. |
 | `oxide.blocks.shape(id: number, shape: BlockShape?) -> ()` | `world.draw` | Draws every block of this id as boxes of the mod's own, in place of the game's way; nil gives the block back. Any block that is not a whole opaque cube or a liquid can have one: torches, plants, fences, slabs, leaves. What the player bumps into and can point at stays the game's. 32 blocks a mod. |
 | `oxide.blocks.shading(shading: Shading?) -> ()` | `world.draw` | How the faces of blocks are shaded, all over the world: how bright each side is beside the top, and how dark smooth lighting makes the corners. nil gives the game's back. If several mods say, the one that spoke last wins. It costs nothing to change. |
+| `oxide.blocks.halo(halo: Halo?) -> ()` | `world.draw` | Has the blocks `blocks.glow` names glow themselves: the flame of a torch, the mouth of a lit furnace, the grains of glowstone and all of a lava lake are drawn bright in any dark and shed a soft halo on the screen. Nothing else does, however bright, and what is in front of a light hides its glow. nil for none, as there is until a mod asks. If several mods say, the one that spoke last wins. It costs one pass over the screen at a quarter of its size and a little more where the scene is laid on it, and nothing where no coloured light is loaded; at strength 0 the blocks still glow and the halo costs nothing. |
 | `oxide.blocks.on_display_tick(ids: { number }, handler: (x: number, y: number, z: number, id: number, metadata: number) -> ()) -> ()` | `world.read` | Calls `handler` for the display ticks of the blocks with these ids. Every tick Beta picks 1000 blocks at random within 16 of the player and lets each show something (a torch its flame); `handler` hears of the ones picked that are listed here, 256 a tick at most. None are picked while particles are off in the options. |
 | `oxide.particles.spawn(particle: Particle) -> boolean` | `world.draw` | Adds a particle to the world: a tile of the terrain atlas that faces the camera, lit by where it is, and moves as Beta's particles do. False outside a world or when the mod has asked for 256 since the game's last turn; all the mods together have at most 1000 in the air, and none while particles are off in the options. The particle's fields are listed below. |
 | `oxide.audio.play(sound: string, options: { x: number?, y: number?, z: number?, volume: number?, pitch: number? }?) -> boolean` | `audio` | Plays one of the game's sounds by Beta's name (`random.click`, `ambient.cave.cave`), at a place in the world or, without one, at the player's ears. `volume` is 1 and `pitch` is 1 if left out. At most 20 a second; false past that or outside a world. A name the game has no sound for plays nothing. |
@@ -824,6 +828,11 @@ API version 0.7.
 | `shading.east_west` | `number?` | The sides to the east and west: 0.6. |
 | `shading.bottom` | `number?` | 0.5. |
 | `shading.corners` | `number?` | How dark smooth lighting makes the corners between blocks: 1 as the game has them, 0 not at all. |
+
+| Halo | Type | What it does |
+| --- | --- | --- |
+| `halo.strength` | `number?` | How bright it is, from 0 to 4; 1 if left out. At 0 the blocks glow without one. |
+| `halo.spread` | `number?` | How much of it lies far out, from 0, close about the light, to 1; 0.8 if left out. |
 
 | Particle | Type | What it does |
 | --- | --- | --- |

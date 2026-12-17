@@ -1,28 +1,38 @@
 --!strict
--- BetterLight: coloured light.
+-- BetterLight: light in colour, and lamps that glow.
 --
--- A port of mod_BetterLight ("ChessChickenPort-ModifedByGameHerobrine-0.11") for Beta 1.7.3,
--- which replaced RenderBlocks. Where a face's corner touches a block that gives light, the
--- corner takes the light's colour instead of its own shade, so a torch warms the blocks
--- around it and the glow fades out a block away. The colours are the original's
--- (DeMixined.inject$Minecraft$1); how a corner takes them (RenderBlocks.light_getColor) is
--- done by the game's mesher, which `oxide.blocks.light` tells of them.
+-- Every block that gives light in Beta gets the colour of what burns in it. The game spreads
+-- that colour through the world as far as the light goes (`oxide.blocks.glow`) and has the
+-- lamps themselves shine, with a soft halo (`oxide.blocks.halo`).
 
-local WARM = 0xFFD249
-local RED = 0xFF0000
+-- Block.lightValue is above nothing for these and no others.
+local LIGHTS: { [number]: number } = {
+	[10] = 0xFF7B2E, -- Block.lavaMoving
+	[11] = 0xFF7B2E, -- Block.lavaStill
+	[39] = 0xE0C8A0, -- Block.mushroomBrown, a faint one
+	[50] = 0xFFB765, -- Block.torchWood
+	[51] = 0xFF9A40, -- Block.fire
+	[62] = 0xFFA04C, -- Block.stoneOvenActive
+	[74] = 0xFF4030, -- Block.oreRedstoneGlowing
+	[76] = 0xFF3B26, -- Block.torchRedstoneActive
+	[89] = 0xFFD68C, -- Block.lightStone
+	[90] = 0xA45CFF, -- Block.portal
+	[91] = 0xFFA63E, -- Block.pumpkinLantern
+	[94] = 0xFF3B26, -- Block.redstoneRepeaterActive
+	[95] = 0xFFE2B8, -- Block.lockedChest
+}
 
--- Block.fire, Block.torchWood, Block.lightStone, Block.lavaMoving, Block.lavaStill.
-local warm = { 51, 50, 89, 10, 11 }
--- Block.torchRedstoneActive.
-local REDSTONE_TORCH = 76
+-- The halo about what glows: how bright, from 0 to 4, and how much of it lies far out, from 0
+-- to 1. `nil` in its place for coloured light without one.
+local HALO = { strength = 1.2, spread = 0.65 }
 
 local mod = {}
 
 function mod.init()
-	for _, id in warm do
-		oxide.blocks.light(id, WARM)
+	for id, color in LIGHTS do
+		oxide.blocks.glow(id, color)
 	end
-	oxide.blocks.light(REDSTONE_TORCH, RED)
+	oxide.blocks.halo(HALO)
 end
 
 return mod

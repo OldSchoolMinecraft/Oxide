@@ -684,6 +684,8 @@ pub struct ModState {
     pub glows: BTreeMap<(u8, Option<u8>), u32>,
     pub looks_changed: bool,
     pub shading: Option<(u64, crate::lighting::Shading)>,
+    /// The halo the mod has about the blocks whose light has a colour.
+    pub halo: Option<(u64, crate::glow::Halo)>,
     /// Particles with pictures of the mod's own, asked for as `particles` are.
     pub pictures: Vec<crate::ambient_particles::PictureParticle>,
     /// Sounds of the mod's own asked for and not yet handed to the game.

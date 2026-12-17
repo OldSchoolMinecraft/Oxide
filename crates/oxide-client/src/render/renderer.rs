@@ -29,6 +29,8 @@ mod cloud_volume;
 mod dynamic;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
+mod glow;
+#[cfg(not(target_arch = "wasm32"))]
 mod lod;
 #[cfg(not(target_arch = "wasm32"))]
 mod mod_draw;
@@ -37,6 +39,8 @@ mod setup;
 mod stereo;
 mod vulkan_startup;
 use chunk_pages::ChunkPages;
+#[cfg(not(target_arch = "wasm32"))]
+pub use glow::GlowLook;
 use scene_scale::ScaledScene;
 use vulkan_startup::VulkanStartup;
 
@@ -179,6 +183,12 @@ async fn open_gpu(
             let pack_features = adapter.features() & wgpu::Features::FLOAT32_FILTERABLE;
             #[cfg(not(debug_assertions))]
             let pack_features = wgpu::Features::empty();
+            // The GPU tests time what they draw.
+            #[cfg(test)]
+            let pack_features = pack_features
+                | adapter.features()
+                    & (wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
             match adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("Oxide GPU"),
@@ -514,6 +524,8 @@ pub struct Renderer {
     underwater: bool,
     water_mesh: DynamicMesh,
     water: WaterBatch,
+    /// Sections with a portal, which glows through the water's pass.
+    portals: std::collections::BTreeSet<SectionPos>,
     /// The console has been told that water was left out for want of buffer space.
     water_full_reported: bool,
     water_texture_initialized: bool,
@@ -533,6 +545,12 @@ pub struct Renderer {
     sky_subtracted: u8,
     /// Chunks whose meshes bake sky darkening on the CPU (sign models).
     sky_baked_chunks: std::collections::BTreeSet<SectionPos>,
+    /// Light in colour, while a mod has it.
+    #[cfg(not(target_arch = "wasm32"))]
+    glow: Option<Box<glow::Glow>>,
+    /// Smooth lighting is off.
+    #[cfg(not(target_arch = "wasm32"))]
+    flat_light: bool,
     water_last_tick: web_time::Instant,
     atlas_texture: wgpu::Texture,
     sky_pipeline: wgpu::RenderPipeline,
@@ -939,6 +957,10 @@ impl Renderer {
         };
         upload_mesh(&self.device, &self.queue, &mut self.rain_mesh, rain_mesh);
         self.hand_brightness = terrain.brightness(position.floor().as_ivec3(), 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.flat_light = !lighting.smooth || lighting.alpha;
+        }
     }
 
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {
@@ -969,6 +991,10 @@ impl Renderer {
 
     /// RenderEngine.refreshTextures: keep the device, window surface and dynamic animation state.
     pub fn reload_assets(&mut self, atlas: &Atlas) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(glow) = &mut self.glow {
+            glow.remask(&self.device, &self.queue, &atlas.pixels);
+        }
         let terrain = asset_texture(
             &self.device,
             &self.queue,
@@ -1145,11 +1171,14 @@ impl Renderer {
                 pipeline.clear_world();
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_glow();
         self.atmosphere.enabled = false;
         self.rain_mesh.count = 0;
         self.stats = FrameStats::default();
         self.entity_origin = None;
         self.water = WaterBatch::default();
+        self.portals.clear();
         self.water_mesh = DynamicMesh::default();
         self.index_count = 0;
         self.chunks.clear();

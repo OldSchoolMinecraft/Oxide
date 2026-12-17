@@ -120,6 +120,14 @@ pub struct Row {
     pub bindings: Vec<(String, String, Option<KeyCode>)>,
 }
 
+/// How the mods have blocks look (`ModHost::take_looks`).
+pub struct Looked {
+    /// For the mesher; `None` when there is nothing it draws in another way.
+    pub looks: Option<crate::mesh::Looks>,
+    /// The colours lights spread in, by block and, for one kind of it alone, metadata.
+    pub glows: Vec<((u8, Option<u8>), [f32; 3])>,
+}
+
 pub struct ModHost {
     /// `mods` in the data folder.
     root: PathBuf,
@@ -1130,21 +1138,23 @@ impl ModHost {
     }
 
     /// The shapes the running mods give blocks and the colours they have light spread, if
-    /// they changed since this was last asked: `Some(None)` when there are none any more.
+    /// they changed since this was last asked.
     /// Where two mods speak of one block, the one loaded later wins.
-    pub fn take_looks(&mut self) -> Option<Option<crate::mesh::Looks>> {
+    pub fn take_looks(&mut self) -> Option<Looked> {
         std::mem::take(&mut self.looks_dirty).then(|| {
             let (mut shapes, mut glows) = (BTreeMap::new(), BTreeMap::new());
             for state in self.running() {
                 shapes.extend(state.shapes.clone());
                 glows.extend(state.glows.clone());
             }
-            crate::mesh::Looks::new(
-                shapes,
-                glows
-                    .into_iter()
-                    .map(|(block, color)| (block, crate::biome::rgb(color))),
-            )
+            let glows: Vec<_> = glows
+                .into_iter()
+                .map(|(block, color)| (block, crate::biome::rgb(color)))
+                .collect();
+            Looked {
+                looks: crate::mesh::Looks::new(shapes, glows.iter().copied()),
+                glows,
+            }
         })
     }
 
@@ -1154,6 +1164,14 @@ impl ModHost {
             .filter_map(|state| state.shading)
             .max_by_key(|(sequence, _)| *sequence)
             .map(|(_, shading)| shading)
+    }
+
+    /// The halo about what glows: as the one that spoke last says.
+    pub fn halo(&self) -> Option<crate::glow::Halo> {
+        self.running()
+            .filter_map(|state| state.halo)
+            .max_by_key(|(sequence, _)| *sequence)
+            .map(|(_, halo)| halo)
     }
 
     /// The particles with pictures of their own the mods asked for.
