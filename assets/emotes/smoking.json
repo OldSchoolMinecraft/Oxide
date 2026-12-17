@@ -8,8 +8,8 @@
   "fade_in": 3,
   "fade_out": 4,
   "cancel_on_move": false,
-  "first_person": true,
   "head_follows_look": false,
+  "first_person": true,
   "models": {
     "Smoke": {"geometry":{"format_version":"1.12.0","minecraft:geometry":[{"bones":[{"name":"torso","pivot":[0.0,24.0,0.0]},{"name":"torso_bend","parent":"torso","pivot":[0.0,18.0,0.0]},{"name":"head","pivot":[0.0,24.0,0.0]},{"name":"right_arm","pivot":[-5.0,22.0,0.0]},{"name":"right_arm_bend","parent":"right_arm","pivot":[-5.0,18.0,0.0]},{"name":"right_item","parent":"right_arm_bend","pivot":[-6.0,12.0,-2.0]},{"name":"left_arm","pivot":[5.0,22.0,0.0]},{"name":"left_arm_bend","parent":"left_arm","pivot":[5.0,18.0,0.0]},{"name":"left_item","parent":"left_arm_bend","pivot":[6.0,12.0,-2.0]},{"name":"right_leg","pivot":[-2.0,12.0,0.0]},{"name":"right_leg_bend","parent":"right_leg","pivot":[-2.0,6.0,0.0]},{"name":"left_leg","pivot":[2.0,12.0,0.0]},{"name":"left_leg_bend","parent":"left_leg","pivot":[2.0,6.0,0.0]},{"cubes":[{"origin":[5.0,13.0,-5.0],"size":[1.0,1.0,5.0],"uv":[17.0,44.0]}],"name":"cigarette","pivot":[4.0,14.0,-2.0]}],"description":{"identifier":"geometry.oxide","texture_height":64.0,"texture_width":64.0}}]},"texture":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABqElEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1S/4/43g/zeC/98I/n8j+P+N4P83gv/fCP5/I/j/jeD/N4L/3wj+f6Pyv8xdn/cyBuD9foHrr78eAEni3wbxv4xtA9x9993wHW8GwA2f8Vfi34bK/0KSxH8Mgv/fqPwvc/fdd/MfiMr/Nt/xZvwHIvj/DfH/G8H/bwT/vxH8Cx7/Oq/jP/rkVzT/NyH+fyP4/43g/zeC/98I/n8j+P+N4P83gv/fCP5/I/j/jeD/N4L/3wj+fyP4/43g/zeC/98I/n8j+P+N4P83gv/fCP5/I/h3uuvzXsY8H3d93sv4rs97GfM/G8H/b4h/p7vuuss33HCDeC533XWXAW644QbxPxfi38m2JYnnYtsAksT/XAT/vyH+A9z1eS9jAN7vF7j++usBeMLrvi6P/s3fBODuu++G73gzAJ5x2PEqX/yn4n8GxP9vBP+/Efz/RvD/G8H/bwT/vxH8/0bw/xvB/28E/78R/P9G8P8bwf9vBP+/8Y+xWju68NJqaAAAAABJRU5ErkJggg=="}
   },
@@ -70,12 +70,6 @@
         {"t": 0, "v": [0, 0, 0]},
         {"t": 6.6667, "v": [-45.3151, 18.1548, -17.4861]},
         {"t": 22.5, "v": [-45.32, 18.15, -17.49]}
-      ]
-    },
-    "torso": {
-      "rot": [
-        {"t": 2.5, "v": [0, 0, 0]},
-        {"t": 7.5, "v": [0, -2.5, 0]}
       ]
     }
   }

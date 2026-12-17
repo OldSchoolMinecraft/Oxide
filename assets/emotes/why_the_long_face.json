@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "name": "why the long face",
+  "length": 40,
+  "hold": true,
+  "fade_in": 3,
+  "fade_out": 4,
+  "cancel_on_move": false,
+  "bones": {
+    "root": {
+      "scale": [
+        {"t": 0, "v": [1, 1, 0.05], "ease": "in_out"}
+      ]
+    }
+  }
+}
