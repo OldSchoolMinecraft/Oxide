@@ -98,6 +98,29 @@ impl App {
         }
     }
 
+    /// Whether the benchmark's shader pack is drawing; a failed load aborts the run.
+    fn benchmark_shaders_ready(&mut self) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            let menu = &self.gui.debug_shaders;
+            if menu.active.is_some() {
+                return true;
+            }
+            if !menu.busy() && menu.notice.starts_with("Load failed") {
+                let notice = menu.notice.clone();
+                if let Some(b) = &mut self.benchmark {
+                    b.abort(format!("shaders_failed: {notice}"), Instant::now());
+                }
+            }
+            false
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = self;
+            false
+        }
+    }
+
     /// Advances the benchmark after the player update and points the camera along its path.
     pub(super) fn drive_benchmark(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
@@ -119,7 +142,22 @@ impl App {
             stream_accepted: stats.stream.accepted,
             generated_main: stats.local.generated_main.0,
             world_time: self.remote.as_ref().map_or(0, |s| s.visual_time()),
+            shaders_pending: self
+                .benchmark
+                .as_ref()
+                .is_some_and(|b| b.shader_pack().is_some())
+                && !self.benchmark_shaders_ready(),
         };
+        #[cfg(debug_assertions)]
+        if let Some(path) = self.benchmark.as_mut().and_then(|b| b.take_shaders()) {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            self.gui
+                .debug_shaders
+                .start(crate::debug_shaders::Entry { name, path });
+        }
         let Some(b) = &mut self.benchmark else {
             return;
         };

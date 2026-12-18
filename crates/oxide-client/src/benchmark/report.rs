@@ -181,8 +181,18 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
     if let Some(reason) = &b.aborted {
         f.error("aborted", reason.clone());
     }
-    if cfg!(debug_assertions) {
-        f.error("debug_build", "Benchmarks need a release build (--release)");
+    // The `shaders` profile is the release build with the client's debug assertions on,
+    // which shader packs need; an unoptimized client is what makes a run meaningless.
+    if matches!(env!("OXIDE_OPT_LEVEL"), "0" | "1") {
+        f.error(
+            "debug_build",
+            "Benchmarks need an optimized build (--release, or --profile shaders)",
+        );
+    } else if cfg!(debug_assertions) {
+        f.warning(
+            "debug_assertions",
+            "The client was built with debug assertions (the shaders profile)",
+        );
     }
     if cfg!(feature = "alloc-stats") {
         f.error(
@@ -410,6 +420,7 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
             "world_seed": super::WORLD_SEED,
             "random_seed": super::RANDOM_SEED,
             "difficulty": super::DIFFICULTY,
+            "shader_pack": b.shader_pack(),
         },
         "timestamp": {
             "started_utc": utc(b.started_wall),

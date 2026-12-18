@@ -54,7 +54,10 @@ fn record_flags_short_and_debug_runs() {
         .collect();
     assert!(codes.contains(&"insufficient_frames"));
     assert!(codes.contains(&"present_mode_capped"));
-    assert_eq!(codes.contains(&"debug_build"), cfg!(debug_assertions));
+    assert_eq!(
+        codes.contains(&"debug_build"),
+        matches!(env!("OXIDE_OPT_LEVEL"), "0" | "1")
+    );
     assert_eq!(record["results"]["overall"]["frames"], 150);
     assert_eq!(record["results"]["overall"]["avg_fps"], 200.0);
     let passes = record["results"]["passes"].as_array().unwrap();

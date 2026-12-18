@@ -100,6 +100,10 @@ struct Options {
     /// Draw this many chunks in full in the benchmark, and the rest at less detail.
     #[arg(long, value_name = "CHUNKS", requires = "benchmark")]
     benchmark_full: Option<i32>,
+    /// Run the benchmark with this shader pack (a ZIP or folder) loaded. Debug builds only:
+    /// release builds have no shader packs.
+    #[arg(long, value_name = "PACK", requires = "benchmark")]
+    benchmark_shaders: Option<PathBuf>,
     /// Local legacy resources or Minecraft/launcher directory for sounds and music.
     #[arg(long)]
     sounds: Option<PathBuf>,
@@ -192,9 +196,16 @@ fn main() -> Result<()> {
                 flight: options.benchmark_flight,
                 lights: options.benchmark_lights,
                 mods: options.mod_dev.is_some() && !options.no_mods,
+                shaders: options.benchmark_shaders.is_some(),
             })
             .with_shot(options.benchmark_shot)
+            .with_shaders(options.benchmark_shaders.clone())
         });
+    #[cfg(not(debug_assertions))]
+    anyhow::ensure!(
+        options.benchmark_shaders.is_none(),
+        "--benchmark-shaders needs a debug build: release builds have no shader packs"
+    );
     if benchmark.is_some() {
         options.username = benchmark::USERNAME.into();
         options.mute = true;

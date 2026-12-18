@@ -5,16 +5,25 @@ param(
     [ValidateRange(1, 20)][int] $Runs = 1,
     [string] $OutputDirectory = '.local/benchmarks',
     [ValidateSet('auto', 'vulkan', 'dx12', 'metal', 'opengl')][string] $GraphicsBackend,
-    [string] $Assets
+    [string] $Assets,
+    # release, or shaders (release speed with shader packs), or dev.
+    [ValidateSet('release', 'shaders', 'dev')][string] $BuildProfile = 'release',
+    # A shader pack (ZIP or folder) to load: needs the shaders or dev profile.
+    [string] $Shaders,
+    [int] $View,
+    [switch] $Flight,
+    [switch] $Lights,
+    [switch] $Shot
 )
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $projectRoot
 try {
-    & cargo build --release --locked -p oxide-client
+    & cargo build --profile $BuildProfile --locked -p oxide-client
     if ($LASTEXITCODE -ne 0) { throw "Build failed with code $LASTEXITCODE." }
-    $client = Join-Path $projectRoot 'target/release/oxide-client.exe'
+    $binaryDirectory = if ($BuildProfile -eq 'dev') { 'debug' } else { $BuildProfile }
+    $client = Join-Path $projectRoot "target/$binaryDirectory/oxide-client.exe"
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
     $invalid = 0
@@ -23,6 +32,11 @@ try {
         $clientArguments = @('--benchmark', $record)
         if ($GraphicsBackend) { $clientArguments += @('--graphics-backend', $GraphicsBackend) }
         if ($Assets) { $clientArguments += @('--assets', $Assets) }
+        if ($Shaders) { $clientArguments += @('--benchmark-shaders', $Shaders) }
+        if ($View) { $clientArguments += @('--benchmark-view', $View.ToString()) }
+        if ($Flight) { $clientArguments += '--benchmark-flight' }
+        if ($Lights) { $clientArguments += '--benchmark-lights' }
+        if ($Shot) { $clientArguments += '--benchmark-shot' }
         Write-Host "Benchmark run $run of $Runs -> $record"
         & $client @clientArguments
         if ($LASTEXITCODE -eq 2) { $invalid++ }

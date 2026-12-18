@@ -56,6 +56,8 @@ pub struct Scenario {
     pub lights: bool,
     /// Lua mods are loaded: the one `--mod-dev` names.
     pub mods: bool,
+    /// A shader pack is loaded: the one `--benchmark-shaders` names.
+    pub shaders: bool,
 }
 
 impl Scenario {
@@ -73,6 +75,9 @@ impl Scenario {
         }
         if self.mods {
             name += "-mods";
+        }
+        if self.shaders {
+            name += "-shaders";
         }
         name
     }
@@ -169,6 +174,8 @@ pub struct Progress {
     pub stream_accepted: u64,
     pub generated_main: u64,
     pub world_time: i64,
+    /// The shader pack asked for is not drawing yet.
+    pub shaders_pending: bool,
 }
 
 /// Where the camera should be this update, from the settling phase on.
@@ -301,6 +308,9 @@ pub struct Benchmark {
     /// A picture of the frame to save beside the record, once the camera is on its path; and
     /// whether it was.
     shot: Option<PathBuf>,
+    /// The pack of `--benchmark-shaders`, until it is handed to the game to load.
+    shaders: Option<PathBuf>,
+    shader_pack: Option<String>,
 }
 
 impl Benchmark {
@@ -346,6 +356,8 @@ impl Benchmark {
             airborne: None,
             scene_built: false,
             shot: None,
+            shaders: None,
+            shader_pack: None,
         })
     }
 
@@ -359,6 +371,30 @@ impl Benchmark {
     pub fn with_shot(mut self, shot: bool) -> Self {
         self.shot = shot.then(|| self.output.with_extension("png"));
         self
+    }
+
+    /// Loads this shader pack for the run (`--benchmark-shaders`); the run settles only
+    /// once it draws.
+    pub fn with_shaders(mut self, pack: Option<PathBuf>) -> Self {
+        self.shader_pack = pack
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        self.shaders = pack;
+        self
+    }
+
+    /// The shader pack to start loading now, once the world is open.
+    #[cfg(debug_assertions)]
+    pub fn take_shaders(&mut self) -> Option<PathBuf> {
+        if matches!(self.phase, Phase::Settling { .. }) {
+            return self.shaders.take();
+        }
+        None
+    }
+
+    pub fn shader_pack(&self) -> Option<&str> {
+        self.shader_pack.as_deref()
     }
 
     /// Where to save the picture now, once: three seconds into the warmup.
@@ -453,6 +489,8 @@ impl Benchmark {
                 chunks,
             } => {
                 let idle = progress.stream_pending <= SETTLE_BACKLOG
+                    && !progress.shaders_pending
+                    && self.shaders.is_none()
                     && progress.chunks == chunks
                     && progress.chunks > 0;
                 let quiet_since = if idle {

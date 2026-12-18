@@ -3,18 +3,26 @@
 # Each run writes one JSON record; exit code 2 from the client means the record is invalid.
 # Usage: scripts/run-benchmark.sh [--runs N] [--output-directory DIR]
 #        [--graphics-backend auto|vulkan|dx12|metal|opengl] [--assets PATH]
+#        [--profile release|shaders|dev] [--shaders PACK] [--view CHUNKS] [--flight]
+#        [--lights] [--shot]
+# --shaders needs a profile with shader packs: shaders (release speed) or dev.
 set -euo pipefail
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$project_root"
 
 runs=1
 output_directory=.local/benchmarks
+profile=release
 client_arguments=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --runs) runs=$2; shift 2 ;;
         --output-directory) output_directory=$2; shift 2 ;;
         --graphics-backend | --assets) client_arguments+=("$1" "$2"); shift 2 ;;
+        --profile) profile=$2; shift 2 ;;
+        --shaders) client_arguments+=(--benchmark-shaders "$2"); shift 2 ;;
+        --view) client_arguments+=(--benchmark-view "$2"); shift 2 ;;
+        --flight | --lights | --shot) client_arguments+=("--benchmark-${1#--}"); shift ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -23,7 +31,9 @@ if ! [[ $runs =~ ^[0-9]+$ ]] || ((runs < 1 || runs > 20)); then
     exit 1
 fi
 
-cargo build --release --locked -p oxide-client
+cargo build --profile "$profile" --locked -p oxide-client
+binary_directory=$profile
+[[ $profile == dev ]] && binary_directory=debug
 mkdir -p -- "$output_directory"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 invalid=0
@@ -32,7 +42,7 @@ for ((run = 1; run <= runs; run++)); do
     echo "Benchmark run $run of $runs -> $record"
     status=0
     # The guarded expansion keeps an empty array working under set -u in bash 3.2.
-    target/release/oxide-client --benchmark "$record" ${client_arguments[@]+"${client_arguments[@]}"} || status=$?
+    "target/$binary_directory/oxide-client" --benchmark "$record" ${client_arguments[@]+"${client_arguments[@]}"} || status=$?
     if ((status == 2)); then
         invalid=$((invalid + 1))
     elif ((status != 0)); then
