@@ -306,11 +306,11 @@ impl Inventory {
         None
     }
     /// The player's shift-click. Beta's own moves a stack between the window's halves and
-    /// takes one crafting result; two things later versions do are made here out of clicks
+    /// takes one crafting result; three things later versions do are made here out of clicks
     /// a Beta server already knows, so they work on any server: on a crafting result,
-    /// crafting until the ingredients run out, and in a furnace, sending what can be
-    /// smelted or burnt to its slot. The first click's packet is returned and the others
-    /// follow it.
+    /// crafting until the ingredients run out, in a furnace, sending what can be smelted or
+    /// burnt to its slot, and in the player's own window, putting armour on. The first
+    /// click's packet is returned and the others follow it.
     fn shift_click(&mut self, slot: i16, button: u8) -> Option<Vec<u8>> {
         let kind = self.window.as_ref()?.kind;
         if self.version.alpha_rules() {
@@ -319,10 +319,12 @@ impl Inventory {
         if slot == 0 && matches!(kind, 1 | 4) {
             return self.craft_all(button);
         }
-        if kind == 2
-            && slot >= 3
-            && let Some(target) = self.furnace_target(slot as usize)
-        {
+        let target = match kind {
+            2 if slot >= 3 => self.furnace_target(slot as usize),
+            4 if slot >= 9 => self.armor_target(slot as usize),
+            _ => None,
+        };
+        if let Some(target) = target {
             return self.move_stack(slot as usize, target);
         }
         self.click(slot, button, true)
@@ -370,6 +372,18 @@ impl Inventory {
         } else {
             None
         }
+    }
+    /// Release 1.6.4's ContainerPlayer.transferStackInSlot for one of the player's slots: a
+    /// piece of armour goes on where nothing is worn yet. Anything else, a pumpkin too, moves
+    /// between the storage and the hotbar. None is Beta's own shift-click.
+    fn armor_target(&self, slot: usize) -> Option<usize> {
+        let slots = &self.window.as_ref()?.slots;
+        let stack = slots.get(slot).copied().flatten()?;
+        // As in a furnace, the piece is carried over on the cursor.
+        if self.cursor.is_some() || stack.count > 64 || !ARMOR.contains(&stack.id) {
+            return None;
+        }
+        armor_slot(stack.id).filter(|&target| slots[target].is_none())
     }
     /// Moves what `target` has room for from `source` with ordinary clicks: the stack is
     /// picked up, put on the target, and what is left put back. Nothing is done when the
@@ -859,7 +873,7 @@ fn player_slots_from(slots: &mut [Option<ItemStack>; 45], w: &Window) {
 pub fn armor(slots: &[Option<ItemStack>; 45]) -> u8 {
     let (mut points, mut remaining, mut maximum) = (0_u32, 0_u32, 0_u32);
     for stack in slots[5..9].iter().flatten() {
-        if !(298..=317).contains(&stack.id) {
+        if !ARMOR.contains(&stack.id) {
             continue;
         }
         let index = usize::from(stack.id - 298);
@@ -874,13 +888,13 @@ pub fn armor(slots: &[Option<ItemStack>; 45]) -> u8 {
         .map_or(0, |points| (points + 1).min(20) as u8)
 }
 
+/// ItemArmor: four pieces, helmet first, of five materials.
+const ARMOR: std::ops::RangeInclusive<u16> = 298..=317;
 fn armor_slot(id: u16) -> Option<usize> {
     if id == 86 {
         return Some(5);
     }
-    (298..=317)
-        .contains(&id)
-        .then(|| 5 + usize::from(id - 298) % 4)
+    ARMOR.contains(&id).then(|| 5 + usize::from(id - 298) % 4)
 }
 /// Slot.getSlotStackLimit: the inventory's limit, whatever the item's own is. A stack a
 /// server made larger than its item allows goes whole into an empty slot.

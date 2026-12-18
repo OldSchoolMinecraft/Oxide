@@ -478,7 +478,9 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
 
 - **Worlds:** **Import...** on the Select World screen copies in a world from Java Beta.
 - **Crafting:** Shift-click a result to craft it until you run out of materials or room.
-  In a furnace, Shift-click puts smeltable items and fuel in their own slots.
+  In a furnace, Shift-click puts smeltable items and fuel in their own slots. In your
+  inventory, it puts armour on if you wear nothing there yet. It is always the Shift key,
+  wherever you have put Sneak.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
   singleplayer world lists the commands.
 - **Lua mods:** the title screen's **Mods** button switches them on and off. See the

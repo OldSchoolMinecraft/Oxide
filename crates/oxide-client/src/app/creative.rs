@@ -7,7 +7,7 @@ use creative_inventory::{Action, Key, Style};
 /// What the Creative inventory reads of the session.
 fn context<'a>(
     session: Option<&'a network::Session>,
-    keys: &HashSet<KeyCode>,
+    shift: bool,
     cursor: [f32; 2],
     size: (u32, u32),
 ) -> Option<creative_inventory::Context<'a>> {
@@ -16,7 +16,7 @@ fn context<'a>(
     Some(creative_inventory::Context {
         size: [w as i32, h as i32],
         mouse: [(cursor[0] / scale) as i32, (cursor[1] / scale) as i32],
-        shift: keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight),
+        shift,
         slots: &inventory.slots,
         cursor: inventory.cursor,
     })
@@ -26,12 +26,12 @@ fn context<'a>(
 pub(super) fn build_screen(
     screen: &creative_inventory::Creative,
     session: Option<&network::Session>,
-    keys: &HashSet<KeyCode>,
+    shift: bool,
     cursor: [f32; 2],
     size: (u32, u32),
     glyph_widths: &[u8; 256],
 ) -> Option<(Mesh, Option<creative_inventory::Tooltip>)> {
-    let ctx = context(session, keys, cursor, size)?;
+    let ctx = context(session, shift, cursor, size)?;
     let mut b = hud::Builder {
         mesh: Mesh::default(),
         scale: hud::gui_size(size).0,
@@ -126,7 +126,7 @@ impl App {
     /// A mouse button down on the screen: 0 left, 1 right, 2 middle.
     pub(super) fn creative_press(&mut self, button: u8) {
         let size = self.window_size();
-        let Some(ctx) = context(self.remote.as_ref(), &self.keys, self.cursor, size) else {
+        let Some(ctx) = context(self.remote.as_ref(), self.shift_held(), self.cursor, size) else {
             return;
         };
         let actions = self.creative.press(&ctx, button);
@@ -139,7 +139,7 @@ impl App {
             return;
         }
         let size = self.window_size();
-        if let Some(ctx) = context(self.remote.as_ref(), &self.keys, self.cursor, size) {
+        if let Some(ctx) = context(self.remote.as_ref(), self.shift_held(), self.cursor, size) {
             self.creative.release(&ctx);
         }
     }
@@ -200,7 +200,7 @@ impl App {
 
     pub(super) fn creative_moved(&mut self) {
         let size = self.window_size();
-        if let Some(ctx) = context(self.remote.as_ref(), &self.keys, self.cursor, size) {
+        if let Some(ctx) = context(self.remote.as_ref(), self.shift_held(), self.cursor, size) {
             self.creative.moved(&ctx);
         }
     }
@@ -240,7 +240,7 @@ impl App {
         .iter()
         .position(|&digit| command == Some(digit));
         let size = self.window_size();
-        let Some(ctx) = context(self.remote.as_ref(), &self.keys, self.cursor, size) else {
+        let Some(ctx) = context(self.remote.as_ref(), self.shift_held(), self.cursor, size) else {
             return false;
         };
         let (actions, result) = self.creative.key(

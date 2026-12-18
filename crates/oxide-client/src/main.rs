@@ -679,6 +679,7 @@ fn main() -> Result<()> {
         touch: Default::default(),
         pad: Default::default(),
         keys: HashSet::new(),
+        shift: false,
         clipboard: Default::default(),
         captured: false,
         occluded: false,
@@ -878,6 +879,8 @@ struct App {
     touch: app::touch::Controls,
     pad: app::gamepad::Pad,
     keys: HashSet<KeyCode>,
+    /// The system says that Shift is held (`App::shift_held`).
+    shift: bool,
     clipboard: clipboard::Clipboard,
     captured: bool,
     occluded: bool,

@@ -784,6 +784,7 @@ impl App {
             .or(self.offline.as_ref());
         let mods_minimap = !self.native_minimap();
         let mut mods_split = u32::MAX;
+        let shift = self.shift_held();
         if let Some(renderer) = &mut self.renderer {
             let ui_started = Instant::now();
             let size = self.window_size;
@@ -912,7 +913,7 @@ impl App {
                 && let Some((mesh, named)) = super::creative::build_screen(
                     &self.creative,
                     self.remote.as_ref(),
-                    &self.keys,
+                    shift,
                     self.cursor,
                     size,
                     glyph_widths,
@@ -937,7 +938,7 @@ impl App {
                 && let Some(ctx) = super::items::context(
                     self.remote.as_ref(),
                     &self.options.username,
-                    &self.keys,
+                    shift,
                     self.cursor,
                     size,
                 )
