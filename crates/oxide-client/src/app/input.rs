@@ -403,11 +403,7 @@ impl App {
     }
 
     /// A key pressed in the game, by the command it is bound to.
-    pub(super) fn game_key(
-        &mut self,
-        command_key: KeyCode,
-        event_loop: &ActiveEventLoop,
-    ) {
+    pub(super) fn game_key(&mut self, command_key: KeyCode, event_loop: &ActiveEventLoop) {
         match command_key {
             KeyCode::Digit1
             | KeyCode::Digit2
