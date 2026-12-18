@@ -2889,7 +2889,7 @@ fn pet_mr_chonks_renders() -> Result<()> {
 }
 
 #[test]
-#[ignore = "GPU: the omega before the name of a player on the Oxide client"]
+#[ignore = "GPU: the omega before an Oxide player's name, and the microphone as they talk"]
 fn oxide_mark_renders() -> Result<()> {
     use crate::entities::{Entities, Kind, Update};
     use glam::{DVec3, Vec3};
@@ -2922,13 +2922,17 @@ fn oxide_mark_renders() -> Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/v1.1.4");
     std::fs::create_dir_all(&dir)?;
     let mut white = Vec::new();
-    for (name, oxide, sneak) in [
-        ("name-plain", false, false),
-        ("name-oxide", true, false),
-        ("name-oxide-sneaking", true, true),
+    let mut green = Vec::new();
+    for (name, oxide, sneak, talking) in [
+        ("name-plain", false, false, false),
+        ("name-oxide", true, false, false),
+        ("name-oxide-sneaking", true, true, false),
+        ("name-talking", true, false, true),
+        ("name-talking-sneaking", true, true, true),
     ] {
         let entity = entities.tracked.get_mut(&1).unwrap();
         entity.oxide_client = oxide;
+        entity.talking = talking;
         entity.metadata.insert(0, if sneak { 2 } else { 0 });
         let (ghost, visible) = crate::nameplates::build(
             &entities,
@@ -2952,9 +2956,25 @@ fn oxide_mark_renders() -> Result<()> {
             columns.iter().copied().max(),
             columns.len(),
         ));
+        // The same of the microphone's green, which the name then has too.
+        let columns: Vec<u32> = image
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p[1] > 240 && p[0] < 180 && p[2] < 180)
+            .map(|(x, _, _)| x)
+            .collect();
+        green.push((columns.iter().copied().min(), columns.len()));
     }
     let (plain, oxide) = (white[0], white[1]);
     assert!(plain.2 > 100, "the name is drawn: {plain:?}");
+    // The microphone stands where the omega stood, and the omega is gone.
+    let (talking, left) = (green[3], oxide.0.unwrap());
+    assert_eq!(green[1].1, 0, "nobody talks yet");
+    assert_eq!(white[3].2, 0, "the omega is still there");
+    assert!(talking.1 > plain.2, "{talking:?} against {plain:?}");
+    assert!(
+        talking.0.unwrap().abs_diff(left) <= 1,
+        "{talking:?} against {oxide:?}"
+    );
     // The omega is white as the name is, and the label has grown by it on both sides of
     // the middle it stays centred on.
     assert!(oxide.2 > plain.2 + 100, "{oxide:?} against {plain:?}");

@@ -110,7 +110,7 @@ fn an_oxide_players_name_has_the_omega_before_it() -> anyhow::Result<()> {
         assert_eq!(mesh.indices.len(), before.indices.len() + OMEGA.len() * 6);
         assert!(
             mark.iter()
-                .all(|v| v.mode == 12. && v.tint == MARK_COLOR && v.shade == alpha)
+                .all(|v| v.mode == 12. && v.tint == [1.; 3] && v.shade == alpha)
         );
         // The letters are still the font's, and none of them is taken for the mark.
         assert_eq!(
@@ -243,12 +243,14 @@ fn a_pet_wears_its_name_in_colors() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A voice being heard turns the name green behind a note, which stands between an Oxide
-/// player's omega and their name. The omega stays white.
+/// A voice being heard turns the name green and puts a microphone in the omega's place, also
+/// before the server has said that the player is on the Oxide client.
 #[test]
-fn a_talking_players_name_is_green_behind_a_note() -> anyhow::Result<()> {
+fn a_talking_players_omega_is_a_microphone() -> anyhow::Result<()> {
     assert_eq!(plate_text("Notch", false), "Notch");
-    assert_eq!(plate_text("Notch", true), "\u{a7}a\u{266a} Notch");
+    assert_eq!(plate_text("Notch", true), "\u{a7}aNotch");
+    assert_eq!(Mark::of(false, false), None);
+    assert_eq!(Mark::of(true, false), Some(Mark::Oxide));
     let now = Instant::now();
     let mut entities = Entities::default();
     entities.apply(
@@ -262,25 +264,41 @@ fn a_talking_players_name_is_green_behind_a_note() -> anyhow::Result<()> {
         },
         now,
     )?;
-    let entity = entities.tracked.get_mut(&1).unwrap();
-    entity.oxide_client = true;
-    entity.talking = true;
-    let (_, visible) = build(
-        &entities,
-        now,
-        DVec3::new(0., 0., 4.),
-        -Vec3::Z,
-        &[6; 256],
-        false,
-    );
-    let vertices = visible.vertices.iter();
-    let (mark, text): (Vec<&crate::mesh::Vertex>, Vec<_>) =
-        vertices.partition(|v| v.tile == MARK_TILE);
-    assert_eq!(mark.len(), OMEGA.len() * 4);
-    assert!(mark.iter().all(|v| v.tint == MARK_COLOR));
-    // The letters, not the black behind them.
-    let letters: Vec<_> = text.into_iter().filter(|v| v.mode == 13.).collect();
-    assert!(!letters.is_empty());
-    assert!(letters.iter().all(|v| v.tint[1] > v.tint[0]));
+    for oxide in [true, false] {
+        let entity = entities.tracked.get_mut(&1).unwrap();
+        entity.oxide_client = oxide;
+        entity.talking = true;
+        let (ghost, visible) = build(
+            &entities,
+            now,
+            DVec3::new(0., 0., 4.),
+            -Vec3::Z,
+            &[6; 256],
+            false,
+        );
+        let green = [85. / 255., 1., 85. / 255.];
+        // Through walls too, faintly.
+        for (mesh, alpha) in [(&ghost, 0.125), (&visible, 1.)] {
+            let (mark, text): (Vec<&crate::mesh::Vertex>, Vec<_>) =
+                mesh.vertices.iter().partition(|v| v.tile == MARK_TILE);
+            assert_eq!(
+                mark.len(),
+                MICROPHONE.len() * 4,
+                "the microphone and no omega"
+            );
+            assert!(
+                mark.iter()
+                    .all(|v| v.mode == 12. && v.tint == green && v.shade == alpha)
+            );
+            // The name's four letters are all there is beside it and the black behind them.
+            let letters: Vec<_> = text.into_iter().filter(|v| v.mode == 13.).collect();
+            assert_eq!(letters.len(), 4 * 4);
+            assert!(letters.iter().all(|v| v.tint[1] > v.tint[0]));
+        }
+    }
+    // It takes no more room than the omega, so the name does not move as they start to talk.
+    for [x, y, w, h] in MICROPHONE {
+        assert!(x >= 0. && x + w <= 7. && y >= 0. && y + h <= 8.);
+    }
     Ok(())
 }

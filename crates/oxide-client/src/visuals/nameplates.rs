@@ -1,6 +1,7 @@
 //! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label. With F3's
 //! debug screen up, every mob wears its entity ID the same way. A player a Hydra server
-//! says is on the Oxide client has an omega before their name.
+//! says is on the Oxide client has an omega before their name, and a microphone in its place
+//! while they are heard on voice chat.
 use crate::{
     entities::{Entities, Kind},
     mesh::Mesh,
@@ -33,7 +34,7 @@ pub fn build(
                     &id.to_string(),
                     (position - origin).as_vec3() + Vec3::Y * 2.3,
                     (right, up, forward),
-                    (false, false),
+                    (false, None),
                     1.,
                     widths,
                 );
@@ -66,7 +67,7 @@ pub fn build(
             &plate_text(name, entity.talking),
             pos,
             (right, up, forward),
-            (sneak, entity.oxide_client),
+            (sneak, Mark::of(entity.oxide_client, entity.talking)),
             1.,
             widths,
         );
@@ -74,32 +75,69 @@ pub fn build(
     (ghost, visible)
 }
 
-/// The sign before the name of a player being heard on voice chat.
-pub const TALKING_MARK: char = '\u{266a}';
-
-/// A nameplate's text: the name, green behind [`TALKING_MARK`] while the player's voice is
-/// heard (green even where a font lacks the mark). The omega is not part of it ([`OMEGA`]).
+/// A nameplate's text: the name, green while the player's voice is heard. The mark before it
+/// is not part of it ([`Mark`]).
 pub fn plate_text(name: &str, talking: bool) -> std::borrow::Cow<'_, str> {
     if talking {
-        format!("\u{a7}a{TALKING_MARK} {name}").into()
+        format!("\u{a7}a{name}").into()
     } else {
         name.into()
     }
 }
 
-/// The omega's vertices carry this in `tile`, which a plain colour does not use: they are
-/// drawn with the name's letters and write depth as those do, not with its background.
+/// The vertices of the mark before a name carry this in `tile`, which a plain colour does not
+/// use: they are drawn with the name's letters and write depth as those do, not with its
+/// background.
 pub const MARK_TILE: u32 = 1;
 
-/// How far a marked name starts after its omega: the letter's seven pixels and one, and a
-/// space, as if both were typed in Beta's font.
+/// How far a marked name starts after its mark: the mark's seven pixels and one, and a space,
+/// as if both were typed in Beta's font.
 const MARK_ADVANCE: f32 = 12.;
-
-/// White, as the name beside it is.
-const MARK_COLOR: [f32; 3] = [1.; 3];
 
 /// The omega, as chat draws it too.
 use crate::hud::OMEGA;
+
+/// A microphone as wide as the omega, in rectangles of whole pixels (x, y, width, height): the
+/// capsule, the cradle about it, and the stem on its foot. Drawn so for the omega's reason: no
+/// font need have it.
+const MICROPHONE: [[f32; 4]; 8] = [
+    [2., 0., 3., 4.],
+    [0., 2., 1., 2.],
+    [6., 2., 1., 2.],
+    [1., 4., 1., 1.],
+    [5., 4., 1., 1.],
+    [2., 5., 3., 1.],
+    [3., 6., 1., 1.],
+    [2., 7., 3., 1.],
+];
+
+/// What stands before a player's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// They are on the Oxide client.
+    Oxide,
+    /// They are being heard on voice chat.
+    Talking,
+}
+
+impl Mark {
+    /// Only Oxide players are heard, so the microphone can take the omega's place.
+    fn of(oxide: bool, talking: bool) -> Option<Self> {
+        if talking {
+            Some(Self::Talking)
+        } else {
+            oxide.then_some(Self::Oxide)
+        }
+    }
+
+    /// Its rectangles and its colour, which is that of the name beside it.
+    fn shape(self) -> (&'static [[f32; 4]], [f32; 3]) {
+        match self {
+            Self::Oxide => (&OMEGA, [1.; 3]),
+            Self::Talking => (&MICROPHONE, [85. / 255., 1., 85. / 255.]),
+        }
+    }
+}
 
 /// A pet's name is drawn this much the size of a player's.
 const PET_SIZE: f32 = 0.75;
@@ -129,7 +167,7 @@ pub fn pet(
                 text,
                 (position - origin).as_vec3() + Vec3::Y * lift,
                 (right, up, forward),
-                (false, false),
+                (false, None),
                 PET_SIZE,
                 widths,
             );
@@ -140,14 +178,13 @@ pub fn pet(
 
 /// One label facing the camera at `pos`, `size` times a player's: its faint pass, seen through
 /// walls, and its plain one.
-/// A sneaking player's has only a faint one that walls hide. `oxide` puts the omega of a
-/// player on the Oxide client before the name.
+/// A sneaking player's has only a faint one that walls hide. `mark` stands before the name.
 fn label(
     (ghost, visible): (&mut Mesh, &mut Mesh),
     name: &str,
     pos: Vec3,
     (right, up, forward): (Vec3, Vec3, Vec3),
-    (sneak, oxide): (bool, bool),
+    (sneak, mark): (bool, Option<Mark>),
     size: f32,
     widths: &[u8; 256],
 ) {
@@ -157,15 +194,16 @@ fn label(
             scale: 1.,
             glyph_widths: widths,
         };
-        let lead = if oxide { MARK_ADVANCE } else { 0. };
+        let lead = if mark.is_some() { MARK_ADVANCE } else { 0. };
         let width = lead + b.width(name);
         b.alpha([-width / 2. - 1., -1., width + 2., 9.], [0.; 3], 0.25);
         let background = b.mesh.vertices.len();
-        if oxide {
+        if let Some(mark) = mark {
             // On whole pixels, as the letters are.
             let left = (-width / 2.).floor();
-            for [x, y, w, h] in OMEGA {
-                b.alpha([left + x, y, w, h], MARK_COLOR, 1.);
+            let (shape, color) = mark.shape();
+            for &[x, y, w, h] in shape {
+                b.alpha([left + x, y, w, h], color, 1.);
             }
         }
         b.text_plain(name, -width / 2. + lead, 0., [1.; 3]);
@@ -181,7 +219,7 @@ fn label(
                 .transform_point3(Vec3::from_array(v.position))
                 .to_array();
             if i >= background {
-                // The omega is plain colour; the letters are the font's.
+                // The mark is plain colour; the letters are the font's.
                 if v.mode == 12. {
                     v.tile = MARK_TILE;
                 } else {
