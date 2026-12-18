@@ -72,8 +72,10 @@ come that night. Where it lands is chosen once, as the visit begins; walk away a
 on where it is. In the Nether it is not seen, and coming back you find it as far on as it
 would be.
 
-**Summon a visitor** (no key until you give it one, on the Controls screen or with
-`/mods bind better-night-sky visitor <key>`) calls one down at once, by day or by night.
+Type `/visitor` (or `/ufo`) in chat to call one down at once, by day or by night; a line
+of chat says it is coming, or that it found nowhere to come down. **Summon a visitor** does the
+same from a key, which it has none of until you give it one (on the Controls screen or with
+`/mods bind better-night-sky visitor <key>`).
 Another mod can call one with `oxide.mods.call("better-night-sky", "visitor")`, and ask with
 `"visits"` how many visits found a place, how many found none, whether one is on, and where
 and when it came down.

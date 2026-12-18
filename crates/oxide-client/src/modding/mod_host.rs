@@ -1626,6 +1626,33 @@ impl ModHost {
         })
     }
 
+    /// A chat command a mod added (`oxide.commands.add`): run by the first running mod that
+    /// has it, and then sent nowhere. `None` when no mod has it, for the game to deal with.
+    fn mod_command(
+        &mut self,
+        name: &str,
+        arguments: Vec<String>,
+        line: &str,
+    ) -> Option<Vec<String>> {
+        if !self.active {
+            return None;
+        }
+        let index = self.slots.iter().position(|slot| {
+            slot.vm
+                .as_ref()
+                .is_some_and(|vm| vm.commands().iter().any(|(command, _)| command == name))
+        })?;
+        self.guard(Some(Vec::new()), |host| {
+            let mut errors = Vec::new();
+            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            if let Some(vm) = &host.slots[index].vm {
+                vm.command_typed(name, arguments, line, &mut budget, &mut errors);
+            }
+            host.settle(index, errors);
+            Some(Vec::new())
+        })
+    }
+
     /// A key went down while the player had control: the mods bound to it are told. True if
     /// any was.
     pub fn key_pressed(&mut self, key: KeyCode) -> bool {
@@ -1877,8 +1904,10 @@ impl ModHost {
     /// `/mods ...` typed in chat. `None` if the line is not the host's to answer.
     pub fn command(&mut self, line: &str) -> Option<Vec<String>> {
         let mut words = line.split_whitespace();
-        if words.next() != Some("/mods") {
-            return None;
+        let first = words.next()?;
+        if first != "/mods" {
+            let name = first.strip_prefix('/')?.to_ascii_lowercase();
+            return self.mod_command(&name, words.map(str::to_owned).collect(), line);
         }
         if !self.active {
             return Some(vec![format!("{NOTICE}Mods are off in this run.")]);
@@ -1914,7 +1943,8 @@ impl ModHost {
                         ));
                     }
                     lines.push(
-                        "  /mods enable|disable|reload <id>, /mods keys, /mods log [id]".into(),
+                        "  /mods enable|disable|reload <id>, /mods keys, /mods commands, /mods log [id]"
+                            .into(),
                     );
                     lines
                 }
@@ -1928,6 +1958,19 @@ impl ModHost {
                                 crate::key_names::name(key)
                             ));
                         }
+                    }
+                    lines
+                }
+                (Some("commands"), ..) => {
+                    let mut lines = vec![format!("{NOTICE}The mods' commands:")];
+                    for slot in &self.slots {
+                        let Some(vm) = &slot.vm else { continue };
+                        for (name, help) in vm.commands() {
+                            lines.push(format!("  §b/{name}§f ({}): {help}", slot.name));
+                        }
+                    }
+                    if lines.len() == 1 {
+                        lines[0] = format!("{NOTICE}No mod has a command.");
                     }
                     lines
                 }
@@ -1988,7 +2031,7 @@ impl ModHost {
                     }
                 }
                 _ => vec![format!(
-                    "{NOTICE}/mods list | keys | bind <id> <binding> <key> | enable <id> | disable <id> | reload [id] | log [id]"
+                    "{NOTICE}/mods list | keys | commands | bind <id> <binding> <key> | enable <id> | disable <id> | reload [id] | log [id]"
                 )],
             },
         )

@@ -30,6 +30,8 @@ input.bind|oxide.input.bind({ id = "k", default = "K" }, function() end) return 
 input.is_down|return oxide.input.is_down("forward") == true and not oxide.input.is_down("jump")
 input.key|oxide.input.bind({ id = "j" }, function() end) return oxide.input.key("j") == nil
 input.set_key|oxide.input.bind({ id = "l" }, function() end) return oxide.input.set_key("l", "L") == true and oxide.input.key("l") == "L"
+commands.add|oxide.commands.add("hello", function(arguments, line) end, "Says hello") return not pcall(oxide.commands.add, "mods", function() end)
+commands.remove|oxide.commands.add("bye", function() end) return oxide.commands.remove("bye") and not oxide.commands.remove("bye")
 player.position|local x, y, z = oxide.player.position() return x == 8.5 and y == 65 and z == 8.5
 player.look|return select("#", oxide.player.look()) == 2
 player.velocity|return select("#", oxide.player.velocity()) == 3

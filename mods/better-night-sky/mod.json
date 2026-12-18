@@ -5,7 +5,7 @@
   "version": "1.1.0",
   "authors": ["Oxide"],
   "description": "The real stars and constellations, planets, a moon with phases, a sun that follows the seasons, shooting stars, comets, eclipses, and the odd visitor.",
-  "api": "0.7",
+  "api": "0.9",
   "entry": "scripts/main.luau",
   "uses": ["world.read", "world.draw", "input", "storage", "audio"]
 }

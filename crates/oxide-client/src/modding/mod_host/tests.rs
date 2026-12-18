@@ -1885,3 +1885,64 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
 mod play;
 mod sky;
 mod visitor;
+
+#[test]
+fn a_mods_chat_command_is_answered_by_it_and_sent_nowhere() {
+    let root = mods_folder(
+        "host-chat-commands",
+        &[
+            (
+                "first.mod",
+                "",
+                r#"oxide.commands.add("ping", function(arguments, line)
+                    print("ping", #arguments, arguments[1], arguments[2], line)
+                end, "Answers")"#,
+            ),
+            (
+                "second.mod",
+                "",
+                r#"oxide.commands.add("ping", function() print("second ping") end)
+                oxide.commands.add("pong", function(arguments) print("pong", #arguments) end, "Also answers")
+                oxide.commands.add("gone", function() print("gone") end)
+                print("removed", oxide.commands.remove("gone"), oxide.commands.remove("gone"))"#,
+            ),
+        ],
+    );
+    let mut host = host(&root);
+    step(&mut host, &in_world(), 0.05);
+    // The mod's: answered here, so the game sends it nowhere.
+    assert_eq!(host.command("/ping a b"), Some(Vec::new()));
+    assert!(
+        logged(&host, "[first.mod] ping 2 a b /ping a b"),
+        "{:#?}",
+        host.log(10)
+    );
+    // Two mods with one name: the first to start answers it.
+    assert!(!logged(&host, "second ping"));
+    assert_eq!(host.command("/PONG"), Some(Vec::new()));
+    assert!(logged(&host, "[second.mod] pong 0"), "{:#?}", host.log(10));
+    assert!(logged(&host, "removed true false"));
+    // What no mod has is the game's, as before: a server's command, or chat.
+    assert_eq!(host.command("/gone"), None);
+    assert_eq!(host.command("/home"), None);
+    assert_eq!(host.command("hello"), None);
+    assert_eq!(host.command("/"), None);
+    let listed = host.command("/mods commands").unwrap().join("\n");
+    for line in [
+        "/ping§f (first.mod): Answers",
+        "/pong§f (second.mod): Also answers",
+    ] {
+        assert!(listed.contains(line), "{listed}");
+    }
+    // A mod switched off takes its commands with it.
+    host.set_enabled("second.mod", false).unwrap();
+    assert_eq!(host.command("/pong"), None);
+    assert!(
+        host.command("/mods commands")
+            .unwrap()
+            .join("\n")
+            .contains("/ping")
+    );
+    drop(host);
+    cleanup(&root);
+}

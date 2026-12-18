@@ -370,13 +370,21 @@ function mod.init()
 	oxide.events.on("tick", function()
 		visitor.tick(seed, CONFIG.visitors)
 	end)
-	-- Calls one down now, without a key until the player gives it one; another mod may
-	-- call one with `oxide.mods.call("better-night-sky", "visitor")`.
-	local function summon(): boolean
-		return visitor.summon(seed)
+	-- Calls one down now: `/visitor` or `/ufo` in chat, or a key the player gives it.
+	-- Another mod may call one with `oxide.mods.call("better-night-sky", "visitor")`.
+	local function called()
+		if visitor.summon(seed, true) then
+			oxide.chat.print("§9[Night Sky]§f Something is coming. Look up.")
+		else
+			oxide.chat.print("§9[Night Sky]§f Nothing comes down here: only in the overworld.")
+		end
 	end
-	oxide.input.bind({ id = "visitor", name = "Summon a visitor" }, summon)
-	oxide.mods.export("visitor", summon)
+	oxide.commands.add("visitor", called, "Calls the visitor down near you now")
+	oxide.commands.add("ufo", called, "The same as /visitor")
+	oxide.input.bind({ id = "visitor", name = "Summon a visitor" }, called)
+	oxide.mods.export("visitor", function(): boolean
+		return visitor.summon(seed)
+	end)
 	-- How many visits found a place and how many found none, whether one is on now, and
 	-- where it came down and when: x, y, z and the world's time.
 	oxide.mods.export("visits", function()
