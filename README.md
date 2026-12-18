@@ -29,7 +29,7 @@ Beta 1.1_02 and Alpha 1.2.6 servers.
     <td width="50%" align="center"><img src="docs/images/pet.jpg" alt="Mr Chonks the cat beside the player"><br><b>32 pets</b>, including Mr Chonks</td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/images/emote-wheel.jpg" alt="The emote wheel"><br><b>17 emotes</b>: hold <b>B</b></td>
+    <td width="50%" align="center"><img src="docs/images/emote-wheel.jpg" alt="The emote wheel"><br><b>22 emotes</b>: hold <b>B</b></td>
     <td width="50%" align="center"><img src="docs/images/gameplay-beta-11_02.png" alt="A Beta 1.1_02 server in Oxide"><br><b>Older servers</b> too: this is Beta 1.1_02</td>
   </tr>
 </table>
@@ -38,9 +38,7 @@ You also get HD texture packs, skins and cloaks, Minecraft 1.6.4's translations,
 SinglePlayerCommands and [more](docs/PLAYER_GUIDE.md#more-features). Other Oxide players see your pet
 and emotes on servers that run HydraProtocol.
 
-## Coming in the next release
-
-These are on the `dev` branch and **not in v1.1.4**. [Build from source](#build-from-source) to try them.
+## New in v1.2.0
 
 <table>
   <tr>
@@ -53,7 +51,7 @@ These are on the `dev` branch and **not in v1.1.4**. [Build from source](#build-
   </tr>
 </table>
 
-- **Lua mods:** install one of the eight in [`mods/`](mods), or [write your own](docs/MODDING.md).
+- **Lua mods:** install any of the eight in [`mods/`](mods) from **Mods > Get Mods...**, or [write your own](docs/MODDING.md).
 - **[Raytraced audio](docs/PLAYER_GUIDE.md#raytraced-audio):** walls muffle, caves echo and rain drums on the roof.
 - **[Voice chat](docs/PLAYER_GUIDE.md#voice-chat):** hear players from where they stand, on HydraProtocol servers.
 

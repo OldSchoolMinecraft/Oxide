@@ -9,9 +9,6 @@
 - [Raytraced audio](#raytraced-audio) and [voice chat](#voice-chat)
 - [More features](#more-features) and [development](#development)
 
-Raytraced audio, voice chat, the Music & Sounds screen, Lua mods and render distances over
-16 chunks are on the `dev` branch and not in v1.1.4.
-
 ## Launch options
 
 Oxide opens on its [main menu](images/main-menu.png).
