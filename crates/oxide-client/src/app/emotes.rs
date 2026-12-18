@@ -154,6 +154,33 @@ impl App {
         }
     }
 
+    /// The server passed an emote of this player's on to nobody: it is stopped here too, so the
+    /// player does not see what nobody else does, and they are told why.
+    fn emotes_denied(&mut self) {
+        let Some(session) = &mut self.remote else {
+            return;
+        };
+        let denied = session.take_denied_emotes();
+        for (id, message) in denied {
+            let playing = self
+                .local_entities
+                .tracked
+                .get(&0)
+                .and_then(|local| local.emote.as_ref())
+                .is_some_and(|playing| playing.clip.id == id);
+            if playing {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.stop_emote();
+                self.emote_shared = false;
+            }
+            if let Some(session) = &mut self.remote {
+                session
+                    .chat
+                    .push_back((format!("\u{a7}c{message}"), Instant::now()));
+            }
+        }
+    }
+
     /// The perspective the world is drawn in: the player's own, unless a mod sets one.
     pub(super) fn viewed(&self) -> camera::Perspective {
         self.mod_perspective().unwrap_or(self.perspective)
@@ -315,6 +342,7 @@ impl App {
         if let Some(session) = &mut self.remote {
             session.advance_remote_emotes(now);
         }
+        self.emotes_denied();
         // The emote chosen while a held one was still to be let go.
         if !playing && let Some(next) = self.emote_next.take() {
             self.play_emote(next);

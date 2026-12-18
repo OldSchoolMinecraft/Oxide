@@ -612,6 +612,8 @@ fn main() -> Result<()> {
         new_world_creative: false,
         creative: Default::default(),
         language_job: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        catalog: Default::default(),
         creative_job: None,
         perspective: camera::Perspective::FirstPerson,
         // The wheel reads the folder and gives its clips their slots each time it opens.
@@ -799,6 +801,9 @@ struct App {
     creative: creative_inventory::Creative,
     /// A language being fetched (`app::languages`).
     language_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
+    /// The Get Mods screen's list of the repository's mods, and its downloads (`app::mods`).
+    #[cfg(not(target_arch = "wasm32"))]
+    catalog: app::mods::CatalogJobs,
     /// The Creative inventory's textures being fetched (`app::creative`).
     creative_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
     perspective: camera::Perspective,

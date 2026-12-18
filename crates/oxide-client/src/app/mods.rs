@@ -4,6 +4,16 @@
 
 use super::*;
 
+/// The Get Mods screen's list of the repository's mods as last read, and the jobs reading it
+/// and downloading from it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct CatalogJobs {
+    list: Option<mod_catalog::Catalog>,
+    fetching: Option<std::sync::mpsc::Receiver<Result<mod_catalog::Catalog>>>,
+    installing: Option<std::sync::mpsc::Receiver<(mod_catalog::Entry, Result<std::path::PathBuf>)>>,
+}
+
 /// The keys the game reads for itself: its controls as the player has bound them, and the
 /// ones no screen rebinds. A mod's default key may not be one of them.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1128,6 +1138,228 @@ impl App {
         self.sync_mods_screen();
     }
 
+    /// The folder players' mods go in, whether or not this run has mods.
+    fn local_mods_folder(&self) -> std::path::PathBuf {
+        if self.mods.active() {
+            self.mods.folder()
+        } else {
+            settings::root().join("mods").join("local")
+        }
+    }
+
+    /// The Mods screen's Get Mods...: the list as it was last read, read again if it is not
+    /// there yet.
+    pub(super) fn open_catalog(&mut self) {
+        self.gui.list = Default::default();
+        self.gui.catalog_selected = None;
+        self.gui.screen = gui::Screen::ModCatalog;
+        if self.catalog.list.is_none() && self.catalog.fetching.is_none() {
+            self.fetch_catalog();
+        } else {
+            self.sync_catalog_rows();
+        }
+    }
+
+    /// Reads the repository's list of mods again, on a thread of its own.
+    pub(super) fn fetch_catalog(&mut self) {
+        if self.catalog.fetching.is_some() || self.catalog.installing.is_some() {
+            return;
+        }
+        if settings::offline() {
+            self.gui.catalog_notice = ("Offline mode is on: mods are not downloaded".into(), true);
+            return;
+        }
+        self.gui.catalog_notice = ("Reading the list of mods...".into(), false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(mod_catalog::fetch());
+            let _ = wake.send_event(());
+        });
+        self.catalog.fetching = Some(rx);
+        self.gui.catalog_busy = true;
+    }
+
+    /// The chosen mod of the list, downloaded on a thread of its own and checked there; it goes
+    /// into the mods folder once it has come (`poll_catalog`).
+    pub(super) fn install_from_catalog(&mut self) {
+        if self.catalog.fetching.is_some() || self.catalog.installing.is_some() {
+            return;
+        }
+        let Some(list) = &self.catalog.list else {
+            return;
+        };
+        let Some(entry) = self
+            .gui
+            .catalog_selected
+            .and_then(|row| list.entries.get(row))
+            .cloned()
+        else {
+            return;
+        };
+        if self
+            .gui
+            .catalog
+            .get(self.gui.catalog_selected.unwrap_or(usize::MAX))
+            .is_some_and(|row| row.state == menus::CatalogState::Unusable)
+        {
+            return;
+        }
+        if settings::offline() {
+            self.gui.catalog_notice = ("Offline mode is on: mods are not downloaded".into(), true);
+            return;
+        }
+        let staging = mod_catalog::staging_root(&self.local_mods_folder());
+        let commit = list.commit.clone();
+        self.gui.catalog_notice = (format!("Downloading {}...", entry.name), false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let result = std::fs::create_dir_all(&staging)
+                .map_err(anyhow::Error::from)
+                .and_then(|()| mod_catalog::download(&commit, &entry, &staging));
+            let _ = tx.send((entry, result));
+            let _ = wake.send_event(());
+        });
+        self.catalog.installing = Some(rx);
+        self.gui.catalog_busy = true;
+    }
+
+    /// Each frame: a list that has come is shown, and a mod that has come goes into the mods
+    /// folder, in place of the copy installed before, and is loaded.
+    pub(super) fn poll_catalog(&mut self) {
+        if let Some(result) = self
+            .catalog
+            .fetching
+            .as_ref()
+            .and_then(|job| job.try_recv().ok())
+        {
+            self.catalog.fetching = None;
+            match result {
+                Ok(list) => {
+                    self.gui.catalog_notice = (String::new(), false);
+                    // The same mod stays chosen in the new list.
+                    let chosen = self.chosen_catalog_folder();
+                    self.gui.catalog_selected = chosen.and_then(|folder| {
+                        list.entries.iter().position(|entry| entry.folder == folder)
+                    });
+                    self.catalog.list = Some(list);
+                }
+                Err(error) => {
+                    eprintln!("Reading the mods' list failed: {error:#}");
+                    self.gui.catalog_notice = (format!("Could not read the list: {error}"), true);
+                }
+            }
+            self.sync_catalog_rows();
+        }
+        if let Some((entry, result)) = self
+            .catalog
+            .installing
+            .as_ref()
+            .and_then(|job| job.try_recv().ok())
+        {
+            self.catalog.installing = None;
+            let installed = result.and_then(|staged| self.put_in_mods_folder(&entry, &staged));
+            self.gui.catalog_notice = match installed {
+                Ok(()) => (format!("Installed {} {}", entry.name, entry.version), false),
+                Err(error) => {
+                    eprintln!("Installing {} failed: {error:#}", entry.folder);
+                    (format!("Could not install {}: {error}", entry.name), true)
+                }
+            };
+            self.sync_catalog_rows();
+        }
+        self.gui.catalog_busy =
+            self.catalog.fetching.is_some() || self.catalog.installing.is_some();
+    }
+
+    fn chosen_catalog_folder(&self) -> Option<String> {
+        let list = self.catalog.list.as_ref()?;
+        let entry = list.entries.get(self.gui.catalog_selected?)?;
+        Some(entry.folder.clone())
+    }
+
+    /// A downloaded mod into the mods folder: the copy of it already there (by its id, under
+    /// whatever name) is replaced, and the host loads the new one.
+    fn put_in_mods_folder(
+        &mut self,
+        entry: &mod_catalog::Entry,
+        staged: &std::path::Path,
+    ) -> Result<()> {
+        let local = self.local_mods_folder();
+        let installed = self.mods.rows().into_iter().find(|row| row.id == entry.id);
+        if installed
+            .as_ref()
+            .is_some_and(|row| row.source == mod_host::Source::Dev)
+        {
+            anyhow::bail!("it is loaded from the --mod-dev folder in this run");
+        }
+        let replacing = installed.map(|row| row.path);
+        let staging = mod_catalog::staging_root(&local);
+        let mods = &mut self.mods;
+        mod_catalog::swap_in(
+            staged,
+            &local,
+            &entry.folder,
+            replacing.as_deref(),
+            &staging,
+            || {
+                mods.rescan();
+            },
+        )?;
+        Ok(())
+    }
+
+    /// The Get Mods screen's rows from the list, each with what is installed of it.
+    fn sync_catalog_rows(&mut self) {
+        use menus::CatalogState;
+        let Some(list) = &self.catalog.list else {
+            self.gui.catalog.clear();
+            return;
+        };
+        let installed = self.mods.rows();
+        self.gui.catalog = list
+            .entries
+            .iter()
+            .map(|entry| {
+                let have = installed.iter().find(|row| row.id == entry.id);
+                let (state, detail) = match (&entry.problem, have) {
+                    (Some(problem), _) => (CatalogState::Unusable, problem.clone()),
+                    (None, Some(row)) if row.source == mod_host::Source::Dev => (
+                        CatalogState::Unusable,
+                        "Loaded from the --mod-dev folder in this run".into(),
+                    ),
+                    (None, Some(row)) => {
+                        let theirs = mod_pack::Version::parse(&row.version).ok();
+                        if theirs.is_some_and(|v| entry.parsed_version().is_some_and(|e| v < e)) {
+                            (CatalogState::Update, format!("Installed: {}", row.version))
+                        } else {
+                            (
+                                CatalogState::Installed,
+                                format!("Installed: {}", row.version),
+                            )
+                        }
+                    }
+                    (None, None) => (CatalogState::New, entry.id.clone()),
+                };
+                menus::CatalogRow {
+                    name: entry.name.clone(),
+                    version: entry.version.clone(),
+                    description: entry.description.clone(),
+                    detail,
+                    state,
+                }
+            })
+            .collect();
+        if self
+            .gui
+            .catalog_selected
+            .is_some_and(|row| row >= self.gui.catalog.len())
+        {
+            self.gui.catalog_selected = None;
+        }
+    }
+
     /// Shows the folder mods are put in, making it first if it is not there.
     pub(super) fn open_mods_folder(&mut self) -> Result<()> {
         let path = if self.mods.active() {
@@ -1299,6 +1531,10 @@ impl App {
         false
     }
     pub(super) fn open_mods_screen(&mut self) {}
+    pub(super) fn open_catalog(&mut self) {}
+    pub(super) fn fetch_catalog(&mut self) {}
+    pub(super) fn install_from_catalog(&mut self) {}
+    pub(super) fn poll_catalog(&mut self) {}
     pub(super) fn sync_mod_keys(&mut self) {}
     pub(super) fn rebind_mod_key(&mut self, _index: usize, _key: Option<KeyCode>) {}
     pub(super) fn refresh_mods_screen(&mut self) {}

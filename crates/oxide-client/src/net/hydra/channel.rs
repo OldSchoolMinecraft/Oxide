@@ -16,6 +16,7 @@
 //! | 0x07 | PING          | i32 id               | i32 id                                   |
 //! | 0x10 | EMOTE_PLAY   | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
 //! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
+//! | 0x12 | EMOTE_DENIED  |                      | string id, string message                |
 //! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
 //! | 0x30 | VOICE_CONFIG  |                      | u8 version, u8 flags, u16 range, i32 max bitrate, u8 frame ms |
 //! | 0x31 | VOICE_STATE   | u8 flags             |                                          |
@@ -41,6 +42,10 @@
 //! codes too) and empty for none. It is at the messages' end because it came later: a status
 //! from an older peer simply ends before it. The server passes it on with the pet, and only if
 //! its chat filter lets the name by.
+//!
+//! EMOTE_DENIED says the server passed this client's last EMOTE_PLAY of `id` on to nobody: its
+//! emote policy does not allow that clip. The plugin decides by the clip's fingerprint
+//! ([`emote_fingerprint`]), so this client stops the emote and shows the message.
 //!
 //! VOICE_CONFIG says whether the server has voice chat ([`VOICE_AVAILABLE`]), whether this
 //! player's voice is passed on ([`VOICE_MAY_SPEAK`]), how far a voice carries in blocks (0 for
@@ -87,6 +92,7 @@ pub const PLAYER_LIST: u8 = 0x06;
 pub const PING: u8 = 0x07;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
+pub const EMOTE_DENIED: u8 = 0x12;
 pub const PERMISSIONS: u8 = 0x20;
 pub const VOICE_CONFIG: u8 = 0x30;
 pub const VOICE_STATE: u8 = 0x31;
@@ -108,6 +114,8 @@ pub const MAX_TOKEN: usize = 64;
 pub const MAX_EMOTE_ID: usize = 64;
 /// Largest clip JSON, in bytes.
 pub const MAX_CLIP: usize = 256 * 1024;
+/// Longest EMOTE_DENIED message, in bytes.
+pub const MAX_DENIED_MESSAGE: usize = 256;
 /// Longest client name or version, in bytes.
 pub const MAX_CLIENT_STRING: usize = 64;
 /// Longest pet name, in bytes: `pet::NAME_LENGTH` characters of four bytes each.
@@ -195,6 +203,8 @@ pub enum Event {
     },
     /// That player's emote ended or was interrupted.
     EmoteStopped { entity: i32 },
+    /// This player's emote `id` reached nobody: the server does not allow it.
+    EmoteDenied { id: String, message: String },
     /// What the server's voice chat is for this player.
     VoiceConfig(VoiceConfig),
     /// Everyone online this player can see, and this player, replacing any earlier list.
@@ -494,6 +504,10 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
             Some(Event::PlayerList(players))
         }
         PING => Some(Event::Ping(body.int()?)),
+        EMOTE_DENIED => Some(Event::EmoteDenied {
+            id: body.string(MAX_EMOTE_ID)?,
+            message: body.string(MAX_DENIED_MESSAGE)?,
+        }),
         WELCOME => None,
         HELLO | CLIENT_STATUS | VOICE_STATE => {
             bail!("the server sent a client's message {}", frame.kind)
@@ -501,6 +515,40 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
         // A later server's message this client does not know.
         _ => None,
     })
+}
+
+/// An emote's fingerprint, as the plugin's `EmoteHash` makes it to decide whether the server
+/// passes the emote on: SHA-256, in lower-case hex, of the clip's JSON as it is sent
+/// ([`emote_play`]'s clip, `Clip.source`) with the whitespace between tokens and a leading
+/// byte-order mark taken out. Whitespace inside strings is kept.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn emote_fingerprint(clip: &str) -> String {
+    let clip = clip.strip_prefix('\u{feff}').unwrap_or(clip);
+    let mut canonical = String::with_capacity(clip.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in clip.chars() {
+        if in_string {
+            canonical.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if matches!(c, ' ' | '\t' | '\n' | '\r') {
+            continue;
+        }
+        in_string = c == '"';
+        canonical.push(c);
+    }
+    ring::digest::digest(&ring::digest::SHA256, canonical.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The server's side, for tests that stand in for the plugin.
@@ -523,6 +571,13 @@ pub mod server {
 
     pub fn emote_stopped(entity: i32) -> Vec<u8> {
         Writer::new(EMOTE_STOP).int(entity).frame()
+    }
+
+    pub fn emote_denied(id: &str, message: &str) -> Result<Vec<u8>> {
+        Ok(Writer::new(EMOTE_DENIED)
+            .string(id, MAX_EMOTE_ID)?
+            .string(message, MAX_DENIED_MESSAGE)?
+            .frame())
     }
 
     pub fn player_status(entity: i32, flags: u32) -> Vec<u8> {

@@ -401,6 +401,14 @@ impl Gui {
                     return Some(Action::Select(row));
                 }
             }
+            // A click chooses a mod; a second on it installs it.
+            Screen::ModCatalog => {
+                let l = crate::menus::Layout::catalog(w, h, self.catalog.len());
+                if let Press::Slot(row, again) = self.list.press(&l, p) {
+                    self.catalog_selected = Some(row);
+                    return again.then_some(Action::CatalogInstall);
+                }
+            }
             // A click anywhere on a mod's row ticks its box, or clears it.
             Screen::Mods => {
                 let l = crate::menus::Layout::mods(w, h, self.mods.len());
@@ -523,6 +531,10 @@ impl Gui {
                 let l = crate::menus::Layout::mods(w, h, self.mods.len());
                 self.list.drag(&l, p[1]);
             }
+            Screen::ModCatalog => {
+                let l = crate::menus::Layout::catalog(w, h, self.catalog.len());
+                self.list.drag(&l, p[1]);
+            }
             Screen::Language => {
                 let l = crate::menus::Layout::languages(w, h, self.languages.len());
                 self.list.drag(&l, p[1]);
@@ -557,6 +569,10 @@ impl Gui {
             }
             Screen::Mods => {
                 let l = crate::menus::Layout::mods(w, h, self.mods.len());
+                self.list.wheel(&l, notches);
+            }
+            Screen::ModCatalog => {
+                let l = crate::menus::Layout::catalog(w, h, self.catalog.len());
                 self.list.wheel(&l, notches);
             }
             Screen::Language => {

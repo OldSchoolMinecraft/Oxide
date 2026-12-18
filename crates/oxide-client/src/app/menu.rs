@@ -769,7 +769,11 @@ impl App {
                 std::fs::create_dir_all(&path)?;
                 open_folder(&path)?;
             }
-            Action::Mods => self.open_mods_screen(),
+            Action::Mods => {
+                // From the title screen or the pause menu: Done goes back to it.
+                self.gui.mods_parent = self.gui.screen;
+                self.open_mods_screen();
+            }
             Action::CheckMod(row) => {
                 if let Some(row) = self.gui.mods.get_mut(row).filter(|row| row.usable) {
                     row.checked = !row.checked;
@@ -784,7 +788,11 @@ impl App {
                 }
             }
             Action::OpenModsFolder => self.open_mods_folder()?,
-            Action::ModsDone => self.gui.screen = Screen::Main,
+            Action::ModsDone => self.gui.screen = self.gui.mods_parent,
+            Action::OpenCatalog => self.open_catalog(),
+            Action::CatalogInstall => self.install_from_catalog(),
+            Action::CatalogRefresh => self.fetch_catalog(),
+            Action::CatalogBack => self.open_mods_screen(),
             Action::RetryTextures => {
                 if !self.retry_textures(true)? {
                     anyhow::bail!(
@@ -1223,7 +1231,8 @@ impl App {
                     self.menu_action(Action::Main, event_loop)
                 }
                 Screen::TexturePacks => self.gui.close_texture_packs(),
-                Screen::Mods => self.gui.screen = Screen::Main,
+                Screen::Mods => self.gui.screen = self.gui.mods_parent,
+                Screen::ModCatalog => self.menu_action(Action::CatalogBack, event_loop),
                 Screen::Language => self.gui.screen = Screen::Options,
                 Screen::Singleplayer => self.menu_action(Action::Main, event_loop),
                 Screen::Credits => self.menu_action(Action::CreditsDone, event_loop),

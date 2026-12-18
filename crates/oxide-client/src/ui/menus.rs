@@ -49,6 +49,10 @@ impl Layout {
     pub fn mods(w: f32, h: f32, count: usize) -> Self {
         Self::new(w, h, 36., 0., count)
     }
+    /// The Get Mods screen's list: slots as the Mods screen's.
+    pub fn catalog(w: f32, h: f32, count: usize) -> Self {
+        Self::mods(w, h, count)
+    }
     /// GuiLanguage's list.
     pub fn languages(w: f32, h: f32, count: usize) -> Self {
         let mut layout = Self::new(w, h, 18., 0., count);
@@ -400,6 +404,87 @@ pub struct ModRow {
     pub checked: bool,
     /// It was stopped for failing, or could not be loaded: `detail` says why.
     pub failed: bool,
+}
+
+/// A mod of the Get Mods screen's list: one of the repository's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogRow {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// The line under the description: what is installed, or why it cannot be.
+    pub detail: String,
+    pub state: CatalogState,
+}
+
+/// Where a mod of the repository stands with this client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogState {
+    /// Not installed.
+    New,
+    /// An older version is installed.
+    Update,
+    /// This version, or a later one, is installed.
+    Installed,
+    /// This client cannot run it, or it may not be installed from here.
+    Unusable,
+}
+
+impl CatalogState {
+    /// The word at the slot's right, and its colour.
+    fn tag(self) -> (&'static str, [f32; 3]) {
+        match self {
+            Self::New => ("NEW", [85. / 255., 1., 85. / 255.]),
+            Self::Update => ("UPDATE", [1., 1., 85. / 255.]),
+            Self::Installed => ("INSTALLED", [128. / 255.; 3]),
+            Self::Unusable => ("N/A", [1., 85. / 255., 85. / 255.]),
+        }
+    }
+}
+
+/// The Get Mods screen's slots: each mod's name and version with where it stands at the right,
+/// what it says of itself, and what is installed of it or why it cannot be. The chosen one is
+/// outlined, as a texture pack is.
+pub fn catalog(
+    b: &mut Builder<'_>,
+    l: &Layout,
+    scrolled: f32,
+    rows: &[CatalogRow],
+    selected: Option<usize>,
+) {
+    const WIDTH: f32 = 210.;
+    let grey = [128. / 255.; 3];
+    list(b, l, scrolled, selected, &mut |b, row, x, y| {
+        let Some(row) = row.and_then(|row| rows.get(row)) else {
+            return;
+        };
+        let x = x + 2.;
+        let (tag, color) = row.state.tag();
+        let tag_width = b.width(tag);
+        b.text(tag, x + WIDTH - tag_width, y + 1., color);
+        let name = crate::hud::fit(&row.name, b, WIDTH - tag_width - 8.);
+        b.text(&name, x, y + 1., [1.; 3]);
+        let version_at = b.width(&name) + 4.;
+        if version_at + b.width(&row.version) <= WIDTH - tag_width - 8. {
+            b.text(&row.version, x + version_at, y + 1., grey);
+        }
+        b.text(
+            &crate::hud::fit(&row.description, b, WIDTH),
+            x,
+            y + 12.,
+            grey,
+        );
+        b.text(
+            &crate::hud::fit(&row.detail, b, WIDTH),
+            x,
+            y + 22.,
+            if row.state == CatalogState::Unusable {
+                [1., 85. / 255., 85. / 255.]
+            } else {
+                [80. / 255.; 3]
+            },
+        );
+    });
 }
 
 /// A row's tick box: ten pixels square, with the tick when the row is chosen.

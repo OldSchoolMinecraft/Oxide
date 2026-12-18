@@ -125,6 +125,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         Screen::Singleplayer => world_list_buttons(gui, &mut add, w, h),
         Screen::TexturePacks => texture_packs_buttons(&mut add, w, h),
         Screen::Mods => mods_buttons(gui, &mut add, w, h),
+        Screen::ModCatalog => catalog_buttons(gui, &mut add, w, h),
         // GuiLanguage: Done under the list.
         Screen::Language => add(
             [(w / 2.).floor() - 75., h - 38., 150., 20.],
@@ -459,6 +460,10 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::Statistics,
     );
+    // Beta leaves this row empty; the browser build has no mods.
+    if !cfg!(target_arch = "wasm32") {
+        add([x, y + 72., 200., 20.], "Mods...", true, Action::Mods);
+    }
     add([x, y + 96., 98., 20.], "Options...", true, Action::Options);
     add(
         [x + 102., y + 96., 98., 20.],
@@ -1067,16 +1072,53 @@ fn mods_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         Action::CheckAllMods,
     );
     add(
-        [middle - 154., h - 28., 150., 20.],
-        "Open mods folder",
+        [middle - 154., h - 28., 100., 20.],
+        "Open folder",
         true,
         Action::OpenModsFolder,
     );
     add(
-        [middle + 4., h - 28., 150., 20.],
+        [middle - 50., h - 28., 100., 20.],
+        "Get Mods...",
+        true,
+        Action::OpenCatalog,
+    );
+    add(
+        [middle + 54., h - 28., 100., 20.],
         "Done",
         true,
         Action::ModsDone,
+    );
+}
+
+/// The Get Mods screen: install the chosen mod (or update it, or put it back as the repository
+/// has it), read the list again, and back to the Mods screen.
+fn catalog_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    use crate::menus::CatalogState;
+    let middle = (w / 2.).floor();
+    let chosen = gui.catalog_selected.and_then(|row| gui.catalog.get(row));
+    let label = match chosen.map(|row| row.state) {
+        Some(CatalogState::Update) => "Update",
+        Some(CatalogState::Installed) => "Reinstall",
+        _ => "Install",
+    };
+    add(
+        [middle - 154., h - 52., 150., 20.],
+        label,
+        !gui.catalog_busy && chosen.is_some_and(|row| row.state != CatalogState::Unusable),
+        Action::CatalogInstall,
+    );
+    add(
+        [middle + 4., h - 52., 150., 20.],
+        "Refresh",
+        !gui.catalog_busy,
+        Action::CatalogRefresh,
+    );
+    add(
+        [middle - 100., h - 28., 200., 20.],
+        "Done",
+        true,
+        Action::CatalogBack,
     );
 }
 

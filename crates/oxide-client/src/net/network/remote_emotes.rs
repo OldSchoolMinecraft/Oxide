@@ -17,6 +17,8 @@ use crate::{emote, entities::Kind};
 #[derive(Default)]
 pub struct RemoteEmotes {
     playing: BTreeMap<i32, emote::Playing>,
+    /// This player's emotes the server passed on to nobody, by id, with what it said.
+    denied: Vec<(String, String)>,
 }
 
 impl Session {
@@ -72,6 +74,12 @@ impl Session {
         }
     }
 
+    /// The emotes of this player's the server refused since this was last asked: each one's id
+    /// and what the server said of it.
+    pub fn take_denied_emotes(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.remote_emotes.denied)
+    }
+
     /// Each frame: takes what the channel brought (emotes, and the permissions and player status
     /// `hydra_status` keeps) and poses the other players.
     pub fn advance_remote_emotes(&mut self, now: Instant) {
@@ -92,6 +100,9 @@ impl Session {
                     } => self.remote_emote_started(entity, elapsed, &id, &clip, now),
                     crate::hydra::Event::EmoteStopped { entity } => {
                         self.remote_emote_stopped(entity, now)
+                    }
+                    crate::hydra::Event::EmoteDenied { id, message } => {
+                        self.remote_emotes.denied.push((id, message))
                     }
                     crate::hydra::Event::Permissions(nodes) => self.hydra_permissions(nodes),
                     crate::hydra::Event::PlayerStatus {

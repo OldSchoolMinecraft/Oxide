@@ -109,6 +109,8 @@ struct Slot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
+    /// Where its pack is: a folder or an `.oxmod`.
+    pub path: PathBuf,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -1796,6 +1798,7 @@ impl ModHost {
             .iter()
             .map(|slot| Row {
                 id: slot.id.clone(),
+                path: slot.path.clone(),
                 name: slot.name.clone(),
                 version: slot.version.clone(),
                 description: slot
