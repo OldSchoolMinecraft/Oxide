@@ -393,9 +393,11 @@ fn hostile_mods_end_in_a_clean_fault() {
     assert!(matches!(status(&host, "loop.tick"), Status::Faulted(r) if r.contains("time limit")));
     assert_eq!(status(&host, "fine"), Status::Enabled);
     assert!(logged(&host, "fine ticked"));
-    // All of it within the limits' own time, not the scripts'.
+    // All of it within the limits' own time, not the scripts': three never stop loading, and
+    // one never ends a tick.
+    let limits = 3 * LOAD_LIMIT + STRIKES as u32 * CALL_LIMIT;
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < limits + Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
