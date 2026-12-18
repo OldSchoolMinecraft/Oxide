@@ -390,7 +390,7 @@ fn a_mods_name_opens_nothing() {
         .map(|manifest| Manifest::parse(&manifest).unwrap().id)
         .collect();
     assert!(
-        ids.iter().any(|id| id == "leowflows") && ids.len() > 5,
+        ids.iter().any(|id| id == "toggle-sneak") && ids.len() > 5,
         "{ids:?}"
     );
     ids.extend(["nobody.at-all".to_owned(), "oxide".to_owned()]);

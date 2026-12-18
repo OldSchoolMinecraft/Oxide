@@ -323,7 +323,7 @@ impl Reference {
         // Energy as it passes through the ball, beside the click's come straight.
         let unit = 4. * PI * straight * straight / (4. / 3. * PI * EAR.powi(3)) / rays as f64;
         for ray in 0..rays {
-            let mut dice = Dice(ray as u64 * 0x5851_F42D_4C95_7F2D);
+            let mut dice = Dice((ray as u64).wrapping_mul(0x5851_F42D_4C95_7F2D));
             let (mut from, mut direction) = (scene.source, dice.sphere());
             let (mut energy, mut gone) = ([1.; 3], 0.);
             for bounce in 0..=bounces {

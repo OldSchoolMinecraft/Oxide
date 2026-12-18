@@ -598,7 +598,23 @@ fn written_clips_read_back_the_same() {
             let text = clip.to_json(bundled);
             let read = Clip::parse(&clip.id, &text)
                 .unwrap_or_else(|error| panic!("{}: {error:#}\n{text}", clip.id));
-            assert_eq!(read.tracks(), clip.tracks(), "{}", clip.id);
+            // Tracks are written by what they move, whatever order a clip made elsewhere has
+            // them in, and numbers to four decimals.
+            assert_eq!(read.tracks().len(), clip.tracks().len(), "{}", clip.id);
+            for track in clip.tracks() {
+                let back = read.track(track.target, track.channel).unwrap();
+                assert_eq!(back.keys().len(), track.keys().len(), "{}", clip.id);
+                for (a, b) in back.keys().iter().zip(track.keys()) {
+                    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+                    assert!(
+                        near(a.tick, b.tick)
+                            && a.value.iter().zip(b.value).all(|(a, b)| near(*a, b))
+                            && a.ease == b.ease,
+                        "{}: {a:?} {b:?}",
+                        clip.id
+                    );
+                }
+            }
             assert_eq!(
                 (
                     read.name.as_str(),

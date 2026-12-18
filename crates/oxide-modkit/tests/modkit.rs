@@ -39,17 +39,17 @@ fn every_mod_of_this_repository_is_sound() {
         assert!(output.status.success(), "{}", said(&output));
         checked += 1;
     }
-    assert!(checked >= 9, "{checked}");
+    assert!(checked >= 8, "{checked}");
 }
 
 #[test]
 fn a_packed_mod_is_the_same_each_time_and_checks_as_its_folder_does() {
     let folder = scratch("pack");
-    let mod_folder = mods().join("leowflows");
+    let mod_folder = mods().join("toggle-sneak");
     let source = mod_folder.to_str().unwrap();
     let output = modkit(&folder, &["pack", source]);
     assert!(output.status.success(), "{}", said(&output));
-    let written = folder.join("leowflows-1.0.0.oxmod");
+    let written = folder.join("toggle-sneak-1.2.0.oxmod");
     let first = std::fs::read(&written).unwrap();
     assert!(
         modkit(&folder, &["pack", source, "again.oxmod"])
@@ -59,7 +59,7 @@ fn a_packed_mod_is_the_same_each_time_and_checks_as_its_folder_does() {
     assert_eq!(first, std::fs::read(folder.join("again.oxmod")).unwrap());
     let output = modkit(&folder, &["check", "again.oxmod"]);
     assert!(output.status.success(), "{}", said(&output));
-    assert!(said(&output).contains("LeowFlows 1.0.0"));
+    assert!(said(&output).contains("ToggleSneak 1.2.0"));
     // Nothing half written is left.
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
     let _ = std::fs::remove_dir_all(folder);
