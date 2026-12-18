@@ -89,7 +89,8 @@ impl App {
     /// Starts `clip` on the local player, turning a first-person view to face it.
     pub(super) fn play_emote(&mut self, clip: Arc<emote::Clip>) {
         let now = Instant::now();
-        if self.sneaking() || self.remote.as_ref().is_some_and(|s| s.health <= 0) {
+        // What is held may be crouched with.
+        if (self.sneaking() && !clip.hold) || self.remote.as_ref().is_some_and(|s| s.health <= 0) {
             return;
         }
         let Some(local) = self.local_entities.tracked.get_mut(&0) else {
@@ -257,15 +258,20 @@ impl App {
             }
             let places = crate::entity_mesh::emote_emitters(entity, Some(&session.terrain), now);
             // What is held in view turns with it; a body seen there stays where it is.
-            let turn = (turned && playing.clip.first_person == emote::FirstPerson::Hands)
-                .then(|| crate::entity_mesh::first_person_turn(entity, now, view).as_dquat());
+            let held = matches!(
+                playing.clip.first_person,
+                emote::FirstPerson::Hands | emote::FirstPerson::Head
+            );
+            let turn = (turned && held).then(|| {
+                crate::entity_mesh::first_person_frame(entity, now, eyes, view).as_dmat4()
+            });
             for (index, mut position, mut velocity) in places {
                 if !due.contains(&index) {
                     continue;
                 }
                 if let Some(turn) = turn {
-                    position = eyes + turn * (position - eyes);
-                    velocity = turn * velocity;
+                    position = eyes + turn.transform_point3(position - eyes);
+                    velocity = turn.transform_vector3(velocity);
                 }
                 given.push((playing.clip.particles[index].particle, position, velocity));
             }
@@ -299,8 +305,10 @@ impl App {
             self.emote_wheel.close();
         }
         // A screen over the game ends the emote too: the inventory draws the player itself.
-        // A held pose is carried about until its player sneaks or plays another.
+        // A held pose is carried about, crouching too, until its player taps sneak or plays
+        // another.
         let sneaking = self.sneaking();
+        let tapped = emote::sneak_tapped(&mut self.emote_sneak, sneaking, now);
         let interrupted = sneaking
             || self.gui.screen != gui::Screen::Game
             || (self.captured && (self.attacking || self.using_item));
@@ -318,7 +326,7 @@ impl App {
                     return false;
                 };
                 let stop = if playing.clip.hold {
-                    sneaking || lying || dying
+                    tapped || lying || dying
                 } else {
                     interrupted || busy
                 };

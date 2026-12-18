@@ -10,7 +10,7 @@
   "hold": true,
   "replay": true,
   "cancel_on_move": false,
-  "first_person": false,
+  "first_person": "head",
   "loop_start": 8.3333,
   "particles": [{"kind": "smoke", "on": "joint.joint", "at": [-0.5, 1.5, -5.3], "from": 8, "to": 80, "every": 6}, {"kind": "smoke", "on": "head", "at": [0, 25.5, -6.5], "from": 42, "to": 64, "every": 1, "velocity": [0, 0.2, -0.7]}],
   "bones": {
@@ -20,7 +20,6 @@
       "scale": [{"t": 0, "v": 1}, {"t": 10.8333, "v": 1}, {"t": 41.6667, "v": 1}, {"t": 65, "v": 1}, {"t": 70, "v": 1}]
     },
     "torso": {
-      "rot": [{"t": 65, "v": [0, 0, 0]}, {"t": 70, "v": [0, 0, 0]}],
       "pos": [{"t": 65, "v": [0, 0, 0]}, {"t": 67.5, "v": [0, 1, 0]}, {"t": 70, "v": [0, 0, 0]}],
       "bend": [{"t": 10.8333, "v": [0, 0, 0]}, {"t": 35, "v": [-37.5, 0, 0]}, {"t": 41.6667, "v": [0, 0, 0]}]
     },

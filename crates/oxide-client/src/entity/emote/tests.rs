@@ -1288,8 +1288,9 @@ fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
     assert_eq!(pos(&playing, 305.), [-3., -11., -3.]);
     assert!(given(&playing, 1, 300, 360) >= 16);
     assert!(playing.resting(at(300. + 50.)));
-    // Let go, it goes back the way it came, the cigarette away to nothing, and gives off
-    // no more smoke; it is not puffed again from there.
+    // Let go, it goes back the way it came from where it is puffed from, not through the
+    // puffs: the cigarette away to nothing in a moment, and no more smoke from it. It is not
+    // puffed again from there.
     playing.stop(at(400.));
     assert!(wisps(&playing, 400, 430) == 0 && !playing.replay(at(401.)));
     assert_eq!(given(&playing, 1, 400, 460), 0);
@@ -1299,8 +1300,8 @@ fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
             .unwrap()
     };
     assert_eq!(scale(400.), [1.; 3]);
-    assert_eq!(scale(449.5)[0], 0.);
-    assert!(!playing.finished(at(449.)) && playing.finished(at(450.1)));
+    assert_eq!(scale(406.5)[0], 0.);
+    assert!(!playing.finished(at(406.)) && playing.finished(at(406.8)));
     // A clip that only holds is not replayed.
     let head = Library::built_in().find("head_pop").unwrap().clone();
     assert!(!Playing::new(head, start).replay(at(100.)));
@@ -1386,9 +1387,9 @@ fn what_is_drunk_or_smoked_is_held_and_raised_again() {
     ] {
         let clip = Library::built_in().find(id).unwrap().clone();
         assert!(clip.hold && clip.replay && !clip.cancel_on_move, "{id}");
-        // Its player leans back and their head goes round with the joint: seen from outside.
+        // Its player leans far back with the joint, and sees it from there.
         let seen = if prop == "joint" {
-            FirstPerson::No
+            FirstPerson::Head
         } else {
             FirstPerson::Hands
         };
@@ -1437,4 +1438,20 @@ fn what_is_drunk_or_smoked_is_held_and_raised_again() {
     };
     assert!(given(0, 0, 21) == 0 && given(0, 21, 37) >= 4 && given(0, 37, 200) == 0);
     assert!(given(1, 0, 37) == 0 && given(1, 37, 50) >= 10 && given(1, 50, 200) == 0);
+}
+
+/// A tap of sneak lets go of what is held, and a longer crouch does not.
+#[test]
+fn sneak_is_tapped_or_held() {
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    let mut began = None;
+    assert!(!sneak_tapped(&mut began, false, at(0)));
+    assert!(!sneak_tapped(&mut began, true, at(10)));
+    assert!(!sneak_tapped(&mut began, true, at(100)));
+    assert!(sneak_tapped(&mut began, false, at(150)));
+    assert!(!sneak_tapped(&mut began, false, at(160)), "once");
+    assert!(!sneak_tapped(&mut began, true, at(200)));
+    assert!(!sneak_tapped(&mut began, true, at(3000)));
+    assert!(!sneak_tapped(&mut began, false, at(3010)));
 }

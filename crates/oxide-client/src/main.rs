@@ -648,6 +648,7 @@ fn main() -> Result<()> {
         emote_anchor: glam::DVec3::ZERO,
         emote_shared: false,
         emote_next: None,
+        emote_sneak: None,
         emote_particles_at: Instant::now(),
         emote_editor: None,
         emote_editor_view: camera::Perspective::FirstPerson,
@@ -845,6 +846,8 @@ struct App {
     emote_shared: bool,
     /// The emote to play once the held one being let go has played back to its start.
     emote_next: Option<Arc<emote::Clip>>,
+    /// When the player began to sneak, while they do (`emote::sneak_tapped`).
+    emote_sneak: Option<Instant>,
     /// When the emotes' particles were last given off.
     emote_particles_at: Instant,
     /// The emote editor, while it is open (`app::editing`).

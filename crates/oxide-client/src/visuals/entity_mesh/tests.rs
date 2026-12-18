@@ -1839,3 +1839,107 @@ fn a_torso_lies_where_its_emote_lays_it() {
     let carried = pose(true)[Socket::Head as usize].transform_point3(Vec3::ZERO);
     assert!((carried - head).length() > 4., "{carried}");
 }
+
+/// A player who crouches with an emote keeps the crouch: the torso leans over the legs, an arm
+/// the emote has hanging goes back with it, and one raised to something stays there.
+#[test]
+fn a_crouch_is_kept_under_an_emote() {
+    use crate::emote::{Clip, Playing};
+    let now = std::time::Instant::now();
+    let mut entities = crate::entities::Entities::default();
+    let mut posed = |sneaking: bool, clip: Option<&str>| {
+        entities.update_local(
+            "Local",
+            crate::protocol::Pose {
+                feet: glam::DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+            },
+            sneaking,
+            now,
+        );
+        let entity = entities.tracked.get_mut(&0).unwrap();
+        entity.emote = clip.map(|clip| {
+            let clip = std::sync::Arc::new(Clip::parse("crouched", clip).unwrap());
+            Playing::held(clip, 5., now)
+        });
+        let angles = entity.model_angles(now);
+        super::models::biped_pose(angles, entity, [0.; 2], false, now, false)
+    };
+    let clip = r#"{"format": 1, "length": 10, "bones": {
+        "torso": {"rot": [{"t": 0, "v": [0, 10, 0]}]},
+        "right_arm": {"rot": [{"t": 0, "v": [0, 0, 0]}]},
+        "left_arm": {"rot": [{"t": 0, "v": [-90, 0, 0]}]}
+    }}"#;
+    let bare = posed(true, None);
+    let (standing, crouched) = (posed(false, Some(clip)), posed(true, Some(clip)));
+    assert_eq!(standing.body[0], 0.);
+    assert!((crouched.body[0] - bare.body[0]).abs() < 1e-6 && bare.body[0] > 0.4);
+    assert!((crouched.body[1] - 10_f32.to_radians()).abs() < 1e-6);
+    assert_eq!(crouched.leg_pivots, bare.leg_pivots);
+    assert!((crouched.arms[0][0] - standing.arms[0][0] - 0.4).abs() < 1e-6);
+    assert!((crouched.arms[1][0] + 90_f32.to_radians()).abs() < 1e-6);
+    // Lying down, there is nothing to crouch: it is the pose it is when standing up to it.
+    let lying = r#"{"format": 1, "length": 10, "bones": {
+        "torso": {"rot": [{"t": 0, "v": [-90, 0, 0]}], "pos": [{"t": 0, "v": [0, 17, 9]}]},
+        "right_leg": {"rot": [{"t": 0, "v": [-90, 0, 0]}], "pos": [{"t": 0, "v": [0, 9, 0]}]}
+    }}"#;
+    let (standing, crouched) = (posed(false, Some(lying)), posed(true, Some(lying)));
+    for (a, b) in [
+        (standing.body, crouched.body),
+        (standing.leg_pivots[0], crouched.leg_pivots[0]),
+        (standing.leg_pivots[1], crouched.leg_pivots[1]),
+        (standing.arms[0], crouched.arms[0]),
+        ([0., standing.head_y, 0.], [0., crouched.head_y, 0.]),
+    ] {
+        assert!(glam::Vec3::from(a).distance(b.into()) < 1e-5, "{a:?} {b:?}");
+    }
+}
+
+/// The joint is in view in first person for as long as it is out: at the mouth while its player
+/// leans back with it, and raised into view where it is held low.
+#[test]
+fn the_joint_stays_in_view_in_first_person() {
+    use crate::emote::{Library, Playing};
+    let now = std::time::Instant::now();
+    let mut entities = crate::entities::Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let entity = entities.tracked.get_mut(&0).unwrap();
+    let clip = Library::built_in().find("joint_smoking").unwrap().clone();
+    let eyes = glam::DVec3::Y * 1.62;
+    // Yaw nought looks along +Z.
+    let ahead = glam::Vec3::Z;
+    let joint = clip.models[0].model.texture.clone();
+    let mut before: Option<glam::Vec3> = None;
+    for tick in 8..240 {
+        let started = now - std::time::Duration::from_secs_f32(tick as f32 / 20.);
+        entity.emote = Some(Playing::new(clip.clone(), started));
+        let mesh = super::first_person_emote(entity, None, now, eyes, ahead, None);
+        let layer = crate::emote::model::layers::layer(&joint).unwrap();
+        let points: Vec<glam::Vec3> = (mesh.vertices.iter())
+            .filter(|vertex| vertex.tile == layer)
+            .map(|vertex| glam::Vec3::from(vertex.position))
+            .collect();
+        assert!(!points.is_empty(), "tick {tick}: not drawn");
+        let middle = points.iter().sum::<glam::Vec3>() / points.len() as f32;
+        // Half the usual field of view, up and down, is 35 degrees.
+        let below = (-middle.y).atan2(middle.z).to_degrees();
+        assert!(
+            middle.z > 0.1 && (-12. ..33.).contains(&below),
+            "tick {tick}: {below}"
+        );
+        if let Some(before) = before {
+            assert!(middle.distance(before) < 0.45, "tick {tick} jumps");
+        }
+        before = Some(middle);
+    }
+}

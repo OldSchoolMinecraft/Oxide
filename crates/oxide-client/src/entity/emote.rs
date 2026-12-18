@@ -47,9 +47,10 @@
 //!   bone's pivot.
 //!
 //! A clip that is not a `loop` ends at its `length`, unless it is a `hold`: that one rests on
-//! its last pose until its player sneaks or plays another, and may be walked about with. When
-//! it is let go it plays back the way it came, to where it began. Chosen again while it holds,
-//! it is let go too, unless it is a `replay`: then it plays again from its `loop_start`.
+//! its last pose until its player taps sneak or plays another, and may be walked and crouched
+//! about with. When it is let go it plays back the way it came, to where it began. Chosen again
+//! while it holds, it is let go too, unless it is a `replay`: then it plays again from its
+//! `loop_start`, and let go it goes back from there alone, not through all of it.
 //!
 //! A bone keeps its vanilla motion on every channel a clip leaves out, so a clip that only
 //! keys an arm can play over a walk. The head's rotation adds to where the player looks,
@@ -76,7 +77,9 @@
 //! `first_person`: that one is watched from the player's own eyes. `true` (or `"hands"`)
 //! draws the arms it moves and its models there, held in view, and gives its particles off;
 //! `"body"` draws the body below the head where it is, and takes the eyes down as far as
-//! the `root` goes: a player who sits sees their lap.
+//! the `root` goes: a player who sits sees their lap. `"head"` is `"hands"` for a clip that
+//! tilts the head far: they are seen from the head as it tilts, so that what is at the mouth
+//! stays there, and what is held low is raised into view.
 //!
 //! Names this version does not know are skipped, so later clips still load here. Emotecraft's
 //! own JSON files load too (`emotecraft`), and Player Animation Library's (`pal`).
@@ -129,6 +132,9 @@ pub enum FirstPerson {
     /// The arms it moves and its models, held in view as the other hand is, with its
     /// particles: a cigarette brought to the mouth.
     Hands,
+    /// The same, seen from the head as the clip tilts it, and with what is held low raised
+    /// into view: a player who leans back to smoke.
+    Head,
     /// The player's body below the head, where it is, the eyes going down with it: the lap
     /// of a player who sits.
     Body,
@@ -744,6 +750,7 @@ impl Clip {
             first_person: match &json["first_person"] {
                 Value::Bool(true) => FirstPerson::Hands,
                 Value::String(what) if what == "hands" => FirstPerson::Hands,
+                Value::String(what) if what == "head" => FirstPerson::Head,
                 Value::String(what) if what == "body" => FirstPerson::Body,
                 // A way of seeing it this version does not know is none.
                 _ => FirstPerson::No,
@@ -1086,6 +1093,7 @@ impl Clip {
         match self.first_person {
             FirstPerson::No => {}
             FirstPerson::Hands => field("first_person", "true".into()),
+            FirstPerson::Head => field("first_person", "\"head\"".into()),
             FirstPerson::Body => field("first_person", "\"body\"".into()),
         }
         if !self.models.is_empty() {
@@ -1413,9 +1421,16 @@ impl Playing {
 
     /// Starts fading out; the clip keeps moving until it is `finished`, or rests while its
     /// player walks back to where it began (`walk_back`). A held clip plays backwards to its
-    /// start instead.
+    /// start instead; one that replays, from no farther on than where it does, for what comes
+    /// after is another puff.
     pub fn stop(&mut self, now: Instant) {
-        self.stopped.get_or_insert(now);
+        if self.stopped.is_some() {
+            return;
+        }
+        if self.run == Run::Live && self.clip.hold && self.ticks(now) > self.clip.loop_start {
+            self.replay(now);
+        }
+        self.stopped = Some(now);
     }
 
     /// Plays a held clip that replays again from its `loop_start`, coming there from the
@@ -1729,6 +1744,22 @@ impl Library {
     pub fn find(&self, id: &str) -> Option<&Arc<Clip>> {
         self.clips.iter().find(|clip| clip.id == id)
     }
+}
+
+/// Sneak let go of sooner than this was a tap, which lets go of a held emote. Held longer it is a
+/// crouch, with the emote.
+const SNEAK_TAP: web_time::Duration = web_time::Duration::from_millis(250);
+
+/// Whether the player has just tapped sneak. `began` is when they began to sneak, kept from one
+/// frame to the next.
+pub fn sneak_tapped(began: &mut Option<Instant>, sneaking: bool, now: Instant) -> bool {
+    if sneaking {
+        began.get_or_insert(now);
+        return false;
+    }
+    began
+        .take()
+        .is_some_and(|began| now.saturating_duration_since(began) < SNEAK_TAP)
 }
 
 /// The kinds of file `import` reads besides a clip's own JSON, by their extension.

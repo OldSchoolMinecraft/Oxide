@@ -1577,10 +1577,67 @@ pub fn first_person_turn(entity: &Entity, now: Instant, view: Vec3) -> Quat {
     Quat::from_rotation_arc(level, view.normalize()) * Quat::from_rotation_arc(body, level)
 }
 
+/// How far below the middle of the view what a player holds may be in first person
+/// (`FirstPerson::Head`), as an angle: lower, it is raised to there.
+const HELD_LOWEST: f32 = 0.42;
+
+/// Where what a player holds in an emote is drawn in first person, about the eyes at `origin`:
+/// turned with the `view` (`first_person_turn`), and for a clip seen from the head as it tilts
+/// (`FirstPerson::Head`), put back before the face by as much as the head has tilted, and raised
+/// into view where it is held low. The head's turns to the side are left out: the view has its
+/// own.
+pub fn first_person_frame(entity: &Entity, now: Instant, origin: glam::DVec3, view: Vec3) -> Mat4 {
+    use crate::emote::{Bone, FirstPerson, Target};
+    let turn = Mat4::from_quat(first_person_turn(entity, now, view));
+    let Some(playing) =
+        (entity.emote.as_ref()).filter(|playing| playing.clip.first_person == FirstPerson::Head)
+    else {
+        return turn;
+    };
+    let emote = playing.pose(now);
+    let (base, rotation) = crate::entity_pose::frame(entity, None, now, origin);
+    // The player's model, from Java's coordinates with the neck at nought.
+    let model = Mat4::from_translation(base)
+        * Mat4::from_quat(rotation)
+        * Mat4::from_scale(Vec3::new(-1., -1., 1.) * 0.9375 / 16.)
+        * Mat4::from_translation(Vec3::new(0., -24., 0.));
+    let head = emote.bone(Bone::Head);
+    let pitch = head.rot.map_or(0., |[pitch, ..]| pitch * emote.weight);
+    let shift = Vec3::from(head.pos.unwrap_or_default()) * emote.weight;
+    let tilted = Mat4::from_translation(shift) * Mat4::from_rotation_x(pitch);
+    let before_face = model * tilted.inverse() * model.inverse();
+    // How much of what is held is out: all of it is raised, and nothing is for nothing.
+    let out = emote
+        .models
+        .iter()
+        .flat_map(|posed| &posed.pose.bones)
+        .map(|bone| {
+            let scale = bone.scale.unwrap_or([1.; 3]);
+            scale.into_iter().fold(1., f32::min).max(0.)
+        })
+        .fold(0., f32::max);
+    let (mesh, picks) = player_picks(entity, now, origin, None);
+    let held: Vec<Vec3> = picks
+        .iter()
+        .filter(|pick| matches!(pick.target, Target::Model(_) | Target::ModelBone(..)))
+        .flat_map(|pick| &mesh.vertices[pick.vertices.clone()])
+        .map(|vertex| Vec3::from(vertex.position))
+        .collect();
+    if held.is_empty() {
+        return turn * before_face;
+    }
+    let middle = held.iter().sum::<Vec3>() / held.len() as f32;
+    let middle = before_face.transform_point3(middle);
+    let ahead = rotation * Vec3::NEG_Z;
+    let below = (-middle.y).atan2(middle.dot(ahead).max(0.05));
+    let raise = (below - HELD_LOWEST).max(0.) * out;
+    turn * Mat4::from_axis_angle(ahead.cross(Vec3::Y).normalize_or(Vec3::X), raise) * before_face
+}
+
 /// What a player sees of their own emote in first person, when its clip is one to see so
 /// (`Clip::first_person`), about the eyes at `origin` and lit as the player is: the arms the
-/// clip moves and the models it brings, turned with the `view` (`first_person_turn`), or the
-/// body below the head, where it is. Empty for any other clip, or none.
+/// clip moves and the models it brings, where `first_person_frame` has them, or the body below
+/// the head, where it is. Empty for any other clip, or none.
 pub fn first_person_emote(
     entity: &Entity,
     terrain: Option<&crate::terrain::Terrain>,
@@ -1607,9 +1664,9 @@ pub fn first_person_emote(
     let (whole, picks) = player_picks(entity, now, origin, look);
     // The body stays where it is: only what is held in view turns with it.
     let turn = if body {
-        Quat::IDENTITY
+        Mat4::IDENTITY
     } else {
-        first_person_turn(entity, now, view)
+        first_person_frame(entity, now, origin, view)
     };
     let brightness = terrain.map_or(1., |terrain| {
         crate::lighting::entity_brightness(terrain, entity)
@@ -1633,7 +1690,9 @@ pub fn first_person_emote(
             .extend(whole.vertices[pick.vertices.clone()].iter().map(|vertex| {
                 let mut vertex = *vertex;
                 vertex.tint = vertex.tint.map(|c| c * brightness);
-                vertex.position = (turn * Vec3::from(vertex.position)).to_array();
+                vertex.position = turn
+                    .transform_point3(Vec3::from(vertex.position))
+                    .to_array();
                 vertex
             }));
         mesh.indices.extend(

@@ -67,6 +67,9 @@ on the pages after it. Scroll to turn the page: the middle of the wheel shows wh
 on. To rearrange, press an emote and drag it onto another slot; scroll while holding it to drop
 it on another page.
 
+Some emotes are held when they end, such as a drink or a smoke. You can walk and crouch with
+them. Choose the same emote again for another sip or puff, and tap your Sneak key to put it away.
+
 ### Emote editor (debug builds)
 
 The emote editor is a developer's tool: it is only in

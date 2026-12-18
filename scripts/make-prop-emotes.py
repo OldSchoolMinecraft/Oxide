@@ -111,9 +111,8 @@ CLIPS = [
         "joint_smoking",
         "Joint",
         joint,
-        # Seen from outside: its player leans back through their own eyes, and their head goes
-        # right round.
-        {**held, "first_person": False, "loop_start": 8.3333},
+        # Its player leans far back with it: seen from the head as that tilts.
+        {**held, "first_person": "head", "loop_start": 8.3333},
         [
             # The lit end, for as long as it is out, and the breath as the head goes round.
             {"kind": "smoke", "on": "joint.joint", "at": [-0.5, 1.5, -5.3], "from": 8, "to": 80, "every": 6},
@@ -129,6 +128,12 @@ CLIPS = [
         ],
     ),
 ]
+
+
+def at_rest(channel, keys):
+    still = 1 if channel == "scale" else 0
+    flat = lambda v: v if isinstance(v, list) else [v]
+    return all(v == still for key in keys for v in flat(key["v"]))
 
 
 def unwound(keys):
@@ -182,6 +187,14 @@ if __name__ == "__main__":
             clip["particles"] = particles
         if "rot" in clip["bones"].get("head", {}):
             unwound(clip["bones"]["head"]["rot"])
+        # What they are held through is walked and crouched about with: the torso and the legs
+        # are the player's own where the emote only has them still.
+        for bone in ("torso", "right_leg", "left_leg"):
+            channels = clip["bones"].get(bone, {})
+            for channel in [c for c, keys in channels.items() if at_rest(c, keys)]:
+                del channels[channel]
+            if not channels:
+                clip["bones"].pop(bone, None)
         # The keys last, as the other clips have them.
         clip["bones"] = clip.pop("bones")
         path.write_bytes(written(clip).encode("utf-8"))
