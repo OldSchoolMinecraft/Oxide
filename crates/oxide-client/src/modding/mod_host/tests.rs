@@ -521,13 +521,20 @@ fn the_mod_being_developed_reloads_when_saved() {
     let mut host = ModHost::new(root.join("mods"), Some(dev.clone()), Vec::new());
     assert_eq!(host.rows()[0].source, Source::Dev);
     assert!(logged(&host, "version one"));
-    std::fs::write(dev.join("scripts/main.luau"), "print('version two')").unwrap();
+    // Of another length each time: two saves within one tick of the file system's clock, which
+    // on some systems is 16 ms long, are else the same to the host.
+    std::fs::write(dev.join("scripts/main.luau"), "print('version two', 2)").unwrap();
     // The folder is looked at once a second.
     step(&mut host, &in_world(), 0.05);
     assert!(!logged(&host, "version two"));
     host.last_scan = Instant::now() - Duration::from_secs(2);
     step(&mut host, &in_world(), 0.05);
-    assert!(logged(&host, "version two"));
+    assert!(
+        logged(&host, "version two"),
+        "{:?} {:?}",
+        status(&host, "dev.mod"),
+        host.log(500)
+    );
     assert!(
         host.take_chat()
             .iter()
@@ -538,7 +545,7 @@ fn the_mod_being_developed_reloads_when_saved() {
     host.last_scan = Instant::now() - Duration::from_secs(2);
     step(&mut host, &in_world(), 0.05);
     assert!(matches!(status(&host, "dev.mod"), Status::Faulted(_)));
-    std::fs::write(dev.join("scripts/main.luau"), "print('version four')").unwrap();
+    std::fs::write(dev.join("scripts/main.luau"), "print('version four', 4)").unwrap();
     host.last_scan = Instant::now() - Duration::from_secs(2);
     step(&mut host, &in_world(), 0.05);
     assert_eq!(status(&host, "dev.mod"), Status::Enabled);
