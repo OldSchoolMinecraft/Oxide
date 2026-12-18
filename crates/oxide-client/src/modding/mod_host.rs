@@ -130,6 +130,9 @@ pub struct Looked {
     pub glows: Vec<((u8, Option<u8>), [f32; 3])>,
 }
 
+/// The game's own pictures by their paths among `assets::SKIN_FILES`.
+pub type GamePictures = std::collections::HashMap<String, image::RgbaImage>;
+
 pub struct ModHost {
     /// `mods` in the data folder.
     root: PathBuf,
@@ -159,6 +162,11 @@ pub struct ModHost {
     /// Pixels on their way to the renderer, and textures it can forget.
     uploads: Vec<TextureUpload>,
     dropped: Vec<u32>,
+    /// The game's own pictures as the texture pack in use has them, and which pack that is,
+    /// for the mods' textures that name one (`game:mob/cow.png`).
+    game_pictures: Option<(String, std::sync::Arc<GamePictures>)>,
+    /// Those textures given the pictures of the pack now in use.
+    game_filled: std::collections::HashSet<u32>,
     map_requests: Vec<MapRequest>,
     /// The mods' clock when the entities need no longer be filled in.
     entities_until: f64,
@@ -268,6 +276,8 @@ impl ModHost {
             last_escape: None,
             uploads: Vec::new(),
             dropped: Vec::new(),
+            game_pictures: None,
+            game_filled: Default::default(),
             map_requests: Vec::new(),
             entities_until: 0.,
             world_until: 0.,
@@ -1279,8 +1289,64 @@ impl ModHost {
         });
     }
 
+    /// The game's own pictures as the texture pack `pack` has them, by their paths among
+    /// `assets::SKIN_FILES`. The mods' textures that name one are filled again from them.
+    pub fn set_game_pictures(&mut self, pack: &str, pictures: std::sync::Arc<GamePictures>) {
+        self.game_pictures = Some((pack.to_owned(), pictures));
+        self.game_filled.clear();
+    }
+
+    /// The texture pack the game's pictures were last given for.
+    pub fn game_pictures_pack(&self) -> Option<&str> {
+        self.game_pictures.as_ref().map(|(pack, _)| pack.as_str())
+    }
+
+    /// Each running mod's texture that is one of the game's pictures and has not been
+    /// given that picture from the pack in use: its pixels, fitted to the size models have.
+    fn fill_game_textures(&mut self) {
+        let Some((_, pictures)) = &self.game_pictures else {
+            return;
+        };
+        for slot in &self.slots {
+            if slot.vm.is_none() {
+                continue;
+            }
+            let state = slot.state.borrow();
+            for (id, path, shape) in &state.game_textures {
+                let held = state.textures.iter().any(|texture| texture.id == *id);
+                if !held || self.game_filled.contains(id) {
+                    continue;
+                }
+                let Some(picture) = pictures.get(path) else {
+                    continue;
+                };
+                // The game keeps each picture square, a 64 by 32 one in the top half of
+                // it: the part the model was made for is cut out before it is fitted.
+                let side = crate::emote::model::TEXTURE_SIDE;
+                let width = picture.width();
+                let height = ((width as f32 * shape).round() as u32).clamp(1, picture.height());
+                let part = image::imageops::crop_imm(picture, 0, 0, width, height).to_image();
+                let fitted = image::imageops::resize(
+                    &part,
+                    side,
+                    side,
+                    image::imageops::FilterType::Nearest,
+                );
+                self.uploads.retain(|upload| upload.id != *id);
+                self.uploads.push(TextureUpload {
+                    id: *id,
+                    width: side,
+                    height: side,
+                    rgba: fitted.into_raw(),
+                });
+                self.game_filled.insert(*id);
+            }
+        }
+    }
+
     /// The pixels the renderer has still to be given, and the textures it can forget.
     pub fn take_textures(&mut self) -> (Vec<TextureUpload>, Vec<u32>) {
+        self.fill_game_textures();
         (
             std::mem::take(&mut self.uploads),
             std::mem::take(&mut self.dropped),

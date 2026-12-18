@@ -390,7 +390,7 @@ pub const API: &[Entry] = &[
         "assets.model",
         "(path: string, texture: string?) -> Model",
         "ui",
-        "A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. Its picture is fitted to 64 pixels square, and counts as one of the mod's images.",
+        "A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. `texture` may instead name one of the game's own pictures of mobs and armour, such as `game:mob/cow.png`: the model wears it as the texture pack in use has it, and again when the player changes pack, and is clear until the game has given it. Its picture is fitted to 64 pixels square, and counts as one of the mod's images.",
     ),
     entry(
         "assets.text",

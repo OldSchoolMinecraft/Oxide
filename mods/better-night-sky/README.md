@@ -108,11 +108,13 @@ With `latitude = 0` and `seasons = false` the sun and the moon keep to the game'
 
 ## Texture packs
 
-The visitor's saucer and cow are models of the mod's own, in `assets/visitor/`: Bedrock
-geometry (`.geo.json`, which Blockbench opens and writes) with a 64 by 64 picture beside each,
-the cow's parts sharing `cow.png`. Each part that moves by itself is a model of its own, made
-about the point it turns on: the hull, the spinning rim, the glass dome, one door of the hatch
-(drawn twice), and the cow's body, head and a leg (drawn four times). `glow.png` is the lamps'
+The visitor's saucer is models of the mod's own, in `assets/visitor/`: Bedrock geometry
+(`.geo.json`, which Blockbench opens and writes) with a 64 by 64 picture beside each. The cow
+is the game's own: Beta's cow model, wearing the game's picture of a cow (`mob/cow.png`) as
+your texture pack has it, so a pack's cow is the one taken. Each part that moves by itself is
+a model of its own, made about the point it turns on: the hull, the spinning rim, the glass
+dome, one door of the hatch (drawn twice), and the cow's body, head and a leg (drawn four
+times). `glow.png` is the lamps'
 halos and the beam's light on the ground, and `beam.png` the side of the beam. They were drawn
 by `scripts/make-visitor-models.py` in the Oxide repository, which can make them again;
 `/mods reload better-night-sky` shows an edit without a restart.
@@ -136,7 +138,8 @@ far more often than the real sky has them.
 - `scripts/events.luau`: the moon's eclipses, meteors, comets and the rest.
 - `scripts/visitor.luau`: the visitor: where it comes down, its flight, the cow, and drawing
   them.
-- `assets/visitor/`: the saucer's and the cow's models and pictures.
+- `assets/visitor/`: the saucer's models and pictures, and the cow's models (its picture is
+  the game's).
 - `scripts/data/stars.luau`, `scripts/data/lines.luau`: the stars and the constellations'
   lines, from [d3-celestial](https://github.com/ofrohn/d3-celestial) by Olaf Frohn (BSD
   3-Clause; `LICENSE-d3-celestial.txt`).

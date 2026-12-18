@@ -7,7 +7,7 @@ use mlua::{UserData, UserDataFields};
 
 use super::{Context, assets::reserve};
 use crate::{
-    emote::model::{Model, Texture},
+    emote::model::{Model, TEXTURE_SIDE, Texture},
     modding::{
         mod_events::{TextureSlot, TextureUpload, next_texture},
         mod_ui::Image,
@@ -44,12 +44,29 @@ pub(super) fn load(
         .strip_suffix(".geo.json")
         .or_else(|| name.strip_suffix(".json"))
         .unwrap_or(name);
-    let picture = texture.map_or_else(|| format!("{beside}.png"), str::to_owned);
-    let bytes = context
-        .images
-        .get(&picture)
-        .with_context(|| format!("the pack has no assets/{picture}, its texture"))?;
-    let texture = Texture::from_png(bytes)?;
+    // One of the game's own pictures, as the texture pack in use has it: the host fills it
+    // in, and again when the pack changes. Until then it is clear.
+    let game = texture.and_then(|texture| texture.strip_prefix("game:"));
+    if let Some(path) = game {
+        anyhow::ensure!(
+            crate::assets::SKIN_FILES.contains(&path),
+            "the game has no picture \"{path}\" for a model; it has {}",
+            crate::assets::SKIN_FILES.join(", ")
+        );
+    }
+    let texture = if game.is_some() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(TEXTURE_SIDE, TEXTURE_SIDE)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        Texture::from_png(&png)?
+    } else {
+        let picture = texture.map_or_else(|| format!("{beside}.png"), str::to_owned);
+        let bytes = context
+            .images
+            .get(&picture)
+            .with_context(|| format!("the pack has no assets/{picture}, its texture"))?;
+        Texture::from_png(bytes)?
+    };
     let model = Model::parse(&geometry, texture.clone())?;
     let mut faces = Vec::new();
     crate::entity_mesh::rest_faces(&model, |corners, shade| {
@@ -71,6 +88,12 @@ pub(super) fn load(
         linear: false,
     };
     state.textures.push(slot);
+    if let Some(path) = game {
+        let [width, height] = model.uv_size;
+        state
+            .game_textures
+            .push((slot.id, path.to_owned(), height / width.max(1.)));
+    }
     state.uploads.push(TextureUpload {
         id: slot.id,
         width,

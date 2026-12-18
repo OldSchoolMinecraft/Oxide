@@ -629,7 +629,7 @@ declare oxide: {
 		game: (sheet: string) -> Image,
 		-- A font from a PNG under `assets/`: letters in cells of one size, `columns` to a row and `rows` of them (16 and 16 if left out). `chars` says which letter each cell holds, in order; left out, a cell holds the letter of its number. Each letter is as wide as what is drawn in its cell. `height` is a line's in GUI units (8), `spacing` what is left between letters (1). It counts as one of the mod's images.
 		font: (path: string, options: { columns: number?, rows: number?, chars: string?, height: number?, spacing: number?, filter: string? }?) -> Font,
-		-- A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. Its picture is fitted to 64 pixels square, and counts as one of the mod's images.
+		-- A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. `texture` may instead name one of the game's own pictures of mobs and armour, such as `game:mob/cow.png`: the model wears it as the texture pack in use has it, and again when the player changes pack, and is clear until the game has given it. Its picture is fitted to 64 pixels square, and counts as one of the mod's images.
 		model: (path: string, texture: string?) -> Model,
 		-- The text of a `.json`, `.csv` or `.lang` file under the pack's `assets/`, 1 MiB at most.
 		text: (path: string) -> string,

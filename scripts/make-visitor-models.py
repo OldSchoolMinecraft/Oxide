@@ -1,12 +1,13 @@
 """Writes Better Night Sky's visitor: the saucer and the cow it takes, as Bedrock geometry
 (`.geo.json`, which `oxide.assets.model` reads) with their pictures, all drawn here from
-nothing (no game texture is used).
+nothing, but for the cow: Beta's own ModelCow, which wears the game's picture of a cow from
+the texture pack in use (the mod names `game:mob/cow.png`; no picture of the game's is here).
 
     python scripts/make-visitor-models.py
 
 Each part the mod moves by itself is a model of its own, made about the point it turns on:
 the saucer's hull, its spinning rim, its glass dome and one door of its hatch; the cow's
-body, head and a leg (drawn four times). Units are the model's pixels, 16 to a block, Y up
+body, head and a leg (drawn four times), as the game's cow has them. Units are the model's pixels, 16 to a block, Y up
 from the model's own origin; the cow faces -Z (north). The disc of the saucer is squares
 turned about the vertical by 22.5 or 45 degrees, which together are near enough round.
 Squares that overlap share flat-coloured tops and undersides, so where they lie in one
@@ -165,74 +166,66 @@ def saucer():
 
 
 def cow():
-    random.seed(1947)
-    picture = Image.new("RGBA", (SIDE, SIDE), (0, 0, 0, 255))
-    hide, white, pink = (76, 52, 36, 255), (232, 226, 214, 255), (226, 152, 150, 255)
+    # The game's own cow (Beta's ModelCow, as Oxide draws it): the mod names the game's
+    # picture, `game:mob/cow.png` (64 by 32), so the cow wears the texture pack's. Each part
+    # is a model about the point it turns on, its boxes and their places on the picture
+    # Beta's. A box at `min` with `size` about a Java rotation point stands from
+    # (min x, -(min y + size y), min z) here, Y up.
+    def box(origin, size, uv):
+        # Beta's ModelBox lays each face on the picture as Bedrock's box UV does, but for
+        # the underside, which it reads from its near row down, not from its far row up.
+        w, h, d = size
+        u, v = uv
+        faces = {
+            "east": [u + d + w, v + d, d, h],
+            "west": [u, v + d, d, h],
+            "up": [u + d, v, w, d],
+            "down": [u + d + w, v, w, d],
+            "north": [u + d, v + d, w, h],
+            "south": [u + d + w + d, v + d, w, h],
+        }
+        return {
+            "origin": origin,
+            "size": size,
+            "uv": {face: {"uv": r[:2], "uv_size": r[2:]} for face, r in faces.items()},
+        }
 
-    def coat(rect, patches):
-        u, v, w, h = rect
-        fill(picture, rect, hide)
-        for _ in range(patches):
-            cx, cy, r = random.uniform(u, u + w), random.uniform(v, v + h), random.uniform(1.6, 3.6)
-            for x in range(u, u + w):
-                for y in range(v, v + h):
-                    if (x + 0.5 - cx) ** 2 + ((y + 0.5 - cy) * 1.2) ** 2 < r * r:
-                        picture.putpixel((x, y), white)
-        for x in range(u, u + w):
-            for y in range(v, v + h):
-                if random.random() < 0.08:
-                    picture.putpixel((x, y), shade(picture.getpixel((x, y)), 0.88))
+    def beta(name, boxes, turned=False, extra=()):
+        bone = {"name": f"visitor_{name}", "pivot": [0, 0, 0], "cubes": boxes}
+        if turned:
+            bone["rotation"] = [90, 0, 0]
+        geometry = model(name, [])
+        description = geometry["minecraft:geometry"][0]["description"]
+        description["texture_width"], description["texture_height"] = 64, 32
+        geometry["minecraft:geometry"][0]["bones"] = [bone, *extra]
+        write(name, geometry, None)
 
-    # The body, 10 wide, 10 high and 16 long, about its middle.
-    east, west, top, under, front, back = (0, 0, 16, 10), (16, 0, 16, 10), (32, 0, 10, 16), (42, 0, 10, 16), (0, 10, 10, 10), (10, 10, 10, 10)
-    for rect, patches in [(east, 3), (west, 3), (top, 3), (front, 1), (back, 2)]:
-        coat(rect, patches)
-    fill(picture, under, shade(hide, 0.8))
-    udder = (52, 0, 6, 6)
-    fill(picture, udder, pink)
-    body = [
-        cube((-5, -5, -8), (10, 10, 16), {"east": east, "west": west, "up": top, "down": under, "north": front, "south": back}),
-        cube((-2, -6, 2), (4, 1, 5), {"all": udder}),
-    ]
-    write("cow_body", model("cow_body", body), None)
-
-    # The head, hung from the neck at the origin and reaching forward (-Z): a white blaze,
-    # dark eyes, a pink muzzle and two short horns.
-    face, nape, cheek_e, cheek_w, crown, chin = (0, 20, 8, 8), (8, 20, 8, 8), (16, 20, 6, 8), (22, 20, 6, 8), (28, 20, 8, 6), (36, 20, 8, 6)
-    for rect in (nape, cheek_e, cheek_w, crown):
-        coat(rect, 1)
-    fill(picture, chin, shade(hide, 0.8))
-    fill(picture, face, hide)
-    for x in range(3, 5):
-        for y in range(0, 6):
-            picture.putpixel((x, 20 + y), white)
-    for x, y in [(1, 3), (6, 3)]:
-        picture.putpixel((x, 20 + y), (12, 10, 10, 255))
-        picture.putpixel((x, 20 + y - 1), white)
-    muzzle, horn = (44, 20, 6, 6), (50, 20, 4, 4)
-    fill(picture, muzzle, pink)
-    picture.putpixel((45, 22), (120, 60, 60, 255))
-    picture.putpixel((48, 22), (120, 60, 60, 255))
-    fill(picture, horn, (220, 214, 196, 255))
-    head = [
-        cube((-4, -3, -6), (8, 8, 6), {"north": face, "south": nape, "east": cheek_e, "west": cheek_w, "up": crown, "down": chin}),
-        cube((-2, -3, -7), (4, 3, 1), {"all": muzzle}),
-        cube((-5, 3, -4), (1, 3, 1), {"all": horn}),
-        cube((4, 3, -4), (1, 3, 1), {"all": horn}),
-    ]
-    write("cow_head", model("cow_head", head), None)
-
-    # A leg, hung from the hip at the origin: the coat above white socks and dark hooves.
-    leg_side, leg_top, hoof = (0, 32, 4, 12), (8, 32, 4, 4), (12, 32, 4, 4)
-    for x in range(4):
-        for y in range(12):
-            color = hide if y < 7 else white if y < 10 else (40, 34, 30, 255)
-            picture.putpixel((x, 32 + y), color)
-    fill(picture, leg_top, hide)
-    fill(picture, hoof, (40, 34, 30, 255))
-    leg = [cube((-2, -12, -2), (4, 12, 4), {"all": leg_side, "up": leg_top, "down": hoof})]
-    write("cow_leg", model("cow_leg", leg), None)
-    picture.save(OUT / "cow.png")
+    # The body, 12 by 18 by 10, laid along the cow by a quarter turn about X; the udder,
+    # turned with it about its own point, 9 down and 4 back from the body's.
+    beta(
+        "cow_body",
+        [box([-6, -8, -7], [12, 18, 10], [18, 4])],
+        turned=True,
+        extra=[
+            {
+                "name": "visitor_cow_udder",
+                "pivot": [0, -9, 4],
+                "rotation": [90, 0, 0],
+                "cubes": [box([-2, -12, 4], [4, 6, 2], [52, 0])],
+            }
+        ],
+    )
+    # The head, 8 by 8 by 6 forward of the neck, and the two horns on it.
+    beta(
+        "cow_head",
+        [
+            box([-4, -4, -6], [8, 8, 6], [0, 0]),
+            box([-4, 3, -3], [1, 3, 1], [22, 0]),
+            box([3, 3, -3], [1, 3, 1], [22, 0]),
+        ],
+    )
+    # A leg, 12 long, hung from the hip.
+    beta("cow_leg", [box([-2, -12, -2], [4, 12, 4], [0, 16])])
 
 
 def glows():

@@ -43,9 +43,10 @@ local TRIES_A_TICK, TRIES = 4, 240
 local HOVER, CRUISE, FROM_FAR, AWAY = 9, 150, 320, 700
 -- Its reach from its middle, with room for its tilt: no block within this of its column.
 local REACH = 4.5
--- The cow: its body's middle stands 17 pixels over its hooves, and nothing of it, legs
--- kicking, is more than 20.5 pixels from there.
-local STAND, COW_REACH = 17 / 16, 20.5 / 16
+-- The cow, the game's own (Beta's ModelCow, in the texture pack's picture): its body's
+-- middle stands 17 pixels over its hooves, and nothing of it, legs kicking, is more than
+-- 22 pixels from there.
+local STAND, COW_REACH = 17 / 16, 22 / 16
 
 export type Spot = {
 	x: number, -- the middle of the cow's block
@@ -138,7 +139,7 @@ type Parts = {
 local parts: Parts? = nil
 
 function visitor.load()
-	local cow = "visitor/cow.png"
+	local cow = "game:mob/cow.png"
 	parts = {
 		hull = oxide.assets.model("visitor/hull.geo.json"),
 		rim = oxide.assets.model("visitor/rim.geo.json"),
@@ -412,7 +413,9 @@ end
 -- The cow
 
 -- The legs' places on the body, from its middle, in pixels, and the beat each kicks to.
-local LEGS = { { 3, -5, -5, 0 }, { -3, -5, 5, 0 }, { -3, -5, -5, math.pi }, { 3, -5, 5, math.pi } }
+-- As ModelCow has them: the hips 4 to each side, 6 behind the body's middle and 7 before,
+-- the legs crosswise in step, as Beta's walk.
+local LEGS = { { -4, -5, 6, 0 }, { 4, -5, -7, 0 }, { 4, -5, 6, math.pi }, { -4, -5, -7, math.pi } }
 
 -- How far below its hip a leg swung `degrees` from hanging reaches, beside its length:
 -- less as it swings out, a little more just off straight, where a corner of the hoof leads.
@@ -609,8 +612,10 @@ local function draw(w: any, s: Spot, age: number, light: number, cowLight: numbe
 	if c then
 		local lit = cowLight + (1 - cowLight) * on
 		local k = c.scale / 16
-		put(w, p.body, c.x, c.y, c.z, c.body, c.scale, lit, c.alpha)
-		local hx, hy, hz = apply(c.body, 0, 3 * k, -8 * k)
+		-- Each part turns on its own point, given from the body's middle as ModelCow's are.
+		local bx, by, bz = apply(c.body, 0, 2 * k, 1 * k)
+		put(w, p.body, c.x + bx, c.y + by, c.z + bz, c.body, c.scale, lit, c.alpha)
+		local hx, hy, hz = apply(c.body, 0, 3 * k, -9 * k)
 		put(w, p.head, c.x + hx, c.y + hy, c.z + hz, c.head, c.scale, lit, c.alpha)
 		for index, leg in LEGS do
 			local lx, ly, lz = apply(c.body, leg[1] * k, leg[2] * k, leg[3] * k)

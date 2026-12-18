@@ -358,8 +358,6 @@ impl Renderer {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Clear);
         if self.atmosphere.enabled && self.atmosphere.show_clouds && self.atmosphere.volume.shows()
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
@@ -379,6 +377,10 @@ impl Renderer {
             pass.set_pipeline(&self.atmosphere.cloud_pipeline);
             draw_dynamic(&mut pass, &self.atmosphere.clouds);
         }
+        // What mods draw seen-through writes no depth, so it comes after the clouds, which do:
+        // drawn before, a cloud behind it painted over it, and a cloud before it still hides it.
+        #[cfg(not(target_arch = "wasm32"))]
+        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Clear);
         if self.rain_mesh.count > 0 {
             // Rain and snow test depth without writing it, so they follow the clouds: drawn
             // first, the nearer sheets were painted over by the clouds behind them.

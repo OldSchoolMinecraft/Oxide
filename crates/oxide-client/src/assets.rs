@@ -473,7 +473,9 @@ impl Skin {
         materials[usize::from(id.saturating_sub(298) / 4).min(4)][usize::from(legs)]
     }
 }
-const SKIN_FILES: [&str; 36] = [
+/// The game's pictures of mobs, armour and the rest, in the order of `Skin` and
+/// `Atlas::skins`. A mod's model may take one of them for its own (`game:mob/cow.png`).
+pub(crate) const SKIN_FILES: [&str; 36] = [
     "mob/char.png",
     "mob/pig.png",
     "mob/cow.png",
