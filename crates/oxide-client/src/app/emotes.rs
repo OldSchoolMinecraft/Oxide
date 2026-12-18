@@ -182,9 +182,38 @@ impl App {
         }
     }
 
-    /// The perspective the world is drawn in: the player's own, unless a mod sets one.
+    /// The perspective the world is drawn in: the player's own, unless a mod sets one. The
+    /// 360 camera counts as the rear one, whose distance it keeps.
     pub(super) fn viewed(&self) -> camera::Perspective {
-        self.mod_perspective().unwrap_or(self.perspective)
+        self.mod_perspective().unwrap_or(match self.orbit {
+            Some(_) => camera::Perspective::Rear,
+            None => self.perspective,
+        })
+    }
+
+    /// The 360 camera, while it is what the player sees through: a mod's perspective comes
+    /// before it.
+    fn orbiting(&self) -> Option<camera::Orbit> {
+        self.orbit.filter(|_| self.mod_perspective().is_none())
+    }
+
+    /// Turns the 360 camera while it is on, and the player otherwise.
+    pub(super) fn look(&mut self, dx: f64, dy: f64) {
+        if self.orbiting().is_some()
+            && let Some(orbit) = &mut self.orbit
+        {
+            orbit.look(dx, dy);
+        } else {
+            self.camera.look(dx, dy);
+        }
+    }
+
+    /// Turns the 360 camera on, from the view there is, or off, back to that view.
+    pub(super) fn toggle_orbit(&mut self) {
+        self.orbit = match self.orbit {
+            Some(_) => None,
+            None => Some(self.camera.orbit(self.perspective)),
+        };
     }
 
     /// Each frame: opens and shuts the wheel with its key, ends the emote when the player does
@@ -192,7 +221,10 @@ impl App {
     /// The view the world is drawn from: the camera's, with the eyes of a player who sees
     /// their emote's body in first person taken down as far as it has gone (sitting).
     pub(super) fn emote_view(&self, terrain: Option<&crate::terrain::Terrain>) -> Camera {
-        let mut view = self.camera.view(self.viewed(), terrain);
+        let mut view = match self.orbiting() {
+            Some(orbit) => self.camera.orbit_view(orbit, terrain),
+            None => self.camera.view(self.viewed(), terrain),
+        };
         let drop = self
             .local_entities
             .tracked

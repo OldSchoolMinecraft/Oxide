@@ -2684,6 +2684,10 @@ fn every_key_has_a_place_to_be_bound() {
         Some("F2")
     );
     assert_eq!(label(Action::Rebind(35)), Some("9"));
+    assert_eq!(
+        label(Action::Rebind(crate::settings::ORBIT_BINDING)),
+        Some("F6")
+    );
     assert_eq!(label(Action::MoreControls), Some("Main Keys"));
     assert!(shown.iter().all(|b| b.rect[1] + b.rect[3] <= 240.));
 }

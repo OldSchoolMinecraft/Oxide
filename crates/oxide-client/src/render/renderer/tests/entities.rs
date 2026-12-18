@@ -408,6 +408,49 @@ fn third_person_and_cursor_skin_render() -> Result<()> {
         assert!(count(&image, channel) > 100, "Missing {name} of skin");
         image.save(dir.join(format!("{name}.png")))?;
     }
+    // The 360 camera: half a turn round sees the face as the front view does, and half a turn
+    // over the top sees it too, upside down.
+    for (dx, dy, channel, upright, name) in [
+        (600., 0., 2, None, "orbit-side"),
+        (1200., 0., 1, Some(true), "orbit-round"),
+        (0., 400., 2, None, "orbit-above"),
+        (0., 1200., 1, Some(false), "orbit-over"),
+        (0., -400., 2, None, "orbit-below"),
+    ] {
+        let mut orbit = camera.orbit(Perspective::Rear);
+        orbit.look(dx, dy);
+        let view = camera.orbit_view(orbit, None);
+        let origin = view.precise_position();
+        let mesh = crate::entity_mesh::build_world_appearance(
+            &local,
+            now,
+            0.,
+            None,
+            origin,
+            view.forward(),
+            Some(&appearances),
+        );
+        renderer.replace_relative_entities(&mesh, origin);
+        renderer.update_camera(&view);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("{name}.png")))?;
+        let Some(upright) = upright else {
+            assert!(image.pixels().filter(|p| p[0] > 70).count() > 1000);
+            continue;
+        };
+        assert!(count(&image, channel) > 100, "Missing face in {name}");
+        // The face is over the body, or under it with the view upside down.
+        let middle = |of: &dyn Fn(&image::Rgba<u8>) -> bool| {
+            let rows: Vec<u32> = (image.enumerate_pixels())
+                .filter(|(_, _, p)| of(p))
+                .map(|(_, y, _)| y)
+                .collect();
+            rows.iter().sum::<u32>() / rows.len().max(1) as u32
+        };
+        let face = middle(&|p| p[1] > 70 && p[1] > p[0].saturating_mul(2));
+        let body = middle(&|p| p[0] > 70 && p[0] > p[1]);
+        assert_eq!(face < body, upright, "{name}: face {face}, body {body}");
+    }
     renderer.replace_entities(&Mesh::default());
     let mut inventory = inventory;
     inventory.open_player();

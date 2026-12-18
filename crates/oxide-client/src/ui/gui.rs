@@ -1381,10 +1381,11 @@ const CONTROL_ORDER: [usize; 16] = [
     crate::settings::COMMAND_BINDING,
 ];
 /// The second page, for which the first has no room: what the function keys do, and the hotbar.
-const MORE_CONTROLS: [usize; 14] = [
+const MORE_CONTROLS: [usize; 15] = [
     crate::settings::SCREENSHOT_BINDING,
     crate::settings::HIDE_HUD_BINDING,
     crate::settings::CAMERA_BINDING,
+    crate::settings::ORBIT_BINDING,
     crate::settings::DEBUG_BINDING,
     crate::settings::FULLSCREEN_BINDING,
     27,

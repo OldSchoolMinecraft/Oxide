@@ -650,7 +650,9 @@ pub const CAMERA_BINDING: usize = 25;
 pub const FULLSCREEN_BINDING: usize = 26;
 /// The hotbar's nine slots.
 pub const HOTBAR_BINDINGS: std::ops::Range<usize> = 27..36;
-pub const CONTROLS: [(&str, KeyCode); 36] = [
+/// Turns the 360 camera on and off (`camera::Orbit`).
+pub const ORBIT_BINDING: usize = 36;
+pub const CONTROLS: [(&str, KeyCode); 37] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -687,6 +689,7 @@ pub const CONTROLS: [(&str, KeyCode); 36] = [
     ("Hotbar Slot 7", KeyCode::Digit7),
     ("Hotbar Slot 8", KeyCode::Digit8),
     ("Hotbar Slot 9", KeyCode::Digit9),
+    ("360 Camera", KeyCode::F6),
 ];
 /// One of the keys at the top of the keyboard, which type nothing.
 pub fn function_key(key: KeyCode) -> bool {
@@ -1860,8 +1863,8 @@ impl Settings {
             }
         };
         s.bindings[LIST_BINDING] = list;
-        // The last were fixed keys. Another action the player put on one keeps it, as it did
-        // then, and what the key did takes a free one.
+        // Most of the last were fixed keys. Another action the player put on one keeps it, as
+        // it did then, and what the key did takes a free one; so do actions newer than the file.
         for i in COMMAND_BINDING..CONTROLS.len() {
             let earlier = &s.bindings[..i];
             let saved = values.get(&format!("key_{i}")).and_then(|v| parse_key(v));

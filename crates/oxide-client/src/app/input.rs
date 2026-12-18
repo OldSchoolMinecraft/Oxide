@@ -207,7 +207,7 @@ impl App {
         if zoom && self.gui.options.smooth_zoom {
             self.zoom_mouse.push(glam::DVec2::new(x, y));
         } else {
-            self.camera.look(x, y);
+            self.look(x, y);
         }
     }
 
@@ -468,7 +468,12 @@ impl App {
                 self.show_performance |= self.hud.debug.detailed;
             }
             KeyCode::F3 => self.show_performance = !self.show_performance,
-            KeyCode::F5 => self.perspective = self.perspective.next(),
+            // Out of the 360 camera too, to the view after the one it was turned on from.
+            KeyCode::F5 => {
+                self.orbit = None;
+                self.perspective = self.perspective.next();
+            }
+            KeyCode::F6 => self.toggle_orbit(),
             KeyCode::Escape => {
                 let container = self
                     .remote

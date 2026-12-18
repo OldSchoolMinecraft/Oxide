@@ -1001,7 +1001,7 @@ fn the_username_typed_is_kept_and_a_bad_one_is_not() -> Result<()> {
 #[test]
 fn fixed_keys_bind_and_migrate() -> Result<()> {
     use crate::settings::{
-        COMMAND_BINDING, CONTROLS, DEBUG_BINDING, HIDE_HUD_BINDING, HOTBAR_BINDINGS,
+        COMMAND_BINDING, CONTROLS, DEBUG_BINDING, HIDE_HUD_BINDING, HOTBAR_BINDINGS, ORBIT_BINDING,
         SCREENSHOT_BINDING,
     };
     let path = std::env::temp_dir().join(format!("oxide-fixed-keys-{}.txt", std::process::id()));
@@ -1031,6 +1031,14 @@ fn fixed_keys_bind_and_migrate() -> Result<()> {
     assert_eq!(old.command_key(KeyCode::Digit5), Some(KeyCode::ControlLeft));
     assert_ne!(old.bindings[COMMAND_BINDING], KeyCode::Slash);
     assert_eq!(old.bindings[HOTBAR_BINDINGS.start + 5], KeyCode::Digit6);
+    // Hide HUD was on F6 before the 360 camera came to have it.
+    let old = load("oxide_flight_bindings:true\nkey_22:F6\n")?;
+    assert_eq!(old.command_key(KeyCode::F6), Some(KeyCode::F1));
+    assert_ne!(old.bindings[ORBIT_BINDING], KeyCode::F6);
+    assert_eq!(
+        old.command_key(old.bindings[ORBIT_BINDING]),
+        Some(KeyCode::F6)
+    );
     // Bound anew, and kept; the old keys then do nothing.
     let mut options = Settings::default();
     options.bind(COMMAND_BINDING, KeyCode::Period);

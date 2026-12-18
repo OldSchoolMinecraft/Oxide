@@ -280,6 +280,136 @@ fn views_cycle_without_moving_aim() {
 }
 
 #[test]
+fn orbit_goes_all_the_way_round_without_turning_the_player() {
+    let mut camera = Camera::new(&Terrain::empty());
+    camera.set_remote(Pose {
+        feet: DVec3::new(8., 64., 8.),
+        yaw: 35.,
+        pitch: 25.,
+    });
+    let (pose, aim, eye) = (camera.network_pose(), camera.forward(), camera.eye());
+    // It is turned on where the player's view was.
+    for (perspective, like) in [
+        (Perspective::FirstPerson, Perspective::Rear),
+        (Perspective::Rear, Perspective::Rear),
+        (Perspective::Front, Perspective::Front),
+    ] {
+        let view = camera.orbit_view(camera.orbit(perspective), None);
+        let like = camera.view(like, None);
+        assert!(view.forward().abs_diff_eq(like.forward(), 1e-6));
+        assert!(
+            view.precise_position()
+                .abs_diff_eq(like.precise_position(), 1e-5)
+        );
+    }
+    // 2400 counts are a whole turn, either way: the camera passes over the player's head and
+    // under their feet, always four blocks off, never jumping, and comes back.
+    for (dx, dy) in [(8., 0.), (0., 8.), (0., -8.), (-8., 8.)] {
+        let start = camera.orbit(Perspective::Rear);
+        let mut orbit = start;
+        let (mut highest, mut lowest) = (f64::MIN, f64::MAX);
+        let mut last = camera.orbit_view(orbit, None);
+        for _ in 0..300 {
+            orbit.look(dx, dy);
+            let view = camera.orbit_view(orbit, None);
+            let offset = view.precise_position() - eye;
+            assert!((offset.length() - 4.).abs() < 1e-5);
+            // The player stays in the middle of the view.
+            assert!(
+                view.forward()
+                    .as_dvec3()
+                    .abs_diff_eq(-offset.normalize(), 1e-5)
+            );
+            assert!((view.precise_position() - last.precise_position()).length() < 0.13);
+            assert!(
+                view.rotation().abs_diff_eq(last.rotation(), 0.05),
+                "the picture jumps"
+            );
+            (highest, lowest) = (highest.max(offset.y), lowest.min(offset.y));
+            last = view;
+        }
+        if dy != 0. {
+            assert!(highest > 3.99 && lowest < -3.99, "{lowest} to {highest}");
+        }
+        if dx == 0. || dy == 0. {
+            assert!(
+                last.forward()
+                    .abs_diff_eq(camera.orbit_view(start, None).forward(), 1e-3)
+            );
+        }
+    }
+    assert_eq!(camera.network_pose().feet, pose.feet);
+    assert_eq!(camera.network_pose().yaw, pose.yaw);
+    assert_eq!(camera.network_pose().pitch, pose.pitch);
+    assert_eq!(camera.forward(), aim);
+}
+
+#[test]
+fn orbit_turns_with_the_mouse_upside_down_too() {
+    let mut camera = Camera::new(&Terrain::empty());
+    camera.set_remote(Pose {
+        feet: DVec3::new(8., 64., 8.),
+        yaw: 0.,
+        pitch: 0.,
+    });
+    for (tip, up) in [(0., 1.), (1200., -1.)] {
+        let mut orbit = camera.orbit(Perspective::Rear);
+        orbit.look(0., tip);
+        let before = camera.orbit_view(orbit, None);
+        let seen = before.relative_matrix(1.) * Vec3::Y.extend(0.);
+        assert!(seen.y * up > 0., "the sky is {up} up");
+        // The mouse moved right looks to the right: what was ahead goes left in the view.
+        let ahead = before.forward();
+        orbit.look(20., 0.);
+        let seen = camera.orbit_view(orbit, None).relative_matrix(1.) * ahead.extend(0.);
+        assert!(seen.w > 0. && seen.x < 0.);
+        // The right eye of two is the one on the right of the picture.
+        let aside = before.stereo_eye(0.032).precise_position() - before.precise_position();
+        let seen = before.relative_matrix(1.) * aside.as_vec3().extend(0.);
+        assert!(seen.x > 0.);
+    }
+}
+
+#[test]
+fn orbit_pulls_in_at_walls_on_every_side() {
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    // A room: the eye is at its middle, two blocks and a half from each wall.
+    for x in 5..=11 {
+        for y in 62..=68 {
+            for z in 5..=11 {
+                if [x, z].iter().any(|n| [5, 11].contains(n)) || [62, 68].contains(&y) {
+                    terrain.set_remote_block(IVec3::new(x, y, z), crate::block::STONE, 0);
+                }
+            }
+        }
+    }
+    let mut camera = Camera::new(&terrain);
+    camera.set_remote(Pose {
+        feet: DVec3::new(8.5, 65.5 - 1.62, 8.5),
+        yaw: 0.,
+        pitch: 0.,
+    });
+    for turn in 0..16 {
+        for tip in 0..16 {
+            let mut orbit = camera.orbit(Perspective::Rear);
+            // The turn first, the right way up.
+            orbit.look(f64::from(turn) * 150., 0.);
+            orbit.look(0., f64::from(tip) * 150.);
+            let view = camera.orbit_view(orbit, Some(&terrain));
+            let at = view.precise_position();
+            // Beta's probes let its own rear view 4 mm into a wall, and so this one.
+            let inside = (at - camera.eye()).abs().max_element() - 2.5;
+            assert!(
+                inside < 0.005,
+                "turned {turn}, tipped {tip}: {inside} into a wall at {at}"
+            );
+            assert!((at - camera.eye()).length() > 2.);
+        }
+    }
+}
+
+#[test]
 fn third_person_pulls_in_at_walls() {
     let mut terrain = Terrain::empty();
     terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());

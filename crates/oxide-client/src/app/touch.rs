@@ -216,8 +216,7 @@ impl App {
                     } else {
                         1.
                     };
-                    self.camera
-                        .look(f64::from(dx) * factor, f64::from(dy) * factor * invert);
+                    self.look(f64::from(dx) * factor, f64::from(dy) * factor * invert);
                 }
             }
             Some(Finger::Pointer) => self.cursor_moved(to.map(f64::from).into()),

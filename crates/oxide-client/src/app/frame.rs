@@ -14,7 +14,7 @@ impl App {
             self.camera.advance_zoom(true);
             if self.gui.options.smooth_zoom {
                 let motion = self.zoom_mouse.step(interval);
-                self.camera.look(motion.x, motion.y);
+                self.look(motion.x, motion.y);
             }
         } else {
             self.reset_zoom();

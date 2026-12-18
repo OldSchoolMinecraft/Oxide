@@ -640,6 +640,7 @@ fn main() -> Result<()> {
         catalog: Default::default(),
         creative_job: None,
         perspective: camera::Perspective::FirstPerson,
+        orbit: None,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
         emote_layout,
@@ -833,6 +834,8 @@ struct App {
     /// The Creative inventory's textures being fetched (`app::creative`).
     creative_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
     perspective: camera::Perspective,
+    /// Where the 360 camera looks, while it is on in place of `perspective`.
+    orbit: Option<camera::Orbit>,
     /// The emotes the wheel offers.
     emotes: emote::Library,
     /// Which emote sits in which of the wheel's slots.

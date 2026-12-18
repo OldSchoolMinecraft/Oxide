@@ -1011,6 +1011,7 @@ impl App {
                     self.offline = None;
                     self.preview_entities = None;
                     self.flight.active = false;
+                    self.orbit = None;
                     if let Some(pose) = session.correction.take().or(session.spawn) {
                         self.camera.set_remote(pose);
                         self.player.teleport(pose.feet);

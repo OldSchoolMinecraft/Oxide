@@ -51,6 +51,7 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | M, X, C | Minimap settings, large map, add waypoint |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
+| F6 | 360 camera on or off: the mouse circles the camera all the way round you, over the top and under, and you keep facing the way you were |
 
 Keys can be changed under **Options > Controls**. **More Keys** there has the second page:
 the function keys and the hotbar's. Game controllers work too.

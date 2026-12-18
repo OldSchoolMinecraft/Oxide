@@ -266,7 +266,14 @@ impl App {
             // (the HUD, screenshots, the debug screen) still work.
             Key::Pass => !matches!(
                 command,
-                Some(KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F5 | KeyCode::F11)
+                Some(
+                    KeyCode::F1
+                        | KeyCode::F2
+                        | KeyCode::F3
+                        | KeyCode::F5
+                        | KeyCode::F6
+                        | KeyCode::F11
+                )
             ),
         }
     }
