@@ -1943,3 +1943,44 @@ fn the_joint_stays_in_view_in_first_person() {
         before = Some(middle);
     }
 }
+
+/// Every emote that is held in view shows one arm, the left: the right hand on the screen is the
+/// game's own.
+#[test]
+fn a_first_person_emote_shows_the_left_arm_alone() {
+    use crate::emote::{Bone, FirstPerson, Library, Playing, Target};
+    let now = std::time::Instant::now();
+    let mut entities = crate::entities::Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let entity = entities.tracked.get_mut(&0).unwrap();
+    let eyes = glam::DVec3::Y * 1.62;
+    let mut seen = 0;
+    for clip in Library::built_in().clips {
+        if !matches!(clip.first_person, FirstPerson::Hands | FirstPerson::Head) {
+            continue;
+        }
+        seen += 1;
+        let started = now - std::time::Duration::from_millis(1500);
+        entity.emote = Some(Playing::new(clip.clone(), started));
+        let (_, picks) = super::player_picks(entity, now, eyes, None);
+        let count = |wanted: fn(&Target) -> bool| -> usize {
+            let wanted = picks.iter().filter(|pick| wanted(&pick.target));
+            wanted.map(|pick| pick.vertices.len()).sum()
+        };
+        let left = count(|target| *target == Target::Bone(Bone::LeftArm));
+        let model = count(|target| matches!(target, Target::ModelBone(..)));
+        let mesh = super::first_person_emote(entity, None, now, eyes, glam::Vec3::Z, None);
+        assert!(left > 0 && model > 0, "{}", clip.id);
+        assert_eq!(mesh.vertices.len(), left + model, "{}", clip.id);
+    }
+    assert_eq!(seen, 4);
+}

@@ -75,7 +75,8 @@
 //!
 //! A clip turns a first-person view round to face its player while it plays, unless it is
 //! `first_person`: that one is watched from the player's own eyes. `true` (or `"hands"`)
-//! draws the arms it moves and its models there, held in view, and gives its particles off;
+//! draws the left arm (the right, if it moves that one alone: the game draws its own right
+//! hand) and its models there, held in view, and gives its particles off;
 //! `"body"` draws the body below the head where it is, and takes the eyes down as far as
 //! the `root` goes: a player who sits sees their lap. `"head"` is `"hands"` for a clip that
 //! tilts the head far: they are seen from the head as it tilts, so that what is at the mouth
@@ -129,8 +130,8 @@ pub enum FirstPerson {
     /// Nothing: the view turns round to face the player while it plays.
     #[default]
     No,
-    /// The arms it moves and its models, held in view as the other hand is, with its
-    /// particles: a cigarette brought to the mouth.
+    /// The arm it moves, the left of two, and its models, held in view as the other hand is,
+    /// with its particles: a cigarette brought to the mouth.
     Hands,
     /// The same, seen from the head as the clip tilts it, and with what is held low raised
     /// into view: a player who leans back to smoke.
