@@ -431,7 +431,7 @@ Open **Options > Oxide Settings > Voice Chat...**:
 
 Voices come from where the player stands. They fade with distance and stop beyond the
 server's range (48 blocks unless the server changes it). With Raytraced Audio on, walls muffle
-them as they do any other sound. While a player talks, a green microphone takes the place of
+them as they do any other sound. While a player talks, a green speaker takes the place of
 the Ω over their head, and their name is listed in the corner of the screen.
 
 Server owners can set the range and quality, require the `oxide.voice.speak` permission, or

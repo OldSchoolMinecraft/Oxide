@@ -243,10 +243,10 @@ fn a_pet_wears_its_name_in_colors() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A voice being heard turns the name green and puts a microphone in the omega's place, also
+/// A voice being heard turns the name green and puts a speaker in the omega's place, also
 /// before the server has said that the player is on the Oxide client.
 #[test]
-fn a_talking_players_omega_is_a_microphone() -> anyhow::Result<()> {
+fn a_talking_players_omega_is_a_speaker() -> anyhow::Result<()> {
     assert_eq!(plate_text("Notch", false), "Notch");
     assert_eq!(plate_text("Notch", true), "\u{a7}aNotch");
     assert_eq!(Mark::of(false, false), None);
@@ -281,11 +281,7 @@ fn a_talking_players_omega_is_a_microphone() -> anyhow::Result<()> {
         for (mesh, alpha) in [(&ghost, 0.125), (&visible, 1.)] {
             let (mark, text): (Vec<&crate::mesh::Vertex>, Vec<_>) =
                 mesh.vertices.iter().partition(|v| v.tile == MARK_TILE);
-            assert_eq!(
-                mark.len(),
-                MICROPHONE.len() * 4,
-                "the microphone and no omega"
-            );
+            assert_eq!(mark.len(), SPEAKER.len() * 4, "the speaker and no omega");
             assert!(
                 mark.iter()
                     .all(|v| v.mode == 12. && v.tint == green && v.shade == alpha)
@@ -296,9 +292,10 @@ fn a_talking_players_omega_is_a_microphone() -> anyhow::Result<()> {
             assert!(letters.iter().all(|v| v.tint[1] > v.tint[0]));
         }
     }
-    // It takes no more room than the omega, so the name does not move as they start to talk.
-    for [x, y, w, h] in MICROPHONE {
-        assert!(x >= 0. && x + w <= 7. && y >= 0. && y + h <= 8.);
+    // It fits before the name where the omega was, so the name does not move as they start
+    // to talk.
+    for [x, y, w, h] in SPEAKER {
+        assert!(x >= 0. && x + w <= 8. && y >= 0. && y + h <= 8.);
     }
     Ok(())
 }

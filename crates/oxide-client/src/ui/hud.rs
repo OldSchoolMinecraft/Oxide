@@ -965,16 +965,20 @@ fn draw_voice_lines(b: &mut Builder<'_>, lines: &[VoiceLine], corner: u8, w: f32
     }
 }
 
-/// A small speaker giving off sound, eight pixels high, at `x`, `y`.
+/// A small speaker giving off sound, eight pixels square, in rectangles of whole pixels
+/// (x, y, width, height): the sign of one who is talking, here and on their nameplate.
+pub const SPEAKER: [[f32; 4]; 5] = [
+    [0., 2., 2., 4.],
+    [2., 1., 1., 6.],
+    [3., 0., 1., 8.],
+    [5., 2., 1., 4.],
+    [7., 1., 1., 6.],
+];
+
+/// [`SPEAKER`] at `x`, `y`.
 pub(crate) fn speaker_icon(b: &mut Builder<'_>, x: f32, y: f32, color: [f32; 3]) {
-    for rect in [
-        [x, y + 2., 2., 4.],
-        [x + 2., y + 1., 1., 6.],
-        [x + 3., y, 1., 8.],
-        [x + 5., y + 2., 1., 4.],
-        [x + 7., y + 1., 1., 6.],
-    ] {
-        b.solid(rect, color);
+    for [px, py, w, h] in SPEAKER {
+        b.solid([x + px, y + py, w, h], color);
     }
 }
 

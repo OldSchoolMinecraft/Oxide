@@ -2889,7 +2889,7 @@ fn pet_mr_chonks_renders() -> Result<()> {
 }
 
 #[test]
-#[ignore = "GPU: the omega before an Oxide player's name, and the microphone as they talk"]
+#[ignore = "GPU: the omega before an Oxide player's name, and the speaker as they talk"]
 fn oxide_mark_renders() -> Result<()> {
     use crate::entities::{Entities, Kind, Update};
     use glam::{DVec3, Vec3};
@@ -2956,7 +2956,7 @@ fn oxide_mark_renders() -> Result<()> {
             columns.iter().copied().max(),
             columns.len(),
         ));
-        // The same of the microphone's green, which the name then has too.
+        // The same of the speaker's green, which the name then has too.
         let columns: Vec<u32> = image
             .enumerate_pixels()
             .filter(|(_, _, p)| p[1] > 240 && p[0] < 180 && p[2] < 180)
@@ -2966,7 +2966,7 @@ fn oxide_mark_renders() -> Result<()> {
     }
     let (plain, oxide) = (white[0], white[1]);
     assert!(plain.2 > 100, "the name is drawn: {plain:?}");
-    // The microphone stands where the omega stood, and the omega is gone.
+    // The speaker stands where the omega stood, and the omega is gone.
     let (talking, left) = (green[3], oxide.0.unwrap());
     assert_eq!(green[1].1, 0, "nobody talks yet");
     assert_eq!(white[3].2, 0, "the omega is still there");

@@ -1,6 +1,6 @@
 //! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label. With F3's
 //! debug screen up, every mob wears its entity ID the same way. A player a Hydra server
-//! says is on the Oxide client has an omega before their name, and a microphone in its place
+//! says is on the Oxide client has an omega before their name, and a speaker in its place
 //! while they are heard on voice chat.
 use crate::{
     entities::{Entities, Kind},
@@ -90,26 +90,12 @@ pub fn plate_text(name: &str, talking: bool) -> std::borrow::Cow<'_, str> {
 /// background.
 pub const MARK_TILE: u32 = 1;
 
-/// How far a marked name starts after its mark: the mark's seven pixels and one, and a space,
-/// as if both were typed in Beta's font.
+/// How far a marked name starts after its mark: the omega's seven pixels and one, and a space,
+/// as if both were typed in Beta's font. The speaker is a pixel wider and fits in it too.
 const MARK_ADVANCE: f32 = 12.;
 
-/// The omega, as chat draws it too.
-use crate::hud::OMEGA;
-
-/// A microphone as wide as the omega, in rectangles of whole pixels (x, y, width, height): the
-/// capsule, the cradle about it, and the stem on its foot. Drawn so for the omega's reason: no
-/// font need have it.
-const MICROPHONE: [[f32; 4]; 8] = [
-    [2., 0., 3., 4.],
-    [0., 2., 1., 2.],
-    [6., 2., 1., 2.],
-    [1., 4., 1., 1.],
-    [5., 4., 1., 1.],
-    [2., 5., 3., 1.],
-    [3., 6., 1., 1.],
-    [2., 7., 3., 1.],
-];
+/// The omega, as chat draws it too, and the speaker of voice chat's indicator.
+use crate::hud::{OMEGA, SPEAKER};
 
 /// What stands before a player's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +107,7 @@ enum Mark {
 }
 
 impl Mark {
-    /// Only Oxide players are heard, so the microphone can take the omega's place.
+    /// Only Oxide players are heard, so the speaker can take the omega's place.
     fn of(oxide: bool, talking: bool) -> Option<Self> {
         if talking {
             Some(Self::Talking)
@@ -134,7 +120,7 @@ impl Mark {
     fn shape(self) -> (&'static [[f32; 4]], [f32; 3]) {
         match self {
             Self::Oxide => (&OMEGA, [1.; 3]),
-            Self::Talking => (&MICROPHONE, [85. / 255., 1., 85. / 255.]),
+            Self::Talking => (&SPEAKER, [85. / 255., 1., 85. / 255.]),
         }
     }
 }
