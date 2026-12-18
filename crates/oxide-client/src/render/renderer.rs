@@ -306,9 +306,9 @@ struct ChunkMesh {
     /// Drawn only when the section walk reaches it. Test meshes installed
     /// whole are not tied to a real section.
     walked: bool,
-    /// Full vertices for the debug shader-pack pipeline.
+    /// Full vertices for the debug shader-pack pipeline, in `Renderer::prism_pages`.
     #[cfg(debug_assertions)]
-    full: DynamicMesh,
+    full: Option<prism_pages::Allocation>,
     /// Indices of `full` before this read the terrain atlas.
     #[cfg(debug_assertions)]
     full_atlas: u32,
@@ -319,10 +319,11 @@ struct ChunkMesh {
 #[cfg(debug_assertions)]
 impl ChunkMesh {
     /// Frees the shader pack's copy of this section.
-    fn drop_full(&mut self) {
-        self.full = DynamicMesh::default();
+    /// Forgets the shader pack's copy, returning its place to be released.
+    fn take_full(&mut self) -> Option<prism_pages::Allocation> {
         self.full_atlas = 0;
         self.full_sheets.clear();
+        self.full.take()
     }
 }
 
@@ -479,6 +480,9 @@ pub struct Renderer {
     /// off), so each gets its mesh then.
     #[cfg(debug_assertions)]
     prism_chunk_meshes: bool,
+    /// Where those full-vertex meshes live.
+    #[cfg(debug_assertions)]
+    prism_pages: prism_pages::PrismPages,
     /// Fixtures install their chunks once, before the pack, and switch packs
     /// under them, so they keep the meshes whatever is installed.
     #[cfg(debug_assertions)]
@@ -1294,6 +1298,8 @@ impl Renderer {
         self.index_count = 0;
         self.chunks.clear();
         self.chunk_pages.clear();
+        #[cfg(debug_assertions)]
+        self.prism_pages.clear();
         self.octree.clear();
         self.unbounded.clear();
         self.section_graphs.clear();
@@ -1410,7 +1416,9 @@ impl Renderer {
             return;
         }
         for chunk in self.chunks.values_mut() {
-            chunk.drop_full();
+            if let Some(full) = chunk.take_full() {
+                self.prism_pages.release(full);
+            }
         }
     }
 
@@ -1419,10 +1427,7 @@ impl Renderer {
     pub(super) fn prism_chunk_mesh_bytes(&self) -> u64 {
         self.chunks
             .values()
-            .map(|chunk| {
-                chunk.full.vertices.as_ref().map_or(0, wgpu::Buffer::size)
-                    + chunk.full.indices.as_ref().map_or(0, wgpu::Buffer::size)
-            })
+            .map(|chunk| chunk.full.map_or(0, |full| full.bytes()))
             .sum()
     }
 
@@ -1675,6 +1680,8 @@ mod prism_tests;
 mod prism_entities;
 #[cfg(debug_assertions)]
 mod prism_link;
+#[cfg(debug_assertions)]
+mod prism_pages;
 #[cfg(debug_assertions)]
 mod prism_terrain;
 #[cfg(debug_assertions)]

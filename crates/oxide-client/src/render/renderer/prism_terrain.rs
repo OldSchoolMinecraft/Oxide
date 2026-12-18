@@ -1,5 +1,5 @@
 //! Execute the selected pack's terrain, shadow and post-processing programs.
-use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic, draw_dynamic_range};
+use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic};
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
     debug_shaders::terrain_pack::{
@@ -815,8 +815,12 @@ impl Pass {
                     .map(|chunk| &renderer.chunks[&chunk.key])
                     .collect()
             };
+            let pages = &renderer.prism_pages;
+            let mut bound = None;
             for chunk in &chunks {
-                draw_dynamic_range(&mut pass, &chunk.full, 0..chunk.full_atlas);
+                if let Some(full) = &chunk.full {
+                    pages.draw(&mut pass, &mut bound, full, 0..chunk.full_atlas);
+                }
             }
             // Sign boards read their own image, so the program is bound to
             // it for them and to the atlas again afterwards.
@@ -834,7 +838,9 @@ impl Pass {
                         pass.set_bind_group(index as u32, group, &[]);
                     }
                     rebound = true;
-                    draw_dynamic_range(&mut pass, &chunk.full, range.clone());
+                    if let Some(full) = &chunk.full {
+                        pages.draw(&mut pass, &mut bound, full, range.clone());
+                    }
                 }
             }
             if rebound {

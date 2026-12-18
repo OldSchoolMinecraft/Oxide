@@ -283,6 +283,13 @@ impl Renderer {
             #[cfg(debug_assertions)]
             prism_chunk_meshes: false,
             #[cfg(debug_assertions)]
+            prism_pages: prism_pages::PrismPages::new(
+                adapter
+                    .get_downlevel_capabilities()
+                    .flags
+                    .contains(wgpu::DownlevelFlags::BASE_VERTEX),
+            ),
+            #[cfg(debug_assertions)]
             prism_keep_chunk_meshes: cfg!(test),
             #[cfg(debug_assertions)]
             debug_dimension: 0,

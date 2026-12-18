@@ -23,13 +23,13 @@ const PAGE_INDEX_WORDS: u32 = (PAGE_INDEX_BYTES / INDEX_WORD) as u32;
 
 /// Free ranges of one page resource, sorted and coalesced.
 #[derive(Debug)]
-struct Space(Vec<Range<u32>>);
+pub(super) struct Space(Vec<Range<u32>>);
 impl Space {
-    fn new(size: u32) -> Self {
+    pub(super) fn new(size: u32) -> Self {
         Self(std::iter::once(0..size).collect())
     }
     /// The first free range that fits `size` units, which must be non-zero.
-    fn allocate(&mut self, size: u32) -> Option<u32> {
+    pub(super) fn allocate(&mut self, size: u32) -> Option<u32> {
         let index = self.0.iter().position(|r| r.end - r.start >= size)?;
         let start = self.0[index].start;
         self.0[index].start += size;
@@ -38,7 +38,7 @@ impl Space {
         }
         Some(start)
     }
-    fn release(&mut self, range: Range<u32>) {
+    pub(super) fn release(&mut self, range: Range<u32>) {
         if range.is_empty() {
             return;
         }

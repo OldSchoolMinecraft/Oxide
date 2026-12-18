@@ -83,31 +83,35 @@ impl Renderer {
             }
         }
         #[cfg(debug_assertions)]
-        if !(self.prism_chunk_meshes || self.prism_keep_chunk_meshes) {
-            gpu.drop_full();
-        } else {
-            let opaque = &prepared.opaque;
-            match prism_entities::chunk_sheets(&opaque.vertices, &opaque.indices) {
-                Some((indices, atlas, sheets)) => {
-                    upload_mesh_parts(
-                        &self.device,
-                        &self.queue,
-                        &mut gpu.full,
-                        &opaque.vertices,
-                        &indices,
-                    );
-                    self.prism_block_sheets
-                        .extend(sheets.iter().map(|(sheet, _)| *sheet));
-                    gpu.full_atlas = atlas;
-                    gpu.full_sheets = sheets;
+        {
+            let previous = gpu.take_full();
+            if !(self.prism_chunk_meshes || self.prism_keep_chunk_meshes) {
+                if let Some(previous) = previous {
+                    self.prism_pages.release(previous);
                 }
-                None => {
-                    upload_mesh(&self.device, &self.queue, &mut gpu.full, opaque);
-                    gpu.full_atlas = gpu.full.count;
-                    gpu.full_sheets.clear();
+            } else {
+                let opaque = &prepared.opaque;
+                let sorted = prism_entities::chunk_sheets(&opaque.vertices, &opaque.indices);
+                let indices = sorted
+                    .as_ref()
+                    .map_or(&opaque.indices, |(indices, ..)| indices);
+                gpu.full = self.prism_pages.upload(
+                    &self.device,
+                    &self.queue,
+                    previous,
+                    &opaque.vertices,
+                    indices,
+                );
+                match sorted {
+                    Some((_, atlas, sheets)) => {
+                        self.prism_block_sheets
+                            .extend(sheets.iter().map(|(sheet, _)| *sheet));
+                        gpu.full_atlas = atlas;
+                        gpu.full_sheets = sheets;
+                    }
+                    None => gpu.full_atlas = gpu.full.map_or(0, |full| full.indices()),
                 }
             }
-            gpu.full.bounds = prepared.bounds;
         }
         if prepared.sky_baked {
             self.sky_baked_chunks.insert(key);
@@ -169,8 +173,14 @@ impl Renderer {
     }
 
     fn remove_section(&mut self, key: SectionPos) {
-        if let Some(storage) = self.chunks.remove(&key).and_then(|gpu| gpu.storage) {
-            self.chunk_pages.release(storage);
+        if let Some(gpu) = self.chunks.remove(&key) {
+            if let Some(storage) = gpu.storage {
+                self.chunk_pages.release(storage);
+            }
+            #[cfg(debug_assertions)]
+            if let Some(full) = gpu.full {
+                self.prism_pages.release(full);
+            }
         }
         self.octree.remove(key);
         self.unbounded.remove(&key);
