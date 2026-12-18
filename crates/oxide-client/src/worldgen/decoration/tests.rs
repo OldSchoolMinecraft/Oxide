@@ -114,6 +114,130 @@ pub(crate) fn with_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// WorldGenMinable as it was first written here: a read through the level for every cell
+/// of every sphere, each write straight after its read.
+fn vein_one_read_a_cell<L: Level>(w: &mut Blocks<L>, p: IVec3, ore: u8, size: i32) {
+    let (a, b) = w.line(p, size);
+    for i in 0..=size {
+        let (c, rh, rv) = w.blob(a, b, i, size);
+        let lo = |k: usize, r: f64| floor(c[k] - r / 2.);
+        let hi = |k: usize, r: f64| floor(c[k] + r / 2.);
+        for x in lo(0, rh)..=hi(0, rh) {
+            let nx = (f64::from(x) + 0.5 - c[0]) / (rh / 2.);
+            if nx * nx >= 1. {
+                continue;
+            }
+            for y in lo(1, rv)..=hi(1, rv) {
+                let ny = (f64::from(y) + 0.5 - c[1]) / (rv / 2.);
+                if nx * nx + ny * ny >= 1. {
+                    continue;
+                }
+                for z in lo(2, rh)..=hi(2, rh) {
+                    let nz = (f64::from(z) + 0.5 - c[2]) / (rh / 2.);
+                    let q = IVec3::new(x, y, z);
+                    if nx * nx + ny * ny + nz * nz < 1. && w.id(q) == block::STONE {
+                        w.level.chunk_mut_at(q).set_block(q, ore, 0);
+                        w.added(q, ore);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// World.findTopSolidBlock as it was first written here: a read through the level a block.
+fn top_solid_one_read_a_block<L: Level>(w: &mut Blocks<L>, x: i32, z: i32) -> i32 {
+    (1..128)
+        .rev()
+        .find(|&y| {
+            let id = w.id(IVec3::new(x, y, z));
+            solid(id) || liquid(id)
+        })
+        .map_or(-1, |y| y + 1)
+}
+
+/// `vein` reads a sphere's cells a chunk at a time and `top_solid` a column at a time: the
+/// world they leave, the ticks they queue and the heights they find must be the ones the
+/// read-a-block forms give, over decorated land, its edges, unloaded chunks around it and
+/// heights out of the world.
+#[test]
+fn veins_and_top_solid_match_reading_a_block_at_a_time() {
+    with_stack(|| {
+        for seed in [173_i64, 0, -2_919_873, 0x5DEE_CE66] {
+            let generator = Generator::new(seed);
+            let area = || {
+                let mut area = Area::new(&generator);
+                for x in -2..=2 {
+                    for z in -2..=2 {
+                        area.load((x, z));
+                    }
+                }
+                area
+            };
+            let (mut chunked, mut each) = (area(), area());
+            let mut placements = JavaRandom::new(seed);
+            let veins = [
+                (block::DIRT, 32),
+                (block::GRAVEL, 32),
+                (block::COAL_ORE, 16),
+                (block::IRON_ORE, 8),
+                (block::REDSTONE_ORE, 7),
+                (block::LAPIS_ORE, 6),
+            ];
+            for n in 0..600 {
+                // Across the land and past it, from below the world to above it.
+                let p = IVec3::new(
+                    placements.int(112) as i32 - 56,
+                    placements.int(160) as i32 - 16,
+                    placements.int(112) as i32 - 56,
+                );
+                let (ore, size) = veins[n % veins.len()];
+                let random = || JavaRandom::new(n as i64 * 31 + seed);
+                Blocks::new(&mut chunked, random(), JavaRandom::new(0)).vein(p, ore, size);
+                vein_one_read_a_cell(
+                    &mut Blocks::new(&mut each, random(), JavaRandom::new(0)),
+                    p,
+                    ore,
+                    size,
+                );
+            }
+            assert_eq!(
+                chunked.chunks.keys().collect::<Vec<_>>(),
+                each.chunks.keys().collect::<Vec<_>>(),
+                "seed {seed}: the same chunks made"
+            );
+            for (key, chunk) in &chunked.chunks {
+                let other = &each.chunks[key];
+                assert!(
+                    chunk.block == other.block,
+                    "seed {seed}: chunk {key:?} blocks"
+                );
+                for i in 0..16 * 16 * 128 {
+                    let p = IVec3::new(i as i32 / 2048, i as i32 % 128, i as i32 / 128 % 16);
+                    assert_eq!(
+                        chunk.get_block(p),
+                        other.get_block(p),
+                        "seed {seed} {key:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                chunked.ticks.scheduled(),
+                each.ticks.scheduled(),
+                "seed {seed}: the same falling gravel in the same order"
+            );
+            assert!(!chunked.ticks.scheduled().is_empty());
+            let mut w = Blocks::new(&mut chunked, JavaRandom::new(0), JavaRandom::new(0));
+            for x in -56..56 {
+                for z in -56..56 {
+                    let expected = top_solid_one_read_a_block(&mut w, x, z);
+                    assert_eq!(w.top_solid(x, z), expected, "seed {seed}: column {x}, {z}");
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn decoration_waits_for_neighbours() {
     with_stack(|| {

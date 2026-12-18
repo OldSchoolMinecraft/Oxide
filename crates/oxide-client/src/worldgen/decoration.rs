@@ -488,10 +488,14 @@ impl<L: Level> Blocks<'_, L> {
         let light = crate::lighting::properties(ore);
         debug_assert!(light.opacity == 255 && light.emission == 0);
         let (a, b) = self.line(p, size);
+        // A sphere's cells, in the order WorldGenMinable visits them, and which are stone.
+        let mut cells: Vec<(IVec3, bool)> = Vec::new();
+        let mut chunks: Vec<ChunkKey> = Vec::new();
         for i in 0..=size {
             let (c, rh, rv) = self.blob(a, b, i, size);
             let lo = |k: usize, r: f64| floor(c[k] - r / 2.);
             let hi = |k: usize, r: f64| floor(c[k] + r / 2.);
+            cells.clear();
             for x in lo(0, rh)..=hi(0, rh) {
                 let nx = (f64::from(x) + 0.5 - c[0]) / (rh / 2.);
                 if nx * nx >= 1. {
@@ -504,12 +508,48 @@ impl<L: Level> Blocks<'_, L> {
                     }
                     for z in lo(2, rh)..=hi(2, rh) {
                         let nz = (f64::from(z) + 0.5 - c[2]) / (rh / 2.);
-                        let q = IVec3::new(x, y, z);
-                        if nx * nx + ny * ny + nz * nz < 1. && self.id(q) == block::STONE {
-                            self.level.chunk_mut_at(q).set_block(q, ore, 0);
-                            self.added(q, ore); // Gravel still schedules its falling tick.
+                        if nx * nx + ny * ny + nz * nz < 1. {
+                            cells.push((IVec3::new(x, y, z), false));
                         }
                     }
+                }
+            }
+            // A sphere visits each cell once, and an ore placed in one changes no other
+            // (the only hook is gravel's falling tick, queued), so when every chunk the
+            // sphere reaches is loaded, and reading one therefore changes nothing, the reads
+            // can all come before the writes: one chunk lookup for each chunk, not one a
+            // cell. A cell above or below the world is air without asking the level.
+            chunks.clear();
+            for &(q, _) in &cells {
+                if in_height(q) && !chunks.contains(&key(q)) {
+                    chunks.push(key(q));
+                }
+            }
+            if chunks.iter().all(|&chunk_key| self.level.loaded(chunk_key)) {
+                for &chunk_key in &chunks {
+                    let chunk = self.level.chunk(chunk_key);
+                    for (q, stone) in cells.iter_mut() {
+                        if key(*q) == chunk_key && in_height(*q) {
+                            *stone = chunk.block_id(*q) == block::STONE;
+                        }
+                    }
+                }
+            } else {
+                // A level that makes chunks as they are read (the spawn area's, the far
+                // land's) makes them between writes, which decides whether gravel there
+                // finds its surroundings loaded: one cell at a time, as WorldGenMinable.
+                for &(q, _) in &cells {
+                    if self.id(q) == block::STONE {
+                        self.level.chunk_mut_at(q).set_block(q, ore, 0);
+                        self.added(q, ore); // Gravel still schedules its falling tick.
+                    }
+                }
+                continue;
+            }
+            for &(q, stone) in &cells {
+                if stone {
+                    self.level.chunk_mut_at(q).set_block(q, ore, 0);
+                    self.added(q, ore); // Gravel still schedules its falling tick.
                 }
             }
         }
@@ -774,13 +814,15 @@ impl<L: Level> Blocks<'_, L> {
     }
     /// World.findTopSolidBlock: one above the highest solid or liquid block, or -1.
     pub(crate) fn top_solid(&mut self, x: i32, z: i32) -> i32 {
+        // The column's ids from one chunk lookup, not one a block.
+        let column = self.level.chunk(key(IVec3::new(x, 0, z))).column(x, z);
         (1..128)
             .rev()
             .find(|&y| {
-                let id = self.id(IVec3::new(x, y, z));
+                let id = column[y];
                 solid(id) || liquid(id)
             })
-            .map_or(-1, |y| y + 1)
+            .map_or(-1, |y| y as i32 + 1)
     }
 }
 

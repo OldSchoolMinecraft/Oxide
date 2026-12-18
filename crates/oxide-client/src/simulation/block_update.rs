@@ -214,6 +214,11 @@ pub struct Ticks {
 
 #[cfg(test)]
 impl Ticks {
+    /// Every scheduled tick in order: when it is due, its serial, where and which block.
+    #[cfg(test)]
+    pub(crate) fn scheduled(&self) -> Vec<((i64, u64), (IVec3, u8))> {
+        self.due.iter().map(|(&when, &what)| (when, what)).collect()
+    }
     /// How many scheduled ticks are waiting, due or not.
     pub(crate) fn waiting(&self) -> usize {
         self.due.len()
