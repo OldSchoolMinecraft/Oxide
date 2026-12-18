@@ -1373,26 +1373,32 @@ fn the_folded_halves_of_blockbenchs_player_are_bends() {
     assert_eq!(clip.tracks().len(), 3);
 }
 
-/// The beer and the bong come out in the hand, are held once they have been to the mouth, and
-/// go there again when they are chosen again.
+/// The beer, the bong and the joint come out in the hand, are held once they have been to the
+/// mouth, and go there again when they are chosen again.
 #[test]
-fn the_beer_and_the_bong_are_held_and_raised_again() {
+fn what_is_drunk_or_smoked_is_held_and_raised_again() {
     let start = Instant::now();
     let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
-    for (id, prop, raised) in [
-        ("beer_drinking", "beer", 35.),
-        ("bong_smoking", "bong", 35.),
+    for (id, prop, raised, boxes) in [
+        ("beer_drinking", "beer", 35., 12),
+        ("bong_smoking", "bong", 35., 6),
+        ("joint_smoking", "joint", 35., 2),
     ] {
         let clip = Library::built_in().find(id).unwrap().clone();
         assert!(clip.hold && clip.replay && !clip.cancel_on_move, "{id}");
-        assert_eq!(clip.first_person, FirstPerson::Hands);
+        // Its player leans back and their head goes round with the joint: seen from outside.
+        let seen = if prop == "joint" {
+            FirstPerson::No
+        } else {
+            FirstPerson::Hands
+        };
+        assert_eq!(clip.first_person, seen);
         assert!(!clip.head_follows_look);
         assert_eq!(clip.models.len(), 1);
         let bone = clip.models[0].model.bone(prop).unwrap();
-        // The models as they were made in Blockbench: the mug with its handle and foam, and
-        // the bong with its water and bowl.
-        let cubes = clip.models[0].model.bones[bone].cubes.len();
-        assert_eq!(cubes, if prop == "beer" { 12 } else { 6 });
+        // The models as they were made in Blockbench: the mug with its handle and foam, the
+        // bong with its water and bowl, and the joint with its tip.
+        assert_eq!(clip.models[0].model.bones[bone].cubes.len(), boxes);
         let mut playing = Playing::new(clip.clone(), start);
         let posed = |playing: &Playing, ticks: f32| {
             let pose = playing.pose(at(ticks)).models[0].pose.bones[bone];
@@ -1414,6 +1420,12 @@ fn the_beer_and_the_bong_are_held_and_raised_again() {
         assert_eq!(sent.models, clip.models);
         assert_eq!(sent.particles, clip.particles);
     }
+    // The head has gone all the way round by the end, and does not go back round as the joint is
+    // raised again.
+    let clip = Library::built_in().find("joint_smoking").unwrap().clone();
+    let turned = |ticks: f32| clip.sample(ticks)[Bone::Head as usize].rot.unwrap()[1];
+    assert!(turned(60.) > 5. && (turned(69.) - TAU).abs() < 1e-3);
+    assert_eq!((turned(71.), turned(clip.length)), (0., 0.));
     // Smoke from the bowl while it is drawn on, then the breath, and none while it is held.
     let clip = Library::built_in().find("bong_smoking").unwrap().clone();
     let playing = Playing::new(clip, start);

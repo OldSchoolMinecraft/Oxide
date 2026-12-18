@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Puts the props into assets/emotes/beer_drinking.json and bong_smoking.json.
+"""Puts the props into the emotes that have one: beer_drinking, bong_smoking and joint_smoking.
 
-The emotes are Leo's friend's, made in Blockbench. Their animations move a bone called `beer` and
-one called `bong`, whose models are projects of their own (assets/emotes/models), each made about
-the origin. `AT` is where the animations have them: the place their bone's pivot was at. It is
-worked out from the keys, through which the left hand stays on the mug's handle, or the bong's
-tube, and the bong's rim comes to the mouth.
+The emotes are Leo's friend's, made in Blockbench. Their animations move a bone called `beer`,
+`bong` or `joint`, whose models are projects of their own (assets/emotes/models), each made about
+the origin. `AT` is where the animations have them: the place their bone's pivot was at. The
+joint's is its own; the others' are worked out from the keys, through which the left hand stays
+on the mug's handle, or the bong's tube, and the bong's rim comes to the mouth.
 
 Run from the repository root. With a folder as its argument it also writes each model there as
 `<name>.geo.json` and `<name>.png`, as the client's `emotes/models` has them.
@@ -15,7 +15,23 @@ import json
 import sys
 from pathlib import Path
 
-AT = {"beer": [7, 5, -3], "bong": [-4, 4.75, -10]}
+AT = {"beer": [7, 5, -3], "bong": [-4, 4.75, -10], "joint": [0, 0, 0]}
+
+
+def faces(listed):
+    """Blockbench's rectangles for each face, as the client reads them. It has a face called
+    `east` on the +X side, where the geometry counts x the other way from Blockbench: the two
+    sides change places. The top and the bottom are turned half round, as Blockbench exports them.
+    """
+    sides = {"east": "west", "west": "east"}
+    out = {}
+    for name, face in listed.items():
+        assert not face.get("rotation"), name
+        u0, v0, u1, v1 = face["uv"]
+        if name in ("up", "down"):
+            u0, v0, u1, v1 = u1, v1, u0, v0
+        out[sides.get(name, name)] = {"uv": [u0, v0], "uv_size": [u1 - u0, v1 - v0]}
+    return out
 
 
 class Prop:
@@ -34,12 +50,12 @@ class Prop:
         placed = lambda point: [round(p + m, 4) for p, m in zip(point, move)]
         self.cubes = []
         for cube in project["elements"]:
-            assert cube["box_uv"] and not cube.get("mirror_uv"), cube["name"]
+            assert not cube.get("mirror_uv"), cube["name"]
             low, high = cube["from"], cube["to"]
             out = {
                 "origin": placed([-high[0], low[1], low[2]]),
                 "size": [h - l for h, l in zip(high, low)],
-                "uv": cube.get("uv_offset", [0, 0]),
+                "uv": cube.get("uv_offset", [0, 0]) if cube["box_uv"] else faces(cube["faces"]),
             }
             if cube.get("inflate"):
                 out["inflate"] = cube["inflate"]
@@ -66,7 +82,7 @@ class Prop:
         }
 
 
-beer, bong = Prop("beer"), Prop("bong")
+beer, bong, joint = Prop("beer"), Prop("bong"), Prop("joint")
 
 # Held once it is out, as the cigarette is, and chosen again from where it goes to the mouth.
 held = {"hold": True, "replay": True, "cancel_on_move": False, "first_person": True}
@@ -91,7 +107,37 @@ CLIPS = [
             },
         ],
     ),
+    (
+        "joint_smoking",
+        "Joint",
+        joint,
+        # Seen from outside: its player leans back through their own eyes, and their head goes
+        # right round.
+        {**held, "first_person": False, "loop_start": 8.3333},
+        [
+            # The lit end, for as long as it is out, and the breath as the head goes round.
+            {"kind": "smoke", "on": "joint.joint", "at": [-0.5, 1.5, -5.3], "from": 8, "to": 80, "every": 6},
+            {
+                "kind": "smoke",
+                "on": "head",
+                "at": [0, 25.5, -6.5],
+                "from": 42,
+                "to": 64,
+                "every": 1,
+                "velocity": [0, 0.2, -0.7],
+            },
+        ],
+    ),
 ]
+
+
+def unwound(keys):
+    """The keys of a turn that ends whole turns from where it began, which is the same pose, with
+    the turns taken off once it is over: played again from there it would unwind them."""
+    last = keys[-1]
+    rest = [v - 360 * round(v / 360) if abs(v) >= 180 else v for v in last["v"]]
+    if rest != last["v"]:
+        keys.append({"t": round(last["t"] + 0.02, 4), "v": rest, "ease": "step"})
 
 
 def written(clip):
@@ -134,6 +180,8 @@ if __name__ == "__main__":
         clip.pop("particles", None)
         if particles:
             clip["particles"] = particles
+        if "rot" in clip["bones"].get("head", {}):
+            unwound(clip["bones"]["head"]["rot"])
         # The keys last, as the other clips have them.
         clip["bones"] = clip.pop("bones")
         path.write_bytes(written(clip).encode("utf-8"))
