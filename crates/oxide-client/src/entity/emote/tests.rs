@@ -1389,6 +1389,10 @@ fn the_beer_and_the_bong_are_held_and_raised_again() {
         assert!(!clip.head_follows_look);
         assert_eq!(clip.models.len(), 1);
         let bone = clip.models[0].model.bone(prop).unwrap();
+        // The models as they were made in Blockbench: the mug with its handle and foam, and
+        // the bong with its water and bowl.
+        let cubes = clip.models[0].model.bones[bone].cubes.len();
+        assert_eq!(cubes, if prop == "beer" { 12 } else { 6 });
         let mut playing = Playing::new(clip.clone(), start);
         let posed = |playing: &Playing, ticks: f32| {
             let pose = playing.pose(at(ticks)).models[0].pose.bones[bone];
