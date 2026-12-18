@@ -15,6 +15,21 @@ enum PackMesh {
 }
 
 impl Renderer {
+    /// Whether a loaded pack's program draws this mesh, so its vertices are worth copying
+    /// for `sort_for_pack`. Without a pack, nothing is copied or sorted.
+    #[cfg(debug_assertions)]
+    fn pack_draws(&self, mesh: PackMesh, indices: &[u32]) -> bool {
+        !indices.is_empty()
+            && self
+                .prism_terrain
+                .as_ref()
+                .is_some_and(|pipeline| match mesh {
+                    PackMesh::Entities { .. } => pipeline.sorts_entities(),
+                    PackMesh::Hand => pipeline.runs_hand_program(),
+                    PackMesh::Particles => pipeline.runs_particle_program(),
+                })
+    }
+
     /// Sorts a mesh by texture for a shader pack program and fills in the
     /// pack's vertex inputs. Returns the sorted indices and where each
     /// texture's triangles lie in them, or `None` to draw the mesh natively.
@@ -103,6 +118,9 @@ impl Renderer {
     #[cfg(debug_assertions)]
     fn prepare_prism_entities(&mut self, mesh: &Mesh, relative: bool) -> Option<Vec<Vertex>> {
         self.prism_entity_batches = None;
+        if !self.pack_draws(PackMesh::Entities { relative }, &mesh.indices) {
+            return None;
+        }
         let mut vertices = mesh.vertices.clone();
         let (indices, batches) = self.sort_for_pack(
             &mut vertices,
@@ -439,9 +457,12 @@ impl Renderer {
         #[cfg(debug_assertions)]
         {
             self.prism_particle_batches = None;
-            let mut vertices = mesh.vertices.clone();
-            if let Some((sorted, batches)) =
-                self.sort_for_pack(&mut vertices, &mesh.indices, PackMesh::Particles)
+            let mut vertices = Vec::new();
+            if self.pack_draws(PackMesh::Particles, &mesh.indices)
+                && let Some((sorted, batches)) = {
+                    vertices.clone_from(&mesh.vertices);
+                    self.sort_for_pack(&mut vertices, &mesh.indices, PackMesh::Particles)
+                }
             {
                 upload_dynamic(
                     &self.device,

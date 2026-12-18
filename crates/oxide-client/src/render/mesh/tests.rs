@@ -451,7 +451,8 @@ fn pack_uvs_stay_in_the_block_tile() {
         (block::TORCH, &[80]),
         (block::FIRE, &[31, 47]),
     ] {
-        let terrain = fixture(&[(IVec3::ZERO, block::WOOD), (IVec3::Y, id)]);
+        let mut terrain = fixture(&[(IVec3::ZERO, block::WOOD), (IVec3::Y, id)]);
+        terrain.lighting.greedy = false;
         let mesh = Mesh::build(&terrain);
         let own: Vec<_> = mesh
             .vertices
@@ -479,6 +480,7 @@ fn pack_uvs_stay_in_the_block_tile() {
 #[test]
 fn pack_sign_reads_its_own_image() {
     let mut terrain = fixture(&[(IVec3::ZERO, block::WOOD)]);
+    terrain.lighting.greedy = false;
     assert!(terrain.set_remote_block(IVec3::Y, block::SIGN, 8));
     let mesh = Mesh::build(&terrain);
     let sign: Vec<_> = mesh

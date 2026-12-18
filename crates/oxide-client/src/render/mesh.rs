@@ -1248,7 +1248,9 @@ impl Mesh {
         state: u8,
         (first_vertex, first_index): (usize, usize),
     ) {
-        if first_index == self.indices.len() {
+        // Only a shader pack's terrain reads these, and it turns greedy meshing off and
+        // remeshes everything when it is loaded (`App::sync_debug_shaders`).
+        if terrain.lighting.greedy || first_index == self.indices.len() {
             return;
         }
         let own_light = terrain.prism_light(cell).unwrap_or_default();

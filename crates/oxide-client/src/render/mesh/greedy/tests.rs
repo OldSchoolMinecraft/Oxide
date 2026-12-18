@@ -135,6 +135,13 @@ fn coverage(mesh: &Mesh) -> Vec<Vec<i64>> {
         let p = v.map(|v| glam::DVec3::from_array(v.position.map(f64::from)));
         let normal = (p[1] - p[0]).cross(p[2] - p[0]);
         let Some(axis) = (0..3).find(|&a| normal[a].abs() == normal.abs().element_sum()) else {
+            // As drawn natively: a shader pack's inputs are filled in only where a pack
+            // draws the terrain, which is where meshing is not greedy.
+            #[cfg(debug_assertions)]
+            let v = v.map(|mut v| {
+                v.prism = Default::default();
+                v
+            });
             out.push(
                 v.iter()
                     .flat_map(|v| {
