@@ -21,7 +21,7 @@ cargo run --release --locked -p oxide-client -- --username Alex
 
 | Option | What it does |
 | --- | --- |
-| `--username Name` | Sets your player name (default `Oxide_Explorer`) |
+| `--username Name` | Sets your player name. Without it, Oxide asks for one before the main menu and offers the last one you typed |
 | `--server host:port` | Joins a server directly |
 | `--graphics-backend vulkan` | Selects `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
@@ -431,8 +431,8 @@ Open **Options > Oxide Settings > Voice Chat...**:
 
 Voices come from where the player stands. They fade with distance and stop beyond the
 server's range (48 blocks unless the server changes it). With Raytraced Audio on, walls muffle
-them as they do any other sound. A ♪ by a name, over their head and in the corner of the
-screen, shows who is talking.
+them as they do any other sound. While a player talks, a green microphone takes the place of
+the Ω over their head, and their name is listed in the corner of the screen.
 
 Server owners can set the range and quality, require the `oxide.voice.speak` permission, or
 mute a player with `/hydranet mute <player>`.

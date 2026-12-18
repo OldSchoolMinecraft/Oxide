@@ -22,6 +22,8 @@ const SERVER_DETAIL_LINES: usize = 4;
 pub enum Screen {
     Game,
     Main,
+    /// Asks for the player's name, before the title screen, when none was given at launch.
+    Username,
     Credits,
     Multiplayer,
     DirectConnect,
@@ -135,6 +137,7 @@ impl Screen {
                 | Self::LogoText
                 | Self::Pets
                 | Self::AddWaypoint
+                | Self::Username
         )
     }
 }
@@ -220,6 +223,8 @@ pub enum Action {
     CancelWaypoint,
     DeleteWaypoint(usize),
     WaypointPage(bool),
+    /// Takes the name typed on the Username screen.
+    UsernameDone,
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
@@ -421,6 +426,8 @@ pub struct Gui {
     pub pet_unpermitted: bool,
     /// Why the default textures are missing, for the missing-textures screen.
     pub textures_problem: String,
+    /// The player has yet to say what they are called (`Screen::Username`).
+    pub ask_username: bool,
     pub login_server: String,
     pub login_username: String,
     pub login_saved: bool,
@@ -542,6 +549,30 @@ impl Gui {
         } else {
             self.options_parent
         };
+    }
+    /// The title screen, or first the Username screen while there is no name to play under. The
+    /// name typed there last time is ready in its field.
+    pub fn open_title(&mut self) {
+        if self.ask_username {
+            self.screen = Screen::Username;
+            self.input = self.options.username.clone();
+            self.focus(false);
+        } else {
+            self.screen = Screen::Main;
+        }
+    }
+    /// Takes the name typed on the Username screen and goes on to the title screen; None, and
+    /// nothing happens, while it is no name a server would have.
+    pub fn finish_username(&mut self) -> Option<String> {
+        if !crate::player_appearance::valid_name(&self.input) {
+            return None;
+        }
+        let name = std::mem::take(&mut self.input);
+        self.options.username = name.clone();
+        self.ask_username = false;
+        self.open_title();
+        self.focus(false);
+        Some(name)
     }
     pub fn edit_logo_text(&mut self) {
         self.screen = Screen::LogoText;
@@ -678,6 +709,7 @@ impl Gui {
             pet_unpermitted: false,
             textures_problem: String::new(),
             login_server: String::new(),
+            ask_username: false,
             login_username: String::new(),
             login_saved: false,
             login_enabled: false,

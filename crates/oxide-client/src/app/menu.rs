@@ -251,7 +251,7 @@ impl App {
         }
         self.gui.textures_problem.clear();
         self.gui.settings_error.clear();
-        self.gui.screen = gui::Screen::Main;
+        self.gui.open_title();
         Ok(true)
     }
     #[cfg(target_arch = "wasm32")]
@@ -277,7 +277,7 @@ impl App {
         );
         self.gui.textures_problem.clear();
         self.gui.settings_error.clear();
-        self.gui.screen = gui::Screen::Main;
+        self.gui.open_title();
         Ok(())
     }
     fn select_texture_pack(&mut self, selected: usize) -> Result<()> {
@@ -468,6 +468,20 @@ impl App {
                 self.gui.minimap_parent = self.gui.screen;
                 self.gui.screen = Screen::MinimapSettings;
                 self.capture(false);
+            }
+            Action::UsernameDone => {
+                let Some(name) = self.gui.finish_username() else {
+                    return Ok(());
+                };
+                self.persist_options();
+                self.statistics = statistics::Statistics::load(&name);
+                self.statistics.add(1000, 1);
+                self.options.username = name;
+                // A server given at launch was waiting for the name.
+                if let Some(server) = self.options.server.clone() {
+                    self.gui.address = server;
+                    self.handle_menu_action(Action::Connect, event_loop)?;
+                }
             }
             Action::EditLogoText => self.gui.edit_logo_text(),
             Action::SaveLogoText => {
@@ -1283,6 +1297,8 @@ impl App {
                     }
                 } else if self.gui.screen == Screen::AddWaypoint {
                     self.menu_action(Action::SaveWaypoint, event_loop);
+                } else if self.gui.screen == Screen::Username {
+                    self.menu_action(Action::UsernameDone, event_loop);
                 } else if self.gui.screen == Screen::LogoText {
                     self.menu_action(Action::SaveLogoText, event_loop);
                 } else if self.gui.screen == Screen::Pets {

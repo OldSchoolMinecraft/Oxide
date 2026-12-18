@@ -49,6 +49,16 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             Action::SignDone,
         ),
         Screen::Main => main_menu_buttons(&mut add, w, h),
+        Screen::Username => {
+            let y = (h / 4.).floor() + 78.;
+            add(
+                [x, y, 200., 20.],
+                "Continue",
+                crate::player_appearance::valid_name(&gui.input),
+                Action::UsernameDone,
+            );
+            add([x, y + 24., 200., 20.], "Quit Game", true, Action::Quit);
+        }
         Screen::Credits => credits_buttons(&mut add, w, h),
         Screen::Multiplayer => server_list_buttons(gui, &mut add, w, h),
         Screen::SaveLogin => save_login_buttons(&mut add, w, h),

@@ -2597,3 +2597,50 @@ fn mod_keys_have_a_page_of_the_controls_screen() {
     gui.settings_back();
     assert_eq!(gui.screen, Screen::Controls);
 }
+
+/// Without a name the title screen is out of reach until one is typed; the one typed last time
+/// is ready in the field.
+#[test]
+fn a_name_is_asked_for_before_the_title_screen() {
+    let size = (320, 240);
+    let mut gui = Gui::new(true);
+    gui.open_title();
+    assert_eq!(gui.screen, Screen::Main, "a name was given at launch");
+    gui.ask_username = true;
+    gui.open_title();
+    assert_eq!(gui.screen, Screen::Username);
+    assert!(gui.screen.accepts_text() && !gui.shows_world());
+    let center = |gui: &Gui, action| {
+        let (scale, (w, h)) = gui_size(size);
+        let button = buttons(gui, w, h).into_iter().find(|b| b.action == action);
+        let [x, y, bw, bh] = button.unwrap().rect;
+        assert!(
+            x >= 0. && y + bh <= h,
+            "the buttons fit the smallest screen"
+        );
+        [(x + bw / 2.) * scale, (y + bh / 2.) * scale]
+    };
+    // No name, no way on.
+    assert_eq!(gui.click(center(&gui, Action::UsernameDone), size), None);
+    assert_eq!(gui.finish_username(), None);
+    assert_eq!(gui.screen, Screen::Username);
+    // Only what a Beta name is made of can be typed or pasted, and sixteen of it.
+    gui.text("Leo Hen-n\u{e9}ssy_17!");
+    assert_eq!(gui.input, "LeoHennssy_17");
+    gui.text("12345678");
+    assert_eq!(gui.input, "LeoHennssy_17123");
+    assert_eq!(
+        gui.click(center(&gui, Action::UsernameDone), size),
+        Some(Action::UsernameDone)
+    );
+    assert_eq!(gui.finish_username().as_deref(), Some("LeoHennssy_17123"));
+    assert_eq!(gui.screen, Screen::Main);
+    assert!(gui.input.is_empty());
+    assert_eq!(gui.options.username, "LeoHennssy_17123");
+    gui.open_title();
+    assert_eq!(gui.screen, Screen::Main, "it is asked for once");
+    // The next launch offers it.
+    gui.ask_username = true;
+    gui.open_title();
+    assert_eq!(gui.input, "LeoHennssy_17123");
+}

@@ -977,3 +977,21 @@ fn volumes_are_kept_and_taken_over_from_the_two_sliders() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_username_typed_is_kept_and_a_bad_one_is_not() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-username-{}.txt", std::process::id()));
+    let settings = Settings {
+        username: "Player_173".into(),
+        ..Settings::default()
+    };
+    assert!(Settings::default().username.is_empty());
+    settings.save(&path)?;
+    assert_eq!(Settings::load(&path).username, "Player_173");
+    for bad in ["", "two words", "12345678901234567"] {
+        std::fs::write(&path, format!("username:{bad}\n"))?;
+        assert_eq!(Settings::load(&path).username, "");
+    }
+    std::fs::remove_file(&path)?;
+    Ok(())
+}

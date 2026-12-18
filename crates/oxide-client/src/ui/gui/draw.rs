@@ -188,6 +188,7 @@ impl Gui {
         if matches!(
             self.screen,
             Screen::Main
+                | Screen::Username
                 | Screen::LoginSettings
                 | Screen::Multiplayer
                 | Screen::DirectConnect
@@ -285,6 +286,7 @@ impl Gui {
         match self.screen {
             Screen::Sign => self.draw_sign_editor(b, w, h),
             Screen::Main => self.draw_main_menu(b, w, h),
+            Screen::Username => self.draw_username(b, w, h),
             Screen::Credits => self.draw_credits(b, w),
             Screen::Multiplayer => self.draw_server_list(b, w, h),
             Screen::SaveLogin => self.draw_save_login(b, w),
@@ -855,6 +857,24 @@ impl Gui {
                 [1., 0.66, 0.33],
             );
         }
+    }
+
+    fn draw_username(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let top = (h / 4.).floor();
+        b.center("Choose a username", w / 2., top - 20., [1.; 3]);
+        b.center(
+            "Other players will see you by this name.",
+            w / 2.,
+            top,
+            [0.75; 3],
+        );
+        self.text_field(b, w / 2. - 100., top + 22., &self.input, true);
+        b.center(
+            "1 to 16 letters, numbers and underscores",
+            w / 2.,
+            top + 52.,
+            [0.75; 3],
+        );
     }
 
     fn draw_logo_text(&self, b: &mut Builder<'_>, w: f32) {

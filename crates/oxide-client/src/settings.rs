@@ -584,6 +584,9 @@ pub struct Settings {
     pub voice_players: BTreeMap<String, VoicePlayer>,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The name last typed where the game asked for one, to offer it again; empty for none. A
+    /// name given at launch is not kept.
+    pub username: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
     pub pet: crate::pet::Pet,
     /// Whether the pet is a young one.
@@ -754,6 +757,7 @@ impl Default for Settings {
             voice_players: BTreeMap::new(),
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
+            username: String::new(),
             pet: crate::pet::Pet::None,
             pet_kitten: false,
             pet_name: String::new(),
@@ -1721,6 +1725,11 @@ impl Settings {
         {
             s.classic_logo_text = logo_text(&v);
         }
+        if let Some(v) =
+            (values.get("username")).filter(|name| crate::player_appearance::valid_name(name))
+        {
+            s.username = v.clone();
+        }
         let (bindings, zoom) = s.bindings.split_at_mut(ZOOM_BINDING);
         // Options saved before the rename to Oxide name the key hydra_flight_bindings.
         let keep_flight_bindings = ["oxide_flight_bindings", "hydra_flight_bindings"]
@@ -1972,6 +1981,7 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("username".into(), self.username.clone());
         values.insert("lang".into(), self.language.clone());
         values.insert("pet".into(), self.pet.key().into());
         values.insert("pet_kitten".into(), self.pet_kitten.to_string());

@@ -3007,8 +3007,35 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
         heads: heads[..3].to_vec(),
     });
     capture(&hud, "nearby-only.png")?;
-    // Oxide Settings with Chat Omega on its eighth row, at the smallest screen.
+    // Names longer than 1.6.4's column, alone and among two columns.
+    players[1].display_name = "\u{a7}c[Moderator] \u{a7}6~MarkusTheLongNamedOne".into();
+    for (name, count) in [("long-names.png", 3), ("long-names-columns.png", 33)] {
+        hud.player_list = Some(TabList {
+            list: PlayerList {
+                players: players[..count].to_vec(),
+                complete: true,
+            },
+            heads: heads[..count].to_vec(),
+        });
+        capture(&hud, name)?;
+    }
+    // The Username screen, as it opens and with a name typed.
     let small = (320, 240);
+    for (name, typed) in [("username-empty.png", ""), ("username.png", "Player_173")] {
+        let mut asking = Gui::new(true);
+        asking.ask_username = true;
+        asking.options.username = typed.into();
+        asking.open_title();
+        let (mut ui, screen) =
+            asking.build_layers(small, [0.; 2], &atlas.ui.glyph_widths, None, None);
+        ui.append(screen);
+        let mut renderer =
+            pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, small))?;
+        renderer.update_camera(&Camera::new(&terrain));
+        renderer.replace_ui(&ui, true);
+        renderer.capture_image()?.save(dir.join(name))?;
+    }
+    // Oxide Settings with Chat Omega on its eighth row, at the smallest screen.
     let (settings_ui, screen) = {
         let mut settings = Gui::new(true);
         settings.screen = Screen::OxideSettings;
