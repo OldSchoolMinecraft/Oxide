@@ -1372,3 +1372,53 @@ fn the_folded_halves_of_blockbenchs_player_are_bends() {
     // A half that only moves does not fold.
     assert_eq!(clip.tracks().len(), 3);
 }
+
+/// The beer and the bong come out in the hand, are held once they have been to the mouth, and
+/// go there again when they are chosen again.
+#[test]
+fn the_beer_and_the_bong_are_held_and_raised_again() {
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    for (id, prop, raised) in [
+        ("beer_drinking", "beer", 35.),
+        ("bong_smoking", "bong", 35.),
+    ] {
+        let clip = Library::built_in().find(id).unwrap().clone();
+        assert!(clip.hold && clip.replay && !clip.cancel_on_move, "{id}");
+        assert_eq!(clip.first_person, FirstPerson::Hands);
+        assert!(!clip.head_follows_look);
+        assert_eq!(clip.models.len(), 1);
+        let bone = clip.models[0].model.bone(prop).unwrap();
+        let mut playing = Playing::new(clip.clone(), start);
+        let posed = |playing: &Playing, ticks: f32| {
+            let pose = playing.pose(at(ticks)).models[0].pose.bones[bone];
+            (pose.pos.unwrap(), pose.scale.unwrap())
+        };
+        // Nothing in the hand until it is reached for; then all of it.
+        let (_, hidden) = posed(&playing, 5.);
+        assert!(hidden.contains(&0.), "{id}: {hidden:?}");
+        assert_eq!(posed(&playing, 20.).1, [1.; 3], "{id}");
+        // Up is less: it is higher at the mouth than where it is held after.
+        let (mouth, held) = (posed(&playing, raised).0, posed(&playing, 300.).0);
+        assert!(mouth[1] < held[1] - 1.5, "{id}: {mouth:?} {held:?}");
+        assert!(playing.resting(at(300.)));
+        assert!(playing.replay(at(300.)));
+        let again = posed(&playing, 300. + raised - clip.loop_start).0;
+        assert!((again[1] - mouth[1]).abs() < 1e-3, "{id}: {again:?}");
+        // It is sent whole to the others.
+        let sent = Clip::parse(id, &clip.to_json(true)).unwrap();
+        assert_eq!(sent.models, clip.models);
+        assert_eq!(sent.particles, clip.particles);
+    }
+    // Smoke from the bowl while it is drawn on, then the breath, and none while it is held.
+    let clip = Library::built_in().find("bong_smoking").unwrap().clone();
+    let playing = Playing::new(clip, start);
+    let given = |emitter: usize, from: usize, to: usize| {
+        (from..to)
+            .flat_map(|tick| playing.particles(at(tick as f32), at(tick as f32 + 1.)))
+            .filter(|index| *index == emitter)
+            .count()
+    };
+    assert!(given(0, 0, 21) == 0 && given(0, 21, 37) >= 4 && given(0, 37, 200) == 0);
+    assert!(given(1, 0, 37) == 0 && given(1, 37, 50) >= 10 && given(1, 50, 200) == 0);
+}
