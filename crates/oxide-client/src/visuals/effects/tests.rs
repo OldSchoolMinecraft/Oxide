@@ -621,3 +621,157 @@ fn music_sounds_as_the_place_has_it() {
     assert!((-22. ..-8.).contains(&db(rings)), "{}", db(rings));
     assert!((-14. ..-4.).contains(&db(under)), "{}", db(under));
 }
+
+/// With nothing in its way a traced sound comes out of every kind of device as it does
+/// untraced: from the same speakers, and without a break in it.
+#[test]
+fn traced_sounds_keep_to_their_speakers_on_every_device() {
+    const RATE: u32 = 48_000;
+    let samples: Vec<f32> = (0..9600)
+        .flat_map(|i| {
+            let t = i as f32 / RATE as f32 * std::f32::consts::TAU;
+            [(t * 300.).sin() * 0.5, (t * 170.).sin() * 0.2]
+        })
+        .collect();
+    for channels in [1_u16, 2, 4, 6, 8] {
+        let source = || rodio::buffer::SamplesBuffer::new(2, RATE, samples.clone());
+        let take = usize::from(channels) * 9000;
+        let (mixer, output) = rodio::mixer::mixer(channels, RATE);
+        let _sink = start_sound(&mixer, source(), 1., (channels, RATE));
+        let plain: Vec<_> = output.take(take).collect();
+        let (mixer, output) = rodio::mixer::mixer(channels, RATE);
+        let traced = Traced::new();
+        traced.controls.clear();
+        let hall = hall(&mut None, &mixer, RATE, &Default::default());
+        let _sink = start_traced(&mixer, source(), 1., (channels, RATE), &traced, hall);
+        let heard: Vec<_> = output.take(take).collect();
+        assert_eq!(heard.len(), plain.len());
+        for (i, (a, b)) in heard.iter().zip(&plain).enumerate() {
+            let (frame, speaker) = (i / usize::from(channels), i % usize::from(channels));
+            assert!(
+                (a - b).abs() < 1e-5,
+                "{channels} channels, frame {frame}, speaker {speaker}: {a}, not {b}"
+            );
+        }
+    }
+}
+
+/// How loud the game's own sounds get all together, at full volume in a cave: printed, with
+/// and without raytraced audio.
+#[test]
+#[ignore = "needs the game's sounds; run with --nocapture"]
+fn how_loud_the_mix_gets() {
+    use glam::IVec3;
+    const RATE: u32 = 48_000;
+    let mut terrain = Terrain::empty();
+    for x in -3..3 {
+        for z in -3..3 {
+            terrain.chunks.insert((x, z), crate::chunk::Chunk::new());
+        }
+    }
+    for x in -20_i32..20 {
+        for z in -20_i32..20 {
+            for y in 50..80 {
+                if !(x.abs() < 6 && z.abs() < 6 && (60..66).contains(&y)) {
+                    terrain.set_remote_block(IVec3::new(x, y, z), 1, 0);
+                }
+            }
+        }
+    }
+    let listener = DVec3::new(0.5, 61.6, 0.5);
+    let scenes: [(&str, &[(&str, f32)], bool); 5] = [
+        ("a block broken", &[("step.stone", 1.)], false),
+        ("a zombie hurt", &[("mob.zombiehurt", 1.)], false),
+        (
+            "a fight",
+            &[
+                ("mob.zombiehurt", 1.),
+                ("mob.zombie", 1.),
+                ("mob.skeletonhurt", 1.),
+                ("random.hurt", 1.),
+                ("step.stone", 1.),
+                ("random.bow", 1.),
+            ],
+            false,
+        ),
+        (
+            "an explosion",
+            &[("random.explode", 1.), ("random.hurt", 1.)],
+            false,
+        ),
+        (
+            "music and a fight",
+            &[
+                ("mob.zombiehurt", 1.),
+                ("random.hurt", 1.),
+                ("step.stone", 1.),
+            ],
+            true,
+        ),
+    ];
+    for (title, names, music) in scenes {
+        let mut levels = Vec::new();
+        let usual = crate::settings::Settings::default().audio_tuning();
+        let most = crate::acoustics::Tuning {
+            echoes: 4.,
+            reverb: 4.,
+            length: 3.,
+            ..usual
+        };
+        for (on, tuning) in [(false, usual), (true, usual), (true, most)] {
+            let mut effects = Effects::new(None, None, false);
+            effects.set_tuning(tuning);
+            effects.set_raytraced(on);
+            let (mixer, output) = rodio::mixer::mixer(2, RATE);
+            let hall = hall(&mut effects.hall, &mixer, RATE, &effects.tuning);
+            if music {
+                let file = std::fs::File::open(&effects.music[0]).unwrap();
+                let source = crate::legacy_vorbis::Vorbis::new(file).unwrap();
+                let source = source.skip_duration(std::time::Duration::from_secs(60));
+                let room = (&effects.music_controls, &effects.music_echoes);
+                effects.music_sink =
+                    Some(start_music(&mixer, source, 1., RATE, room, hall.clone()));
+            }
+            for (index, (name, volume)) in names.iter().enumerate() {
+                assert!(effects.load(name), "{name}");
+                let position = listener + DVec3::new(index as f64 * 0.5 - 1., 0., 2.);
+                let gains = crate::spatial_audio::gains();
+                crate::spatial_audio::update(&gains, position, listener, 0.);
+                let source = crate::resample::Resampled::new(
+                    effects.sounds[*name][0].clone().speed(1.),
+                    RATE,
+                );
+                let source = crate::spatial_audio::Stereo::new(source, gains.clone());
+                let traced = on.then(Traced::new);
+                let sink = match &traced {
+                    Some(traced) => {
+                        start_traced(&mixer, source, *volume, (2, RATE), traced, hall.clone())
+                    }
+                    None => start_sound(&mixer, source, *volume, (2, RATE)),
+                };
+                effects.sinks.push(ActiveSound {
+                    sink,
+                    category: Category::Hostile,
+                    volume: *volume,
+                    spatial: Some((position, *volume, gains)),
+                    traced,
+                });
+            }
+            if on {
+                effects.trace(&terrain, listener, 0.016);
+            }
+            let started = std::time::Instant::now();
+            let out: Vec<f32> = output.take(RATE as usize * 4).collect();
+            let took = started.elapsed().as_secs_f32() / 2. * 1000.;
+            let peak = out.iter().fold(0_f32, |peak, s| peak.max(s.abs()));
+            let over = out.iter().filter(|s| s.abs() > 1.).count();
+            levels.push(format!(
+                "peak {peak:.2}, {over} samples clipped, {took:.1} ms of work a second"
+            ));
+        }
+        println!(
+            "{title}: off {} | on {} | sliders at most {}",
+            levels[0], levels[1], levels[2]
+        );
+    }
+}
