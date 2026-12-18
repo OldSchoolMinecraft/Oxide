@@ -1946,3 +1946,62 @@ fn a_mods_chat_command_is_answered_by_it_and_sent_nowhere() {
     drop(host);
     cleanup(&root);
 }
+
+#[test]
+fn a_model_may_wear_one_of_the_games_pictures() {
+    let root = mods_folder(
+        "host-game-picture",
+        &[(
+            "wears",
+            "",
+            r#"print("nothing", (pcall(oxide.assets.model, "cube.geo.json", "game:nothing.png")))
+            local cow = oxide.assets.model("cube.geo.json", "game:mob/cow.png")
+            print("faces", cow.faces)"#,
+        )],
+    );
+    std::fs::create_dir_all(root.join("local/wears/assets")).unwrap();
+    std::fs::write(
+        root.join("local/wears/assets/cube.geo.json"),
+        r#"{"format_version":"1.12.0","minecraft:geometry":[{"description":
+        {"identifier":"geometry.cube","texture_width":64,"texture_height":32},"bones":
+        [{"name":"it","pivot":[0,0,0],"cubes":[{"origin":[-4,0,-4],"size":[8,8,8],"uv":[0,0]}]}]}]}"#,
+    )
+    .unwrap();
+    let mut host = host(&root);
+    assert!(
+        logged(&host, "nothing false") && logged(&host, "faces 6"),
+        "{:#?}",
+        host.log(10)
+    );
+    // Clear until the game gives its pictures.
+    let (uploads, _) = host.take_textures();
+    assert_eq!(uploads.len(), 1);
+    let id = uploads[0].id;
+    assert!(uploads[0].rgba.iter().all(|byte| *byte == 0));
+    // The game keeps a 64 by 32 picture in the top half of a square: the model, made for
+    // one 64 by 32, wears that half alone, fitted.
+    let picture = |top: [u8; 4], bottom: [u8; 4]| {
+        let image = image::RgbaImage::from_fn(64, 64, |_, y| {
+            image::Rgba(if y < 32 { top } else { bottom })
+        });
+        std::sync::Arc::new([("mob/cow.png".to_owned(), image)].into_iter().collect())
+    };
+    host.set_game_pictures("one", picture([200, 0, 0, 255], [0, 0, 200, 255]));
+    assert_eq!(host.game_pictures_pack(), Some("one"));
+    let (uploads, _) = host.take_textures();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].id, id);
+    assert!(
+        uploads[0]
+            .rgba
+            .chunks(4)
+            .all(|pixel| pixel == [200, 0, 0, 255])
+    );
+    // Once, until the pack changes.
+    assert!(host.take_textures().0.is_empty());
+    host.set_game_pictures("two", picture([0, 200, 0, 255], [0, 0, 200, 255]));
+    let (uploads, _) = host.take_textures();
+    assert!(uploads.len() == 1 && uploads[0].rgba[..4] == [0, 200, 0, 255]);
+    drop(host);
+    cleanup(&root);
+}

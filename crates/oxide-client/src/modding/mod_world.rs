@@ -30,7 +30,7 @@ pub struct WorldVertex {
 pub enum Pass {
     /// With the solid things: it hides what is behind it.
     Solid,
-    /// After the water, seen through.
+    /// After the water and the clouds, seen through.
     Clear,
     /// Last, over whatever is before it.
     Through,

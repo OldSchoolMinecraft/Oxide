@@ -437,6 +437,13 @@ fn better_night_sky_visitor_renders() -> Result<()> {
     )?;
     let mut host = ModHost::new(root.join("mods"), None, Vec::new());
     let sky = host.take_sky().flatten().context("the mod fixed no sky")?;
+    // The cow wears the game's own picture, as the texture pack has it.
+    let pictures = crate::assets::SKIN_FILES
+        .iter()
+        .zip(&atlas.skins)
+        .map(|(path, picture)| ((*path).to_owned(), picture.clone()))
+        .collect();
+    host.set_game_pictures("test", Arc::new(pictures));
 
     let size = (854, 480);
     let mut renderer =
@@ -557,24 +564,63 @@ fn better_night_sky_visitor_renders() -> Result<()> {
         println!("{age}: {} vertices", world.vertices.len());
         shots.push(image);
     }
-    // Close by, for looking at the models: from beside the cow, a little above it.
+    // Close by, for looking at the models: from beside the cow, a little above it; then low
+    // and looking up past the beam into the clouds, which it is drawn over where they lie
+    // behind it; then level with the cow.
     for (age, name) in [
         (205., "hatch"),
         (262., "panic"),
         (345., "lifted"),
         (425., "taken"),
+        (262., "clouds"),
+        (262., "clouds-off"),
+        (150., "cow"),
     ] {
         let time = at + age;
-        let near = place + DVec3::new(-5., 2.2, 4.);
-        camera.look_at(near.as_vec3(), (place + DVec3::Y * 4.).as_vec3());
+        let (near, toward) = match name {
+            "clouds" | "clouds-off" => (
+                place + DVec3::new(-14., 1.6, 10.),
+                place + DVec3::new(0., 14., 0.),
+            ),
+            // Above and to one side, to see it whole.
+            "cow" => (place + DVec3::new(-2.2, 2.4, 2.2), place + DVec3::Y * 0.6),
+            _ => (place + DVec3::new(-5., 2.2, 4.), place + DVec3::Y * 4.),
+        };
+        camera.look_at(near.as_vec3(), toward.as_vec3());
         host.frame(Some(view(time, &camera)), 0.016, false);
         host.compose_world(&mut world);
         renderer.replace_mod_world(&world);
-        renderer.set_environment(&terrain, time as i64, 0., near.as_vec3());
+        // The clouds by day, where they show: the same frame with them and without.
+        let (light, clouds) = match name {
+            "clouds" => (3. * 24_000. + 6_000., true),
+            "clouds-off" => (3. * 24_000. + 6_000., false),
+            "cow" => (3. * 24_000. + 6_000., false),
+            _ => (time, false),
+        };
+        if clouds {
+            // Built again: the frames before had them taken away.
+            renderer.set_clouds(true);
+            renderer.atmosphere.cloud_topology = None;
+        }
+        renderer.set_environment(&terrain, light as i64, 0., near.as_vec3());
+        if !clouds {
+            renderer.atmosphere.clouds.count = 0;
+        }
         renderer.update_camera(&camera);
-        renderer
-            .capture_image()?
-            .save(dir.join(format!("close-{name}.png")))?;
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("close-{name}.png")))?;
+        if name == "clouds-off" {
+            // The beam is drawn over the clouds behind it: where it is, the frames with
+            // clouds and without differ as little as the beam lets them, and far less than
+            // the open sky does.
+            let with = image::open(dir.join("close-clouds.png"))?.to_rgba8();
+            let changed = with
+                .pixels()
+                .zip(image.pixels())
+                .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 24))
+                .count();
+            println!("{changed} pixels changed by the clouds");
+        }
     }
     // All of them together, four to a row at half size.
     let (w, h) = (size.0 / 2, size.1 / 2);

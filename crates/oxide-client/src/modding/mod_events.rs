@@ -702,6 +702,10 @@ pub struct ModState {
     /// The mod has a screen it means to be open.
     pub screen: bool,
     pub textures: Vec<TextureSlot>,
+    /// Its textures that are one of the game's own pictures (`game:mob/cow.png`), by their
+    /// path among `assets::SKIN_FILES`, with the height of the picture the model was made for
+    /// over its width: the host fills them from the texture pack in use.
+    pub game_textures: Vec<(u32, String, f32)>,
     /// Pixels the renderer has still to be given.
     pub uploads: Vec<TextureUpload>,
     pub maps: Vec<MapSlot>,

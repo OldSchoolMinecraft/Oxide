@@ -203,3 +203,99 @@ fn a_mod_draws_in_the_world() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// What a mod draws seen through (alpha below 1) writes no depth, so it comes after the
+/// clouds, which do: a cloud behind it does not paint over it, and a cloud before it still
+/// hides it. Before, the beam of Better Night Sky's visitor was lost behind Beta's clouds and
+/// Better Weather's.
+#[test]
+#[ignore = "GPU: a mod's seen-through shapes and the clouds"]
+fn a_mods_seen_through_shapes_show_over_the_clouds_behind_them() -> Result<()> {
+    use crate::modding::{
+        mod_ui::Source,
+        mod_world::{Look, WorldList},
+    };
+    let mut atlas = Atlas::load(None, false)?;
+    // White clouds, so the shape's green tells.
+    atlas.ui.layers[11] = image::RgbaImage::from_pixel(256, 256, image::Rgba([255; 4]));
+    let mut camera = Camera::new(&crate::terrain::Terrain::empty());
+    camera.look_at(Vec3::new(0., 0., 3.), Vec3::ZERO);
+    let size = (256, 256);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.atmosphere.fancy = true;
+    renderer.update_camera(&camera);
+    // A green square, half seen through, where the camera looks.
+    let mut list = WorldList::default();
+    list.begin(Some(CameraView {
+        matrix: camera.relative_matrix(1.),
+        eye: camera.precise_position(),
+    }));
+    let corner = |x: f64, y: f64| (glam::DVec3::new(x, y, 0.), [0., 0.]);
+    list.quad(
+        Source::White,
+        false,
+        [
+            corner(-1., -1.),
+            corner(1., -1.),
+            corner(1., 1.),
+            corner(-1., 1.),
+        ],
+        Look {
+            rgb: 0x00FF00,
+            alpha: 0.5,
+            through: false,
+        },
+    );
+    let mut world = WorldComposite::default();
+    world.append(&list);
+    renderer.replace_mod_world(&world);
+    // A cloud as a plane across the view at `z`, white.
+    let cloud_at = |renderer: &mut Renderer, z: f32| {
+        let mut cloud = Mesh::default();
+        crate::object_mesh::quad(
+            &mut cloud,
+            [
+                Vec3::new(-2., -2., z),
+                Vec3::new(2., -2., z),
+                Vec3::new(2., 2., z),
+                Vec3::new(-2., 2., z),
+            ]
+            .map(|corner| corner - camera.position),
+            [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            0.,
+            0,
+            [1.; 3],
+            1.,
+        );
+        renderer.atmosphere.enabled = true;
+        renderer.atmosphere.update(
+            &renderer.device,
+            &renderer.queue,
+            &camera,
+            renderer.size,
+            0.,
+        );
+        super::upload_baked_clouds(renderer, &cloud);
+        renderer.atmosphere.enabled = true;
+        renderer.capture_image()
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/mod-world");
+    std::fs::create_dir_all(&dir)?;
+    let behind = cloud_at(&mut renderer, -0.5)?;
+    behind.save(dir.join("seen-through-cloud-behind.png"))?;
+    let before = cloud_at(&mut renderer, 1.)?;
+    before.save(dir.join("seen-through-cloud-before.png"))?;
+    let [r, g, b, _] = behind.get_pixel(128, 128).0;
+    println!("a cloud behind: {r} {g} {b}");
+    anyhow::ensure!(
+        i32::from(g) - i32::from(r).max(i32::from(b)) > 60,
+        "a cloud behind the shape painted over it: {r} {g} {b}"
+    );
+    let [r, g, b, _] = before.get_pixel(128, 128).0;
+    println!("a cloud before: {r} {g} {b}");
+    anyhow::ensure!(
+        i32::from(g) - i32::from(r).max(i32::from(b)) < 12,
+        "a cloud before the shape did not hide it: {r} {g} {b}"
+    );
+    Ok(())
+}

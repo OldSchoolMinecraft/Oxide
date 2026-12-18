@@ -862,6 +862,17 @@ impl App {
         self.sync_mod_terrain();
         self.update_mod_weather(camera);
         self.update_mod_sky();
+        // The game's pictures that mods' models may wear, from the texture pack in use.
+        let pack = format!("{}|{}", self.atlas.source, self.gui.options.texture_pack);
+        if self.mods.game_pictures_pack() != Some(pack.as_str()) {
+            let pictures = assets::SKIN_FILES
+                .iter()
+                .zip(&self.atlas.skins)
+                .map(|(path, picture)| ((*path).to_owned(), picture.clone()))
+                .collect();
+            self.mods
+                .set_game_pictures(&pack, std::sync::Arc::new(pictures));
+        }
         // New textures come before the maps' pictures: a map starts out clear.
         let (uploads, dropped) = self.mods.take_textures();
         if let Some(renderer) = &mut self.renderer {
