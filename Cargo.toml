@@ -27,3 +27,13 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Shader packs at release speed: shader-pack support is compiled under the client's
+# debug_assertions, so this is the release build with them on for the client alone.
+# Dependencies (wgpu, naga, Prism) keep their release checks; overflow stays unchecked
+# as in release. `cargo run --profile shaders`, or scripts/start-client.sh --shaders.
+[profile.shaders]
+inherits = "release"
+
+[profile.shaders.package.oxide-client]
+debug-assertions = true

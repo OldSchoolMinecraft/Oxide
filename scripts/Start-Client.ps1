@@ -7,6 +7,8 @@ param(
     [string] $Sounds,
     [switch] $Mute,
     [switch] $DebugBuild,
+    # Release speed with shader packs (the `shaders` profile).
+    [switch] $Shaders,
     [switch] $ShowFps,
     [string] $FrameLog,
     [switch] $EntityPreview,
@@ -32,7 +34,8 @@ if ($Snapshot) { $clientArguments += @('--snapshot', $Snapshot) }
 Push-Location -LiteralPath $projectRoot
 try {
     $cargoArguments = @('run', '--locked', '-p', 'oxide-client')
-    if (-not $DebugBuild) { $cargoArguments += '--release' }
+    if ($Shaders) { $cargoArguments += '--profile=shaders' }
+    elseif (-not $DebugBuild) { $cargoArguments += '--release' }
     & cargo @cargoArguments -- @clientArguments
     if ($LASTEXITCODE -ne 0) { throw "Oxide exited with code $LASTEXITCODE." }
 } finally {
