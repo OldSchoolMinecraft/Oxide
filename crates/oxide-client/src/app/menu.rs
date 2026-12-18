@@ -514,8 +514,13 @@ impl App {
             Action::Performance => self.gui.screen = Screen::Performance,
             Action::Controls => {
                 self.gui.pending_binding = None;
+                self.gui.more_controls = false;
                 self.sync_mod_keys();
                 self.gui.screen = Screen::Controls;
+            }
+            Action::MoreControls => {
+                self.gui.pending_binding = None;
+                self.gui.more_controls = !self.gui.more_controls;
             }
             Action::ModControls => {
                 self.gui.pending_binding = None;
@@ -1075,7 +1080,7 @@ impl App {
                 self.persist_options();
             } else {
                 self.gui.settings_error =
-                    "Use a letter, number, modifier, arrow or keypad key".into();
+                    "Use a letter, number, function, modifier, arrow or keypad key".into();
             }
             return;
         }

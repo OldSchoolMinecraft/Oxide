@@ -265,8 +265,8 @@ impl App {
             // The world's own keys do nothing behind the screen, but the function keys
             // (the HUD, screenshots, the debug screen) still work.
             Key::Pass => !matches!(
-                key,
-                KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F5 | KeyCode::F11
+                command,
+                Some(KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F5 | KeyCode::F11)
             ),
         }
     }

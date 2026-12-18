@@ -52,7 +52,8 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
 
-Keys can be changed under **Options > Controls**. Game controllers work too.
+Keys can be changed under **Options > Controls**. **More Keys** there has the second page:
+the function keys and the hotbar's. Game controllers work too.
 The **Sensitivity** slider under **Options** matches Beta 1.7.3 Java's mouse
 look curve and ranges from **\*yawn\*** to **HYPERSPEED!!!**.
 

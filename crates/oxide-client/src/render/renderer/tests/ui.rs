@@ -524,6 +524,13 @@ fn requested_vanilla_ui_and_mob_regressions() -> Result<()> {
         );
         renderer.snapshot(&camera, &dir.join(format!("{name}.png")))?;
     }
+    gui.screen = Screen::Controls;
+    gui.more_controls = true;
+    renderer.replace_ui(
+        &gui.build((960, 720), [0.; 2], &atlas.ui.glyph_widths, None),
+        true,
+    );
+    renderer.snapshot(&camera, &dir.join("controls-more.png"))?;
     gui.screen = Screen::VideoSettings;
     gui.options.change(crate::settings::Setting::Renderer);
     renderer.replace_ui(

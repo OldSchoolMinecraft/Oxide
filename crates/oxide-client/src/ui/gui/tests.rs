@@ -1076,12 +1076,13 @@ fn controls_match_java_layout() {
         (10, "R"),
         (11, "G"),
         (12, "LCONTROL"),
-        // Oxide's emote wheel follows zoom, alone on the eighth row.
+        // Oxide's emote wheel follows zoom, and release 1.6.4's Open Command ends the page.
         (crate::settings::EMOTE_BINDING, "B"),
+        (crate::settings::COMMAND_BINDING, "SLASH"),
     ];
     for (w, h) in [(320., 240.), (427., 267.), (640., 480.)] {
         let buttons = super::buttons(&gui, w, h);
-        assert_eq!(buttons.len(), expected.len() + 1);
+        assert_eq!(buttons.len(), expected.len() + 2);
         for (row, (index, key)) in expected.into_iter().enumerate() {
             let button = &buttons[row];
             assert_eq!(
@@ -1097,10 +1098,22 @@ fn controls_match_java_layout() {
             assert_eq!(button.label, key);
             assert_eq!(button.action, super::Action::Rebind(index));
         }
-        assert_eq!(
-            buttons[expected.len()].rect,
-            [(w / 2.).floor() - 100., (h / 6.).floor() + 180., 200., 20.]
-        );
+        // More Keys and Done share the place of Beta's Done.
+        for (button, (dx, action)) in buttons[expected.len()..]
+            .iter()
+            .zip([(0., Action::MoreControls), (102., Action::SettingsDone)])
+        {
+            assert_eq!(
+                button.rect,
+                [
+                    (w / 2.).floor() - 100. + dx,
+                    (h / 6.).floor() + 180.,
+                    98.,
+                    20.
+                ]
+            );
+            assert_eq!(button.action, action);
+        }
     }
     assert_eq!(
         gui.click([74., 47.], (320, 240)),
@@ -1131,7 +1144,7 @@ fn controls_match_java_layout() {
     );
     // Done still fits a screen 240 high.
     assert_eq!(
-        gui.click([160., 238.], (320, 240)),
+        gui.click([200., 238.], (320, 240)),
         Some(Action::SettingsDone)
     );
 }
@@ -2643,4 +2656,34 @@ fn a_name_is_asked_for_before_the_title_screen() {
     gui.ask_username = true;
     gui.open_title();
     assert_eq!(gui.input, "LeoHennssy_17123");
+}
+
+/// Every key there is can be bound somewhere, and only in one place: the Controls screen's two
+/// pages, the minimap's page and the Voice Chat screen.
+#[test]
+fn every_key_has_a_place_to_be_bound() {
+    use crate::settings::{CONTROLS, MIC_MUTE_BINDING, MINIMAP_BINDINGS, PUSH_TO_TALK_BINDING};
+    let mut places: Vec<usize> = CONTROL_ORDER
+        .into_iter()
+        .chain(MORE_CONTROLS)
+        .chain(MINIMAP_BINDINGS)
+        .chain([PUSH_TO_TALK_BINDING, MIC_MUTE_BINDING])
+        .collect();
+    places.sort_unstable();
+    assert_eq!(places, (0..CONTROLS.len()).collect::<Vec<_>>());
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Controls;
+    gui.more_controls = true;
+    let shown = buttons(&gui, 320., 240.);
+    let label = |action| {
+        let button = shown.iter().find(|b| b.action == action);
+        button.map(|b| b.label.as_str())
+    };
+    assert_eq!(
+        label(Action::Rebind(crate::settings::SCREENSHOT_BINDING)),
+        Some("F2")
+    );
+    assert_eq!(label(Action::Rebind(35)), Some("9"));
+    assert_eq!(label(Action::MoreControls), Some("Main Keys"));
+    assert!(shown.iter().all(|b| b.rect[1] + b.rect[3] <= 240.));
 }

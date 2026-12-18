@@ -859,6 +859,15 @@ impl Gui {
         }
     }
 
+    /// The keys the Controls screen shows, in order.
+    pub(super) fn control_page(&self) -> &'static [usize] {
+        if self.more_controls {
+            &MORE_CONTROLS
+        } else {
+            &CONTROL_ORDER
+        }
+    }
+
     fn draw_username(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let top = (h / 4.).floor();
         b.center("Choose a username", w / 2., top - 20., [1.; 3]);
@@ -989,7 +998,7 @@ impl Gui {
         }
         if self.screen == Screen::Controls {
             // GuiControls.drawScreen: action labels sit beside the 70-pixel key buttons.
-            for (row, index) in CONTROL_ORDER.into_iter().enumerate() {
+            for (row, &index) in self.control_page().iter().enumerate() {
                 let [x, y, _, _] = controls_rect(row, w, h);
                 b.text(crate::settings::CONTROLS[index].0, x + 76., y + 7., [1.; 3]);
             }

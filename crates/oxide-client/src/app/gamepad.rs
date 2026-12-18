@@ -286,10 +286,10 @@ impl App {
             (B, bindings[7]),
             (X | Y, bindings[6]),
             (BACK, bindings[8]),
-            (LEFT_STICK, KeyCode::F5),
-            (UP, KeyCode::F3),
-            (DOWN, KeyCode::F1),
-            (LEFT, KeyCode::F2),
+            (LEFT_STICK, bindings[settings::CAMERA_BINDING]),
+            (UP, bindings[settings::DEBUG_BINDING]),
+            (DOWN, bindings[settings::HIDE_HUD_BINDING]),
+            (LEFT, bindings[settings::SCREENSHOT_BINDING]),
         ];
         for (button, key) in keys {
             if pressed & button != 0 {

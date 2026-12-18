@@ -995,3 +995,60 @@ fn the_username_typed_is_kept_and_a_bad_one_is_not() -> Result<()> {
     std::fs::remove_file(&path)?;
     Ok(())
 }
+
+/// The command, function and hotbar keys can be bound too. In a file saved before they could,
+/// each is where it was, but for one the player had given to another action, which keeps it.
+#[test]
+fn fixed_keys_bind_and_migrate() -> Result<()> {
+    use crate::settings::{
+        COMMAND_BINDING, CONTROLS, DEBUG_BINDING, HIDE_HUD_BINDING, HOTBAR_BINDINGS,
+        SCREENSHOT_BINDING,
+    };
+    let path = std::env::temp_dir().join(format!("oxide-fixed-keys-{}.txt", std::process::id()));
+    let load = |text: &str| -> Result<Settings> {
+        std::fs::write(&path, text)?;
+        let options = Settings::load(&path);
+        let unique: std::collections::HashSet<_> = options.bindings.iter().collect();
+        assert_eq!(
+            unique.len(),
+            CONTROLS.len(),
+            "{text}: two actions share a key"
+        );
+        Ok(options)
+    };
+    let old = load("oxide_flight_bindings:true\nkey_8:KeyT\n")?;
+    assert_eq!(old.bindings, Settings::default().bindings);
+    for (key, command) in [
+        (KeyCode::Slash, KeyCode::Slash),
+        (KeyCode::F3, KeyCode::F3),
+        (KeyCode::Digit5, KeyCode::Digit5),
+    ] {
+        assert_eq!(old.command_key(key), Some(command));
+    }
+    // Zoom was on 5 and Drop on the slash.
+    let old = load("oxide_flight_bindings:true\nkey_7:Slash\nkey_12:Digit5\n")?;
+    assert_eq!(old.command_key(KeyCode::Slash), Some(KeyCode::KeyQ));
+    assert_eq!(old.command_key(KeyCode::Digit5), Some(KeyCode::ControlLeft));
+    assert_ne!(old.bindings[COMMAND_BINDING], KeyCode::Slash);
+    assert_eq!(old.bindings[HOTBAR_BINDINGS.start + 5], KeyCode::Digit6);
+    // Bound anew, and kept; the old keys then do nothing.
+    let mut options = Settings::default();
+    options.bind(COMMAND_BINDING, KeyCode::Period);
+    options.bind(SCREENSHOT_BINDING, KeyCode::F12);
+    options.bind(HOTBAR_BINDINGS.start, KeyCode::KeyJ);
+    // Two that change places.
+    options.bind(DEBUG_BINDING, KeyCode::F1);
+    options.save(&path)?;
+    let saved = load(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved.bindings, options.bindings);
+    assert_eq!(saved.command_key(KeyCode::Period), Some(KeyCode::Slash));
+    assert_eq!(saved.command_key(KeyCode::F12), Some(KeyCode::F2));
+    assert_eq!(saved.command_key(KeyCode::KeyJ), Some(KeyCode::Digit1));
+    assert_eq!(saved.command_key(KeyCode::F1), Some(KeyCode::F3));
+    assert_eq!(saved.bindings[HIDE_HUD_BINDING], KeyCode::F3);
+    for gone in [KeyCode::Slash, KeyCode::F2, KeyCode::Digit1] {
+        assert_eq!(saved.command_key(gone), None);
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}

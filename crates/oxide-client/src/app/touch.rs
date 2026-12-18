@@ -278,8 +278,8 @@ impl App {
             }
             Button::Mine => self.left_pressed(event_loop),
             Button::Use => self.right_button(ElementState::Pressed),
-            Button::Inventory => self.game_key(KeyCode::KeyE, KeyCode::KeyE, event_loop),
-            Button::Pause => self.game_key(KeyCode::Escape, KeyCode::Escape, event_loop),
+            Button::Inventory => self.game_key(KeyCode::KeyE, event_loop),
+            Button::Pause => self.game_key(KeyCode::Escape, event_loop),
         }
     }
 

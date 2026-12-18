@@ -335,7 +335,15 @@ impl App {
                 self.keys.remove(&key);
             }
         }
-        if self.gui.screen != gui::Screen::Game && key != KeyCode::F2 {
+        // A screenshot is taken of a menu too, unless the key would type there or is being
+        // chosen for something.
+        let choosing = self.gui.pending_binding.is_some()
+            || self.gui.pending_mod_key.is_some()
+            || self.gui.item_binding.is_some();
+        let screenshot = !choosing
+            && settings::function_key(key)
+            && key == self.gui.options.bindings[settings::SCREENSHOT_BINDING];
+        if self.gui.screen != gui::Screen::Game && !screenshot {
             if event.repeat
                 && self.gui.screen == gui::Screen::MinimapSettings
                 && self.gui.options.command_key(key) == Some(KeyCode::KeyM)
@@ -386,7 +394,7 @@ impl App {
         }
         let free = self.commands_listen();
         if !repeat && let Some(command_key) = self.gui.options.command_key(key) {
-            self.game_key(command_key, key, event_loop);
+            self.game_key(command_key, event_loop);
         }
         if free && !repeat {
             self.command_key(key);
@@ -398,7 +406,6 @@ impl App {
     pub(super) fn game_key(
         &mut self,
         command_key: KeyCode,
-        key: KeyCode,
         event_loop: &ActiveEventLoop,
     ) {
         match command_key {
@@ -413,18 +420,10 @@ impl App {
             | KeyCode::Digit9
                 if self.captured =>
             {
-                let keys = [
-                    KeyCode::Digit1,
-                    KeyCode::Digit2,
-                    KeyCode::Digit3,
-                    KeyCode::Digit4,
-                    KeyCode::Digit5,
-                    KeyCode::Digit6,
-                    KeyCode::Digit7,
-                    KeyCode::Digit8,
-                    KeyCode::Digit9,
-                ];
-                self.select_slot(keys.iter().position(|&k| k == key).unwrap() as u8);
+                let slots = &settings::CONTROLS[settings::HOTBAR_BINDINGS];
+                if let Some(slot) = slots.iter().position(|&(_, k)| k == command_key) {
+                    self.select_slot(slot as u8);
+                }
             }
             KeyCode::KeyE => {
                 if let Some(s) = &mut self.remote {

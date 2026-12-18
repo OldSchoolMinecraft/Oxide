@@ -253,6 +253,8 @@ pub enum Action {
     Performance,
     Controls,
     Rebind(usize),
+    /// The Controls screen's other page of keys, and back.
+    MoreControls,
     /// The mods' keys: their page, a key to choose anew, the next or the last of them, and
     /// back to the Controls screen.
     ModControls,
@@ -389,6 +391,8 @@ pub struct Gui {
     pub packs: Vec<crate::assets::TexturePack>,
     pub selected: Option<usize>,
     pub pending_binding: Option<usize>,
+    /// The Controls screen shows its second page, `MORE_CONTROLS`.
+    pub more_controls: bool,
     pub world_name: String,
     pub world_seed: String,
     /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
@@ -684,6 +688,7 @@ impl Gui {
             packs: Vec::new(),
             selected: None,
             pending_binding: None,
+            more_controls: false,
             world_name: "New World".into(),
             world_seed: String::new(),
             world_creative: false,
@@ -1357,7 +1362,7 @@ fn minimap_panel(
 }
 // GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla. List Players
 // follows Open Chat, as in release 1.6.4.
-const CONTROL_ORDER: [usize; 15] = [
+const CONTROL_ORDER: [usize; 16] = [
     0,
     2,
     1,
@@ -1373,6 +1378,24 @@ const CONTROL_ORDER: [usize; 15] = [
     crate::settings::FLIGHT_SPEED_BINDING,
     crate::settings::ZOOM_BINDING,
     crate::settings::EMOTE_BINDING,
+    crate::settings::COMMAND_BINDING,
+];
+/// The second page, for which the first has no room: what the function keys do, and the hotbar.
+const MORE_CONTROLS: [usize; 14] = [
+    crate::settings::SCREENSHOT_BINDING,
+    crate::settings::HIDE_HUD_BINDING,
+    crate::settings::CAMERA_BINDING,
+    crate::settings::DEBUG_BINDING,
+    crate::settings::FULLSCREEN_BINDING,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
 ];
 /// The mods' keys shown at a time: as many rows as the Controls screen has.
 pub(crate) const MOD_KEYS_SHOWN: usize = 14;
@@ -1537,7 +1560,9 @@ fn video_hint(setting: Setting) -> Option<&'static str> {
             "The size of menus, the HUD and text. Auto is the largest that fits the \
              window."
         }
-        Fullscreen => "Fills the whole screen with the game. F11 switches it too.",
+        Fullscreen => {
+            "Fills the whole screen with the game. Its key under Controls, F11 at first, switches it too."
+        }
         VSync => {
             "Draws each frame in step with your monitor. It stops tearing, but holds FPS \
              to the monitor's rate and can delay input a little."
