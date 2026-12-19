@@ -1635,8 +1635,8 @@ pub fn first_person_frame(entity: &Entity, now: Instant, origin: glam::DVec3, vi
 }
 
 /// What a player sees of their own emote in first person, when its clip is one to see so
-/// (`Clip::first_person`), about the eyes at `origin` and lit as the player is: the arms the
-/// clip moves and the models it brings, where `first_person_frame` has them, or the body below
+/// (`Clip::first_person`), about the eyes at `origin` and lit as the player is: the left
+/// arm, or the right where the clip moves that alone, and the models it brings, where `first_person_frame` has them, or the body below
 /// the head, where it is. Empty for any other clip, or none.
 pub fn first_person_emote(
     entity: &Entity,
@@ -1676,7 +1676,10 @@ pub fn first_person_emote(
         let shown = match pick.target {
             // The eyes are in the head: all but it.
             Target::Bone(bone) if body => bone != Bone::Head,
-            Target::Bone(bone @ (Bone::RightArm | Bone::LeftArm)) => moved(bone),
+            // The right hand is on the screen already, the game's own: an emote's right arm is
+            // seen only where it is all the emote moves.
+            Target::Bone(Bone::LeftArm) => moved(Bone::LeftArm),
+            Target::Bone(Bone::RightArm) => moved(Bone::RightArm) && !moved(Bone::LeftArm),
             Target::Bone(_) => false,
             Target::Model(_) | Target::ModelBone(..) => true,
         };
