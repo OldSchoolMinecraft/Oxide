@@ -1401,6 +1401,128 @@ fn rejections_target_existing_containers() -> Result<()> {
     Ok(())
 }
 
+/// EntityClientPlayerMP.closeScreen: the window closes and Packet101 goes out at once, even with
+/// a click the server has not answered yet; a slow server must not hold the screen open.
+#[test]
+fn closing_does_not_wait_for_the_server() -> Result<()> {
+    use crate::inventory::ItemStack;
+    let stone = Some(ItemStack {
+        id: 1,
+        count: 5,
+        damage: 0,
+    });
+    for (id, kind, slots) in [(7, 0, 27u8), (8, 2, 3), (9, 1, 9), (0, 4, 0)] {
+        let (mut session, packets, sent, _peer) = packet_session()?;
+        if id == 0 {
+            session.inventory.open_player();
+        } else {
+            session.inventory.open(id, kind, "Window".into(), slots);
+        }
+        let top = session.inventory.window.as_ref().unwrap().top_slots;
+        let mut stacks = vec![None; top + 36];
+        stacks[top] = stone;
+        deliver(
+            &mut session,
+            &packets,
+            Packet::WindowItems {
+                window: id,
+                stacks: stacks.clone(),
+            },
+        )?;
+        // Pick the stone up; the server has not answered when the player closes.
+        session.inventory.pointer_down(top as i16, 0, false);
+        session.send_inventory_clicks()?;
+        assert_eq!(session.inventory.slots[9], None);
+        session.close_window()?;
+        // EntityPlayerMP.updateHeldItem's cursor, for a click answered after the close, is
+        // what the server throws: no item is left on the cursor.
+        deliver(
+            &mut session,
+            &packets,
+            Packet::SetSlot {
+                window: 255,
+                slot: -1,
+                stack: stone,
+            },
+        )?;
+        assert_eq!(session.inventory.cursor, None);
+        assert!(
+            session.inventory.window.is_none(),
+            "window {id} stayed open awaiting the server"
+        );
+        assert_eq!(sent.try_recv()?[0], 102);
+        assert_eq!(sent.try_recv()?, vec![101, id], "window {id}");
+        assert!(sent.try_recv().is_err());
+
+        // The server refuses the click and sends the window back before it reads the close.
+        // Window 0 is always the player's (NetClientHandler.func_20089_a), so only its refusal
+        // is answered.
+        deliver(
+            &mut session,
+            &packets,
+            Packet::Transaction {
+                window: id,
+                action: 1,
+                accepted: false,
+            },
+        )?;
+        if id == 0 {
+            assert_eq!(sent.try_recv()?, protocol::transaction(0, 1));
+        }
+        assert!(sent.try_recv().is_err());
+        deliver(
+            &mut session,
+            &packets,
+            Packet::WindowItems { window: id, stacks },
+        )?;
+        assert_eq!(session.inventory.slots[9], stone, "window {id}");
+        assert!(session.inventory.window.is_none());
+    }
+    Ok(())
+}
+
+/// Clicks predicted before the close are sent before it, even when the outgoing queue was full.
+#[test]
+fn closing_sends_the_clicks_it_showed_first() -> Result<()> {
+    let (mut session, _, sent, _peer) = packet_session()?;
+    session.inventory.open(7, 0, "Chest".into(), 27);
+    session.inventory.cursor = Some(crate::inventory::ItemStack {
+        id: 1,
+        count: 8,
+        damage: 0,
+    });
+    let outgoing = session.connection.as_ref().unwrap().outgoing.clone();
+    while outgoing.try_send(vec![0]).is_ok() {}
+    assert!(session.inventory.click_now(0, 1, false));
+    session.close_window()?;
+    assert!(session.inventory.window.is_none());
+    assert_eq!(session.inventory.cursor, None);
+    // Reopening before the queue drains must not put a newer click ahead of the close.
+    session.inventory.open_player();
+    session.inventory.window.as_mut().unwrap().slots[9] = Some(crate::inventory::ItemStack {
+        id: 1,
+        count: 1,
+        damage: 0,
+    });
+    session.inventory.pointer_down(9, 0, false);
+    let mut order = Vec::new();
+    for _ in 0..4 {
+        while let Ok(packet) = sent.try_recv() {
+            if packet != [0] {
+                order.push(packet[0]);
+            }
+        }
+        session.send_inventory_clicks()?;
+    }
+    while let Ok(packet) = sent.try_recv() {
+        if packet != [0] {
+            order.push(packet[0]);
+        }
+    }
+    assert_eq!(order, [102, 101, 102]);
+    Ok(())
+}
+
 fn deliver(session: &mut Session, sender: &SyncSender<Packet>, packet: Packet) -> Result<()> {
     sender.send(packet)?;
     sender.send(Packet::Chat("test barrier".into()))?;
@@ -1706,7 +1828,14 @@ fn other_players_placements_are_heard() -> Result<()> {
     assert!(session.sounds.is_empty());
     deliver(&mut session, &packets, Packet::Blocks(vec![(p, 0, 0)]))?;
     // The swing comes first, then the block.
-    deliver(&mut session, &packets, Packet::Animation { entity: 40, kind: 1 })?;
+    deliver(
+        &mut session,
+        &packets,
+        Packet::Animation {
+            entity: 40,
+            kind: 1,
+        },
+    )?;
     deliver(&mut session, &packets, Packet::Blocks(vec![(p, 4, 0)]))?;
     let names = session
         .sounds

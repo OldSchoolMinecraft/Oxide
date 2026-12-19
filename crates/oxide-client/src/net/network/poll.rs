@@ -35,15 +35,6 @@ impl Session {
             self.apply(packet)?;
         }
         crate::pistons::advance(&mut self.terrain, Instant::now(), &mut self.dirty);
-        if self.close_requested
-            && self
-                .inventory
-                .window
-                .as_ref()
-                .is_none_or(|w| w.pending.is_none())
-        {
-            self.close_window()?;
-        }
         Ok(())
     }
 
@@ -224,7 +215,6 @@ impl Session {
                     self.inventory.cancel_pointer();
                     self.inventory.window = None;
                     self.inventory.cursor = None;
-                    self.close_requested = false;
                 }
             }
             Packet::Velocity { entity, velocity } => {
@@ -653,7 +643,7 @@ impl Session {
         self.vehicle = None;
         self.respawn_requested = false;
         self.sneaking = false;
-        self.close_requested = false;
+        self.closing.clear();
         self.closed_window = false;
         self.health = 20;
         self.damage_feedback = Default::default();

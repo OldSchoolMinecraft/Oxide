@@ -49,6 +49,9 @@ pub struct Inventory {
     /// What clicks outside the window threw, for singleplayer to drop (Container.slotClick).
     pub thrown: Vec<ItemStack>,
     pending_clicks: std::collections::VecDeque<PendingClick>,
+    /// The id and top slot count of the container last closed, whose replies may still come:
+    /// the server answers what was sent before the close it has not read yet.
+    closed: Option<(u8, usize)>,
     pub window: Option<Window>,
     pub cursor: Option<ItemStack>,
     action: i16,
@@ -73,6 +76,7 @@ impl Default for Inventory {
             confirmed_crafts: Vec::new(),
             thrown: Vec::new(),
             pending_clicks: Default::default(),
+            closed: None,
             window: None,
             cursor: None,
             action: 0,
@@ -88,6 +92,9 @@ impl Inventory {
         self.cancel_pointer();
         self.pending_clicks.clear();
         self.retry_packets.clear();
+        // A chest closed a moment ago may still be answered; the player's own window is not
+        // something the server opens, so only its replies end here.
+        self.closed = self.closed.filter(|&(id, _)| id != 0);
         self.slot_revisions = vec![0; 45];
         self.window = Some(Window {
             id: 0,
@@ -107,6 +114,8 @@ impl Inventory {
         self.cancel_pointer();
         self.pending_clicks.clear();
         self.retry_packets.clear();
+        // The server opened another window, so it has nothing more to say about the last one.
+        self.closed = None;
         let slots = match kind {
             // ContainerChest has size / 9 whole rows: Essentials' disposal and free signs
             // send a 40-slot InventoryPlayer, so four rows and the player's slots after them.
@@ -129,6 +138,36 @@ impl Inventory {
             server_crafting_grid: None,
             alpha: self.version.alpha_rules(),
         });
+    }
+    /// EntityClientPlayerMP.closeScreen closes at once, whatever the server has yet to answer.
+    /// The window's clicks already predicted are given back, to be sent before the close;
+    /// those sent and unanswered stay, so a late answer still settles them.
+    pub fn close(&mut self) -> Option<(Window, std::collections::VecDeque<Vec<u8>>)> {
+        self.cancel_pointer();
+        let w = self.window.take()?;
+        self.closed = Some((w.id, w.top_slots));
+        self.pending_clicks.retain(|p| p.window == w.id);
+        Some((w, std::mem::take(&mut self.retry_packets)))
+    }
+    /// A container's slots below its top are the player's storage 9..44.
+    fn closed_player_slot(&self, window: u8, slot: usize) -> Option<usize> {
+        let (_, top) = self.closed.filter(|&(id, _)| id == window && id != 0)?;
+        (top..top + 36).contains(&slot).then(|| slot - top + 9)
+    }
+    /// What the server says of one of the player's own slots 9..44, shown in any window open.
+    fn set_player_slot(&mut self, index: usize, stack: Option<ItemStack>) {
+        self.slots[index] = stack.filter(|s| s.count > 0 && s.id != 0);
+        if let Some(w) = &mut self.window {
+            let target = if w.id == 0 {
+                index
+            } else {
+                w.top_slots + index - 9
+            };
+            if target < w.slots.len() {
+                w.slots[target] = self.slots[index];
+                self.slot_revisions[target] = self.slot_revisions[target].wrapping_add(1);
+            }
+        }
     }
     pub fn cancel_pointer(&mut self) {
         self.last_pickup_click = None;
@@ -598,12 +637,30 @@ impl Inventory {
         })
     }
     pub fn transaction(&mut self, id: u8, action: i16, accepted: bool) {
+        if self.window.as_ref().is_none_or(|w| w.id != id) {
+            // A closed window's answer. A refusal is followed by the window's slots, which
+            // put the player's own right (`set_items`); nothing else of it is shown.
+            if self.closed.is_some_and(|(closed, _)| closed == id)
+                && let Some(index) = self
+                    .pending_clicks
+                    .iter()
+                    .position(|p| p.window == id && p.action == action)
+            {
+                if accepted {
+                    if let Some(p) = self.pending_clicks.remove(index)
+                        && let Some(crafted) = p.crafted
+                    {
+                        self.confirmed_crafts.push(crafted);
+                    }
+                } else {
+                    self.pending_clicks.drain(index..);
+                }
+            }
+            return;
+        }
         let Some(w) = &mut self.window else {
             return;
         };
-        if w.id != id {
-            return;
-        }
         let Some(index) = self
             .pending_clicks
             .iter()
@@ -707,6 +764,11 @@ impl Inventory {
         }
         // NetClientHandler checks the signed window sentinel, not the slot.
         if window == 255 {
+            // There is no cursor outside a window. One sent for clicks answered after a close
+            // is what the server throws when it reads the close (Container.onCraftGuiClosed).
+            if self.window.is_none() {
+                return;
+            }
             self.cursor_revision = self.cursor_revision.wrapping_add(1);
             self.cursor = stack;
             return;
@@ -738,6 +800,13 @@ impl Inventory {
                 let n = index - w.top_slots;
                 self.slots[n + 9] = stack;
             }
+            return;
+        }
+        if let Some(index) = usize::try_from(slot)
+            .ok()
+            .and_then(|slot| self.closed_player_slot(window, slot))
+        {
+            self.set_player_slot(index, stack);
             return;
         }
         if window == 0
@@ -786,6 +855,11 @@ impl Inventory {
             return;
         }
         if window != 0 {
+            if let Some((_, top)) = self.closed.filter(|&(id, _)| id == window) {
+                for n in 0..36 {
+                    self.set_player_slot(n + 9, stacks.get(top + n).copied().flatten());
+                }
+            }
             return;
         }
         self.slots.fill(None);

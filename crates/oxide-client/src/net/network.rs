@@ -440,7 +440,9 @@ pub struct Session {
     pub chat: std::collections::VecDeque<(String, Instant)>,
     /// The server's chat lines the mods have still to be told of, passwords blanked.
     pub mod_chat: Vec<String>,
-    close_requested: bool,
+    /// A closed window's clicks the outgoing queue had no room for, then its Packet101: sent
+    /// before any newer click, so the server reads them in the order they were made.
+    closing: VecDeque<Vec<u8>>,
     pub closed_window: bool,
     connection: Option<Connection>,
     version: protocol::Version,
@@ -688,6 +690,10 @@ impl Session {
             return self.alpha_clicks();
         }
         self.inventory.thrown.clear();
+        self.send_closing()?;
+        if !self.closing.is_empty() {
+            return Ok(());
+        }
         while let Some(packet) = self.inventory.next_click() {
             let Some(connection) = &self.connection else {
                 bail!("Network connection closed");
@@ -770,7 +776,7 @@ impl Session {
             time_received: Instant::now(),
             chat: std::collections::VecDeque::new(),
             mod_chat: Vec::new(),
-            close_requested: false,
+            closing: VecDeque::new(),
             closed_window: false,
             connection,
             version: Default::default(),
@@ -1019,18 +1025,16 @@ impl Session {
     }
     /// `forced`: EntityPlayerSP.closeScreen, which first makes the player's own inventory the
     /// open container, so only the cursor is thrown and a workbench's grid is lost.
+    ///
+    /// Closes at once, as EntityClientPlayerMP.closeScreen does: clicks the server has not
+    /// answered are settled by its late replies (`Inventory::close`), not waited for.
     fn close_window_as(&mut self, forced: bool) -> Result<()> {
         self.inventory.cancel_pointer();
-        if self
-            .inventory
-            .window
-            .as_ref()
-            .is_some_and(|w| w.pending.is_some())
-        {
-            self.close_requested = true;
-            return Ok(());
+        // What the screen showed was clicked goes out first, as far as the queue allows.
+        // Singleplayer and Alpha act on clicks the frame they are made.
+        if self.inventory.window.is_some() && self.local.is_none() && self.alpha.is_none() {
+            self.send_inventory_clicks()?;
         }
-        self.close_requested = false;
         if self.alpha.is_some() {
             return self.alpha_close();
         }
@@ -1055,14 +1059,35 @@ impl Session {
                 thrown.into_iter().for_each(|stack| world.throw(stack));
             });
         }
-        if let Some(w) = self.inventory.window.take() {
-            self.send(vec![101, w.id])?;
+        if let Some((w, unsent)) = self.inventory.close() {
+            if self.connection.is_some() {
+                self.closing.extend(unsent);
+                self.closing.push_back(vec![101, w.id]);
+                self.send_closing()?;
+            }
             if w.id == 0 {
                 self.inventory.slots[..5].fill(None);
             }
             self.closed_window = true;
         }
         self.inventory.cursor = None;
+        Ok(())
+    }
+    fn send_closing(&mut self) -> Result<()> {
+        let Some(connection) = &self.connection else {
+            self.closing.clear();
+            return Ok(());
+        };
+        while let Some(packet) = self.closing.pop_front() {
+            match connection.outgoing.try_send(packet) {
+                Ok(()) => {}
+                Err(TrySendError::Full(packet)) => {
+                    self.closing.push_front(packet);
+                    break;
+                }
+                Err(TrySendError::Disconnected(_)) => bail!("Network writer stopped"),
+            }
+        }
         Ok(())
     }
     pub fn wake(&mut self) -> Result<()> {
