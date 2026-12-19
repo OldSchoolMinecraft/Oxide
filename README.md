@@ -29,7 +29,7 @@ Beta 1.1_02 and Alpha 1.2.6 servers.
     <td width="50%" align="center"><img src="docs/images/pet.jpg" alt="Mr Chonks the cat beside the player"><br><b>32 pets</b>, including Mr Chonks</td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/images/emote-wheel.jpg" alt="The emote wheel"><br><b>22 emotes</b>: hold <b>B</b></td>
+    <td width="50%" align="center"><img src="docs/images/emote-wheel.jpg" alt="The emote wheel"><br><b>25 emotes</b>: hold <b>B</b></td>
     <td width="50%" align="center"><img src="docs/images/gameplay-beta-11_02.png" alt="A Beta 1.1_02 server in Oxide"><br><b>Older servers</b> too: this is Beta 1.1_02</td>
   </tr>
 </table>

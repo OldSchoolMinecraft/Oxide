@@ -1288,8 +1288,9 @@ fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
     assert_eq!(pos(&playing, 305.), [-3., -11., -3.]);
     assert!(given(&playing, 1, 300, 360) >= 16);
     assert!(playing.resting(at(300. + 50.)));
-    // Let go, it goes back the way it came, the cigarette away to nothing, and gives off
-    // no more smoke; it is not puffed again from there.
+    // Let go, it goes back the way it came from where it is puffed from, not through the
+    // puffs: the cigarette away to nothing in a moment, and no more smoke from it. It is not
+    // puffed again from there.
     playing.stop(at(400.));
     assert!(wisps(&playing, 400, 430) == 0 && !playing.replay(at(401.)));
     assert_eq!(given(&playing, 1, 400, 460), 0);
@@ -1299,8 +1300,8 @@ fn the_smoking_emote_holds_smokes_and_is_puffed_again() {
             .unwrap()
     };
     assert_eq!(scale(400.), [1.; 3]);
-    assert_eq!(scale(449.5)[0], 0.);
-    assert!(!playing.finished(at(449.)) && playing.finished(at(450.1)));
+    assert_eq!(scale(406.5)[0], 0.);
+    assert!(!playing.finished(at(406.)) && playing.finished(at(406.8)));
     // A clip that only holds is not replayed.
     let head = Library::built_in().find("head_pop").unwrap().clone();
     assert!(!Playing::new(head, start).replay(at(100.)));
@@ -1371,4 +1372,86 @@ fn the_folded_halves_of_blockbenchs_player_are_bends() {
     assert!(Clip::parse("pop", PAL).unwrap().waist_carries);
     // A half that only moves does not fold.
     assert_eq!(clip.tracks().len(), 3);
+}
+
+/// The beer, the bong and the joint come out in the hand, are held once they have been to the
+/// mouth, and go there again when they are chosen again.
+#[test]
+fn what_is_drunk_or_smoked_is_held_and_raised_again() {
+    let start = Instant::now();
+    let at = |ticks: f32| start + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+    for (id, prop, raised, boxes) in [
+        ("beer_drinking", "beer", 35., 12),
+        ("bong_smoking", "bong", 35., 6),
+        ("joint_smoking", "joint", 35., 2),
+    ] {
+        let clip = Library::built_in().find(id).unwrap().clone();
+        assert!(clip.hold && clip.replay && !clip.cancel_on_move, "{id}");
+        // Its player leans far back with the joint, and sees it from there.
+        let seen = if prop == "joint" {
+            FirstPerson::Head
+        } else {
+            FirstPerson::Hands
+        };
+        assert_eq!(clip.first_person, seen);
+        assert!(!clip.head_follows_look);
+        assert_eq!(clip.models.len(), 1);
+        let bone = clip.models[0].model.bone(prop).unwrap();
+        // The models as they were made in Blockbench: the mug with its handle and foam, the
+        // bong with its water and bowl, and the joint with its tip.
+        assert_eq!(clip.models[0].model.bones[bone].cubes.len(), boxes);
+        let mut playing = Playing::new(clip.clone(), start);
+        let posed = |playing: &Playing, ticks: f32| {
+            let pose = playing.pose(at(ticks)).models[0].pose.bones[bone];
+            (pose.pos.unwrap(), pose.scale.unwrap())
+        };
+        // Nothing in the hand until it is reached for; then all of it.
+        let (_, hidden) = posed(&playing, 5.);
+        assert!(hidden.contains(&0.), "{id}: {hidden:?}");
+        assert_eq!(posed(&playing, 20.).1, [1.; 3], "{id}");
+        // Up is less: it is higher at the mouth than where it is held after.
+        let (mouth, held) = (posed(&playing, raised).0, posed(&playing, 300.).0);
+        assert!(mouth[1] < held[1] - 1.5, "{id}: {mouth:?} {held:?}");
+        assert!(playing.resting(at(300.)));
+        assert!(playing.replay(at(300.)));
+        let again = posed(&playing, 300. + raised - clip.loop_start).0;
+        assert!((again[1] - mouth[1]).abs() < 1e-3, "{id}: {again:?}");
+        // It is sent whole to the others.
+        let sent = Clip::parse(id, &clip.to_json(true)).unwrap();
+        assert_eq!(sent.models, clip.models);
+        assert_eq!(sent.particles, clip.particles);
+    }
+    // The head has gone all the way round by the end, and does not go back round as the joint is
+    // raised again.
+    let clip = Library::built_in().find("joint_smoking").unwrap().clone();
+    let turned = |ticks: f32| clip.sample(ticks)[Bone::Head as usize].rot.unwrap()[1];
+    assert!(turned(60.) > 5. && (turned(69.) - TAU).abs() < 1e-3);
+    assert_eq!((turned(71.), turned(clip.length)), (0., 0.));
+    // Smoke from the bowl while it is drawn on, then the breath, and none while it is held.
+    let clip = Library::built_in().find("bong_smoking").unwrap().clone();
+    let playing = Playing::new(clip, start);
+    let given = |emitter: usize, from: usize, to: usize| {
+        (from..to)
+            .flat_map(|tick| playing.particles(at(tick as f32), at(tick as f32 + 1.)))
+            .filter(|index| *index == emitter)
+            .count()
+    };
+    assert!(given(0, 0, 21) == 0 && given(0, 21, 37) >= 4 && given(0, 37, 200) == 0);
+    assert!(given(1, 0, 37) == 0 && given(1, 37, 50) >= 10 && given(1, 50, 200) == 0);
+}
+
+/// A tap of sneak lets go of what is held, and a longer crouch does not.
+#[test]
+fn sneak_is_tapped_or_held() {
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    let mut began = None;
+    assert!(!sneak_tapped(&mut began, false, at(0)));
+    assert!(!sneak_tapped(&mut began, true, at(10)));
+    assert!(!sneak_tapped(&mut began, true, at(100)));
+    assert!(sneak_tapped(&mut began, false, at(150)));
+    assert!(!sneak_tapped(&mut began, false, at(160)), "once");
+    assert!(!sneak_tapped(&mut began, true, at(200)));
+    assert!(!sneak_tapped(&mut began, true, at(3000)));
+    assert!(!sneak_tapped(&mut began, false, at(3010)));
 }

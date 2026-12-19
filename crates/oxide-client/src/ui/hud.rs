@@ -814,7 +814,9 @@ const HAT: [f32; 2] = [40., 8.];
 /// with their head before their name as later releases have it, and their connection's bars at
 /// the end of the band. An Oxide player has the Oxide mark at the start of the band, before their
 /// head; every band keeps that place, so the heads stand in a column. A player with a name of
-/// their own in chat is listed by it. Beta servers send no list, so without a Hydra
+/// their own in chat is listed by it. The columns are 1.6.4's width, or as much wider as the
+/// longest name needs; a name is cut short only where the screen has no more room. Beta servers
+/// send no list, so without a Hydra
 /// server's there are only the players in view, no bars, and the list says so under the box.
 pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
     let list = &tab.list;
@@ -828,7 +830,25 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
         columns += 1;
         rows = count.div_ceil(columns);
     }
-    let column = (300 / columns).min(150) as f32;
+    // The bars take the band's last twelve pixels, as 1.6.4's ping icon does.
+    let bars = if list.complete { 12. } else { 0. };
+    // The mark's place, the head and a pixel: the name begins seventeen pixels in.
+    let indent = MARK_WIDTH + 9.;
+    let listed = |player: &crate::hydra_flags::ListedPlayer| {
+        if player.display_name.is_empty() {
+            player.name.clone()
+        } else {
+            player.display_name.clone()
+        }
+    };
+    let longest = (list.players.iter())
+        .map(|player| b.width(&listed(player)))
+        .fold(0., f32::max);
+    let usual = (300 / columns).min(150) as f32;
+    // The box and its edge, a pixel clear of the screen's sides.
+    let room = ((w - 4.) / columns as f32).floor();
+    // A band is a pixel narrower than its column.
+    let column = (indent + longest.ceil() + bars + 1.).min(room).max(usual);
     let left = ((w - column * columns as f32) / 2.).floor();
     let top = 10.;
     // drawRect's Integer.MIN_VALUE and 0x20FFFFFF.
@@ -842,8 +862,6 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
         [0.; 3],
         128. / 255.,
     );
-    // The bars take the band's last twelve pixels, as 1.6.4's ping icon does.
-    let bars = if list.complete { 12. } else { 0. };
     for (i, player) in list.players.iter().enumerate() {
         let x = left + (i % columns) as f32 * column;
         let y = top + (i / columns) as f32 * 9.;
@@ -852,14 +870,7 @@ pub fn draw_player_list(b: &mut Builder<'_>, w: f32, tab: &TabList) {
             b.text(&OXIDE_MARK.to_string(), x, y, [1.; 3]);
         }
         draw_head(b, x + MARK_WIDTH, y, tab.heads.get(i).copied().flatten());
-        let name = if player.display_name.is_empty() {
-            &player.name
-        } else {
-            &player.display_name
-        };
-        // The mark's place, the head and a pixel: the name begins seventeen pixels in.
-        let indent = MARK_WIDTH + 9.;
-        let mut shown = name.clone();
+        let mut shown = listed(player);
         while b.width(&shown) > column - 1. - indent - bars && shown.pop().is_some() {
             // A colour code cut in half is no letter.
             if shown.ends_with('\u{a7}') {
@@ -954,16 +965,20 @@ fn draw_voice_lines(b: &mut Builder<'_>, lines: &[VoiceLine], corner: u8, w: f32
     }
 }
 
-/// A small speaker giving off sound, eight pixels high, at `x`, `y`.
+/// A small speaker giving off sound, eight pixels square, in rectangles of whole pixels
+/// (x, y, width, height): the sign of one who is talking, here and on their nameplate.
+pub const SPEAKER: [[f32; 4]; 5] = [
+    [0., 2., 2., 4.],
+    [2., 1., 1., 6.],
+    [3., 0., 1., 8.],
+    [5., 2., 1., 4.],
+    [7., 1., 1., 6.],
+];
+
+/// [`SPEAKER`] at `x`, `y`.
 pub(crate) fn speaker_icon(b: &mut Builder<'_>, x: f32, y: f32, color: [f32; 3]) {
-    for rect in [
-        [x, y + 2., 2., 4.],
-        [x + 2., y + 1., 1., 6.],
-        [x + 3., y, 1., 8.],
-        [x + 5., y + 2., 1., 4.],
-        [x + 7., y + 1., 1., 6.],
-    ] {
-        b.solid(rect, color);
+    for [px, py, w, h] in SPEAKER {
+        b.solid([x + px, y + py, w, h], color);
     }
 }
 

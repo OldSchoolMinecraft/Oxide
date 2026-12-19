@@ -2,6 +2,56 @@
 
 use super::*;
 
+/// ModelBiped's isSneak: how far the torso leans and the arms go back with it, how far the head
+/// goes down, and where the legs go under it all.
+const CROUCH_LEAN: f32 = 0.5;
+const CROUCH_ARMS: f32 = 0.4;
+const CROUCH_HEAD: f32 = 1.;
+const CROUCH_LEGS: [f32; 2] = [-3., 4.];
+
+/// Keeps the crouch of a player who plays an emote, which has set the torso and the arms to its
+/// own angles as if they stood: the torso leans by as much as it did, or comes away from the
+/// legs. An arm goes back with it where the emote has it hanging, and not where it is raised to
+/// something: the mouth stays where it is. An emote that has the whole body in a pose of its own
+/// (lying down) is not crouched in: as far as it has, all of the crouch goes together.
+fn keep_crouch(pose: &mut BipedPose, emote: &crate::emote::Pose) {
+    use crate::emote::Bone;
+    let w = emote.weight;
+    let size = |value: Option<[f32; 3]>| Vec3::from(value.unwrap_or_default()).length();
+    let (torso, root) = (emote.bone(Bone::Torso), emote.bone(Bone::Root));
+    // Turning round where it stands is still standing.
+    let toppled = root.rot.map(|[pitch, _, roll]| [pitch, 0., roll]);
+    let sunk = root.pos.map(|[_, y, _]| [0., y, 0.]);
+    let own = [
+        size(torso.rot),
+        size(torso.pos) / 8.,
+        size(toppled),
+        size(sunk) / 6.,
+        size(emote.bone(Bone::RightLeg).rot) / 1.6,
+        size(emote.bone(Bone::LeftLeg).rot) / 1.6,
+    ]
+    .into_iter()
+    .fold(0., f32::max);
+    let kept = 1. - w * ((own - 0.4) / 0.6).clamp(0., 1.);
+    // What the emote's weight left of it, and what there is to be.
+    let left = |keyed: bool| if keyed { 1. - w } else { 1. };
+    pose.body[0] += CROUCH_LEAN * (kept - left(torso.rot.is_some()));
+    pose.head_y += CROUCH_HEAD * (kept - 1.);
+    for leg in &mut pose.leg_pivots {
+        leg[1] += CROUCH_LEGS[0] * (kept - 1.);
+        leg[2] += CROUCH_LEGS[1] * (kept - 1.);
+    }
+    for (i, bone) in [Bone::RightArm, Bone::LeftArm].into_iter().enumerate() {
+        let keyed = emote.bone(bone);
+        let hanging = keyed.rot.map_or(1., |[pitch, _, roll]| {
+            let [fold, ..] = keyed.bend.unwrap_or_default();
+            let raised = pitch.abs().max(roll.abs()).max(fold.abs()) / 0.35;
+            1. - w * raised.min(1.)
+        });
+        pose.arms[i][0] += CROUCH_ARMS * (kept * hanging - left(keyed.rot.is_some()));
+    }
+}
+
 pub(super) fn biped_pose(
     angles: ModelAngles,
     entity: &Entity,
@@ -68,14 +118,14 @@ pub(super) fn biped_pose(
         pose.arms = [-0.1, 0.1].map(|yaw| [-std::f32::consts::FRAC_PI_2, yaw, 0.]);
     }
     if entity.byte(0) & 2 != 0 {
-        pose.body[0] = 0.5;
-        pose.head_y = 1.;
+        pose.body[0] = CROUCH_LEAN;
+        pose.head_y = CROUCH_HEAD;
         for arm in &mut pose.arms {
-            arm[0] += 0.4;
+            arm[0] += CROUCH_ARMS;
         }
         for leg in &mut pose.leg_pivots {
-            leg[1] = 9.;
-            leg[2] = 4.;
+            leg[1] = 12. + CROUCH_LEGS[0];
+            leg[2] = CROUCH_LEGS[1];
         }
     }
     let age = now.saturating_duration_since(entity.created).as_secs_f32() * 20.;
@@ -92,7 +142,13 @@ pub(super) fn biped_pose(
 /// The pose with the entity's emote, if it plays one, blended over it.
 fn with_emote(mut pose: BipedPose, entity: &Entity, now: Instant) -> BipedPose {
     if let Some(playing) = &entity.emote {
-        apply_emote(&mut pose, playing.pose(now));
+        let emote = playing.pose(now);
+        if entity.byte(0) & 2 != 0 {
+            apply_emote(&mut pose, emote.clone());
+            keep_crouch(&mut pose, &emote);
+        } else {
+            apply_emote(&mut pose, emote);
+        }
     }
     pose
 }

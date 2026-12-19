@@ -907,3 +907,60 @@ fn shift_click_fills_furnace() {
     assert_eq!(sent(&mut inv), [(6, true)]);
     assert_eq!(inv.window.as_ref().unwrap().slots[0], None);
 }
+
+/// Shift-click puts armour on where nothing is worn, by ordinary clicks any Beta server knows;
+/// Beta's own shift-click, which the server would make of it, only moves it to the hotbar.
+#[test]
+fn shift_click_puts_armor_on() {
+    let mut inv = Inventory::default();
+    // An iron set: the first piece in the hotbar, the others in the storage.
+    for (slot, id) in [(36, 306), (9, 307), (20, 308), (35, 309)] {
+        inv.slots[slot] = stack(id, 1);
+    }
+    inv.open_player();
+    for (slot, worn) in [(36, 5), (9, 6), (20, 7), (35, 8)] {
+        inv.pointer_down(slot, 0, true);
+        assert_eq!(sent(&mut inv), [(slot, false), (worn, false)]);
+        assert_eq!((inv.slots[slot as usize], inv.cursor), (None, None));
+    }
+    assert_eq!(
+        inv.slots[5..9],
+        [stack(306, 1), stack(307, 1), stack(308, 1), stack(309, 1)]
+    );
+    // With a helmet on, another moves as in Beta, and so does what is not armour. A pumpkin
+    // can be worn, but a stack of them is for building.
+    inv.set_slot(0, 10, stack(310, 1));
+    inv.pointer_down(10, 0, true);
+    assert_eq!(sent(&mut inv), [(10, true)]);
+    assert_eq!(
+        (inv.slots[5], inv.slots[36]),
+        (stack(306, 1), stack(310, 1))
+    );
+    inv.pointer_down(5, 0, true);
+    assert_eq!(sent(&mut inv), [(5, true)]);
+    assert_eq!((inv.slots[5], inv.slots[9]), (None, stack(306, 1)));
+    inv.set_slot(0, 11, stack(86, 3));
+    inv.pointer_down(11, 0, true);
+    assert_eq!(sent(&mut inv), [(11, true)]);
+    assert_eq!((inv.slots[5], inv.slots[37]), (None, stack(86, 3)));
+    // Only one of a stack a server made is worn; the rest goes back.
+    inv.set_slot(0, 12, stack(314, 3));
+    inv.pointer_down(12, 0, true);
+    assert_eq!(sent(&mut inv), [(12, false), (5, false), (12, false)]);
+    assert_eq!(
+        (inv.slots[5], inv.slots[12]),
+        (stack(314, 1), stack(314, 2))
+    );
+    // With something on the cursor there is no hand free for it.
+    inv.set_slot(0, 5, None);
+    inv.click(37, 0, false).unwrap();
+    inv.pointer_down(9, 0, true);
+    assert_eq!(sent(&mut inv), [(9, true)]);
+    assert_eq!(inv.slots[5], None);
+    // In a chest armour goes into the chest.
+    inv.open(3, 0, "Chest".into(), 27);
+    inv.set_slot(3, 27, stack(306, 1));
+    inv.pointer_down(27, 0, true);
+    assert_eq!(sent(&mut inv), [(27, true)]);
+    assert_eq!(inv.window.as_ref().unwrap().slots[0], stack(306, 1));
+}

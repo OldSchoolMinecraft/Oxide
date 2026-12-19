@@ -21,7 +21,7 @@ cargo run --release --locked -p oxide-client -- --username Alex
 
 | Option | What it does |
 | --- | --- |
-| `--username Name` | Sets your player name (default `Oxide_Explorer`) |
+| `--username Name` | Sets your player name. Without it, Oxide asks for one before the main menu and offers the last one you typed |
 | `--server host:port` | Joins a server directly |
 | `--graphics-backend vulkan` | Selects `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
@@ -51,8 +51,10 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | M, X, C | Minimap settings, large map, add waypoint |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
+| F6 | 360 camera on or off: the mouse circles the camera all the way round you, over the top and under, and you keep facing the way you were |
 
-Keys can be changed under **Options > Controls**. Game controllers work too.
+Keys can be changed under **Options > Controls**. **More Keys** there has the second page:
+the function keys and the hotbar's. Game controllers work too.
 The **Sensitivity** slider under **Options** matches Beta 1.7.3 Java's mouse
 look curve and ranges from **\*yawn\*** to **HYPERSPEED!!!**.
 
@@ -65,6 +67,9 @@ The wheel opens on its first page, which holds the emotes you use most; every ot
 on the pages after it. Scroll to turn the page: the middle of the wheel shows which one you are
 on. To rearrange, press an emote and drag it onto another slot; scroll while holding it to drop
 it on another page.
+
+Some emotes are held when they end, such as a drink or a smoke. You can walk and crouch with
+them. Choose the same emote again for another sip or puff, and tap your Sneak key to put it away.
 
 ### Emote editor (debug builds)
 
@@ -431,8 +436,8 @@ Open **Options > Oxide Settings > Voice Chat...**:
 
 Voices come from where the player stands. They fade with distance and stop beyond the
 server's range (48 blocks unless the server changes it). With Raytraced Audio on, walls muffle
-them as they do any other sound. A ♪ by a name, over their head and in the corner of the
-screen, shows who is talking.
+them as they do any other sound. While a player talks, a green speaker takes the place of
+the Ω over their head, and their name is listed in the corner of the screen.
 
 Server owners can set the range and quality, require the `oxide.voice.speak` permission, or
 mute a player with `/hydranet mute <player>`.
@@ -478,7 +483,9 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
 
 - **Worlds:** **Import...** on the Select World screen copies in a world from Java Beta.
 - **Crafting:** Shift-click a result to craft it until you run out of materials or room.
-  In a furnace, Shift-click puts smeltable items and fuel in their own slots.
+  In a furnace, Shift-click puts smeltable items and fuel in their own slots. In your
+  inventory, it puts armour on if you wear nothing there yet. It is always the Shift key,
+  wherever you have put Sneak.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
   singleplayer world lists the commands.
 - **Lua mods:** the title screen's **Mods** button switches them on and off. See the

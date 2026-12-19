@@ -784,13 +784,13 @@ impl App {
         Ok(())
     }
     pub(super) fn window_click(&mut self, button: u8) {
+        let shift = self.shift_held();
         if let Some(s) = &mut self.remote
             && let Some(w) = &s.inventory.window
         {
             let size = self.window_size;
             let slot = hud::window_slot(w, self.cursor, size);
-            s.inventory
-                .pointer_down(slot, button, self.gui.options.sneaking(&self.keys));
+            s.inventory.pointer_down(slot, button, shift && slot >= 0);
             if let Err(e) = s.send_inventory_clicks() {
                 eprintln!("Container click failed: {e:#}");
             }

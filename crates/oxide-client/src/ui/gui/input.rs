@@ -198,6 +198,8 @@ impl Gui {
             24
         } else if self.screen == Screen::LogoText {
             20
+        } else if self.screen == Screen::Username {
+            16
         } else if self.screen == Screen::Pets {
             crate::pet::NAME_LENGTH
         } else if self.screen == Screen::LoginSettings {
@@ -220,6 +222,9 @@ impl Gui {
             if self.screen == Screen::LogoText
                 && !(c.is_ascii_alphanumeric() || " -.!?".contains(c))
             {
+                continue;
+            }
+            if self.screen == Screen::Username && !(c.is_ascii_alphanumeric() || c == '_') {
                 continue;
             }
             if self.field().encode_utf16().count() + c.len_utf16() <= limit {
@@ -282,6 +287,7 @@ impl Gui {
                 | Screen::LogoText
                 | Screen::Pets
                 | Screen::AddWaypoint
+                | Screen::Username
         ) {
             &mut self.input
         } else if self.screen == Screen::CreateWorld {

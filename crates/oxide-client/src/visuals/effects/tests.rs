@@ -775,3 +775,73 @@ fn how_loud_the_mix_gets() {
         );
     }
 }
+
+/// A voice goes on for as long as its speaker talks, so whether it is traced cannot be settled
+/// as it starts: it is as soon as raytraced audio is on and the speaker in view, and follows
+/// them as they walk, without being started again.
+#[test]
+fn a_voice_is_traced_whenever_it_can_be() {
+    use glam::IVec3;
+    let mut terrain = Terrain::empty();
+    for x in -2..2 {
+        for z in -2..2 {
+            terrain.chunks.insert((x, z), crate::chunk::Chunk::new());
+        }
+    }
+    for y in 60..80 {
+        for z in -30..30 {
+            terrain.set_remote_block(IVec3::new(5, y, z), 1, 0);
+        }
+    }
+    let entities = crate::entities::Entities::default();
+    let listener = DVec3::new(0.5, 65.5, 0.5);
+    let (near, behind) = (DVec3::new(3.5, 65.5, 0.5), DVec3::new(10.5, 65.5, 0.5));
+    let (device, _output) = rodio::mixer::mixer(2, 48_000);
+    let mut effects = Effects::new(None, None, false);
+    let heard = |effects: &Effects| {
+        let mut filtered = crate::acoustic_filter::Filtered::dry(
+            rodio::buffer::SamplesBuffer::new(2, 44100, vec![0.5; 4000]),
+            effects.voices[&7].traced.controls.clone(),
+        );
+        filtered.nth(3999).unwrap()
+    };
+    let step = |effects: &mut Effects, place: Option<DVec3>| {
+        effects.voice_set(7, place, 1.);
+        effects.world(Some((&terrain, &entities)), listener, false, (0., true));
+        effects.listener(listener, 0.);
+        effects.voices[&7].traced.from
+    };
+    // It starts with raytraced audio off and nobody in view: it plays, and at once.
+    let silence = || rodio::source::Zero::new(1, 48_000);
+    effects.start_voice(7, silence(), None, listener, &device, (2, 48_000), false);
+    assert_eq!(heard(&effects), 0.5);
+    assert_eq!(step(&mut effects, Some(behind)), None);
+    assert_eq!(heard(&effects), 0.5, "off, nothing is in its way");
+    // Turned on while they talk, the wall is heard.
+    effects.set_raytraced(true);
+    assert!(step(&mut effects, Some(behind)).is_some());
+    let muffled = heard(&effects);
+    assert!(muffled > 0.05 && muffled < 0.4, "{muffled}");
+    // The speaker walks out from behind it, in steps no longer than a frame's.
+    let mut place = behind;
+    while place.x > near.x {
+        place.x -= 0.1;
+        step(&mut effects, Some(place));
+    }
+    assert!((heard(&effects) - 0.5).abs() < 0.01, "{}", heard(&effects));
+    // Out of view it is heard from the middle as it is, and back in view traced again.
+    assert!(step(&mut effects, Some(behind)).is_some());
+    assert!(heard(&effects) < 0.4);
+    assert_eq!(step(&mut effects, None), None);
+    assert_eq!(heard(&effects), 0.5);
+    assert!(step(&mut effects, Some(behind)).is_some());
+    assert!(heard(&effects) < 0.4);
+    // One that starts with raytraced audio on, before its speaker is in view.
+    effects.start_voice(7, silence(), None, listener, &device, (2, 48_000), false);
+    assert_eq!(step(&mut effects, None), None);
+    assert_eq!(heard(&effects), 0.5);
+    assert!(step(&mut effects, Some(behind)).is_some());
+    assert!(heard(&effects) < 0.4);
+    effects.set_raytraced(false);
+    assert_eq!(heard(&effects), 0.5);
+}
