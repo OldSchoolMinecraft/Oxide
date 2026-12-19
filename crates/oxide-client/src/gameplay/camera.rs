@@ -25,6 +25,30 @@ impl Perspective {
     }
 }
 
+/// Where the 360 camera looks: all the way round the player, over the top of them and under,
+/// whichever way they face. Angles are the camera's own, in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Orbit {
+    yaw: f32,
+    pitch: f32,
+}
+
+impl Orbit {
+    /// Turns by the mouse's counts, as `Camera::look` does, but without its stop at straight
+    /// up and down.
+    pub fn look(&mut self, dx: f64, dy: f64) {
+        use std::f32::consts::{PI, TAU};
+        // Past the top the view is upside down: the mouse still turns what is seen its way.
+        let side = if self.pitch.cos() < 0. { -1. } else { 1. };
+        self.yaw = (self.yaw + dx as f32 * LOOK_STEP * side).rem_euclid(TAU);
+        self.pitch = (self.pitch - dy as f32 * LOOK_STEP + PI).rem_euclid(TAU) - PI;
+    }
+}
+
+// Default GameSettings sensitivity 0.5: (0.5*0.6+0.2)^3*8 = 1.
+// Entity.func_346_d applies 0.15 degrees per scaled mouse count.
+const LOOK_STEP: f32 = 0.15 * (std::f32::consts::PI / 180.);
+
 pub(crate) const WORLD_NEAR: f32 = 0.05;
 pub(crate) const WORLD_FAR: f32 = 1200.;
 const MIN_ZOOM: u8 = 2;
@@ -139,7 +163,8 @@ impl Camera {
             self.fov = (self.fov * change.fov).clamp(5., 160.);
         }
         self.yaw += change.yaw.to_radians();
-        let limit = std::f32::consts::FRAC_PI_2;
+        // The 360 camera may be past straight up or down already.
+        let limit = self.pitch.abs().max(std::f32::consts::FRAC_PI_2);
         self.pitch = (self.pitch - change.pitch.to_radians()).clamp(-limit, limit);
         self.roll = change.roll.to_radians();
         let [right, up, ahead] = change.offset;
@@ -258,6 +283,28 @@ impl Camera {
         view
     }
 
+    /// The 360 camera as it is turned on: looking the way the player's own view did.
+    pub fn orbit(&self, perspective: Perspective) -> Orbit {
+        let mut orbit = Orbit {
+            yaw: self.yaw,
+            pitch: self.pitch,
+        };
+        if perspective == Perspective::Front {
+            orbit.yaw += std::f32::consts::PI;
+            orbit.pitch = -orbit.pitch;
+        }
+        orbit
+    }
+
+    /// The 360 camera's view, as render-only as `view`: as far from the eye as the rear view
+    /// and stopped by the same blocks, but behind where `orbit` looks.
+    pub fn orbit_view(&self, orbit: Orbit, terrain: Option<&Terrain>) -> Self {
+        let mut turned = self.clone();
+        turned.yaw = orbit.yaw;
+        turned.pitch = orbit.pitch;
+        turned.view(Perspective::Rear, terrain)
+    }
+
     pub fn sleeping_view(&self, terrain: &Terrain, bed: glam::IVec3) -> Self {
         let mut view = self.clone();
         // yOffset=.2: T(.3) R_y(direction*90) T(-.42) around sleep pos.
@@ -295,11 +342,8 @@ impl Camera {
     }
 
     pub fn look(&mut self, dx: f64, dy: f64) {
-        // Default GameSettings sensitivity 0.5: (0.5*0.6+0.2)^3*8 = 1.
-        // Entity.func_346_d applies 0.15 degrees per scaled mouse count.
-        let radians = 0.15_f32.to_radians();
-        self.yaw += dx as f32 * radians;
-        self.pitch = (self.pitch - dy as f32 * radians)
+        self.yaw += dx as f32 * LOOK_STEP;
+        self.pitch = (self.pitch - dy as f32 * LOOK_STEP)
             .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
     }
 
@@ -315,10 +359,9 @@ impl Camera {
     }
     pub fn stereo_eye(&self, offset: f32) -> Self {
         let mut eye = self.clone();
-        eye.set_position(
-            self.precise_position()
-                + self.forward().cross(Vec3::Y).normalize_or_zero().as_dvec3() * f64::from(offset),
-        );
+        // The view's right by its yaw alone, so that it holds upside down (`Orbit`) too.
+        let right = Vec3::new(-self.yaw.sin(), 0., self.yaw.cos());
+        eye.set_position(self.precise_position() + right.as_dvec3() * f64::from(offset));
         eye
     }
 

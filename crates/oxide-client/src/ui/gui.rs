@@ -22,6 +22,8 @@ const SERVER_DETAIL_LINES: usize = 4;
 pub enum Screen {
     Game,
     Main,
+    /// Asks for the player's name, before the title screen, when none was given at launch.
+    Username,
     Credits,
     Multiplayer,
     DirectConnect,
@@ -135,6 +137,7 @@ impl Screen {
                 | Self::LogoText
                 | Self::Pets
                 | Self::AddWaypoint
+                | Self::Username
         )
     }
 }
@@ -220,6 +223,8 @@ pub enum Action {
     CancelWaypoint,
     DeleteWaypoint(usize),
     WaypointPage(bool),
+    /// Takes the name typed on the Username screen.
+    UsernameDone,
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
@@ -248,6 +253,8 @@ pub enum Action {
     Performance,
     Controls,
     Rebind(usize),
+    /// The Controls screen's other page of keys, and back.
+    MoreControls,
     /// The mods' keys: their page, a key to choose anew, the next or the last of them, and
     /// back to the Controls screen.
     ModControls,
@@ -384,6 +391,8 @@ pub struct Gui {
     pub packs: Vec<crate::assets::TexturePack>,
     pub selected: Option<usize>,
     pub pending_binding: Option<usize>,
+    /// The Controls screen shows its second page, `MORE_CONTROLS`.
+    pub more_controls: bool,
     pub world_name: String,
     pub world_seed: String,
     /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
@@ -421,6 +430,8 @@ pub struct Gui {
     pub pet_unpermitted: bool,
     /// Why the default textures are missing, for the missing-textures screen.
     pub textures_problem: String,
+    /// The player has yet to say what they are called (`Screen::Username`).
+    pub ask_username: bool,
     pub login_server: String,
     pub login_username: String,
     pub login_saved: bool,
@@ -543,6 +554,30 @@ impl Gui {
             self.options_parent
         };
     }
+    /// The title screen, or first the Username screen while there is no name to play under. The
+    /// name typed there last time is ready in its field.
+    pub fn open_title(&mut self) {
+        if self.ask_username {
+            self.screen = Screen::Username;
+            self.input = self.options.username.clone();
+            self.focus(false);
+        } else {
+            self.screen = Screen::Main;
+        }
+    }
+    /// Takes the name typed on the Username screen and goes on to the title screen; None, and
+    /// nothing happens, while it is no name a server would have.
+    pub fn finish_username(&mut self) -> Option<String> {
+        if !crate::player_appearance::valid_name(&self.input) {
+            return None;
+        }
+        let name = std::mem::take(&mut self.input);
+        self.options.username = name.clone();
+        self.ask_username = false;
+        self.open_title();
+        self.focus(false);
+        Some(name)
+    }
     pub fn edit_logo_text(&mut self) {
         self.screen = Screen::LogoText;
         self.input = self.options.classic_logo_text.clone();
@@ -653,6 +688,7 @@ impl Gui {
             packs: Vec::new(),
             selected: None,
             pending_binding: None,
+            more_controls: false,
             world_name: "New World".into(),
             world_seed: String::new(),
             world_creative: false,
@@ -678,6 +714,7 @@ impl Gui {
             pet_unpermitted: false,
             textures_problem: String::new(),
             login_server: String::new(),
+            ask_username: false,
             login_username: String::new(),
             login_saved: false,
             login_enabled: false,
@@ -1325,7 +1362,7 @@ fn minimap_panel(
 }
 // GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla. List Players
 // follows Open Chat, as in release 1.6.4.
-const CONTROL_ORDER: [usize; 15] = [
+const CONTROL_ORDER: [usize; 16] = [
     0,
     2,
     1,
@@ -1341,6 +1378,25 @@ const CONTROL_ORDER: [usize; 15] = [
     crate::settings::FLIGHT_SPEED_BINDING,
     crate::settings::ZOOM_BINDING,
     crate::settings::EMOTE_BINDING,
+    crate::settings::COMMAND_BINDING,
+];
+/// The second page, for which the first has no room: what the function keys do, and the hotbar.
+const MORE_CONTROLS: [usize; 15] = [
+    crate::settings::SCREENSHOT_BINDING,
+    crate::settings::HIDE_HUD_BINDING,
+    crate::settings::CAMERA_BINDING,
+    crate::settings::ORBIT_BINDING,
+    crate::settings::DEBUG_BINDING,
+    crate::settings::FULLSCREEN_BINDING,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
 ];
 /// The mods' keys shown at a time: as many rows as the Controls screen has.
 pub(crate) const MOD_KEYS_SHOWN: usize = 14;
@@ -1505,7 +1561,9 @@ fn video_hint(setting: Setting) -> Option<&'static str> {
             "The size of menus, the HUD and text. Auto is the largest that fits the \
              window."
         }
-        Fullscreen => "Fills the whole screen with the game. F11 switches it too.",
+        Fullscreen => {
+            "Fills the whole screen with the game. Its key under Controls, F11 at first, switches it too."
+        }
         VSync => {
             "Draws each frame in step with your monitor. It stops tearing, but holds FPS \
              to the monitor's rate and can delay input a little."

@@ -118,8 +118,11 @@ struct Options {
     /// Join a local/offline-mode Beta 1.7.3 server, e.g. 127.0.0.1:25565.
     #[arg(long, value_name = "HOST:PORT")]
     server: Option<String>,
-    /// Player name, supplied at launch; menus never edit it.
-    #[arg(long, default_value = "Oxide_Explorer", value_parser = parse_username)]
+    /// Player name. Without one the game asks for it before anything can be played.
+    #[arg(long = "username", id = "username", value_name = "NAME", value_parser = parse_username)]
+    launch_username: Option<String>,
+    /// The name played under: `--username`, or what the player typed when asked.
+    #[arg(skip = UNNAMED)]
     username: String,
     /// Override the default textures with a Beta directory, JAR, ZIP, or terrain.png.
     #[arg(long)]
@@ -154,13 +157,11 @@ struct Options {
     snapshot: Option<PathBuf>,
 }
 
+/// The player's name in a preview or a snapshot, which ask for none.
+const UNNAMED: &str = "Oxide_Explorer";
+
 fn parse_username(value: &str) -> std::result::Result<String, String> {
-    if !value.is_empty()
-        && value.len() <= 16
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
+    if player_appearance::valid_name(value) {
         Ok(value.into())
     } else {
         Err("Use a Beta username of 1 to 16 ASCII letters, numbers, or underscores".into())
@@ -168,6 +169,13 @@ fn parse_username(value: &str) -> std::result::Result<String, String> {
 }
 
 impl Options {
+    /// Whether the player is to be asked for their name: they gave none, and will play.
+    fn asks_username(&self) -> bool {
+        self.launch_username.is_none()
+            && self.benchmark.is_none()
+            && self.snapshot.is_none()
+            && !self.entity_preview
+    }
     fn effective_graphics_backend(&self, saved: &settings::Settings) -> settings::GraphicsBackend {
         self.graphics_backend.unwrap_or(saved.graphics_backend)
     }
@@ -206,6 +214,9 @@ fn main() -> Result<()> {
         options.benchmark_shaders.is_none(),
         "--benchmark-shaders needs a debug build: release builds have no shader packs"
     );
+    if let Some(name) = &options.launch_username {
+        options.username = name.clone();
+    }
     if benchmark.is_some() {
         options.username = benchmark::USERNAME.into();
         options.mute = true;
@@ -223,8 +234,11 @@ fn main() -> Result<()> {
         println!("Imported world: {} ({})", world.name, world.path.display());
     }
     let started = Instant::now();
-    let main_menu =
-        options.server.is_none() && options.snapshot.is_none() && !options.entity_preview;
+    // Nobody plays without having said who they are: a server given at launch waits for it.
+    let ask_username = options.asks_username();
+    let main_menu = (options.server.is_none() || ask_username)
+        && options.snapshot.is_none()
+        && !options.entity_preview;
     // The benchmark never reads or writes the player's options.
     let mut saved = if benchmark.is_some() {
         let mut fixed = benchmark::settings(options.graphics_backend);
@@ -240,6 +254,9 @@ fn main() -> Result<()> {
     };
     if let Some(smooth) = options.smooth_lighting {
         saved.smooth_lighting = smooth;
+    }
+    if ask_username && !saved.username.is_empty() {
+        options.username = saved.username.clone();
     }
     let smooth = saved.smooth_lighting;
     // Before the first mesh: signs bake display light.
@@ -310,6 +327,7 @@ fn main() -> Result<()> {
     let mut remote = options
         .server
         .as_deref()
+        .filter(|_| !main_menu)
         .map(|server| network::Session::join(server, &options.username))
         .transpose()?;
     let (mut offline, preview_entities) = if options.entity_preview {
@@ -491,7 +509,7 @@ fn main() -> Result<()> {
     println!(
         "WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: flight where the server permits it; Tab+wheel: flight speed."
     );
-    let title = if let Some(server) = &options.server {
+    let title = if let Some(server) = options.server.as_ref().filter(|_| !main_menu) {
         format!("Oxide | Beta server {server} | {chunk_count} chunks")
     } else {
         format!(
@@ -517,7 +535,10 @@ fn main() -> Result<()> {
         Some(b) => statistics::Statistics::from_path(&b.root().join("stats.json")),
         None => statistics::Statistics::load(&options.username),
     };
-    statistics.add(1000, 1);
+    // Who plays is not known yet while the name is asked for; it is counted then.
+    if !ask_username {
+        statistics.add(1000, 1);
+    }
     let flight = flight::Flight::default();
     let mut auto_login = auto_login::AutoLogin::new(settings::root().join("login-passwords.json"));
     if remote.as_ref().is_some_and(|s| !s.is_local())
@@ -578,14 +599,17 @@ fn main() -> Result<()> {
         minimap_palette: minimap::Palette::from_atlas(&atlas.pixels),
         gui: {
             let mut gui = gui::Gui::new(main_menu);
-            if atlas.missing_textures {
-                gui.screen = gui::Screen::MissingTextures;
-                gui.textures_problem = texture_problem;
-            }
             gui.startup_graphics_backend = saved.graphics_backend;
             gui.startup_integrated_gpu = saved.prefer_integrated_gpu;
             gui.active_mesh_threads = chunk_stream.as_ref().map(|_| saved.mesh_threads);
             gui.options = saved;
+            gui.ask_username = ask_username;
+            if atlas.missing_textures {
+                gui.screen = gui::Screen::MissingTextures;
+                gui.textures_problem = texture_problem;
+            } else if main_menu {
+                gui.open_title();
+            }
             gui.graphics_backend_override = options.graphics_backend;
             gui.items = item_config;
             let wake = event_loop.create_proxy();
@@ -627,6 +651,7 @@ fn main() -> Result<()> {
         catalog: Default::default(),
         creative_job: None,
         perspective: camera::Perspective::FirstPerson,
+        orbit: None,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
         emote_layout,
@@ -635,6 +660,7 @@ fn main() -> Result<()> {
         emote_anchor: glam::DVec3::ZERO,
         emote_shared: false,
         emote_next: None,
+        emote_sneak: None,
         emote_particles_at: Instant::now(),
         emote_editor: None,
         emote_editor_view: camera::Perspective::FirstPerson,
@@ -666,6 +692,7 @@ fn main() -> Result<()> {
         touch: Default::default(),
         pad: Default::default(),
         keys: HashSet::new(),
+        shift: false,
         clipboard: Default::default(),
         captured: false,
         occluded: false,
@@ -818,6 +845,8 @@ struct App {
     /// The Creative inventory's textures being fetched (`app::creative`).
     creative_job: Option<std::sync::mpsc::Receiver<Result<()>>>,
     perspective: camera::Perspective,
+    /// Where the 360 camera looks, while it is on in place of `perspective`.
+    orbit: Option<camera::Orbit>,
     /// The emotes the wheel offers.
     emotes: emote::Library,
     /// Which emote sits in which of the wheel's slots.
@@ -831,6 +860,8 @@ struct App {
     emote_shared: bool,
     /// The emote to play once the held one being let go has played back to its start.
     emote_next: Option<Arc<emote::Clip>>,
+    /// When the player began to sneak, while they do (`emote::sneak_tapped`).
+    emote_sneak: Option<Instant>,
     /// When the emotes' particles were last given off.
     emote_particles_at: Instant,
     /// The emote editor, while it is open (`app::editing`).
@@ -865,6 +896,8 @@ struct App {
     touch: app::touch::Controls,
     pad: app::gamepad::Pad,
     keys: HashSet<KeyCode>,
+    /// The system says that Shift is held (`App::shift_held`).
+    shift: bool,
     clipboard: clipboard::Clipboard,
     captured: bool,
     occluded: bool,

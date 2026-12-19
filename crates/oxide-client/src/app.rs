@@ -234,6 +234,19 @@ impl App {
                     .contains(&self.gui.options.bindings[settings::ZOOM_BINDING]))
     }
 
+    /// GuiContainer.mouseClicked: a click is a shift-click by the Shift keys themselves, wherever
+    /// Sneak is bound. The system's word for it counts too: it has a Shift that was already down
+    /// as the window got the focus, and one that another program makes of another key.
+    fn shift_held(&self) -> bool {
+        let held = self.shift
+            || self.keys.contains(&KeyCode::ShiftLeft)
+            || self.keys.contains(&KeyCode::ShiftRight);
+        // A touch screen has no Shift; its Sneak button is the nearest thing.
+        #[cfg(target_arch = "wasm32")]
+        let held = held || self.touch.active && self.gui.options.sneaking(&self.keys);
+        held
+    }
+
     /// Minecraft.setIngameNotInFocus: an open screen lets go of the sneak key.
     fn sneak_input(&self) -> bool {
         self.captured && (self.pad.sneaking || self.gui.options.sneaking(&self.keys))

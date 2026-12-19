@@ -584,6 +584,9 @@ pub struct Settings {
     pub voice_players: BTreeMap<String, VoicePlayer>,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The name last typed where the game asked for one, to offer it again; empty for none. A
+    /// name given at launch is not kept.
+    pub username: String,
     /// The animal that follows the player, drawn by this client alone (`pet`).
     pub pet: crate::pet::Pet,
     /// Whether the pet is a young one.
@@ -634,10 +637,22 @@ pub const PUSH_TO_TALK_BINDING: usize = 18;
 pub const MIC_MUTE_BINDING: usize = 19;
 /// Flight speed is changed with the wheel while this is held.
 pub const FLIGHT_SPEED_BINDING: usize = 11;
-/// Held to show the tab list, as release 1.6.4's List Players key is; Tab as there. It is the
-/// newest key, and took Tab from Flight speed.
+/// Held to show the tab list, as release 1.6.4's List Players key is; Tab as there. It took Tab
+/// from Flight speed.
 pub const LIST_BINDING: usize = 20;
-pub const CONTROLS: [(&str, KeyCode); 21] = [
+/// Opens chat with a slash typed, as release 1.6.4's Open Command key does.
+pub const COMMAND_BINDING: usize = 21;
+/// The keys from here on were fixed before they could be bound.
+pub const HIDE_HUD_BINDING: usize = 22;
+pub const SCREENSHOT_BINDING: usize = 23;
+pub const DEBUG_BINDING: usize = 24;
+pub const CAMERA_BINDING: usize = 25;
+pub const FULLSCREEN_BINDING: usize = 26;
+/// The hotbar's nine slots.
+pub const HOTBAR_BINDINGS: std::ops::Range<usize> = 27..36;
+/// Turns the 360 camera on and off (`camera::Orbit`).
+pub const ORBIT_BINDING: usize = 36;
+pub const CONTROLS: [(&str, KeyCode); 37] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -659,7 +674,31 @@ pub const CONTROLS: [(&str, KeyCode); 21] = [
     ("Push to talk", KeyCode::KeyV),
     ("Mute microphone", KeyCode::KeyN),
     ("List Players", KeyCode::Tab),
+    ("Open Command", KeyCode::Slash),
+    ("Hide HUD", KeyCode::F1),
+    ("Screenshot", KeyCode::F2),
+    ("Debug Screen", KeyCode::F3),
+    ("Camera View", KeyCode::F5),
+    ("Fullscreen", KeyCode::F11),
+    ("Hotbar Slot 1", KeyCode::Digit1),
+    ("Hotbar Slot 2", KeyCode::Digit2),
+    ("Hotbar Slot 3", KeyCode::Digit3),
+    ("Hotbar Slot 4", KeyCode::Digit4),
+    ("Hotbar Slot 5", KeyCode::Digit5),
+    ("Hotbar Slot 6", KeyCode::Digit6),
+    ("Hotbar Slot 7", KeyCode::Digit7),
+    ("Hotbar Slot 8", KeyCode::Digit8),
+    ("Hotbar Slot 9", KeyCode::Digit9),
+    ("360 Camera", KeyCode::F6),
 ];
+/// One of the keys at the top of the keyboard, which type nothing.
+pub fn function_key(key: KeyCode) -> bool {
+    use KeyCode::*;
+    matches!(
+        key,
+        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12
+    )
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -754,6 +793,7 @@ impl Default for Settings {
             voice_players: BTreeMap::new(),
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
+            username: String::new(),
             pet: crate::pet::Pet::None,
             pet_kitten: false,
             pet_name: String::new(),
@@ -1721,6 +1761,11 @@ impl Settings {
         {
             s.classic_logo_text = logo_text(&v);
         }
+        if let Some(v) =
+            (values.get("username")).filter(|name| crate::player_appearance::valid_name(name))
+        {
+            s.username = v.clone();
+        }
         let (bindings, zoom) = s.bindings.split_at_mut(ZOOM_BINDING);
         // Options saved before the rename to Oxide name the key hydra_flight_bindings.
         let keep_flight_bindings = ["oxide_flight_bindings", "hydra_flight_bindings"]
@@ -1792,7 +1837,7 @@ impl Settings {
                 });
             s.bindings[i] = key;
         }
-        // The tab list's key is the newest. It takes Tab, as in release 1.6.4, from Flight
+        // The tab list's key is newer than those. It takes Tab, as in release 1.6.4, from Flight
         // speed, which had it before and goes to G or a free key. Another action the
         // player put on Tab keeps it, and the list takes a free key.
         let list = match values
@@ -1818,6 +1863,18 @@ impl Settings {
             }
         };
         s.bindings[LIST_BINDING] = list;
+        // Most of the last were fixed keys. Another action the player put on one keeps it, as
+        // it did then, and what the key did takes a free one; so do actions newer than the file.
+        for i in COMMAND_BINDING..CONTROLS.len() {
+            let earlier = &s.bindings[..i];
+            let saved = values.get(&format!("key_{i}")).and_then(|v| parse_key(v));
+            s.bindings[i] = saved.unwrap_or_else(|| {
+                std::iter::once(CONTROLS[i].1)
+                    .chain(bindable_keys())
+                    .find(|key| !earlier.contains(key))
+                    .expect("more bindable keys than actions")
+            });
+        }
         s
     }
     /// How this player hears the player named `name`.
@@ -1972,6 +2029,7 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("username".into(), self.username.clone());
         values.insert("lang".into(), self.language.clone());
         values.insert("pet".into(), self.pet.key().into());
         values.insert("pet_kitten".into(), self.pet_kitten.to_string());
@@ -2122,6 +2180,18 @@ fn bindable_keys() -> impl Iterator<Item = KeyCode> {
         NumpadMultiply,
         NumpadDivide,
         NumpadDecimal,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
     ];
     keys.into_iter()
 }

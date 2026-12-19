@@ -14,29 +14,12 @@ pub(crate) struct CatalogJobs {
     installing: Option<std::sync::mpsc::Receiver<(mod_catalog::Entry, Result<std::path::PathBuf>)>>,
 }
 
-/// The keys the game reads for itself: its controls as the player has bound them, and the
-/// ones no screen rebinds. A mod's default key may not be one of them.
+/// The keys the game reads for itself: its controls as the player has bound them, and Escape,
+/// which no screen rebinds. A mod's default key may not be one of them.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn taken_keys(options: &settings::Settings) -> Vec<KeyCode> {
     let mut keys = options.bindings.clone();
-    keys.extend([
-        KeyCode::Escape,
-        KeyCode::F1,
-        KeyCode::F2,
-        KeyCode::F3,
-        KeyCode::F5,
-        KeyCode::F11,
-        KeyCode::Slash,
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-        KeyCode::Digit9,
-    ]);
+    keys.push(KeyCode::Escape);
     keys
 }
 

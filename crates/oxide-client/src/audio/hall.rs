@@ -378,8 +378,11 @@ impl<S: Source> Iterator for Send<S> {
 }
 
 impl<S: Source> Source for Send<S> {
+    /// One span to its end, for the source keeps its format. A queue's spans may end between
+    /// the two halves of a frame, and there the mixer starts its conversion anew: on a device
+    /// of other than two speakers the sound then broke off and went on from the wrong ones.
     fn current_span_len(&self) -> Option<usize> {
-        self.source.current_span_len()
+        None
     }
     fn channels(&self) -> u16 {
         self.source.channels()

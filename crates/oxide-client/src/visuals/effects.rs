@@ -50,6 +50,8 @@ struct Traced {
     toward: DVec3,
     /// Where it seems to come from; `None` until it is first traced, and silent until then.
     from: Option<DVec3>,
+    /// Where it was itself when it was last traced.
+    source: DVec3,
     /// Where the listener was, and which frame it was, when it was last traced.
     listener: DVec3,
     frame: u32,
@@ -68,6 +70,7 @@ impl Traced {
             toward: DVec3::ZERO,
             controls: crate::acoustic_filter::controls(),
             from: None,
+            source: DVec3::ZERO,
             listener: DVec3::ZERO,
             frame: 0,
             echoed: (DVec3::INFINITY, 0),
@@ -89,6 +92,7 @@ impl Traced {
             self.echoed = (listener, frame);
         }
         self.asked = true;
+        self.source = position;
         (self.listener, self.frame) = (listener, frame);
         crate::surveyor::Ask {
             id: self.id,
@@ -104,6 +108,13 @@ impl Traced {
             self.toward = *from;
             self.from.get_or_insert(*from);
         }
+    }
+    /// Leaves the sound as it is, until it is asked after again.
+    fn forget(&mut self) {
+        self.controls.clear();
+        self.echoes.set(&Default::default());
+        self.from = None;
+        self.asked = false;
     }
     /// Comes a share of the way nearer to where it was found to come from.
     fn turn(&mut self, share: f64) {
@@ -213,7 +224,9 @@ struct VoiceSound {
     /// Where the speaker is; `None` heard as if beside the listener (the microphone test, a
     /// speaker not in view).
     position: Option<DVec3>,
-    traced: Option<Traced>,
+    /// Every voice can be traced from its start: it goes on for as long as its speaker talks,
+    /// and meanwhile they may come into view and raytraced audio be turned on.
+    traced: Traced,
 }
 /// Sounds traced again at a time at most, in turn, beside every new one.
 const TRACED_AT_ONCE: usize = 8;
@@ -391,7 +404,7 @@ impl Effects {
     }
     /// Turns raytraced audio on or off. It is the sounds started while it is on that are
     /// traced: turned off, those play on untouched; turned on, the ones already playing
-    /// stay as Beta has them.
+    /// stay as Beta has them, but for voices, which are traced from then on.
     pub fn set_raytraced(&mut self, on: bool) {
         if self.raytraced == on {
             return;
@@ -416,7 +429,7 @@ impl Effects {
     /// Has every sound that is traced be traced anew, the next time there is a chance to.
     fn ask_again(&mut self) {
         let record = (self.record_sink.as_mut()).and_then(|record| record.traced.as_mut());
-        let voices = (self.voices.values_mut()).filter_map(|voice| voice.traced.as_mut());
+        let voices = self.voices.values_mut().map(|voice| &mut voice.traced);
         let sounds = (self.sinks.iter_mut()).filter_map(|active| active.traced.as_mut());
         for traced in sounds.chain(record).chain(voices) {
             traced.asked = false;
@@ -429,11 +442,8 @@ impl Effects {
         let voices = self.voices.values_mut().map(|voice| &mut voice.traced);
         let loops = self.loops.values().filter_map(|held| held.rain.as_ref());
         self.surveyor.leave(|| {
-            for traced in sounds.chain(record).chain(voices).flatten() {
-                traced.controls.clear();
-                traced.echoes.set(&Default::default());
-                traced.from = None;
-                traced.asked = false;
+            for traced in sounds.chain(record).flatten().chain(voices) {
+                traced.forget();
             }
             for rain in loops {
                 rain.clear();
@@ -504,11 +514,19 @@ impl Effects {
         }
         self.trace_turn = next;
         for voice in self.voices.values_mut() {
-            let (Some(source), Some(traced)) = (voice.position, &mut voice.traced) else {
+            let traced = &mut voice.traced;
+            let Some(source) = voice.position else {
+                // Its speaker went out of view: what was found for it, also what was still
+                // being looked for when they did, no longer holds.
+                if traced.from.is_some() {
+                    traced.forget();
+                }
                 continue;
             };
             playing += 1;
-            if traced.stale(listener, frame) && (again > 0 || !traced.asked) {
+            // A speaker walks about while they talk, where other sounds stay put.
+            let moved = source.distance_squared(traced.source) > 0.0625;
+            if (moved || traced.stale(listener, frame)) && (again > 0 || !traced.asked) {
                 asks.push(traced.ask(source, listener, frame));
             }
         }
@@ -573,7 +591,7 @@ impl Effects {
             ]
         });
         let record = (self.record_sink.as_mut()).and_then(|record| record.traced.as_mut());
-        let voices = (self.voices.values_mut()).filter_map(|voice| voice.traced.as_mut());
+        let voices = self.voices.values_mut().map(|voice| &mut voice.traced);
         let sounds = (self.sinks.iter_mut()).filter_map(|active| active.traced.as_mut());
         for traced in sounds.chain(record).chain(voices) {
             if let Some(found) = &found {
@@ -1105,8 +1123,7 @@ impl Effects {
         self.listener_yaw = yaw;
         let volumes = self.volumes;
         for voice in self.voices.values() {
-            let from = voice.traced.as_ref().and_then(|traced| traced.from);
-            let at = from.or(voice.position).unwrap_or(position);
+            let at = (voice.position).map_or(position, |at| voice.traced.from.unwrap_or(at));
             crate::spatial_audio::update(&voice.gains, at, position, yaw);
         }
         for active in &mut self.sinks {
@@ -1213,7 +1230,7 @@ impl Effects {
     }
 
     /// Starts playing a voice (`voice::playback`) for `id`, where the speaker is (`None` for no
-    /// place: heard from the middle). It plays through the same stereo panning, and where that
+    /// place: heard from the middle). It plays through the same stereo panning, and while that
     /// is on the same raytraced muffling and ringing, as the game's positioned sounds, on the
     /// voice output device if one was chosen. It starts silent: [`Self::voice_set`] gives it
     /// its volume. Without audio nothing plays.
@@ -1225,6 +1242,26 @@ impl Effects {
         let Some(audio) = self.voice_output.as_ref().or(self.audio.as_ref()) else {
             return;
         };
+        let format = (audio.config().channel_count(), audio.config().sample_rate());
+        let (mixer, apart) = (audio.mixer().clone(), self.voice_output.is_some());
+        self.start_voice(id, source, position, listener, &mixer, format, apart);
+    }
+
+    /// [`Self::voice_play`] on the device `mixer` plays on, which may be one apart from the
+    /// game's.
+    #[allow(clippy::too_many_arguments)]
+    fn start_voice<S>(
+        &mut self,
+        id: i32,
+        source: S,
+        position: Option<DVec3>,
+        listener: DVec3,
+        mixer: &rodio::mixer::Mixer,
+        format: (u16, u32),
+        apart: bool,
+    ) where
+        S: Source<Item = f32> + Send + 'static,
+    {
         let gains = crate::spatial_audio::gains();
         crate::spatial_audio::update(
             &gains,
@@ -1232,13 +1269,16 @@ impl Effects {
             listener,
             self.listener_yaw,
         );
-        let format = (audio.config().channel_count(), audio.config().sample_rate());
-        let traced = (self.raytraced && position.is_some()).then(Traced::new);
+        let traced = Traced::new();
+        if !self.raytraced || position.is_none() {
+            // Nothing to wait for: it plays as it is until there is something to trace.
+            traced.controls.clear();
+        }
         let stereo = crate::spatial_audio::Stereo::new(source, gains.clone());
-        let sink = match &traced {
+        let sink = if apart {
             // A device of the voices' own has no hall: there each rings by itself.
-            Some(traced) if self.voice_output.is_some() => start_sound(
-                audio.mixer(),
+            start_sound(
+                mixer,
                 crate::acoustic_filter::Filtered::new(
                     stereo,
                     traced.controls.clone(),
@@ -1246,12 +1286,10 @@ impl Effects {
                 ),
                 0.,
                 format,
-            ),
-            Some(traced) => {
-                let hall = hall(&mut self.hall, audio.mixer(), format.1, &self.tuning);
-                start_traced(audio.mixer(), stereo, 0., format, traced, hall)
-            }
-            None => start_sound(audio.mixer(), stereo, 0., format),
+            )
+        } else {
+            let hall = hall(&mut self.hall, mixer, format.1, &self.tuning);
+            start_traced(mixer, stereo, 0., format, &traced, hall)
         };
         self.voices.insert(
             id,
@@ -1270,14 +1308,13 @@ impl Effects {
         if let Some(voice) = self.voices.get_mut(&id) {
             // A speaker who came into view, or went out of it, is heard from somewhere else:
             // what was traced for where they were no longer holds.
-            if (voice.position.is_some() != position.is_some()
+            if voice.position.is_some() != position.is_some()
                 || voice
                     .position
                     .zip(position)
-                    .is_some_and(|(a, b)| a.distance_squared(b) > 0.25))
-                && let Some(traced) = &mut voice.traced
+                    .is_some_and(|(a, b)| a.distance_squared(b) > 0.25)
             {
-                traced.asked = false;
+                voice.traced.asked = false;
             }
             voice.position = position;
             voice.sink.set_volume(gain.max(0.));

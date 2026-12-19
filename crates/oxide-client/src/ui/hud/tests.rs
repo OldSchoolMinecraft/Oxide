@@ -456,3 +456,66 @@ fn item_name_is_drawn_in_the_tooltip_style_chosen() {
     crate::tooltip::set_modern(false);
     assert_eq!(screen(&hud).vertices.len(), away.vertices.len());
 }
+
+/// The tab list's columns are as wide as the longest name needs, with its box about them and
+/// the bars clear of the name, and no wider than the screen; short names leave 1.6.4's width.
+#[test]
+fn the_tab_list_is_as_wide_as_its_longest_name() {
+    use crate::hydra_flags::ListedPlayer;
+    let drawn = |names: &[&str], w: f32, complete: bool| {
+        let players = (names.iter())
+            .map(|name| ListedPlayer {
+                name: "x".into(),
+                display_name: (*name).into(),
+                flags: 0,
+                ping: None,
+            })
+            .collect();
+        let list = crate::network::PlayerList { players, complete };
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale: 1.,
+            glyph_widths: &[6; 256],
+        };
+        draw_player_list(
+            &mut b,
+            w,
+            &TabList {
+                list,
+                heads: vec![],
+            },
+        );
+        // The box is the first thing drawn. How many letters there are, without their shadows.
+        let xs = b.mesh.vertices[..4].iter().map(|v| v.position[0]);
+        let edges = (xs.clone().fold(f32::MAX, f32::min), xs.fold(0., f32::max));
+        let letters = b.mesh.vertices.iter().filter(|v| v.mode == 7.).count() / 8;
+        (edges, letters)
+    };
+    let width = |((left, right), _): ((f32, f32), usize)| right - left;
+    // A column, and a pixel of the box beyond it.
+    assert_eq!(width(drawn(&["Notch"], 480., true)), 151.);
+    assert_eq!(width(drawn(&["SixteenLetters16"], 480., true)), 151.);
+    // 30 letters of 6, 17 before them, the bars' 12 and the pixel between two bands.
+    let long = "a".repeat(30);
+    let (edges, letters) = drawn(&["Notch", &long], 480., true);
+    assert_eq!(edges.1 - edges.0, 180. + 17. + 12. + 1. + 1.);
+    assert_eq!(letters, 5 + 30, "nothing is cut off");
+    // Its colour codes take no room.
+    let coloured = format!("\u{a7}6{long}");
+    assert_eq!(width(drawn(&[&coloured], 480., true)), edges.1 - edges.0);
+    // In two columns both grow, and stay on the screen.
+    let many: Vec<&str> = std::iter::once(long.as_str())
+        .chain(std::iter::repeat_n("Notch", 24))
+        .collect();
+    let (edges, letters) = drawn(&many, 480., true);
+    assert_eq!(edges.1 - edges.0, 2. * 210. + 1.);
+    assert_eq!(letters, 30 + 24 * 5);
+    // Where the screen has no room for it the name is cut, as before.
+    let endless = "a".repeat(100);
+    let ((left, right), letters) = drawn(&[&endless], 320., true);
+    assert!(
+        left >= 0. && right <= 320. && right - left > 310.,
+        "{left} {right}"
+    );
+    assert!(letters > 40 && letters < 50, "{letters}");
+}

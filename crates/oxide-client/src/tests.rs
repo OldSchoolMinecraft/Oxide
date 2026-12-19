@@ -90,9 +90,26 @@ fn launch_username_is_validated() {
     assert_eq!(launcher.smooth_lighting, Some(false));
     assert!(launcher.mute);
     let options = Options::try_parse_from(["oxide-client", "--username", "Player_173"]).unwrap();
-    assert_eq!(options.username, "Player_173");
+    assert_eq!(options.launch_username.as_deref(), Some("Player_173"));
     assert!(options.server.is_none());
     for name in ["", "Player Name", "12345678901234567", "café"] {
         assert!(Options::try_parse_from(["oxide-client", "--username", name]).is_err());
     }
+}
+
+/// Who plays without `--username` is asked for a name; what shows a picture and plays nothing
+/// asks for none.
+#[test]
+fn only_a_player_without_a_name_is_asked_for_one() {
+    let asks = |arguments: &[&str]| {
+        Options::try_parse_from(["oxide-client"].iter().chain(arguments))
+            .unwrap()
+            .asks_username()
+    };
+    assert!(asks(&[]));
+    assert!(asks(&["--server", "example.test:25565"]));
+    assert!(!asks(&["--username", "Player_173"]));
+    assert!(!asks(&["--snapshot", "shot.png"]));
+    assert!(!asks(&["--entity-preview"]));
+    assert!(!asks(&["--benchmark", "record.json"]));
 }

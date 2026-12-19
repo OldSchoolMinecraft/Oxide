@@ -60,6 +60,7 @@ impl ApplicationHandler for App {
                 }
                 self.capture(false);
                 self.keys.clear();
+                self.shift = false;
                 if self.gui.release_slider() {
                     self.persist_options();
                 }
@@ -119,6 +120,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseWheel { delta, .. } => self.mouse_wheel(delta),
             WindowEvent::KeyboardInput { event, .. } => self.key_event(event, event_loop),
+            WindowEvent::ModifiersChanged(held) => self.shift = held.state().shift_key(),
             WindowEvent::RedrawRequested if self.drawable() => self.redraw(event_loop),
             _ => {}
         }

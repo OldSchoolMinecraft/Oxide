@@ -408,6 +408,49 @@ fn third_person_and_cursor_skin_render() -> Result<()> {
         assert!(count(&image, channel) > 100, "Missing {name} of skin");
         image.save(dir.join(format!("{name}.png")))?;
     }
+    // The 360 camera: half a turn round sees the face as the front view does, and half a turn
+    // over the top sees it too, upside down.
+    for (dx, dy, channel, upright, name) in [
+        (600., 0., 2, None, "orbit-side"),
+        (1200., 0., 1, Some(true), "orbit-round"),
+        (0., 400., 2, None, "orbit-above"),
+        (0., 1200., 1, Some(false), "orbit-over"),
+        (0., -400., 2, None, "orbit-below"),
+    ] {
+        let mut orbit = camera.orbit(Perspective::Rear);
+        orbit.look(dx, dy);
+        let view = camera.orbit_view(orbit, None);
+        let origin = view.precise_position();
+        let mesh = crate::entity_mesh::build_world_appearance(
+            &local,
+            now,
+            0.,
+            None,
+            origin,
+            view.forward(),
+            Some(&appearances),
+        );
+        renderer.replace_relative_entities(&mesh, origin);
+        renderer.update_camera(&view);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("{name}.png")))?;
+        let Some(upright) = upright else {
+            assert!(image.pixels().filter(|p| p[0] > 70).count() > 1000);
+            continue;
+        };
+        assert!(count(&image, channel) > 100, "Missing face in {name}");
+        // The face is over the body, or under it with the view upside down.
+        let middle = |of: &dyn Fn(&image::Rgba<u8>) -> bool| {
+            let rows: Vec<u32> = (image.enumerate_pixels())
+                .filter(|(_, _, p)| of(p))
+                .map(|(_, y, _)| y)
+                .collect();
+            rows.iter().sum::<u32>() / rows.len().max(1) as u32
+        };
+        let face = middle(&|p| p[1] > 70 && p[1] > p[0].saturating_mul(2));
+        let body = middle(&|p| p[0] > 70 && p[0] > p[1]);
+        assert_eq!(face < body, upright, "{name}: face {face}, body {body}");
+    }
     renderer.replace_entities(&Mesh::default());
     let mut inventory = inventory;
     inventory.open_player();
@@ -2889,7 +2932,7 @@ fn pet_mr_chonks_renders() -> Result<()> {
 }
 
 #[test]
-#[ignore = "GPU: the omega before the name of a player on the Oxide client"]
+#[ignore = "GPU: the omega before an Oxide player's name, and the speaker as they talk"]
 fn oxide_mark_renders() -> Result<()> {
     use crate::entities::{Entities, Kind, Update};
     use glam::{DVec3, Vec3};
@@ -2922,13 +2965,17 @@ fn oxide_mark_renders() -> Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/v1.1.4");
     std::fs::create_dir_all(&dir)?;
     let mut white = Vec::new();
-    for (name, oxide, sneak) in [
-        ("name-plain", false, false),
-        ("name-oxide", true, false),
-        ("name-oxide-sneaking", true, true),
+    let mut green = Vec::new();
+    for (name, oxide, sneak, talking) in [
+        ("name-plain", false, false, false),
+        ("name-oxide", true, false, false),
+        ("name-oxide-sneaking", true, true, false),
+        ("name-talking", true, false, true),
+        ("name-talking-sneaking", true, true, true),
     ] {
         let entity = entities.tracked.get_mut(&1).unwrap();
         entity.oxide_client = oxide;
+        entity.talking = talking;
         entity.metadata.insert(0, if sneak { 2 } else { 0 });
         let (ghost, visible) = crate::nameplates::build(
             &entities,
@@ -2952,9 +2999,25 @@ fn oxide_mark_renders() -> Result<()> {
             columns.iter().copied().max(),
             columns.len(),
         ));
+        // The same of the speaker's green, which the name then has too.
+        let columns: Vec<u32> = image
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p[1] > 240 && p[0] < 180 && p[2] < 180)
+            .map(|(x, _, _)| x)
+            .collect();
+        green.push((columns.iter().copied().min(), columns.len()));
     }
     let (plain, oxide) = (white[0], white[1]);
     assert!(plain.2 > 100, "the name is drawn: {plain:?}");
+    // The speaker stands where the omega stood, and the omega is gone.
+    let (talking, left) = (green[3], oxide.0.unwrap());
+    assert_eq!(green[1].1, 0, "nobody talks yet");
+    assert_eq!(white[3].2, 0, "the omega is still there");
+    assert!(talking.1 > plain.2, "{talking:?} against {plain:?}");
+    assert!(
+        talking.0.unwrap().abs_diff(left) <= 1,
+        "{talking:?} against {oxide:?}"
+    );
     // The omega is white as the name is, and the label has grown by it on both sides of
     // the middle it stays centred on.
     assert!(oxide.2 > plain.2 + 100, "{oxide:?} against {plain:?}");

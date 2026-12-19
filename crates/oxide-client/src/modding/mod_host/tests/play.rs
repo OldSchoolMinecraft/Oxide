@@ -109,20 +109,42 @@ fn a_mod_that_breaks_lets_go_of_the_player_and_the_view() {
     cleanup(&root);
 }
 
-/// `mods/leowflows`, installed as a player would install it.
+/// Creative flight in any game mode, and sprinting by two taps or a key, which makes the
+/// flight faster and the view wider.
+const RUNNER: &str = r#"
+    local running, was_forward, was_sprinting = false, false, false
+    local last_tap = -math.huge
+    local function tell(sprinting)
+        oxide.player.set_movement({ fly = true, fly_speed = if sprinting then 2 else 1 })
+        oxide.camera.set({ fov = if sprinting then 1.15 else 1, smooth = true })
+    end
+    oxide.input.bind({ id = "sprint", name = "Sprint", default = "LMENU" }, function() end)
+    tell(false)
+    oxide.events.on("frame", function()
+        local forward = oxide.input.is_down("forward")
+        if forward and not was_forward then
+            local now = oxide.timer.now()
+            running = now - last_tap <= 0.35
+            last_tap = now
+        elseif not forward then
+            running = false
+        end
+        was_forward = forward
+        oxide.player.set_sprinting(running or oxide.input.is_down("sprint"))
+        local sprinting = oxide.player.sprinting() == true
+        if sprinting ~= was_sprinting then
+            was_sprinting = sprinting
+            tell(sprinting)
+        end
+    end)
+"#;
+
 #[test]
-fn leowflows_flies_in_survival_and_sprints() {
-    let root = scratch("host-leowflows").join("mods");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/leowflows");
-    copy_pack(&source, &root.join("local/leowflows"));
-    let script = std::fs::read_to_string(source.join("scripts/main.luau")).unwrap();
-    assert!(script.lines().count() <= 100, "it is meant to be small");
+fn a_mod_flies_in_survival_and_sprints() {
+    let root = mods_folder("host-runner", &[("a.runner", "", RUNNER)]);
     let mut host = host(&root);
     let row = host.rows().remove(0);
-    assert_eq!(
-        (row.name.as_str(), &row.status),
-        ("LeowFlows", &Status::Enabled)
-    );
+    assert_eq!(row.status, Status::Enabled);
     assert_eq!(
         row.bindings,
         [(
@@ -177,7 +199,7 @@ fn leowflows_flies_in_survival_and_sprints() {
     assert_eq!(host.view_change().0.fov, 1.);
     assert_eq!(host.take_chat(), Vec::<String>::new());
     // Switched off, even in the air, it leaves the player as the game has them.
-    host.set_enabled("leowflows", false).unwrap();
+    host.set_enabled("a.runner", false).unwrap();
     assert_eq!(host.movement(), Movement::default());
     assert!(!host.sprint_held());
     drop(host);

@@ -49,6 +49,16 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             Action::SignDone,
         ),
         Screen::Main => main_menu_buttons(&mut add, w, h),
+        Screen::Username => {
+            let y = (h / 4.).floor() + 78.;
+            add(
+                [x, y, 200., 20.],
+                "Continue",
+                crate::player_appearance::valid_name(&gui.input),
+                Action::UsernameDone,
+            );
+            add([x, y + 24., 200., 20.], "Quit Game", true, Action::Quit);
+        }
         Screen::Credits => credits_buttons(&mut add, w, h),
         Screen::Multiplayer => server_list_buttons(gui, &mut add, w, h),
         Screen::SaveLogin => save_login_buttons(&mut add, w, h),
@@ -805,7 +815,7 @@ fn add_waypoint_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
 }
 
 fn controls_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
-    for (row, index) in CONTROL_ORDER.into_iter().enumerate() {
+    for (row, &index) in gui.control_page().iter().enumerate() {
         let key = key_name(gui.options.bindings[index]);
         let text = if gui.pending_binding == Some(index) {
             format!("> {key} <")
@@ -819,12 +829,23 @@ fn controls_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         (w / 2.).floor() - 100.,
         (h / 6.).floor() + 192. - CONTROLS_RAISE,
     );
-    // Without a mod that has keys the screen is as Beta has it.
-    if gui.mod_keys.is_empty() {
-        add([x, y, 200., 20.], "Done", true, Action::SettingsDone);
+    let other = if gui.more_controls {
+        "Main Keys"
     } else {
-        add([x, y, 98., 20.], "Mod Keys...", true, Action::ModControls);
+        "More Keys"
+    };
+    if gui.mod_keys.is_empty() {
+        add([x, y, 98., 20.], other, true, Action::MoreControls);
         add([x + 102., y, 98., 20.], "Done", true, Action::SettingsDone);
+    } else {
+        add([x, y, 64., 20.], other, true, Action::MoreControls);
+        add(
+            [x + 68., y, 64., 20.],
+            "Mod Keys...",
+            true,
+            Action::ModControls,
+        );
+        add([x + 136., y, 64., 20.], "Done", true, Action::SettingsDone);
     }
 }
 

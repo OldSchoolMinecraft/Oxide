@@ -3,7 +3,8 @@
 param(
     [string] $Assets,
     [string] $Server,
-    [string] $Username = 'Oxide_Explorer',
+    # Without one the game asks for it.
+    [string] $Username,
     [string] $Sounds,
     [switch] $Mute,
     [switch] $DebugBuild,
@@ -20,7 +21,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$clientArguments = @('--seed', $Seed.ToString(), '--radius', $Radius.ToString(), '--username', $Username)
+$clientArguments = @('--seed', $Seed.ToString(), '--radius', $Radius.ToString())
+if ($Username) { $clientArguments += @('--username', $Username) }
 if ($Sounds) { $clientArguments += @('--sounds', $Sounds) }
 if ($Mute) { $clientArguments += '--mute' }
 if ($ShowFps) { $clientArguments += '--fps' }
