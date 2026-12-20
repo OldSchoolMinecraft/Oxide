@@ -79,7 +79,7 @@ fn walk_stops_at_closed_sections() {
     let graphs = (-2..=2)
         .flat_map(|x| (-2..=2).map(move |z| ((x, z), graph)))
         .collect();
-    assert!(walk.run(camera, 2, &graphs, |_| true));
+    assert!(walk.run(camera, 2, &graphs, 0, |_| true));
     assert!(walk.reached(((0, 0), 4)) && walk.reached(((2, 2), 7)));
     assert!(
         walk.reached(((0, 0), 3)),
@@ -88,11 +88,11 @@ fn walk_stops_at_closed_sections() {
     assert!(!walk.reached(((0, 0), 2)) && !walk.reached(((1, 0), 1)));
     // Out of view sections are not entered.
     let none = BTreeMap::new();
-    assert!(walk.run(camera, 2, &none, |(key, _)| key.0 >= 0));
+    assert!(walk.run(camera, 2, &none, 1, |(key, _)| key.0 >= 0));
     assert!(walk.reached(((2, -2), 0)) && !walk.reached(((-1, 0), 4)));
     // Beyond the radius, and above the world, nothing is culled.
     assert!(walk.reached(((9, 9), 0)));
-    assert!(!walk.run(glam::DVec3::new(0., 140., 0.), 2, &none, |_| true));
+    assert!(!walk.run(glam::DVec3::new(0., 140., 0.), 2, &none, 1, |_| true));
 }
 #[test]
 fn walk_reads_column_graphs() {
@@ -105,7 +105,7 @@ fn walk_reads_column_graphs() {
     graphs.remove(&(2, 1));
     let mut walk = SectionWalk::default();
     // Column (1, 2); a radius of 2 covers x -1..=3 and z 0..=4.
-    assert!(walk.run(glam::DVec3::new(24., 40., 40.), 2, &graphs, |_| false));
+    assert!(walk.run(glam::DVec3::new(24., 40., 40.), 2, &graphs, 0, |_| false));
     for x in -1..=3 {
         for z in 0..=4 {
             let index = walk.index((x, z), 0).unwrap() / crate::terrain::SECTIONS;

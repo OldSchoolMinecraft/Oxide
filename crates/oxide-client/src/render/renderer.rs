@@ -108,7 +108,11 @@ async fn open_gpu(
                 state.cancel();
             }
         }
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Every indirect draw's arguments are made here or by a shader of the game's own from
+        // what it holds. Checking them again costs a pass on the card for each pass of theirs.
+        (descriptor.flags).remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let mut descriptor = descriptor.with_env();
         if backend == wgpu::Backends::GL
             && let Some(window) = window
         {
@@ -160,6 +164,18 @@ async fn open_gpu(
                     .limits()
                     .max_buffer_size
                     .clamp(wgpu::Limits::downlevel_defaults().max_buffer_size, 1 << 30),
+                // The far land's faces are in one buffer that the shaders read (`lod`).
+                max_storage_buffer_binding_size: adapter
+                    .limits()
+                    .max_storage_buffer_binding_size
+                    .clamp(
+                        wgpu::Limits::downlevel_defaults().max_storage_buffer_binding_size,
+                        1 << 30,
+                    ),
+                max_storage_buffers_per_shader_stage: adapter
+                    .limits()
+                    .max_storage_buffers_per_shader_stage
+                    .clamp(4, 8),
                 ..wgpu::Limits::downlevel_defaults()
             };
             #[cfg(debug_assertions)]
@@ -196,7 +212,9 @@ async fn open_gpu(
             match adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("Oxide GPU"),
-                    required_features: pack_features,
+                    // The chunks' draws are handed over many at a time (`chunk_pages::Batches`).
+                    required_features: pack_features
+                        | adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE,
                     required_limits: limits,
                     // Smaller backing allocations reduce Vulkan and DX12 stalls
                     // while streaming chunks. Other backends ignore the hint.
@@ -361,12 +379,32 @@ pub struct ModWeather {
     pub glow: f32,
 }
 
+/// What drawing a section takes of its `ChunkMesh`: kept beside the octree's leaves, for every
+/// section in view is asked for it each frame.
+#[derive(Clone, Copy, Default)]
+struct Drawn {
+    storage: Option<chunk_pages::Allocation>,
+    cutout_start: u32,
+    count: u32,
+    walked: bool,
+}
+impl ChunkMesh {
+    fn drawn(&self) -> Drawn {
+        Drawn {
+            storage: self.storage,
+            cutout_start: self.cutout_start,
+            count: self.count,
+            walked: self.walked,
+        }
+    }
+}
+
 /// Everything the native passes need after culling. A section upload or removal
 /// invalidates the list before its allocation can be reused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct VisibleChunk {
-    band: u32,
-    distance: u64,
+    /// What it is drawn by: its band, its page and its distance, or that alone.
+    order: u128,
     key: SectionPos,
     storage: chunk_pages::Allocation,
     cutout_start: u32,
@@ -680,8 +718,15 @@ pub struct Renderer {
     section_graphs: BTreeMap<ChunkPos, [Visibility; crate::terrain::SECTIONS]>,
     /// Counts the columns that came and went from `section_graphs`.
     columns_changed: u64,
+    /// Counts every change to `section_graphs`.
+    graphs_changed: u64,
+    /// The octree's leaves' sections, by their leaf.
+    drawn: Vec<Drawn>,
     section_walk: std::cell::RefCell<SectionWalk>,
     visible_chunks: Vec<VisibleChunk>,
+    /// The draws of `visible_chunks`, where the device can be given them all at once.
+    batched: bool,
+    batches: chunk_pages::Batches,
     /// Distance, frustum culling and fog culling at `camera_position` and `frustum`.
     /// None after any change to the meshes or their connectivity.
     visibility_settings: Option<VisibilityOptions>,
@@ -1311,6 +1356,7 @@ impl Renderer {
         self.unbounded.clear();
         self.section_graphs.clear();
         self.columns_changed += 1;
+        self.graphs_changed += 1;
         self.sky_baked_chunks.clear();
         self.visible_chunks.clear();
         self.visibility_settings = None;
@@ -1528,7 +1574,8 @@ fn depth_texture(device: &wgpu::Device, size: (u32, u32)) -> (wgpu::Texture, wgp
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        // The far land's faces are held against it (`lod`).
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());

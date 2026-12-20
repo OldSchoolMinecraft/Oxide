@@ -1205,3 +1205,115 @@ fn streamed_chunks_match_full_mesh() -> Result<()> {
     }
     Ok(())
 }
+
+/// What a world drawn in full to 32 chunks takes a frame, as the view turns over the spawn:
+/// to find what is in view, to encode it and to draw it. The pictures of a few views go to
+/// `.local/screenshots/full/`.
+#[test]
+#[ignore = "timing of a world drawn in full: run it by itself, in a release build"]
+fn full_world_frame() -> Result<()> {
+    let atlas = vanilla_test_atlas()?;
+    let radius = std::env::var("OXIDE_FULL").map_or(32, |value| value.parse().unwrap());
+    let (mut terrain, feet) = crate::local_world::LocalWorld::surveyed("173", radius)?;
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    terrain.lighting.smooth = true;
+    terrain.lighting.fancy = true;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (1280, 720)))?;
+    renderer.set_clouds(false);
+    // Meshed on every thread, installed in order.
+    let keys: Vec<_> = terrain.chunks.keys().copied().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (give, take) = std::sync::mpsc::sync_channel(64);
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
+            let (give, next, keys, terrain) = (give.clone(), &next, &keys, &terrain);
+            scope.spawn(move || {
+                while let Some(&key) =
+                    keys.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let all = crate::terrain::ALL_SECTIONS;
+                    let sections = crate::mesh::mesh_sections(terrain, key, all, || false);
+                    give.send((key, sections.expect("not cancelled"))).unwrap();
+                }
+            });
+        }
+        drop(give);
+        let mut meshed: Vec<_> = take.iter().collect();
+        meshed.sort_by_key(|(key, _)| *key);
+        for (key, sections) in meshed {
+            renderer.replace_sections(key, sections);
+        }
+    });
+    renderer.render_distance = (radius * 16) as f32;
+    // `OXIDE_DIRECT` draws the sections one by one, to compare.
+    renderer.batched &= std::env::var_os("OXIDE_DIRECT").is_none();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/full");
+    std::fs::create_dir_all(&dir)?;
+    let target = renderer
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("Timing"),
+            size: wgpu::Extent3d {
+                width: 1280,
+                height: 720,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: renderer.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let mut camera = Camera::new(&terrain);
+    for (name, rise) in [("ground", 1.62), ("orbit", 13.62), ("above", 90.)] {
+        let eye = (feet + glam::DVec3::Y * rise).as_vec3();
+        renderer.set_environment(&terrain, 6000, 0., eye);
+        let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        let (mut draws, mut triangles) = (0, 0);
+        const FRAMES: usize = 400;
+        for frame in 0..FRAMES {
+            let t = std::time::Duration::from_secs_f64(20. * frame as f64 / FRAMES as f64);
+            camera.look_at(eye, eye + crate::benchmark::path_direction(t));
+            let start = std::time::Instant::now();
+            renderer.update_camera(&camera);
+            let found = start.elapsed();
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            renderer.encode_scene(
+                &mut encoder,
+                &target,
+                &renderer.bindings,
+                &renderer.depth_view,
+            );
+            let commands = encoder.finish();
+            let encoded = start.elapsed();
+            renderer.queue.submit([commands]);
+            let sent = start.elapsed();
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let drawn = start.elapsed();
+            let parts = [found, encoded - found, sent - encoded, drawn - sent];
+            for (times, took) in times.iter_mut().zip(parts) {
+                times.push(took.as_secs_f64() * 1e6);
+            }
+            draws += renderer.stats.terrain_draws;
+            triangles += renderer.stats.terrain_triangles;
+            if frame % 80 == 10 {
+                let picture = renderer.capture_image()?;
+                picture.save(dir.join(format!("{name}-{frame}.png")))?;
+            }
+        }
+        let [find, encode, submit, wait] = times.map(|mut times| {
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
+        });
+        println!(
+            "{radius} {name}: find {find:.0} us, encode {encode:.0} us, submit {submit:.0} us, \
+             wait {wait:.0} us; {} draws, {} triangles",
+            draws / FRAMES,
+            triangles / FRAMES
+        );
+    }
+    Ok(())
+}

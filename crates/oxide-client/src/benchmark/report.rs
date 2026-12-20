@@ -118,6 +118,7 @@ fn settings_json(s: &Settings) -> Value {
         "local_chunk_budget": s.chunk_budget,
         "view_chunks": s.view_chunks(),
         "full_detail_chunks": s.far_land().map(|(_, full)| full),
+        "distant_land": s.distant_land,
         "land_detail": s.land_detail_times(),
         "entity_distance": s.entity_distance_times(),
         "fancy": s.fancy,

@@ -13,13 +13,18 @@ impl Renderer {
     pub fn replace_sections(&mut self, key: ChunkPos, sections: Vec<crate::mesh::MeshedSection>) {
         if !self.section_graphs.contains_key(&key) {
             self.columns_changed += 1;
+            self.graphs_changed += 1;
         }
         let graph = self
             .section_graphs
             .entry(key)
             .or_insert([Visibility::OPEN; crate::terrain::SECTIONS]);
         for section in &sections {
-            graph[usize::from(section.section)] = section.visibility;
+            let held = &mut graph[usize::from(section.section)];
+            if *held != section.visibility {
+                *held = section.visibility;
+                self.graphs_changed += 1;
+            }
         }
         for section in sections {
             self.replace_section((key, section.section), section.prepared, true);
@@ -70,7 +75,11 @@ impl Renderer {
         gpu.bounds = prepared.bounds;
         match (gpu.count > 0, prepared.bounds) {
             (true, Some(bounds)) => {
-                self.octree.insert(key, bounds);
+                let leaf = self.octree.insert(key, bounds) as usize;
+                if leaf >= self.drawn.len() {
+                    self.drawn.resize(leaf + 1, Drawn::default());
+                }
+                self.drawn[leaf] = gpu.drawn();
                 self.unbounded.remove(&key);
             }
             (drawn, _) => {
@@ -133,6 +142,7 @@ impl Renderer {
         self.forget_glow(key);
         if self.section_graphs.remove(&key).is_some() {
             self.columns_changed += 1;
+            self.graphs_changed += 1;
         }
         let sections: Vec<_> = self
             .chunks
@@ -402,21 +412,21 @@ impl Renderer {
         }
         let origin = self.camera_position;
         let radius = (self.chunk_distance() / 16.).ceil() as i32 + 1;
+        let cubes = self.frustum.as_ref().map(|frustum| frustum.cubes(16.));
         self.section_walk.borrow_mut().run(
             origin,
             radius.min(64),
             &self.section_graphs,
+            self.graphs_changed,
             |((cx, cz), section)| {
-                let min = glam::DVec3::new(
+                let least = glam::DVec3::new(
                     f64::from(cx) * 16.,
                     f64::from(section) * 16.,
                     f64::from(cz) * 16.,
                 ) - origin;
-                let bounds = Bounds {
-                    min: min.as_vec3(),
-                    max: (min + glam::DVec3::splat(16.)).as_vec3(),
-                };
-                self.frustum.as_ref().is_none_or(|f| f.contains(bounds))
+                cubes
+                    .as_ref()
+                    .is_none_or(|cubes| cubes.contain(least.as_vec3()))
             },
         )
     }
@@ -455,19 +465,24 @@ impl Renderer {
         let far = f64::from(self.render_distance) + 1.;
         #[cfg(not(target_arch = "wasm32"))]
         let near = self.near();
-        let mut keep = |key: SectionPos| {
+        // Depth is filled near to far in two-column bands. Within a band, sections on the same
+        // GPU page are drawn together to avoid rebinding three buffers for each section. Both
+        // terrain passes write depth.
+        let group_pages = self.chunk_pages.shared();
+        #[cfg(debug_assertions)]
+        let group_pages = group_pages && self.prism_terrain.is_none();
+        let mut keep = |key: SectionPos, gpu: &Drawn, bounds: Option<Bounds>| {
             // Where a column is not drawn in full, the land beyond the chunks has it.
             #[cfg(not(target_arch = "wasm32"))]
             if near.is_some_and(|near| !near.holds(key.0)) {
                 return;
             }
-            let gpu = &self.chunks[&key];
             if !walked || !gpu.walked || walk.reached(key) {
                 // The lower sky plane is 16 blocks down and fully fogged at
                 // 0.8 times the terrain distance. Beyond that distance, rays
                 // dropping less than 16 / 0.8 blocks see the same fog colour.
                 if settings.linear_fog
-                    && let Some(bounds) = gpu.bounds
+                    && let Some(bounds) = bounds
                 {
                     let hi = bounds.max.as_dvec3();
                     if hi.y < eye.y - 1.
@@ -477,17 +492,19 @@ impl Renderer {
                         return;
                     }
                 }
-                let squared = gpu.bounds.map_or(0., |bounds| {
-                    bounds
-                        .center()
-                        .as_dvec3()
-                        .distance_squared(self.camera_position)
+                let squared = bounds.map_or(0., |bounds| {
+                    bounds.center().as_dvec3().distance_squared(eye)
                 });
+                let storage = gpu.storage.expect("drawable section has an allocation");
+                let mut order = u128::from(squared.to_bits());
+                if group_pages {
+                    let band = (squared.sqrt() / 32.) as u32;
+                    order |= u128::from(band) << 96 | u128::from(storage.page()) << 64;
+                }
                 visible.push(VisibleChunk {
-                    band: (squared.sqrt() / 32.) as u32,
-                    distance: squared.to_bits(),
+                    order,
                     key,
-                    storage: gpu.storage.expect("drawable section has an allocation"),
+                    storage,
                     cutout_start: gpu.cutout_start,
                     count: gpu.count,
                 });
@@ -496,23 +513,13 @@ impl Renderer {
                     usize::from(gpu.cutout_start > 0) + usize::from(gpu.cutout_start < gpu.count);
             }
         };
-        let stats = self.octree.visit(&self.view(), &mut keep);
+        let stats = self.octree.visit(&self.view(), |key, leaf, bounds| {
+            keep(key, &self.drawn[leaf as usize], Some(bounds));
+        });
         for &key in &self.unbounded {
-            keep(key);
+            keep(key, &self.chunks[&key].drawn(), None);
         }
-        // Fill depth near to far in two-column bands. Within a band, draw
-        // sections on the same GPU page together to avoid rebinding three
-        // buffers for each section. Both terrain passes write depth.
-        let group_pages = self.chunk_pages.shared();
-        #[cfg(debug_assertions)]
-        let group_pages = group_pages && self.prism_terrain.is_none();
-        if group_pages {
-            visible.sort_unstable_by_key(|chunk| {
-                (chunk.band, chunk.storage.page(), chunk.distance, chunk.key)
-            });
-        } else {
-            visible.sort_unstable_by_key(|chunk| (chunk.distance, chunk.key));
-        }
+        visible.sort_unstable_by(|a, b| a.order.cmp(&b.order).then_with(|| a.key.cmp(&b.key)));
         (stats, indices, draws)
     }
 

@@ -32,6 +32,8 @@ fn far_land_renders() -> Result<()> {
         renderer.rebuild_column(&terrain.meshing_snapshot(key), key);
     }
     renderer.render_distance = 256.;
+    // They drift by the clock, and the pictures are compared.
+    renderer.set_clouds(false);
     let world = World {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
@@ -106,7 +108,21 @@ fn far_land_renders() -> Result<()> {
         anyhow::ensure!(changed > 20_000);
     }
     anyhow::ensure!(held > 20);
-    println!("{} pages hold the tiles", renderer.lod_pages());
+    let (room, held_bytes) = renderer.lod_bytes();
+    let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    println!(
+        "{:.1} MiB of faces in a buffer of {:.1} MiB",
+        mib(held_bytes),
+        mib(room)
+    );
+    // What the card leaves out of the land shows nowhere: the same with all of it drawn.
+    renderer.lod_keep_all(true);
+    let all = capture(&mut renderer, true, "all")?;
+    renderer.lod_keep_all(false);
+    for ((name, ..), (all, far)) in views.iter().zip(all.iter().zip(&far)) {
+        let differing = all.pixels().zip(far.pixels()).filter(|(a, b)| a != b);
+        assert_eq!(differing.count(), 0, "pixels of {name} differ");
+    }
     // What the far land adds to a frame from each place: the scene is drawn many times in
     // one submission with it and without, in turn, so that neither the waits about a single
     // frame nor an idle card's slow clock are counted. The CPU's part is its encoding and
@@ -326,5 +342,218 @@ fn far_land_matches_full_detail() -> Result<()> {
             (after / f64::max(before, 1.) - 1.) * 100.
         );
     }
+    Ok(())
+}
+
+/// What the far land takes on the card by its own clock, and how many of its faces show.
+#[test]
+#[ignore = "GPU: times the far land's drawing"]
+fn far_land_steps() -> Result<()> {
+    use crate::far_land::{Lod, LodSpec, World};
+    use glam::{DVec3, Vec3};
+    let atlas = vanilla_test_atlas()?;
+    let terrain = crate::terrain::Terrain::empty();
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (1280, 720)))?;
+    renderer.render_distance = 256.;
+    let world = World {
+        seed: 173,
+        colors: Arc::new(atlas.colors.clone()),
+        folder: std::env::var_os("OXIDE_LOD_FOLDER").map(Into::into),
+        level: None,
+        fancy: true,
+        smooth: true,
+    };
+    let detail = std::env::var("OXIDE_LOD_DETAIL").map_or(1., |value| value.parse().unwrap());
+    let spec = LodSpec {
+        distance: 2048.,
+        detail,
+        loaded: 0,
+    };
+    let mut lod = Lod::new(spec);
+    renderer.set_lod(Some((spec.distance, 6)));
+    let started = std::time::Instant::now();
+    while !lod.settled() && started.elapsed().as_secs() < 100 {
+        renderer.update_lod(lod.update(DVec3::new(8., 70., 8.), None, &world, &terrain));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let target = renderer
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("Timing"),
+            size: wgpu::Extent3d {
+                width: 1280,
+                height: 720,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: renderer.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    const SCENES: u32 = 30;
+    let mut camera = Camera::new(&terrain);
+    camera.set_far(spec.distance * 1.5 + 512.);
+    for (name, y, look) in [
+        ("ground", 72., Vec3::new(1., -0.02, 0.6)),
+        ("hill", 100., Vec3::new(-0.7, -0.15, 1.)),
+        ("above", 220., Vec3::new(1., -0.45, -0.3)),
+    ] {
+        let eye = Vec3::new(8., y, 8.);
+        camera.look_at(eye, eye + look);
+        renderer.set_environment(&terrain, 6000, 0., eye);
+        renderer.update_camera(&camera);
+        let queries = renderer.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: SCENES + 1,
+        });
+        let bytes = u64::from(SCENES + 1) * 8;
+        let buffer = |usage| {
+            renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: bytes,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let resolved = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let back = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        encoder.write_timestamp(&queries, 0);
+        for scene in 0..SCENES {
+            renderer.encode_scene(
+                &mut encoder,
+                &target,
+                &renderer.bindings,
+                &renderer.depth_view,
+            );
+            encoder.write_timestamp(&queries, scene + 1);
+        }
+        encoder.resolve_query_set(&queries, 0..SCENES + 1, &resolved, 0);
+        encoder.copy_buffer_to_buffer(&resolved, 0, &back, 0, bytes);
+        let counts = [renderer.lod.read_draws(&renderer.device, &mut encoder)];
+        renderer.queue.submit([encoder.finish()]);
+        back.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        for counts in counts.iter().flatten() {
+            counts.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        }
+        renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let times: Vec<u64> = bytemuck::cast_slice(&back.slice(..).get_mapped_range()?).to_vec();
+        let period = f64::from(renderer.queue.get_timestamp_period()) / 1e6;
+        let mut each: Vec<f64> = (times.windows(2))
+            .map(|pair| (pair[1] - pair[0]) as f64 * period)
+            .collect();
+        each.sort_by(f64::total_cmp);
+        print!("{name} {detail}: {:.3} ms", each[each.len() / 2]);
+        for counts in counts.iter().flatten() {
+            let counts = counts.slice(..).get_mapped_range()?;
+            let counts: &[u32] = bytemuck::cast_slice(&counts);
+            print!("; {:?} x 4096 faces", [1, 6, 11].map(|at| counts[at]));
+        }
+        println!(" of {}", renderer.lod_indices() / 6);
+    }
+    Ok(())
+}
+
+/// What the far land takes of the CPU a frame: to prepare and to encode.
+#[test]
+#[ignore = "CPU timing of the far land: run it by itself, in a release build"]
+fn far_land_cpu() -> Result<()> {
+    use crate::far_land::{Lod, LodSpec, World};
+    use glam::{DVec3, Vec3};
+    let atlas = vanilla_test_atlas()?;
+    let terrain = crate::terrain::Terrain::empty();
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (1280, 720)))?;
+    renderer.render_distance = 256.;
+    let world = World {
+        seed: 173,
+        colors: Arc::new(atlas.colors.clone()),
+        folder: std::env::var_os("OXIDE_LOD_FOLDER").map(Into::into),
+        level: None,
+        fancy: true,
+        smooth: true,
+    };
+    let detail = std::env::var("OXIDE_LOD_DETAIL").map_or(1., |value| value.parse().unwrap());
+    let spec = LodSpec {
+        distance: 2048.,
+        detail,
+        loaded: 0,
+    };
+    let mut lod = Lod::new(spec);
+    renderer.set_lod(Some((spec.distance, 6)));
+    let started = std::time::Instant::now();
+    while !lod.settled() && started.elapsed().as_secs() < 100 {
+        renderer.update_lod(lod.update(DVec3::new(8., 70., 8.), None, &world, &terrain));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut camera = Camera::new(&terrain);
+    camera.set_far(spec.distance * 1.5 + 512.);
+    let (_, target) = {
+        let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Timing"),
+            size: wgpu::Extent3d {
+                width: 1280,
+                height: 720,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: renderer.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        (texture, view)
+    };
+    const FRAMES: usize = 400;
+    let mut medians = Vec::new();
+    for far in [Some(spec.distance), None, Some(spec.distance), None] {
+        renderer.set_lod_distance_for_test(far);
+        let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        for frame in 0..FRAMES {
+            let turn = frame as f32 * 0.01;
+            let eye = Vec3::new(8., 100., 8.);
+            camera.look_at(eye, eye + Vec3::new(turn.cos(), -0.1, turn.sin()));
+            let start = std::time::Instant::now();
+            renderer.update_camera(&camera);
+            let prepared = start.elapsed();
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            renderer.encode_scene(
+                &mut encoder,
+                &target,
+                &renderer.bindings,
+                &renderer.depth_view,
+            );
+            let commands = encoder.finish();
+            let encoded = start.elapsed();
+            renderer.queue.submit([commands]);
+            let sent = start.elapsed();
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            for (times, took) in
+                (times.iter_mut()).zip([prepared, encoded - prepared, sent - encoded])
+            {
+                times.push(took.as_secs_f64() * 1e6);
+            }
+        }
+        medians.push(times.map(|mut times| {
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
+        }));
+    }
+    let each = |part: usize| {
+        (medians[0][part] + medians[2][part] - medians[1][part] - medians[3][part]) / 2.
+    };
+    println!(
+        "land at {detail}: prepare {:.1} us, encode {:.1} us, submit {:.1} us",
+        each(0),
+        each(1),
+        each(2)
+    );
     Ok(())
 }

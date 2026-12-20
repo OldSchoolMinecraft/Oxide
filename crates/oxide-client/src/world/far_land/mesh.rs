@@ -4,14 +4,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytemuck::{Pod, Zeroable};
-
 use super::{
     Land, Store, TILE, TileKey,
     columns::{ChunkLod, Layer, PLANT, WATER, tiles},
 };
 
-/// A corner of a tile's mesh, in 12 bytes. `position` is where it is from the tile's corner
+mod face;
+pub use face::{LodFace, shades};
+
+/// A corner of a face, as the face is made and as the shader has it again from the packed
+/// one (`LodFace`). `position` is where it is from the tile's corner
 /// of least x and z: how many cells along x, how many along z, and its height in 72nds
 /// of a block (`STEPS`), low byte first. `tint` is its colour, and then the light of torches
 /// and the like on it, from 0 to 15. `info` is its face's atlas tile, its shade out of 255,
@@ -19,8 +21,7 @@ use super::{
 /// and which cell it belongs to, and for water how many blocks deep it is: `tint`'s first
 /// byte is then the tile of its bed. The last byte of a tile's skirts, of plants and of
 /// curtains is `IS_SKIRT`, `IS_PLANT` and `IS_CURTAIN`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LodVertex {
     pub position: [u8; 4],
     pub tint: [u8; 4],
@@ -59,18 +60,15 @@ pub const PLANTS: u8 = 6;
 pub const CURTAINS: u8 = 7;
 pub const FACINGS: usize = 8;
 
-/// A tile ready to draw: four corners a face.
+/// A tile ready to draw.
 pub struct TileMesh {
     pub key: TileKey,
-    pub vertices: Vec<LodVertex>,
-    /// Where the corners of the faces that look each way begin, and where the last end.
+    pub faces: Vec<LodFace>,
+    /// Where the faces that look each way begin, and where the last end.
     pub starts: [u32; FACINGS + 1],
     /// The lowest and the highest its faces reach.
     pub heights: (f32, f32),
 }
-
-/// The most faces drawn in one go: a tile with more is drawn in several.
-pub const MAX_FACES: usize = 1 << 16;
 
 /// A tile's cells with a ring of its neighbours' around them.
 pub const RING: usize = TILE as usize + 2;
@@ -203,7 +201,7 @@ type Side = (u8, i32, i32, i32, u8, [u8; 4], [u8; 2], u8, i32);
 /// a coarser neighbour leaves open. Leaves are Fancy's or Fast's, as `fancy` says, and the
 /// corners where blocks meet are darkened if `smooth`, as the mesher's are.
 pub fn tile_mesh(key: TileKey, cells: &Cells, fancy: bool, smooth: bool) -> TileMesh {
-    let mut facing: [Vec<LodVertex>; FACINGS] = Default::default();
+    let mut facing: [Vec<LodFace>; FACINGS] = Default::default();
     let mut heights = (i32::MAX, i32::MIN);
     let mut face = |group: u8,
                     way: u8,
@@ -217,17 +215,15 @@ pub fn tile_mesh(key: TileKey, cells: &Cells, fancy: bool, smooth: bool) -> Tile
             tiles::LEAVES | tiles::PINE_LEAVES if !fancy => tile + 1,
             tile => tile,
         };
-        for ([x, y, z], shade) in corners.into_iter().zip(shades) {
-            if group != CURTAINS {
+        if group != CURTAINS {
+            for [_, y, _] in corners {
                 heights = (heights.0.min(y), heights.1.max(y));
             }
-            let [low, high] = (y as u16).to_le_bytes();
-            facing[usize::from(group)].push(LodVertex {
-                position: [x as u8, z as u8, low, high],
-                tint,
-                info: [tile, shade, way, last],
-            });
         }
+        let packed = LodFace::pack(corners, tile, tint, shades, way, last);
+        #[cfg(test)]
+        face::check(packed, corners, tile, tint, shades, way, last);
+        facing[usize::from(group)].push(packed);
     };
     let smooth = smooth && key.level == 0;
     // Whether a column has something at this height that darkens the corners it touches.
@@ -486,7 +482,7 @@ pub fn tile_mesh(key: TileKey, cells: &Cells, fancy: bool, smooth: bool) -> Tile
     let blocks = |steps: i32| steps as f32 / STEPS as f32;
     TileMesh {
         key,
-        vertices: facing.concat(),
+        faces: facing.concat(),
         starts,
         heights: if heights.0 > heights.1 {
             (0., 0.)

@@ -70,8 +70,16 @@ impl Visibility {
     pub const OPEN: Self = Self((1 << 36) - 1);
     #[cfg(test)]
     pub const CLOSED: Self = Self(0);
+    #[cfg(test)]
     pub fn connects(self, a: usize, b: usize) -> bool {
         self.0 & 1 << (a * 6 + b) != 0
+    }
+    /// The faces that `entered` is joined to, a bit each; all of them for no face.
+    fn beyond(self, entered: u8) -> u8 {
+        if entered == NO_FACE {
+            return 0b11_1111;
+        }
+        (self.0 >> (entered * 6)) as u8 & 0b11_1111
     }
     /// Flood-fills the section's see-through cells from every unvisited cell,
     /// joining all faces each region touches.
@@ -150,12 +158,23 @@ pub type SectionPos = (ChunkPos, u8);
 /// camera, and only when it is in view.
 #[derive(Default)]
 pub struct SectionWalk {
-    reached: Vec<bool>,
-    queue: std::collections::VecDeque<(glam::IVec3, Option<usize>, u8)>,
+    /// What is known of each section within the radius: `UNSEEN`, `REACHED` or `HIDDEN`.
+    reached: Vec<u8>,
+    /// Those reached, the first `walked` of which have been left again: where each is, the
+    /// face it was entered by (`NO_FACE` for the first), and the ways gone to get there.
+    queue: Vec<(u32, u8, u8)>,
     graphs: Vec<[Visibility; crate::terrain::SECTIONS]>,
     centre: ChunkPos,
     radius: i32,
+    /// The count of changes `graphs` was copied at: they are copied again only after one, or
+    /// from another place.
+    copied: Option<u64>,
 }
+const UNSEEN: u8 = 0;
+const REACHED: u8 = 1;
+/// It is out of view, and need not be asked again.
+const HIDDEN: u8 = 2;
+const NO_FACE: u8 = 6;
 impl SectionWalk {
     fn index(&self, (cx, cz): ChunkPos, section: i32) -> Option<usize> {
         let side = 2 * self.radius + 1;
@@ -166,61 +185,97 @@ impl SectionWalk {
             && (0..crate::terrain::SECTIONS as i32).contains(&section))
         .then(|| ((x * side + z) * crate::terrain::SECTIONS as i32 + section) as usize)
     }
-    /// Walks from `camera`'s section. Columns without a graph are open. Returns
-    /// false, leaving every section reachable, when the camera is outside the
-    /// world's height, where the graph has no start.
+    /// Walks from `camera`'s section. Columns without a graph are open. `changes` counts those
+    /// made to the graphs. Returns false, leaving every section reachable, when the camera is
+    /// outside the world's height, where the graph has no start.
     pub fn run(
         &mut self,
         camera: glam::DVec3,
         radius: i32,
         graphs: &BTreeMap<ChunkPos, [Visibility; crate::terrain::SECTIONS]>,
+        changes: u64,
         in_view: impl Fn(SectionPos) -> bool,
     ) -> bool {
         let start = camera.floor().as_ivec3();
         if !(0..crate::chunk::CHUNK_HEIGHT as i32).contains(&start.y) {
             return false;
         }
-        self.centre = (start.x.div_euclid(16), start.z.div_euclid(16));
-        self.radius = radius.max(0);
+        let place = (
+            (start.x.div_euclid(16), start.z.div_euclid(16)),
+            radius.max(0),
+        );
+        let moved = place != (self.centre, self.radius);
+        (self.centre, self.radius) = place;
         let side = (2 * self.radius + 1) as usize;
         let sections = crate::terrain::SECTIONS;
         self.reached.clear();
-        self.reached.resize(side * side * sections, false);
-        self.graphs.clear();
-        self.graphs
-            .resize(side * side, [Visibility::OPEN; crate::terrain::SECTIONS]);
-        // Keys sort by x then z, so each row of columns is one range.
-        let z = self.centre.1 - self.radius;
-        for x in 0..side as i32 {
-            let cx = self.centre.0 + x - self.radius;
-            for (&(_, cz), graph) in graphs.range((cx, z)..=(cx, z + side as i32 - 1)) {
-                self.graphs[x as usize * side + (cz - z) as usize] = *graph;
+        self.reached.resize(side * side * sections, UNSEEN);
+        if moved || self.copied != Some(changes) {
+            self.copied = Some(changes);
+            self.graphs.clear();
+            self.graphs
+                .resize(side * side, [Visibility::OPEN; crate::terrain::SECTIONS]);
+            // Keys sort by x then z, so each row of columns is one range.
+            let z = self.centre.1 - self.radius;
+            for x in 0..side as i32 {
+                let cx = self.centre.0 + x - self.radius;
+                for (&(_, cz), graph) in graphs.range((cx, z)..=(cx, z + side as i32 - 1)) {
+                    self.graphs[x as usize * side + (cz - z) as usize] = *graph;
+                }
             }
         }
-        let first = glam::IVec3::new(self.centre.0, start.y / 16, self.centre.1);
-        let index = self.index(self.centre, first.y).unwrap();
-        self.reached[index] = true;
+        // How far apart the sections beyond each face are, in `FACE_STEPS`' order.
+        let strides = [
+            -((side * sections) as i32),
+            (side * sections) as i32,
+            -1,
+            1,
+            -(sections as i32),
+            sections as i32,
+        ];
+        let first = self.index(self.centre, start.y / 16).unwrap();
+        self.reached[first] = REACHED;
         self.queue.clear();
-        self.queue.push_back((first, None, 0));
-        while let Some((at, entered, travelled)) = self.queue.pop_front() {
-            let own = self.index((at.x, at.z), at.y).unwrap() / sections;
-            let graph = self.graphs[own][at.y as usize];
-            for (face, step) in FACE_STEPS.into_iter().enumerate() {
-                if travelled & 1 << opposite(face) != 0
-                    || entered.is_some_and(|from| !graph.connects(from, face))
-                {
+        self.queue.push((first as u32, NO_FACE, 0));
+        let mut walked = 0;
+        while let Some(&(at, entered, travelled)) = self.queue.get(walked) {
+            walked += 1;
+            let at = at as usize;
+            let (column, section) = (at / sections, at % sections);
+            let (x, z) = (column / side, column % side);
+            let graph = self.graphs[column][section];
+            // Not over the edge of what is walked, nor back toward the camera.
+            let edges = u8::from(x == 0)
+                | u8::from(x == side - 1) << 1
+                | u8::from(section == 0) << 2
+                | u8::from(section == sections - 1) << 3
+                | u8::from(z == 0) << 4
+                | u8::from(z == side - 1) << 5;
+            let back = (travelled & 0b01_0101) << 1 | (travelled & 0b10_1010) >> 1;
+            let mut ways = graph.beyond(entered) & !edges & !back;
+            while ways != 0 {
+                let face = ways.trailing_zeros() as usize;
+                ways &= ways - 1;
+                let next = (at as i32 + strides[face]) as usize;
+                if self.reached[next] != UNSEEN {
                     continue;
                 }
-                let next = at + step;
-                let Some(index) = self.index((next.x, next.z), next.y) else {
-                    continue;
-                };
-                if self.reached[index] || !in_view(((next.x, next.z), next.y as u8)) {
+                let step = FACE_STEPS[face];
+                let key = (
+                    (
+                        self.centre.0 - self.radius + x as i32 + step.x,
+                        self.centre.1 - self.radius + z as i32 + step.z,
+                    ),
+                    (section as i32 + step.y) as u8,
+                );
+                if !in_view(key) {
+                    self.reached[next] = HIDDEN;
                     continue;
                 }
-                self.reached[index] = true;
+                self.reached[next] = REACHED;
+                let entered = opposite(face) as u8;
                 self.queue
-                    .push_back((next, Some(opposite(face)), travelled | 1 << face));
+                    .push((next as u32, entered, travelled | 1 << face));
             }
         }
         true
@@ -229,7 +284,7 @@ impl SectionWalk {
     /// are reported reachable.
     pub fn reached(&self, (key, section): SectionPos) -> bool {
         self.index(key, i32::from(section))
-            .is_none_or(|index| self.reached[index])
+            .is_none_or(|index| self.reached[index] == REACHED)
     }
 }
 
@@ -256,6 +311,22 @@ impl Frustum {
             far,
         ])
     }
+    /// `contains` for cubes `side` wide: each plane, with its distance from a cube's furthest
+    /// corner along it in place of its own, eight to a row to be gone through at once.
+    pub fn cubes(&self, side: f32) -> Cubes {
+        let mut planes = Cubes {
+            x: [0.; 8],
+            y: [0.; 8],
+            z: [0.; 8],
+            w: [1.; 8],
+        };
+        for (at, plane) in self.0.iter().enumerate() {
+            let most = plane.truncate().max(Vec3::ZERO) * side;
+            (planes.x[at], planes.y[at], planes.z[at]) = (plane.x, plane.y, plane.z);
+            planes.w[at] = plane.w + most.x + most.y + most.z;
+        }
+        planes
+    }
     pub fn contains(&self, bounds: Bounds) -> bool {
         self.0.iter().all(|plane| {
             let p = Vec3::new(
@@ -277,6 +348,27 @@ impl Frustum {
             );
             plane.truncate().dot(p) + plane.w >= -0.001
         })
+    }
+}
+
+/// See `Frustum::cubes`.
+pub struct Cubes {
+    x: [f32; 8],
+    y: [f32; 8],
+    z: [f32; 8],
+    w: [f32; 8],
+}
+impl Cubes {
+    /// Whether the cube whose least corner this is is in view.
+    pub fn contain(&self, least: Vec3) -> bool {
+        let mut out = false;
+        for at in 0..8 {
+            let distance =
+                self.x[at] * least.x + self.y[at] * least.y + self.z[at] * least.z + self.w[at];
+            // A little wider than `Frustum::contains`, for what this rounds otherwise.
+            out |= distance < -0.002;
+        }
+        !out
     }
 }
 

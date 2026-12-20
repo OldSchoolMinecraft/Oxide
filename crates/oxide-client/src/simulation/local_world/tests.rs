@@ -3584,7 +3584,9 @@ fn the_benchmark_scene_of_lamps_is_built() -> Result<()> {
 #[test]
 fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
     use crate::{
-        content::{BlockKind, Content, Installing, ItemKind, Shape, Tool, ToolKind, WorldEvent, WorldOrder},
+        content::{
+            BlockKind, Content, Installing, ItemKind, Shape, Tool, ToolKind, WorldEvent, WorldOrder,
+        },
         dimension::{Dimension, Feature, Land, Tree},
     };
     const STONE: u8 = 220;
@@ -3758,7 +3760,12 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
     assert_eq!(world.sky_time(), 6000);
     assert!(!world.has_weather());
     assert_eq!(world.sky_subtracted, 0);
-    assert!(!world.entities.values().any(|e| matches!(e.kind, Kind::Mob(_))));
+    assert!(
+        !world
+            .entities
+            .values()
+            .any(|e| matches!(e.kind, Kind::Mob(_)))
+    );
     assert!(dir.join("DIM7").is_dir());
 
     // The rules of the mod's blocks. A clear patch of turf to work on:
@@ -3826,7 +3833,10 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
         });
         world.entities.clear();
         world.mod_events.clear();
-        assert_eq!(world.remove(beside + IVec3::Y, &mut inventory), Some((STONE, 1)));
+        assert_eq!(
+            world.remove(beside + IVec3::Y, &mut inventory),
+            Some((STONE, 1))
+        );
         let items: Vec<ItemStack> = world
             .entities
             .values()
@@ -3861,7 +3871,11 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
     world.set_block(base + IVec3::new(-2, 0, 2), block::GLOWSTONE, 0);
     hold(&mut inventory, 326, 1);
     world.place(hit(&world, base + IVec3::new(-2, 0, 2), 1), &mut inventory);
-    assert_eq!(inventory.slots[36].map(|s| s.id), Some(326), "the water stays in the bucket");
+    assert_eq!(
+        inventory.slots[36].map(|s| s.id),
+        Some(326),
+        "the water stays in the bucket"
+    );
     let told: Vec<&'static str> = world
         .mod_events
         .iter()
@@ -3939,7 +3953,10 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
         }),
         &mut inventory,
     );
-    assert_eq!(inventory.slots[36].map(|s| (s.id, s.count)), Some((WAND, 3)));
+    assert_eq!(
+        inventory.slots[36].map(|s| (s.id, s.count)),
+        Some((WAND, 3))
+    );
     world.order(
         WorldOrder::SetSlot {
             slot: 37,
@@ -3986,7 +4003,10 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
     );
     world.tick()?;
     assert!(world.building().is_none());
-    assert_eq!(world.moved.take(), Some(DVec3::new(feet.x + 3., 90., feet.z)));
+    assert_eq!(
+        world.moved.take(),
+        Some(DVec3::new(feet.x + 3., 90., feet.z))
+    );
 
     // Dying in the mod's dimension, the player is back in the Overworld.
     world.order(travel(7), &mut inventory);

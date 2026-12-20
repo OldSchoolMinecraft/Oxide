@@ -6,17 +6,21 @@
 //! terrain atlas as a chunk's are; too far off for its texels to be told apart, a face
 //! takes its tile's average colour instead, from a second small texture.
 //!
-//! The tiles' corners are kept in a few large buffers that many tiles share (`Page`), and
-//! their origins in one table, as the chunks' sections are (`chunk_pages`): a tile with
-//! buffers of its own costs the frame far more to bind than its triangles cost to draw.
+//! Every tile's faces are in one buffer (`Faces`), 12 bytes each. The card goes through those
+//! of the tiles in view before they are drawn and lists the ones that can show (`cull`,
+//! `lod_cull.wgsl`): far off, most are smaller than a pixel and lie between the pixels'
+//! centres. What it lists is in the order it was in, so nothing of the picture changes. A
+//! card that cannot do that is given the faces as they are, a draw for each run of them.
 
 use std::collections::HashMap;
 
 use super::*;
 use crate::far_land::{
-    CURTAINS, DOWN, EAST, FACINGS, LodChanges, LodVertex, MAX_FACES, NORTH, PLANTS, SOUTH, TileKey,
-    UP, WEST,
+    CURTAINS, DOWN, EAST, FACINGS, LodChanges, LodFace, NORTH, PLANTS, SOUTH, TileKey, UP, WEST,
 };
+
+mod cull;
+use cull::{Cull, Run};
 
 /// The mask is this many chunks a side, wrapped: it tells of the chunks within `REACH` of
 /// the camera's own.
@@ -59,24 +63,58 @@ struct LodUniform {
     /// how far the chunks drawn in full reach, in blocks.
     light: [[f32; 4]; 4],
     day: [f32; 4],
+    /// `far_land::shades`.
+    shades: [u8; 128],
 }
 
-/// Corners a shared page holds: some fifteen tiles' worth, 6 MiB.
-const PAGE: u32 = 1 << 19;
-const CORNER: u64 = size_of::<LodVertex>() as u64;
-/// A tile's origin in the table: its corner of least x and z, and its cells' width.
-const ORIGIN: u64 = 16;
+/// Faces there is first room for, and the bytes of one.
+const ROOM: u32 = 1 << 18;
+const FACE: u64 = size_of::<LodFace>() as u64;
+/// Tiles nearer than this are drawn before the rest is held against what they hide.
+const HIDING: f32 = 384.;
+/// The rest is held against it when there are more faces than this, from over all the land
+/// and from among it.
+const OVER: u32 = 1 << 21;
+/// The highest the land can be.
+const WORLD_TOP: f64 = 128.;
+const AMONG: u32 = 1 << 18;
+/// Faces to an instance of a draw of what `cull` lists (`BATCH` in `lod_face.wgsl`).
+const BATCH: u32 = 4096;
 
-/// A buffer of corners that tiles share, and which stretches of it are free: each one's
-/// first corner and how many, in order.
-struct Page {
-    vertices: wgpu::Buffer,
+/// The buffer every tile's faces are in, and which stretches of it are free: each one's first
+/// face and how many, in order.
+struct Faces {
+    buffer: wgpu::Buffer,
     capacity: u32,
+    /// The most it may grow to.
+    most: u32,
     free: Vec<(u32, u32)>,
 }
 
-impl Page {
-    /// A stretch of `count` corners, if the page has one: where it starts.
+impl Faces {
+    fn new(device: &wgpu::Device, most: u32) -> Self {
+        let capacity = ROOM.min(most);
+        Self {
+            buffer: Self::buffer(device, capacity),
+            capacity,
+            most,
+            free: vec![(0, capacity)],
+        }
+    }
+    fn buffer(device: &wgpu::Device, faces: u32) -> wgpu::Buffer {
+        let culled = if cull::able(device) {
+            wgpu::BufferUsages::STORAGE
+        } else {
+            wgpu::BufferUsages::VERTEX
+        };
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Far land's faces"),
+            size: u64::from(faces) * FACE,
+            usage: culled | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+    /// A stretch of `count` faces, if there is one: where it starts.
     fn take(&mut self, count: u32) -> Option<u32> {
         let at = self.free.iter().position(|&(_, room)| room >= count)?;
         let (start, room) = self.free[at];
@@ -98,47 +136,54 @@ impl Page {
             self.free[at - 1].1 += self.free.remove(at).1;
         }
     }
-    fn empty(&self) -> bool {
-        self.free == [(0, self.capacity)]
+    /// Makes room for `count` more faces: a buffer half as large again, with what this one
+    /// holds. Whether it could: not past what the card allows.
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> bool {
+        let wanted = (self.capacity + self.capacity / 4).max(self.capacity + count);
+        let capacity = wanted.min(self.most);
+        if capacity < self.capacity + count {
+            return false;
+        }
+        let buffer = Self::buffer(device, capacity);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.buffer, 0, &buffer, 0, u64::from(self.capacity) * FACE);
+        queue.submit([encoder.finish()]);
+        self.buffer = buffer;
+        self.give(self.capacity, capacity - self.capacity);
+        self.capacity = capacity;
+        true
     }
 }
 
+#[derive(Clone, Copy)]
 struct Tile {
-    /// The page its corners are in, and the first of them; no page if it has none.
-    page: usize,
+    /// The first of its faces, and how many.
     first: u32,
-    corners: u32,
-    /// Its place in the table of origins.
-    slot: u32,
-    /// Where the corners of the faces that look each way begin (`far_land::FACINGS`).
+    faces: u32,
+    /// Where the faces that look each way begin (`far_land::FACINGS`).
     starts: [u32; FACINGS + 1],
     /// The lowest and the highest its faces reach.
     heights: (f32, f32),
 }
 
 pub(super) struct Tiles {
-    /// For the tiles some of which is left out, and for those drawn whole.
-    cut: wgpu::RenderPipeline,
-    whole: wgpu::RenderPipeline,
-    bindings: wgpu::BindGroup,
+    /// What finds the faces that show, or else what draws them all.
+    draws: Draws,
     uniform: wgpu::Buffer,
     mask: wgpu::Texture,
     /// Each atlas tile's average colour, and its average alpha.
     averages: wgpu::Texture,
-    /// Two triangles for each face a tile can have.
+    /// Their views, for the bind groups made again when a buffer is.
+    views: [wgpu::TextureView; 2],
+    /// Two triangles for each of `BATCH` faces.
     indices: wgpu::Buffer,
-    /// Base-vertex draws are available, so tiles share pages.
-    shared: bool,
-    /// Each tile's origin is bound for its draw: choosing it by instance would have wgpu's
-    /// OpenGL backend bind the vertex attributes again for each draw.
-    origin_per_draw: bool,
-    pages: Vec<Option<Page>>,
-    /// The table of the tiles' origins, what it holds, and its free places.
-    origins: wgpu::Buffer,
-    origin_values: Vec<[f32; 4]>,
-    origin_free: Vec<u32>,
+    faces: Faces,
     tiles: HashMap<TileKey, Tile>,
     shown: Vec<TileKey>,
+    /// Those of `shown` with anything in them, side by side to be gone through each frame,
+    /// the nearest to `listed_from` first; or what there is to draw has changed since.
+    listed: Vec<(TileKey, Tile)>,
+    listed_from: Option<glam::DVec3>,
     /// Of `shown`, what to draw this frame: whole tiles' faces less those turned away.
     visible: Vec<Draw>,
     pub(super) triangles: usize,
@@ -147,19 +192,45 @@ pub(super) struct Tiles {
     pub(super) distance: Option<f32>,
     radius: i32,
     pub(super) near: Option<Near>,
+    /// Every face in view is drawn, to compare.
+    keep_all: bool,
     /// What the mask's texture holds is out of date.
     unsent: bool,
 }
 
-/// A run of a tile's corners to draw.
+/// How the faces are drawn.
+enum Draws {
+    /// Those that show, as the card lists them.
+    Culled(Box<Cull>),
+    /// All of them, a draw a run: the pipelines for the tiles some of which is left out and
+    /// for those drawn whole, and the origin of each run's tile.
+    Direct {
+        cut: wgpu::RenderPipeline,
+        whole: wgpu::RenderPipeline,
+        layout: wgpu::BindGroupLayout,
+        bindings: Option<wgpu::BindGroup>,
+        origins: Option<wgpu::Buffer>,
+    },
+}
+
+/// What of a tile may be left out (`fs_lod`).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    /// What chunks drawn in full are over, or gaps in leaves: those tiles are the nearest.
+    Near,
+    /// Nothing.
+    Whole,
+    /// What the fog hides.
+    Far,
+}
+
+/// A run of a tile's faces to draw.
 #[derive(Clone, Copy)]
 struct Draw {
-    page: usize,
     first: u32,
-    corners: u32,
-    slot: u32,
-    /// Some of the tile may be left out (`fs_lod`).
-    cut: bool,
+    faces: u32,
+    origin: [f32; 4],
+    part: Part,
     /// How far off the tile is, for the nearest to be drawn first.
     distance: f32,
 }
@@ -170,7 +241,6 @@ impl Tiles {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene: &wgpu::BindGroupLayout,
-        shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         atlas: &Atlas,
     ) -> Self {
@@ -208,140 +278,123 @@ impl Tiles {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let texture = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let views = [&mask, &averages].map(|texture| texture.create_view(&Default::default()));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Far land"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                texture(3),
-                texture(4),
-            ],
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("terrain.wgsl"),
+                    include_str!("lod_face.wgsl"),
+                    include_str!("lod.wgsl"),
+                )
+                .into(),
+            ),
         });
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Far land"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(
-                        &mask.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(
-                        &averages.create_view(&Default::default()),
-                    ),
-                },
-            ],
-        });
+        let culled = cull::able(device) && cull::suits(adapter);
+        let layout = layout(device, culled);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Far land"),
             bind_group_layouts: &[Some(scene), Some(&layout)],
             ..Default::default()
         });
-        let pipeline = |fragment| {
+        let pipeline = |vertex, fragment| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Far land"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("vs_lod"),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<LodVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint8x4, 1 => Unorm8x4, 2 => Uint8x4],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: ORIGIN,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![3 => Float32x4],
-                    }),
-                ],
-                compilation_options: Default::default(),
-            },
-            // Both sides of a face: a side is seen from whichever of its cells is lower.
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+                label: Some("Far land"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    buffers: if culled {
+                        &[]
+                    } else {
+                        &[Some(wgpu::VertexBufferLayout {
+                            array_stride: FACE,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
+                        })]
+                    },
+                    compilation_options: Default::default(),
+                },
+                // Both sides of a face: a side is seen from whichever of its cells is lower.
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         };
-        let order: Vec<u32> = (0..MAX_FACES as u32)
+        let draws = if culled {
+            let pipelines = cull::Pipelines {
+                listed: [
+                    pipeline("vs_lod_near", "fs_lod"),
+                    pipeline("vs_lod_whole", "fs_lod_whole"),
+                    pipeline("vs_lod_far", "fs_lod"),
+                ],
+                cut: pipeline("vs_lod_run", "fs_lod"),
+                whole: pipeline("vs_lod_run", "fs_lod_whole"),
+            };
+            Draws::Culled(Box::new(Cull::new(device, pipelines, layout)))
+        } else {
+            Draws::Direct {
+                cut: pipeline("vs_lod_direct", "fs_lod"),
+                whole: pipeline("vs_lod_direct", "fs_lod_whole"),
+                layout,
+                bindings: None,
+                origins: None,
+            }
+        };
+        let order: Vec<u16> = (0..BATCH as u16)
             .flat_map(|face| [0, 1, 2, 0, 2, 3].map(|corner| face * 4 + corner))
             .collect();
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Far land's faces"),
+            label: Some("Far land's corners"),
             contents: bytemuck::cast_slice(&order),
             usage: wgpu::BufferUsages::INDEX,
         });
+        // As many faces as one buffer may hold, and be read from by the shaders.
+        let limits = device.limits();
+        let mut most = limits.max_buffer_size;
+        if culled {
+            most = most.min(limits.max_storage_buffer_binding_size);
+        }
+        let most = (most / FACE).min(u64::from(u32::MAX >> 3)) as u32;
         let tiles = Self {
-            cut: pipeline("fs_lod"),
-            whole: pipeline("fs_lod_whole"),
-            bindings,
+            draws,
             uniform,
             mask,
             averages,
+            views,
             indices,
-            shared: adapter
-                .get_downlevel_capabilities()
-                .flags
-                .contains(wgpu::DownlevelFlags::BASE_VERTEX),
-            origin_per_draw: adapter.get_info().backend == wgpu::Backend::Gl,
-            pages: Vec::new(),
-            origins: origin_table(device, 256),
-            origin_values: Vec::new(),
-            origin_free: Vec::new(),
+            faces: Faces::new(device, most),
             tiles: HashMap::new(),
             shown: Vec::new(),
+            listed: Vec::new(),
+            listed_from: None,
             visible: Vec::new(),
             triangles: 0,
             distance: None,
             radius: 0,
             near: None,
+            keep_all: false,
             unsent: true,
         };
         tiles.set_atlas(queue, atlas);
@@ -392,38 +445,159 @@ impl Tiles {
         );
     }
 
-    /// Draws the tiles in view. The scene's bind group is already set.
+    /// Whether some of the land is to be found and drawn in a pass after the chunks'.
+    pub(super) fn waits(&self) -> bool {
+        self.distance.is_some()
+            && !self.visible.is_empty()
+            && matches!(&self.draws, Draws::Culled(cull) if !cull.idle())
+    }
+
+    /// Has the card find which of the faces that wait show past what is drawn already, whose
+    /// depth this is.
+    pub(super) fn cull(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+    ) {
+        if let Draws::Culled(cull) = &self.draws {
+            cull.encode(device, encoder, depth);
+        }
+    }
+
+    /// Draws those found.
+    pub(super) fn draw_found(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Draws::Culled(cull) = &self.draws {
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            cull.draw(pass);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_draws(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<wgpu::Buffer> {
+        match &self.draws {
+            Draws::Culled(cull) => Some(cull.read_draws(device, encoder)),
+            Draws::Direct { .. } => None,
+        }
+    }
+
+    /// Draws the tiles in view but for those that wait. The scene's bind group is already set.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.distance.is_none() || self.visible.is_empty() {
             return;
         }
-        let mut cut = !self.visible[0].cut;
-        pass.set_bind_group(1, &self.bindings, &[]);
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        if !self.origin_per_draw {
-            pass.set_vertex_buffer(1, self.origins.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        let (cut, whole, bindings) = match &self.draws {
+            Draws::Culled(cull) => return cull.draw_plain(pass),
+            Draws::Direct {
+                cut,
+                whole,
+                bindings: Some(bindings),
+                ..
+            } => (cut, whole, bindings),
+            Draws::Direct { .. } => return,
+        };
+        let mut last = None;
+        for (at, run) in self.visible.iter().enumerate() {
+            let left_out = run.part != Part::Whole;
+            if last != Some(left_out) {
+                last = Some(left_out);
+                pass.set_pipeline(if left_out { cut } else { whole });
+            }
+            pass.set_bind_group(1, bindings, &[at as u32 * ORIGIN]);
+            let from = u64::from(run.first) * FACE;
+            let to = from + u64::from(run.faces) * FACE;
+            pass.set_vertex_buffer(0, self.faces.buffer.slice(from..to));
+            pass.draw_indexed(0..6, 0, 0..run.faces);
         }
-        // The nearest first, so that what they hide is not shaded.
-        let mut bound = usize::MAX;
-        for run in &self.visible {
-            let Some(page) = self.pages.get(run.page).and_then(Option::as_ref) else {
-                continue;
-            };
-            if run.page != bound {
-                pass.set_vertex_buffer(0, page.vertices.slice(..));
-                bound = run.page;
+    }
+
+    /// Hands the card what is in view: what `cull` is to go through, or each run's origin.
+    /// `find` says whether it may be asked which faces show, and `over` that the eye is over
+    /// all the land.
+    fn send_runs(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &cull::View,
+        (find, over): (bool, bool),
+    ) {
+        match &mut self.draws {
+            Draws::Culled(cull) => {
+                let shared = [
+                    self.uniform.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&self.views[0]),
+                    wgpu::BindingResource::TextureView(&self.views[1]),
+                ];
+                // The nearest tiles hide most of what is behind them, and are drawn before it.
+                // From over the land they hide little, and to find what does not show takes
+                // as long as a million faces do to draw.
+                let waiting = |run: &&Draw| run.part != Part::Near && run.distance >= HIDING;
+                let waits = find && {
+                    let faces = self.visible.iter().filter(waiting).map(|run| run.faces);
+                    faces.sum::<u32>() > if over { OVER } else { AMONG }
+                };
+                let found = self.visible.iter().filter(|run| waits && waiting(run));
+                let plain = self.visible.iter().filter(|run| !(waits && waiting(run)));
+                let runs = |run: &Draw| (run.part, run_of(run));
+                let (found, plain) = (found.map(runs), plain.map(runs));
+                cull.prepare(
+                    device,
+                    queue,
+                    view,
+                    found,
+                    plain,
+                    &self.faces.buffer,
+                    shared,
+                );
             }
-            if run.cut != cut {
-                cut = run.cut;
-                pass.set_pipeline(if cut { &self.cut } else { &self.whole });
-            }
-            let indices = 0..run.corners / 4 * 6;
-            if self.origin_per_draw {
-                let at = u64::from(run.slot) * ORIGIN;
-                pass.set_vertex_buffer(1, self.origins.slice(at..at + ORIGIN));
-                pass.draw_indexed(indices, run.first as i32, 0..1);
-            } else {
-                pass.draw_indexed(indices, run.first as i32, run.slot..run.slot + 1);
+            Draws::Direct {
+                layout,
+                bindings,
+                origins,
+                ..
+            } => {
+                let bytes = self.visible.len().max(1) as u64 * u64::from(ORIGIN);
+                if origins.as_ref().is_none_or(|held| held.size() < bytes) {
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Far land's origins"),
+                        size: bytes * 2,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    *bindings = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Far land"),
+                        layout,
+                        entries: &[
+                            entry(2, self.uniform.as_entire_binding()),
+                            entry(3, wgpu::BindingResource::TextureView(&self.views[0])),
+                            entry(4, wgpu::BindingResource::TextureView(&self.views[1])),
+                            entry(
+                                9,
+                                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: &buffer,
+                                    offset: 0,
+                                    size: std::num::NonZeroU64::new(16),
+                                }),
+                            ),
+                        ],
+                    }));
+                    *origins = Some(buffer);
+                }
+                let mut values = vec![[0_f32; 4]; self.visible.len() * ORIGIN as usize / 16];
+                for (value, run) in values
+                    .iter_mut()
+                    .step_by(ORIGIN as usize / 16)
+                    .zip(&self.visible)
+                {
+                    *value = run.origin;
+                }
+                let buffer = origins.as_ref().expect("the buffer was just made");
+                queue.write_buffer(buffer, 0, bytemuck::cast_slice(&values));
             }
         }
     }
@@ -433,86 +607,126 @@ impl Tiles {
         (self.triangles, self.visible.len())
     }
 
-    /// Forgets every tile, and gives their pages up.
-    fn clear(&mut self) {
-        self.tiles.clear();
-        self.pages.clear();
-        self.origin_values.clear();
-        self.origin_free.clear();
-        self.shown.clear();
-        self.visible.clear();
-    }
-
-    /// Lets a tile's corners and its place among the origins go.
-    fn release(&mut self, tile: Tile) {
-        if tile.slot != u32::MAX {
-            self.origin_free.push(tile.slot);
+    /// Lists the tiles to go through, if they or the eye are elsewhere than they were. A
+    /// frame's own order is found in no time from one that is nearly so.
+    fn list(&mut self, eye: glam::DVec3) {
+        const STILL_NEAR: f64 = 16.;
+        if (self.listed_from).is_some_and(|last| last.distance(eye) < STILL_NEAR) {
+            return;
         }
-        if let Some(Some(page)) = self.pages.get_mut(tile.page) {
-            page.give(tile.first, tile.corners);
-            if page.empty() {
-                self.pages[tile.page] = None;
-            }
-        }
-    }
-
-    /// Finds room for `count` corners: in a page that has it, or in a new one. Without
-    /// base-vertex draws every tile has a page to itself.
-    fn room(&mut self, device: &wgpu::Device, count: u32) -> (usize, u32) {
-        if self.shared {
-            for (index, page) in self.pages.iter_mut().enumerate() {
-                if let Some(first) = page.as_mut().and_then(|page| page.take(count)) {
-                    return (index, first);
-                }
-            }
-        }
-        let capacity = if self.shared { count.max(PAGE) } else { count };
-        let mut page = Page {
-            vertices: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Far land tiles"),
-                size: u64::from(capacity) * CORNER,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            capacity,
-            free: vec![(0, capacity)],
-        };
-        let first = page.take(count).expect("a new page has room");
-        let index = match self.pages.iter().position(Option::is_none) {
-            Some(index) => index,
-            None => {
-                self.pages.push(None);
-                self.pages.len() - 1
-            }
-        };
-        self.pages[index] = Some(page);
-        (index, first)
-    }
-
-    /// Puts an origin in the table, which grows when it is full.
-    fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, origin: [f32; 4]) -> u32 {
-        let slot = self.origin_free.pop().unwrap_or_else(|| {
-            self.origin_values.push([0.; 4]);
-            self.origin_values.len() as u32 - 1
+        self.listed_from = Some(eye);
+        self.listed.clear();
+        let shown = self.shown.iter().map(|&key| (key, self.tiles[&key]));
+        self.listed.extend(shown.filter(|(_, tile)| tile.faces > 0));
+        self.listed.sort_by_cached_key(|(key, _)| {
+            let ((x, z), side) = (key.origin(), f64::from(key.side()));
+            let beside = |least: i32, at: f64| {
+                let least = f64::from(least) - at;
+                least.max(-least - side).max(0.)
+            };
+            (beside(x, eye.x).hypot(beside(z, eye.z)) * 16.) as u64
         });
-        self.origin_values[slot as usize] = origin;
-        if u64::from(slot + 1) * ORIGIN > self.origins.size() {
-            self.origins = origin_table(device, self.origin_values.len() as u64 * 2);
-            queue.write_buffer(&self.origins, 0, bytemuck::cast_slice(&self.origin_values));
+    }
+
+    /// Where the tiles in view are.
+    #[cfg(test)]
+    fn tiles_in_view(&self) -> std::collections::HashSet<[u32; 4]> {
+        let origins = self.visible.iter().map(|run| run.origin);
+        origins.map(|origin| origin.map(f32::to_bits)).collect()
+    }
+
+    /// Forgets every tile, and gives their room up.
+    fn clear(&mut self, device: &wgpu::Device) {
+        self.tiles.clear();
+        self.shown.clear();
+        self.listed_from = None;
+        self.visible.clear();
+        if self.faces.capacity > ROOM {
+            self.faces = Faces::new(device, self.faces.most);
+            self.forget_bindings();
         } else {
-            let at = u64::from(slot) * ORIGIN;
-            queue.write_buffer(&self.origins, at, bytemuck::bytes_of(&origin));
+            self.faces.free = vec![(0, self.faces.capacity)];
         }
-        slot
+    }
+
+    /// The faces are in another buffer: what was bound to the last is to be made again.
+    fn forget_bindings(&mut self) {
+        if let Draws::Culled(cull) = &mut self.draws {
+            cull.forget_bindings();
+        }
+    }
+
+    /// Lets a tile's faces go.
+    fn release(&mut self, tile: Tile) {
+        if tile.faces > 0 {
+            self.faces.give(tile.first, tile.faces);
+        }
+    }
+
+    /// Finds room for `count` faces, and makes some if there is none; or none can be made.
+    fn room(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<u32> {
+        if let Some(first) = self.faces.take(count) {
+            return Some(first);
+        }
+        if !self.faces.grow(device, queue, count) {
+            return None;
+        }
+        self.forget_bindings();
+        self.faces.take(count)
     }
 }
 
-fn origin_table(device: &wgpu::Device, origins: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Far land tile origins"),
-        size: origins * ORIGIN,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+/// How far apart the origins of the runs drawn one by one are, as a uniform's offsets must be.
+const ORIGIN: u32 = 256;
+
+fn run_of(draw: &Draw) -> Run {
+    Run {
+        origin: draw.origin,
+        first: draw.first,
+        count: draw.faces,
+        group: 0,
+        unused: 0,
+    }
+}
+
+fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource }
+}
+
+/// What the land is drawn with: its light, the mask and the averages, and then the faces the
+/// card lists or the origin of the tile drawn.
+fn layout(device: &wgpu::Device, culled: bool) -> wgpu::BindGroupLayout {
+    let texture = wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    let buffer = |ty, dynamic, size| wgpu::BindingType::Buffer {
+        ty,
+        has_dynamic_offset: dynamic,
+        min_binding_size: std::num::NonZeroU64::new(size),
+    };
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    use wgpu::{BufferBindingType as Kind, ShaderStages as Stages};
+    let mut entries = vec![
+        entry(2, Stages::VERTEX_FRAGMENT, buffer(Kind::Uniform, false, 0)),
+        entry(3, Stages::FRAGMENT, texture),
+        entry(4, Stages::FRAGMENT, texture),
+    ];
+    if culled {
+        let read = buffer(Kind::Storage { read_only: true }, false, 0);
+        entries.extend((5..=8).map(|binding| entry(binding, Stages::VERTEX, read)));
+    } else {
+        entries.push(entry(9, Stages::VERTEX, buffer(Kind::Uniform, true, 16)));
+    }
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Far land"),
+        entries: &entries,
     })
 }
 
@@ -524,7 +738,7 @@ impl Renderer {
         self.lod.distance = land.map(|(distance, _)| distance);
         self.lod.radius = land.map_or(0, |(_, radius)| radius.clamp(1, REACH + 1));
         if land.is_none() {
-            self.lod.clear();
+            self.lod.clear(&self.device);
         }
         if before != (self.lod.distance, self.lod.radius) {
             self.lod.near = None;
@@ -589,35 +803,43 @@ impl Renderer {
     /// Takes what the land's builder has done since the last frame.
     pub fn update_lod(&mut self, changes: LodChanges) {
         let lod = &mut self.lod;
+        if !(changes.shown.is_some()
+            || changes.reset
+            || !changes.built.is_empty()
+            || !changes.dropped.is_empty())
+        {
+            return;
+        }
+        lod.listed_from = None;
         if changes.reset {
-            lod.clear();
+            lod.clear(&self.device);
         }
         for mesh in changes.built {
             if let Some(old) = lod.tiles.remove(&mesh.key) {
                 lod.release(old);
             }
             // A tile with nothing in it (the void) still counts as built.
-            let corners = mesh.vertices.len() as u32;
-            let (mut page, mut first, mut slot) = (usize::MAX, 0, u32::MAX);
-            if corners > 0 {
-                (page, first) = lod.room(&self.device, corners);
-                let held = lod.pages[page].as_ref().expect("the page was just found");
-                self.queue.write_buffer(
-                    &held.vertices,
-                    u64::from(first) * CORNER,
-                    bytemuck::cast_slice(&mesh.vertices),
-                );
-                let (x, z) = mesh.key.origin();
-                let origin = [x as f32, 0., z as f32, mesh.key.cell() as f32];
-                slot = lod.place(&self.device, &self.queue, origin);
+            let mut faces = mesh.faces.len() as u32;
+            let mut first = 0;
+            if faces > 0 {
+                match lod.room(&self.device, &self.queue, faces) {
+                    Some(place) => {
+                        first = place;
+                        self.queue.write_buffer(
+                            &lod.faces.buffer,
+                            u64::from(first) * FACE,
+                            bytemuck::cast_slice(&mesh.faces),
+                        );
+                    }
+                    // The card has no room for more of the land: it goes without this tile.
+                    None => faces = 0,
+                }
             }
             lod.tiles.insert(
                 mesh.key,
                 Tile {
-                    page,
                     first,
-                    corners,
-                    slot,
+                    faces,
                     starts: mesh.starts,
                     heights: mesh.heights,
                 },
@@ -639,15 +861,15 @@ impl Renderer {
     /// How many of the land's tiles are held, and how many are in view.
     #[cfg(test)]
     pub fn lod_tiles(&self) -> (usize, usize) {
-        let slots: std::collections::HashSet<u32> =
-            self.lod.visible.iter().map(|run| run.slot).collect();
+        let slots = self.lod.tiles_in_view();
         (self.lod.tiles.len(), slots.len())
     }
 
-    /// How many pages the tiles' corners are in.
+    /// How many bytes the tiles' faces take on the card, and how many of them are held.
     #[cfg(test)]
-    pub fn lod_pages(&self) -> usize {
-        self.lod.pages.iter().flatten().count()
+    pub fn lod_bytes(&self) -> (u64, u64) {
+        let held: u32 = self.lod.tiles.values().map(|tile| tile.faces).sum();
+        (self.lod.faces.buffer.size(), u64::from(held) * FACE)
     }
 
     /// Whether the tiles held are drawn, without forgetting them: for timing a frame with
@@ -658,7 +880,13 @@ impl Renderer {
         self.visibility_settings = None;
     }
 
-    /// How many corners the tiles in view have between them, by the triangles drawn.
+    /// Whether every face in view is drawn, with none left out for not showing.
+    #[cfg(test)]
+    pub fn lod_keep_all(&mut self, all: bool) {
+        self.lod.keep_all = all;
+    }
+
+    /// Three for each triangle of the tiles in view.
     #[cfg(test)]
     pub fn lod_indices(&self) -> u64 {
         self.lod.triangles as u64 * 3
@@ -693,12 +921,10 @@ impl Renderer {
         let mut visible = std::mem::take(&mut self.lod.visible);
         // How many pixels high a block is one block off, zoomed in or not.
         let pixels_at_one = camera.magnification() * self.size.1 as f32 / 2.;
+        self.lod.list(eye);
         let frustum = self.frustum.as_ref().filter(|_| self.frustum_culling);
-        for &key in &self.lod.shown {
-            let tile = &self.lod.tiles[&key];
-            if tile.corners == 0 {
-                continue;
-            }
+        for (key, tile) in &self.lod.listed {
+            let key = *key;
             let (x, z) = key.origin();
             let side = key.side();
             let min = glam::DVec3::new(f64::from(x), f64::from(tile.heights.0), f64::from(z)) - eye;
@@ -727,7 +953,11 @@ impl Renderer {
             let blocks = |pixels: f64| f64::from(pixels_at_one) / pixels;
             // Near enough for the gaps in leaves to be seen through, and for plants.
             let leafy = distance < blocks(LEAFY);
-            let cut = borders || leafy || furthest >= fogged;
+            let part = match borders || leafy {
+                true => Part::Near,
+                false if furthest >= fogged => Part::Far,
+                false => Part::Whole,
+            };
             // A small tile wholly under the chunks drawn in full has nothing to show.
             if key.level <= 2
                 && beside(min.x, max.x).max(beside(min.z, max.z)) < f64::from(near.radius * 16)
@@ -740,16 +970,13 @@ impl Renderer {
             // tile, so one it is behind all of shows none. `min` and `max` are from the eye.
             let mut run: Option<(u32, u32)> = None;
             let mut draw = |(from, to): (u32, u32)| {
-                for first in (from..to).step_by(MAX_FACES * 4) {
-                    visible.push(Draw {
-                        page: tile.page,
-                        first: tile.first + first,
-                        corners: (to - first).min(MAX_FACES as u32 * 4),
-                        slot: tile.slot,
-                        cut,
-                        distance: distance as f32,
-                    });
-                }
+                visible.push(Draw {
+                    first: tile.first + from,
+                    faces: to - from,
+                    origin: [x as f32, 0., z as f32, key.cell() as f32],
+                    part,
+                    distance: distance as f32,
+                });
             };
             for (way, seen) in [
                 (NORTH, max.z > 0.),
@@ -779,8 +1006,9 @@ impl Renderer {
                 draw(last);
             }
         }
-        visible.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-        self.lod.triangles = visible.iter().map(|run| run.corners as usize / 2).sum();
+        // The nearest first, so that what they hide is not shaded.
+        visible.sort_by(|a, b| (a.part.cmp(&b.part)).then(a.distance.total_cmp(&b.distance)));
+        self.lod.triangles = visible.iter().map(|run| run.faces as usize * 2).sum();
         self.lod.visible = visible;
         if std::mem::take(&mut self.lod.unsent) {
             self.send_mask(&near.mask);
@@ -804,10 +1032,23 @@ impl Renderer {
             ],
             light,
             day: [f32::from(day), (near.radius * 16) as f32, 0., 0.],
+            shades: *crate::far_land::shades(),
         };
         self.queue
             .write_buffer(&self.lod.uniform, 0, bytemuck::bytes_of(&value));
         self.lod.near = Some(near);
+        if !self.lod.visible.is_empty() {
+            let view = cull::View {
+                matrix: camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32),
+                position: camera.position,
+                position_low: camera.position_low(),
+            };
+            // Two pictures are drawn of an anaglyph, each from its own place.
+            let find = !self.anaglyph && !self.lod.keep_all;
+            let over = eye.y > WORLD_TOP;
+            self.lod
+                .send_runs(&self.device, &self.queue, &view, (find, over));
+        }
     }
 
     fn send_mask(&self, mask: &[u8]) {

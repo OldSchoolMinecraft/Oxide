@@ -254,7 +254,7 @@ impl Renderer {
         let rain_pipeline = create_pipeline(12);
         let atmosphere = Atmosphere::new(&device, &queue, &layout, &shader, &buffers, format);
         #[cfg(not(target_arch = "wasm32"))]
-        let lod = lod::Tiles::new(&adapter, &device, &queue, &layout, &shader, format, atlas);
+        let lod = lod::Tiles::new(&adapter, &device, &queue, &layout, format, atlas);
         let hand_pipeline = create_pipeline(2);
         let hud_pipeline = create_pipeline(3);
         let crosshair_pipeline = create_pipeline(4);
@@ -271,6 +271,8 @@ impl Renderer {
         let (depth, depth_view) = depth_texture(&device, size);
         #[cfg(not(target_arch = "wasm32"))]
         let mod_draw = mod_draw::ModDraw::new(&device, &queue, &layout, format);
+        let chunk_pages = ChunkPages::new(&adapter);
+        let batched = chunk_pages.batched(&device);
         let mut renderer = Self {
             #[cfg(debug_assertions)]
             prism_final: None,
@@ -442,11 +444,15 @@ impl Renderer {
             indices,
             index_count: mesh.indices.len() as u32,
             chunks: BTreeMap::new(),
-            chunk_pages: ChunkPages::new(&adapter),
+            chunk_pages,
+            batched,
+            batches: Default::default(),
             octree: SectionOctree::default(),
             unbounded: Default::default(),
             section_graphs: BTreeMap::new(),
             columns_changed: 0,
+            graphs_changed: 0,
+            drawn: Vec::new(),
             section_walk: Default::default(),
             visible_chunks: Vec::new(),
             visibility_settings: None,

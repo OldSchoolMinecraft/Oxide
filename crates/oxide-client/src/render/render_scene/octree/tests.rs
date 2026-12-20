@@ -48,7 +48,10 @@ fn brute(view: &View, sections: &BTreeMap<SectionPos, Bounds>) -> BTreeSet<Secti
 
 fn visited(tree: &SectionOctree, view: &View) -> (BTreeSet<SectionPos>, CullStats) {
     let mut seen = BTreeSet::new();
-    let stats = tree.visit(view, |key| assert!(seen.insert(key), "{key:?} twice"));
+    let stats = tree.visit(view, |key, leaf, _| {
+        assert!(seen.insert(key), "{key:?} twice");
+        assert_eq!(tree.leaves[&key], leaf);
+    });
     (seen, stats)
 }
 
@@ -202,7 +205,7 @@ fn rejects_branches_behind_camera() {
 
 /// Leaves reached but rejected themselves.
 fn rejected_leaves(tree: &SectionOctree, view: &View) -> u32 {
-    let stats = tree.visit(view, |_| {});
+    let stats = tree.visit(view, |_, _, _| {});
     let leaves_tested = stats.nodes - internal_tested(tree, view);
     leaves_tested - stats.sections_visible
 }
@@ -276,7 +279,7 @@ fn culling_benchmark() {
                 };
                 let mut visible = 0_u32;
                 if octree {
-                    let stats = tree.visit(&view, |_| visible += 1);
+                    let stats = tree.visit(&view, |_, _, _| visible += 1);
                     if run == 0 {
                         totals.1 += u64::from(stats.nodes);
                         totals.2 += u64::from(stats.branches_culled);

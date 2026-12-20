@@ -93,19 +93,89 @@ impl Allocation {
     pub fn page(&self) -> u32 {
         self.page
     }
-    fn format(&self) -> wgpu::IndexFormat {
-        if self.wide {
-            wgpu::IndexFormat::Uint32
-        } else {
-            wgpu::IndexFormat::Uint16
-        }
-    }
     fn first_index(&self) -> u32 {
         if self.wide {
             self.index_word
         } else {
             self.index_word * 2
         }
+    }
+}
+
+/// Draws of sections on one page, one after another in a buffer of their arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Batch {
+    page: u32,
+    wide: bool,
+    /// The first of them in the buffer, and how many.
+    first: u32,
+    count: u32,
+}
+
+/// The arguments of every draw of the sections in view, in the order they are drawn: those of
+/// a page that follow one another take one call, however many they are.
+#[derive(Default)]
+pub(super) struct Batches {
+    buffer: Option<wgpu::Buffer>,
+    arguments: Vec<[u32; 5]>,
+    batches: Vec<Batch>,
+    /// How many of `batches` are of the opaque faces, which come first.
+    opaque: usize,
+}
+
+impl Batches {
+    /// Takes the sections in view, each one's allocation, where its alpha-tested indices begin
+    /// and how many it has.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sections: impl Iterator<Item = (Allocation, u32, u32)> + Clone,
+    ) {
+        self.arguments.clear();
+        self.batches.clear();
+        for tested in [false, true] {
+            self.opaque = self.batches.len();
+            let from = self.opaque;
+            for (allocation, cutout, count) in sections.clone() {
+                let range = if tested { cutout..count } else { 0..cutout };
+                if range.is_empty() {
+                    continue;
+                }
+                let first = self.arguments.len() as u32;
+                self.arguments.push([
+                    range.end - range.start,
+                    1,
+                    allocation.first_index() + range.start,
+                    allocation.vertex,
+                    allocation.origin,
+                ]);
+                let (page, wide) = (allocation.page, allocation.wide);
+                match self.batches[from..].last_mut() {
+                    Some(last) if (last.page, last.wide) == (page, wide) => last.count += 1,
+                    _ => self.batches.push(Batch {
+                        page,
+                        wide,
+                        first,
+                        count: 1,
+                    }),
+                }
+            }
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.arguments);
+        if bytes.is_empty() {
+            return;
+        }
+        let size = bytes.len() as u64;
+        if self.buffer.as_ref().is_none_or(|held| held.size() < size) {
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Draws of the chunks in view"),
+                size: size + size / 2 / 4 * 4,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        queue.write_buffer(self.buffer.as_ref().expect("just made"), 0, bytes);
     }
 }
 
@@ -142,6 +212,59 @@ impl ChunkPages {
     }
     pub fn shared(&self) -> bool {
         self.shared
+    }
+    /// Whether sections can be drawn by `Batches`: their origins are found by the instance,
+    /// and the device takes that from a buffer.
+    pub fn batched(&self, device: &wgpu::Device) -> bool {
+        let features = device.features();
+        self.shared
+            && !self.origin_per_draw
+            && features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+    }
+
+    /// Draws the opaque faces of what was prepared, or the alpha-tested ones.
+    pub fn draw_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        bound: &mut Bound,
+        batches: &Batches,
+        tested: bool,
+    ) {
+        let (opaque, cutout) = batches.batches.split_at(batches.opaque);
+        let Some(buffer) = &batches.buffer else {
+            return;
+        };
+        for batch in if tested { cutout } else { opaque } {
+            self.bind(pass, bound, batch.page, batch.wide);
+            let offset = u64::from(batch.first) * size_of::<[u32; 5]>() as u64;
+            pass.multi_draw_indexed_indirect(buffer, offset, batch.count);
+        }
+    }
+
+    /// Binds a page's buffers, when they are not the ones in `bound`.
+    fn bind(&self, pass: &mut wgpu::RenderPass<'_>, bound: &mut Bound, number: u32, wide: bool) {
+        let page = self.pages[number as usize].as_ref().unwrap();
+        let origin_per_draw = self.origin_per_draw && page.shared.is_some();
+        if bound.is_none_or(|(page, _)| page != number) {
+            pass.set_vertex_buffer(0, page.vertices.slice(..page.origins));
+            if !origin_per_draw {
+                let table = if page.shared.is_some() {
+                    ORIGIN_TABLE
+                } else {
+                    ORIGIN_BYTES
+                };
+                pass.set_vertex_buffer(1, page.vertices.slice(page.origins..page.origins + table));
+            }
+        }
+        if *bound != Some((number, wide)) {
+            let format = if wide {
+                wgpu::IndexFormat::Uint32
+            } else {
+                wgpu::IndexFormat::Uint16
+            };
+            pass.set_index_buffer(page.indices.slice(..), format);
+            *bound = Some((number, wide));
+        }
     }
 
     #[cfg(test)]
@@ -260,21 +383,7 @@ impl ChunkPages {
     ) {
         let page = self.pages[allocation.page as usize].as_ref().unwrap();
         let origin_per_draw = self.origin_per_draw && page.shared.is_some();
-        if bound.is_none_or(|(page, _)| page != allocation.page) {
-            pass.set_vertex_buffer(0, page.vertices.slice(..page.origins));
-            if !origin_per_draw {
-                let table = if page.shared.is_some() {
-                    ORIGIN_TABLE
-                } else {
-                    ORIGIN_BYTES
-                };
-                pass.set_vertex_buffer(1, page.vertices.slice(page.origins..page.origins + table));
-            }
-        }
-        if *bound != Some((allocation.page, allocation.wide)) {
-            pass.set_index_buffer(page.indices.slice(..), allocation.format());
-            *bound = Some((allocation.page, allocation.wide));
-        }
+        self.bind(pass, bound, allocation.page, allocation.wide);
         let first = allocation.first_index();
         let indices = first + indices.start..first + indices.end;
         let base_vertex = allocation.vertex as i32;
