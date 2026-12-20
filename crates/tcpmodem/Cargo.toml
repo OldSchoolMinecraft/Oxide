@@ -1,8 +1,0 @@
-[package]
-name = "tcpmodem"
-description = "TCP socket multiplexing, wire-compatible with the Java TCPModem library (protocol version 1)"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]

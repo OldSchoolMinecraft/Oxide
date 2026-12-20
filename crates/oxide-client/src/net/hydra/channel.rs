@@ -1,9 +1,16 @@
-//! The Hydra channel protocol (version 1): framed messages on the one TCPModem stream the client
-//! opens after the handshake. It mirrors `ChannelProtocol.java` in the HydraProtocol plugin.
+//! The Hydra channel protocol (version 2): the messages this client and a Hydra server say to
+//! each other beside the game's own connection. It mirrors `ChannelProtocol.java` in the
+//! HydraProtocol plugin.
 //!
-//! Every frame is `u32 length` (the bytes after it, 1..=[`MAX_FRAME`]), `u8 type`, then the
-//! payload, big-endian. A string is a u16 byte length and UTF-8; a text is a u32 byte length and
-//! UTF-8. Unknown frame types are skipped, so a later server can add messages.
+//! Every message is a `u8 type` and a payload, big-endian. Each type is a channel, and how a
+//! message travels follows from how its channel is registered ([`super::transport`]): most go
+//! over the TCP connection the client opens, as frames of `u32 length` (the bytes after it,
+//! 1..=[`MAX_FRAME`]) and then the message; VOICE goes as UDP datagrams where they pass. A
+//! string is a u16 byte length and UTF-8; a text is a u32 byte length and UTF-8. Messages of
+//! unknown types are skipped, so a later server can add them.
+//!
+//! Version 1 said the same messages over a TCPModem connection, with voice on a second
+//! stream of it. This client does not speak it: offered version 1, it opens no channel.
 //!
 //! | type | name          | client → server      | server → client                          |
 //! |------|---------------|----------------------|------------------------------------------|
@@ -14,12 +21,22 @@
 //! | 0x05 | PET_STATE     | i16 x, i16 y, i16 z, i8 yaw, i8 pitch, u8 bits | i32 entity, then the same |
 //! | 0x06 | PLAYER_LIST   |                      | u16 count, count × (string name, string display name, i32 flags, i16 ping) |
 //! | 0x07 | PING          | i32 id               | i32 id                                   |
+//! | 0x08 | DATAGRAM_OFFER |                     | u64 key, u16 port                        |
+//! | 0x09 | DATAGRAM_PATH | u8 path              |                                          |
+//! | 0x0A | DATAGRAM_PROBE | u32 id (a datagram) | u32 id (a datagram)                      |
 //! | 0x10 | EMOTE_PLAY   | string id, text clip | i32 entity, i32 elapsed ms, string id, text clip |
 //! | 0x11 | EMOTE_STOP    | (empty)              | i32 entity                               |
 //! | 0x12 | EMOTE_DENIED  |                      | string id, string message                |
 //! | 0x20 | PERMISSIONS   |                      | u16 count, count × string node           |
 //! | 0x30 | VOICE_CONFIG  |                      | u8 version, u8 flags, u16 range, i32 max bitrate, u8 frame ms |
 //! | 0x31 | VOICE_STATE   | u8 flags             |                                          |
+//! | 0x32 | VOICE         | u16 seq, u8 flags, opus | i32 entity, u16 seq, u8 flags, opus   |
+//! | 0x33 | VOICE_REPORT  |                      | u16 expected, u16 received               |
+//!
+//! HELLO, WELCOME and the three DATAGRAM messages are the transport's own
+//! ([`is_transport_message`]): DATAGRAM_OFFER gives the server's UDP port and the key this
+//! client's datagrams start with, DATAGRAM_PROBE is sent there and comes straight back, and
+//! DATAGRAM_PATH tells the server whether its datagrams reach this client (1) or not (0).
 //!
 //! CLIENT_STATUS says what this client is and how it is set up; it goes out once the server has
 //! welcomed us and again whenever it changes. The server passes the flags other players may see
@@ -51,8 +68,8 @@
 //! player's voice is passed on ([`VOICE_MAY_SPEAK`]), how far a voice carries in blocks (0 for
 //! the whole world) and the most bits a second a voice may use. A server without voice chat sends
 //! none. VOICE_STATE tells the server whether this player has voice chat on
-//! ([`VOICE_LISTENING`]), so that it is sent the voices near it. The voices themselves go on a
-//! stream of their own: [`super::voice`]. Bit 3 of the status flags ([`FLAG_VOICE`]) is the
+//! ([`VOICE_LISTENING`]), so that it is sent the voices near it. The voices themselves are
+//! VOICE messages, on a realtime channel: [`super::voice`]. Bit 3 of the status flags ([`FLAG_VOICE`]) is the
 //! server's own, as [`FLAG_OXIDE`] is: that Oxide player has voice chat on.
 //!
 //! PET_STATE is where this player's pet is and what it is doing (`pet::sync::Told`): how far
@@ -90,14 +107,44 @@ pub const PLAYER_STATUS: u8 = 0x04;
 pub const PET_STATE: u8 = 0x05;
 pub const PLAYER_LIST: u8 = 0x06;
 pub const PING: u8 = 0x07;
+pub const DATAGRAM_OFFER: u8 = 0x08;
+pub const DATAGRAM_PATH: u8 = 0x09;
+pub const DATAGRAM_PROBE: u8 = 0x0A;
 pub const EMOTE_PLAY: u8 = 0x10;
 pub const EMOTE_STOP: u8 = 0x11;
 pub const EMOTE_DENIED: u8 = 0x12;
 pub const PERMISSIONS: u8 = 0x20;
 pub const VOICE_CONFIG: u8 = 0x30;
 pub const VOICE_STATE: u8 = 0x31;
+pub const VOICE: u8 = 0x32;
+pub const VOICE_REPORT: u8 = 0x33;
 
-/// The voice messages' version, in VOICE_CONFIG and the voice stream's hello.
+/// The messages [`decode`] reads: the channels a [`super::HydraChannel`] registers for the
+/// game. The two a client sends are among them so that a server saying one is caught.
+pub const DECODED: [u8; 11] = [
+    CLIENT_STATUS,
+    PLAYER_STATUS,
+    PET_STATE,
+    PLAYER_LIST,
+    PING,
+    EMOTE_PLAY,
+    EMOTE_STOP,
+    EMOTE_DENIED,
+    PERMISSIONS,
+    VOICE_CONFIG,
+    VOICE_STATE,
+];
+
+/// Whether messages of type `kind` are the transport's own, which no channel can be
+/// registered for.
+pub fn is_transport_message(kind: u8) -> bool {
+    matches!(
+        kind,
+        HELLO | WELCOME | DATAGRAM_OFFER | DATAGRAM_PATH | DATAGRAM_PROBE
+    )
+}
+
+/// The voice messages' version, in VOICE_CONFIG.
 pub const VOICE_VERSION: u8 = 1;
 /// VOICE_CONFIG's flags: the server relays voices.
 pub const VOICE_AVAILABLE: u8 = 1;
@@ -419,6 +466,33 @@ pub fn ping(id: i32) -> Vec<u8> {
     Writer::new(PING).int(id).frame()
 }
 
+/// Whether the server's datagrams reach this client, and so whether it is sent realtime
+/// messages as datagrams or over the connection.
+pub fn datagram_path(reached: bool) -> Vec<u8> {
+    Writer::new(DATAGRAM_PATH).byte(u8::from(reached)).frame()
+}
+
+/// A probe of the datagram path, to be sent as a [`datagram`]; the server sends it back.
+pub fn datagram_probe(id: u32) -> Vec<u8> {
+    Writer::new(DATAGRAM_PROBE).int(id as i32).frame()
+}
+
+/// The message in `frame` as a datagram: this client's `key`, then the frame without its
+/// length.
+pub fn datagram(key: u64, frame: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8 + frame.len().saturating_sub(4));
+    bytes.extend(key.to_be_bytes());
+    bytes.extend(frame.get(4..).unwrap_or_default());
+    bytes
+}
+
+/// A server's DATAGRAM_OFFER: this client's key and the server's UDP port.
+pub fn read_datagram_offer(frame: &Frame) -> Result<(u64, u16)> {
+    let mut body = Body(&frame.payload);
+    let key = (u64::from(body.int()? as u32) << 32) | u64::from(body.int()? as u32);
+    Ok((key, body.short()?))
+}
+
 /// Whether this player has voice chat on, and so is sent the voices near them.
 pub fn voice_state(listening: bool) -> Vec<u8> {
     Writer::new(VOICE_STATE)
@@ -508,8 +582,7 @@ pub fn decode(frame: &Frame) -> Result<Option<Event>> {
             id: body.string(MAX_EMOTE_ID)?,
             message: body.string(MAX_DENIED_MESSAGE)?,
         }),
-        WELCOME => None,
-        HELLO | CLIENT_STATUS | VOICE_STATE => {
+        CLIENT_STATUS | VOICE_STATE => {
             bail!("the server sent a client's message {}", frame.kind)
         }
         // A later server's message this client does not know.
@@ -558,6 +631,25 @@ pub mod server {
 
     pub fn welcome() -> Vec<u8> {
         Writer::new(WELCOME).frame()
+    }
+
+    /// The server's UDP port and the key the client's datagrams start with.
+    pub fn datagram_offer(key: u64, port: u16) -> Vec<u8> {
+        Writer::new(DATAGRAM_OFFER)
+            .int((key >> 32) as i32)
+            .int(key as i32)
+            .short(port)
+            .frame()
+    }
+
+    /// Whether a client's DATAGRAM_PATH says the server's datagrams reach it.
+    pub fn read_datagram_path(frame: &Frame) -> Result<bool> {
+        ensure!(
+            frame.kind == DATAGRAM_PATH,
+            "expected DATAGRAM_PATH, got {}",
+            frame.kind
+        );
+        Ok(Body(&frame.payload).byte()? == 1)
     }
 
     pub fn emote_played(entity: i32, elapsed_ms: i32, id: &str, clip: &str) -> Result<Vec<u8>> {

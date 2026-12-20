@@ -169,7 +169,7 @@ pub enum Packet {
     Respawn(Option<i8>),
     Chat(String),
     Disconnect(String),
-    /// Hydra Protocol Packet252EstablishChannel: open the TCPModem side channel at host:port
+    /// Hydra Protocol Packet252EstablishChannel: open the side channel (`crate::hydra`) at host:port
     /// and present `token` there, which tells the server which player the channel belongs to.
     /// Sent by a Hydra server that saw [`HYDRA_LOGIN_DIMENSION`] in our Packet1Login. The port
     /// is the raw Java int; the channel code validates it. The browser build ignores it.
@@ -978,7 +978,7 @@ pub fn handshake(username: &str) -> Result<Vec<u8>> {
 }
 
 /// The dimension byte Oxide sends in its Packet1Login: bits `00 00 01 01`. It tells a Hydra
-/// Protocol server that this client supports the TCPModem side channel; vanilla servers read the
+/// Protocol server that this client supports the side channel (`crate::hydra`); vanilla servers read the
 /// byte and ignore it.
 pub const HYDRA_LOGIN_DIMENSION: i8 = 0b0000_0101;
 /// Longest host, in UTF-16 units, that Packet252EstablishChannel may carry.

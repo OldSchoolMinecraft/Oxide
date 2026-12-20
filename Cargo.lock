@@ -2014,7 +2014,6 @@ dependencies = [
  "ring",
  "rodio",
  "serde_json",
- "tcpmodem",
  "ureq",
  "url",
  "wasm-bindgen",
@@ -2740,10 +2739,6 @@ dependencies = [
  "quote",
  "syn 3.0.9",
 ]
-
-[[package]]
-name = "tcpmodem"
-version = "1.2.0"
 
 [[package]]
 name = "tempfile"

@@ -36,8 +36,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # SHA-256 of the downloaded default textures; already built for rustls.
 ring = "0.17"
 arboard = { version = "3.7.0", default-features = false }
-# Hydra Protocol side channel: TCP multiplexing, wire-compatible with the Java TCPModem.
-tcpmodem = { path = "../tcpmodem" }
 # Lua mods (src/modding): the Luau VM, built from source, so a C++ compiler is needed.
 # No `luau-jit`: mods are untrusted and the interpreter is the sandbox. Native only.
 mlua = { version = "=0.12.3", default-features = false, features = ["luau"] }

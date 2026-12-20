@@ -3785,32 +3785,35 @@ fn alpha_server_roundtrip() -> Result<()> {
 #[test]
 fn hydra_channel_rejects_bad_offers() {
     let channel = crate::hydra::HydraChannel::default();
+    // Version 1 was the channel on a TCPModem stream, which this client no longer speaks.
+    for version in [0, 1, 3] {
+        assert!(
+            channel.establish("127.0.0.1", 25570, version, "t").is_err(),
+            "version {version}"
+        );
+    }
+    assert!(channel.establish("127.0.0.1", 0, 2, "t").is_err(), "port 0");
     assert!(
-        channel.establish("127.0.0.1", 25570, 2, "t").is_err(),
-        "version"
-    );
-    assert!(channel.establish("127.0.0.1", 0, 1, "t").is_err(), "port 0");
-    assert!(
-        channel.establish("127.0.0.1", 70_000, 1, "t").is_err(),
+        channel.establish("127.0.0.1", 70_000, 2, "t").is_err(),
         "port range"
     );
-    assert!(channel.establish("", 25570, 1, "t").is_err(), "empty host");
+    assert!(channel.establish("", 25570, 2, "t").is_err(), "empty host");
     assert!(
-        channel.establish("127.0.0.1", 25570, 1, "").is_err(),
+        channel.establish("127.0.0.1", 25570, 2, "").is_err(),
         "empty token"
     );
     assert!(
         channel
-            .establish("127.0.0.1", 25570, 1, &"t".repeat(65))
+            .establish("127.0.0.1", 25570, 2, &"t".repeat(65))
             .is_err(),
         "long token"
     );
     channel.close();
     assert!(
-        channel.establish("127.0.0.1", 25570, 1, "t").is_err(),
+        channel.establish("127.0.0.1", 25570, 2, "t").is_err(),
         "closed"
     );
-    assert!(channel.multiplexer().is_none());
+    assert!(!channel.is_open());
     assert!(!channel.send(crate::hydra::channel::emote_stop()));
 }
 
@@ -3835,24 +3838,16 @@ fn built_in_emote(id: &str) -> Arc<crate::emote::Clip> {
         .clone()
 }
 
-/// The HydraProtocol plugin's side of the channel, as `ConnectionListener` runs it: accept the
-/// client's stream, check its HELLO, welcome it.
-fn accept_hydra_client(
-    listener: &TcpListener,
-    token: &str,
-) -> Result<(tcpmodem::Multiplexer, tcpmodem::VirtualStream)> {
+/// The HydraProtocol plugin's side of the channel, as `NetServer` runs it: accept the client's
+/// connection, check its HELLO, welcome it. No UDP port is offered, so everything is on TCP.
+fn accept_hydra_client(listener: &TcpListener, token: &str) -> Result<TcpStream> {
     use crate::hydra::channel;
-    let (socket, _) = listener.accept()?;
-    let mux = tcpmodem::Multiplexer::new(socket)?;
-    let stream = mux
-        .accept_stream_timeout(Duration::from_secs(5))?
-        .context("the client opened no stream")?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let (stream, _) = listener.accept()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let hello = channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no HELLO")?;
     ensure!(channel::server::read_hello(&hello)? == token, "wrong token");
     (&stream).write_all(&channel::server::welcome())?;
-    (&stream).flush()?;
-    Ok((mux, stream))
+    Ok(stream)
 }
 
 /// A Hydra server sees the login's dimension marker and offers the channel before its own
@@ -3898,11 +3893,11 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             dimension == protocol::HYDRA_LOGIN_DIMENSION,
             "marker {dimension}"
         );
-        let mut bytes = protocol::establish_channel("127.0.0.1", channel_port, 1, "tok-1")?;
+        let mut bytes = protocol::establish_channel("127.0.0.1", channel_port, 2, "tok-1")?;
         bytes.extend(protocol::establish_channel(
             "127.0.0.1",
             channel_port,
-            1,
+            2,
             "tok-2",
         )?);
         bytes.push(1); // login: entity id, unused string, seed, dimension
@@ -3912,7 +3907,7 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         bytes.push(0);
         peer.write_all(&bytes)?;
 
-        let (mux, stream) = accept_hydra_client(&channel_listener, "tok-1")?;
+        let stream = accept_hydra_client(&channel_listener, "tok-1")?;
         // The client says what it is, that its player walks classic and which pet they have.
         let frame =
             channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no CLIENT_STATUS")?;
@@ -3963,11 +3958,20 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
         channel_listener.set_nonblocking(true)?;
         ensure!(channel_listener.accept().is_err(), "second offer was used");
         // The client closes the channel when the game connection goes away.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while mux.is_open() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
+        match (&stream).read(&mut [0; 16]) {
+            Ok(0) => {}
+            Ok(_) => bail!("the client said more than was expected"),
+            // Five seconds without an end; any other error is the connection's end.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                bail!("channel outlived the game connection")
+            }
+            Err(_) => {}
         }
-        ensure!(!mux.is_open(), "channel outlived the game connection");
         Ok((played, statuses, pet_told))
     });
     let connection = Connection::connect(
@@ -4104,30 +4108,70 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
     Ok(())
 }
 
-/// A server that does not know the token closes the stream: no channel, and nothing is sent.
+/// A server that does not know the token closes the connection: no channel, and nothing is sent.
 #[test]
 fn hydra_channel_refused_token_stays_closed() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = i32::from(listener.local_addr()?.port());
     let channel = crate::hydra::HydraChannel::default();
-    channel.establish("127.0.0.1", port, 1, "stale")?;
-    let (socket, _) = listener.accept()?;
-    let mux = tcpmodem::Multiplexer::new(socket)?;
-    let stream = mux
-        .accept_stream_timeout(Duration::from_secs(5))?
-        .context("no stream")?;
-    let mut hello = Vec::new();
-    stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let frame = crate::hydra::channel::read_frame(&mut &stream, 1024)?.context("no HELLO")?;
-    hello.extend(frame.payload);
-    stream.close();
-    mux.close();
+    channel.establish("127.0.0.1", port, 2, "stale")?;
+    let (stream, _) = listener.accept()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let hello = crate::hydra::channel::read_frame(&mut &stream, 1024)?.context("no HELLO")?;
+    drop(stream);
     thread::sleep(Duration::from_millis(300));
     assert!(!channel.is_open());
     assert!(!channel.send(crate::hydra::channel::emote_stop()));
     assert!(channel.take_events().is_empty());
-    assert_eq!(&hello[2..], b"stale");
+    assert_eq!(&hello.payload[2..], b"stale");
     channel.close();
+    Ok(())
+}
+
+/// A feature's own channel shares the connection with the game's messages, and a server's PING
+/// is answered on the network thread, whatever the game is doing.
+#[test]
+fn hydra_channel_carries_a_features_own_channel() -> Result<()> {
+    use crate::hydra::{channel, transport::Delivery};
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = i32::from(listener.local_addr()?.port());
+    let hydra = crate::hydra::HydraChannel::default();
+    assert!(
+        hydra
+            .channels()
+            .register(channel::PING, Delivery::Reliable, 8, |_| Ok(()))
+            .is_err(),
+        "the game's own messages are registered already"
+    );
+    let (got, heard) = std::sync::mpsc::channel();
+    hydra
+        .channels()
+        .register(0x71, Delivery::Realtime, 8, move |frame| {
+            let _ = got.send(frame.payload.clone());
+            Ok(())
+        })?;
+    assert!(!hydra.send_realtime(vec![0, 0, 0, 2, 0x71, 1]), "not open");
+    hydra.establish("127.0.0.1", port, 2, "tok")?;
+    let stream = accept_hydra_client(&listener, "tok")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !hydra.is_open() {
+        ensure!(Instant::now() < deadline, "Hydra channel never opened");
+        thread::sleep(Duration::from_millis(10));
+    }
+    (&stream).write_all(&[0, 0, 0, 2, 0x71, 9])?;
+    (&stream).write_all(&channel::ping(77))?;
+    assert_eq!(heard.recv_timeout(Duration::from_secs(5))?, [9]);
+    let pong = channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no PING")?;
+    assert_eq!(
+        (pong.kind, pong.payload),
+        (channel::PING, vec![0, 0, 0, 77])
+    );
+    // With no UDP port offered, the feature's realtime messages travel on the connection.
+    assert!(hydra.send_realtime(vec![0, 0, 0, 2, 0x71, 1]));
+    let sent = channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no message")?;
+    assert_eq!((sent.kind, sent.payload), (0x71, vec![1]));
+    hydra.close();
+    assert!(!hydra.is_open());
     Ok(())
 }
 

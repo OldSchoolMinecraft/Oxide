@@ -1,36 +1,42 @@
-//! The Hydra Protocol side channel: a TCPModem connection the server offers with
+//! The Hydra Protocol side channel: a connection of its own that the server offers with
 //! Packet252EstablishChannel after it sees `protocol::HYDRA_LOGIN_DIMENSION` in our login.
 //!
-//! Connecting (DNS, TCP, TCPModem handshake, the channel's HELLO) runs on its own thread so
-//! neither the game nor the packet reader waits on it. Once open, a reader thread queues what the
-//! server says ([`Event`]) for the game to take each frame, and a writer thread sends what the game
-//! queues, so the game thread never blocks on the network. The channel lives as long as the game
-//! [`super::network`] connection that offered it; a failure is logged and never disconnects the
-//! game. The messages themselves are in [`channel`]; the permission nodes the server sends this
-//! player are checked with [`Permissions`].
+//! Three layers, each knowing nothing of the one above:
+//!
+//! - [`transport`]: the network. Messages travel on channels, each registered once with how
+//!   it must be delivered: reliably (TCP), or in real time (UDP where it passes, TCP where it
+//!   does not).
+//! - [`channel`] and [`voice`]: what the messages say.
+//! - [`HydraChannel`], here: the game's side. It registers the game's channels, queues what
+//!   the server says ([`Event`]) for the game to take each frame, and sends what the game
+//!   says.
+//!
+//! Connecting (DNS, TCP, the channel's HELLO) runs on its own thread, so neither the game nor
+//! the packet reader waits on it; once welcomed, that thread reads the connection, and what
+//! the game sends is queued for a writer thread, so the game thread never blocks on the
+//! network. The channel lives as long as the game [`super::network`] connection that offered
+//! it; a failure is logged and never disconnects the game. The permission nodes the server
+//! sends this player are checked with [`Permissions`].
 
 pub mod channel;
 mod permissions;
+pub mod transport;
 pub mod voice;
 
 use std::{
     collections::VecDeque,
-    io::{BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
     },
     thread,
-    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use tcpmodem::{Multiplexer, VirtualStream};
 
 pub use channel::{ClientStatus, Event, VoiceConfig};
 pub use permissions::Permissions;
+use transport::{Channels, Delivery, Link};
 
 use crate::protocol::HYDRA_CHANNEL_HOST_LIMIT;
 
@@ -38,14 +44,9 @@ use crate::protocol::HYDRA_CHANNEL_HOST_LIMIT;
 pub const CLIENT_NAME: &str = "Oxide";
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Channel protocol versions this client speaks; the TCPModem wire protocol is version 1.
-pub const SUPPORTED_PROTOCOL_VERSIONS: std::ops::RangeInclusive<i32> = 1..=1;
+/// Channel protocol versions this client speaks. Version 1 ran over TCPModem and is gone.
+pub const SUPPORTED_PROTOCOL_VERSIONS: std::ops::RangeInclusive<i32> = 2..=2;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the server has to accept our token.
-const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
-/// Messages waiting for the writer; past this, new ones are dropped rather than block the game.
-const OUTGOING_LIMIT: usize = 64;
 /// Events waiting for the game; past this, the oldest go.
 const EVENT_LIMIT: usize = 1024;
 
@@ -80,15 +81,10 @@ impl From<ClientStatus<'_>> for Told {
     }
 }
 
-struct Open {
-    mux: Arc<Multiplexer>,
-    outgoing: SyncSender<Vec<u8>>,
-}
-
 enum Slot {
     Idle,
     Connecting,
-    Open(Open),
+    Open(Link),
     Failed,
 }
 
@@ -99,6 +95,8 @@ struct Shared {
     status: Mutex<Option<Told>>,
     closed: AtomicBool,
     events: Mutex<VecDeque<Event>>,
+    /// The channels the server may speak on: the game's own, and any a feature adds.
+    channels: Arc<Channels>,
 }
 
 /// One connection's side channel. Clones share it.
@@ -109,14 +107,55 @@ pub struct HydraChannel {
 
 impl Default for HydraChannel {
     fn default() -> Self {
-        Self {
-            shared: Arc::new(Shared {
+        let shared = Arc::new_cyclic(|shared: &Weak<Shared>| {
+            let channels = Channels::default();
+            for kind in channel::DECODED {
+                let shared = shared.clone();
+                channels
+                    .register(
+                        kind,
+                        Delivery::Reliable,
+                        channel::MAX_FRAME - 1,
+                        move |frame| match shared.upgrade() {
+                            Some(shared) => shared.heard(frame),
+                            None => Ok(()),
+                        },
+                    )
+                    .expect("the game's channels are distinct");
+            }
+            Shared {
                 slot: Mutex::new(Slot::Idle),
                 status: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 events: Mutex::new(VecDeque::new()),
-            }),
+                channels: Arc::new(channels),
+            }
+        });
+        Self { shared }
+    }
+}
+
+impl Shared {
+    /// One of the game's messages from the server, on the connection's reader thread: queued
+    /// as an [`Event`] for the game.
+    fn heard(&self, frame: &channel::Frame) -> Result<()> {
+        match channel::decode(frame)? {
+            // Answered here, so that the time the server measures is the network's.
+            Some(Event::Ping(id)) => {
+                if let Slot::Open(link) = &*lock(&self.slot) {
+                    link.send(channel::ping(id));
+                }
+            }
+            Some(event) => {
+                let mut events = lock(&self.events);
+                if events.len() >= EVENT_LIMIT {
+                    events.pop_front();
+                }
+                events.push_back(event);
+            }
+            None => {}
         }
+        Ok(())
     }
 }
 
@@ -166,26 +205,29 @@ impl HydraChannel {
         thread::Builder::new()
             .name("hydra-channel".into())
             .spawn(move || {
-                let result = open(&host, port).and_then(|mux| start(mux, &token, &shared));
+                let result = Link::connect(&host, port, &token, shared.channels.clone());
                 let mut slot = lock(&shared.slot);
                 match result {
-                    Ok(open) if !shared.closed.load(Ordering::Acquire) => {
+                    Ok((link, incoming)) if !shared.closed.load(Ordering::Acquire) => {
                         println!("Hydra channel open to {host}:{port}");
                         // The status the game set while we were connecting; if it cannot be
                         // queued it is forgotten, so the game's next `set_status` sends it.
                         let mut status = lock(&shared.status);
                         if let Some(current) = &*status
-                            && !send_status(&open, current.status())
+                            && !send_status(&link, current.status())
                         {
                             *status = None;
                         }
                         drop(status);
-                        *slot = Slot::Open(open);
+                        *slot = Slot::Open(link.clone());
+                        drop(slot);
+                        // This thread is the connection's reader from here until it ends.
+                        link.serve(incoming);
                     }
                     // The game connection ended while we were connecting.
-                    Ok(open) => {
+                    Ok((link, _)) => {
                         drop(slot);
-                        open.mux.close();
+                        link.close();
                     }
                     Err(error) => {
                         eprintln!("Hydra channel to {host}:{port} failed: {error:#}");
@@ -197,10 +239,10 @@ impl HydraChannel {
         Ok(())
     }
 
-    /// The open channel's multiplexer, once connected and welcomed.
-    pub fn multiplexer(&self) -> Option<Arc<Multiplexer>> {
+    /// The open connection, once connected and welcomed.
+    fn link(&self) -> Option<Link> {
         match &*lock(&self.shared.slot) {
-            Slot::Open(open) if open.mux.is_open() => Some(open.mux.clone()),
+            Slot::Open(link) if link.is_open() => Some(link.clone()),
             _ => None,
         }
     }
@@ -210,39 +252,44 @@ impl HydraChannel {
         Arc::as_ptr(&self.shared) as usize
     }
 
-    /// Opens voice chat's own stream ([`voice`]) beside the channel's, once the channel is open;
-    /// each voice heard is handed to `heard` on the stream's reader thread.
+    /// The channels the server may speak on. The game's own messages are registered already;
+    /// a feature with messages of its own registers a channel for each, saying how it must
+    /// travel, and sends on it with [`HydraChannel::send`] or
+    /// [`HydraChannel::send_realtime`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn channels(&self) -> &Arc<Channels> {
+        &self.shared.channels
+    }
+
+    /// Opens voice chat ([`voice`]) on the channel, once it is open; each voice heard is
+    /// handed to `heard` on a network thread.
     pub fn open_voice(
         &self,
         heard: impl FnMut(voice::Heard) + Send + 'static,
     ) -> Result<voice::VoiceLink> {
-        let mux = self
-            .multiplexer()
-            .context("the Hydra channel is not open")?;
-        voice::VoiceLink::open(&mux, heard)
+        let link = self.link().context("the Hydra channel is not open")?;
+        voice::VoiceLink::open(link, self.shared.channels.clone(), heard)
     }
 
     /// Whether the channel is connected and the server accepted us.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_open(&self) -> bool {
-        matches!(&*lock(&self.shared.slot), Slot::Open(open) if open.mux.is_open())
+        self.link().is_some()
     }
 
-    /// Queues a frame from [`channel`] for the server. Never blocks; false when there is no open
-    /// channel or the writer has fallen behind.
+    /// Queues a frame from [`channel`] for the server, on a reliable channel. Never blocks;
+    /// false when there is no open channel or the writer has fallen behind.
     pub fn send(&self, frame: Vec<u8>) -> bool {
-        let slot = lock(&self.shared.slot);
-        let Slot::Open(open) = &*slot else {
-            return false;
-        };
-        match open.outgoing.try_send(frame) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => {
-                eprintln!("Hydra channel is backed up; a message was dropped");
-                false
-            }
-            Err(TrySendError::Disconnected(_)) => false,
+        match &*lock(&self.shared.slot) {
+            Slot::Open(link) => link.send(frame),
+            _ => false,
         }
+    }
+
+    /// Sends a frame of a realtime channel: at once or not at all. See
+    /// [`Link::send_realtime`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn send_realtime(&self, frame: Vec<u8>) -> bool {
+        self.link().is_some_and(|link| link.send_realtime(frame))
     }
 
     /// Tells the server what this client is and how it is set up: as soon as the channel opens,
@@ -266,132 +313,24 @@ impl HydraChannel {
         lock(&self.shared.events).drain(..).collect()
     }
 
-    /// Closes the channel without blocking the caller (TCPModem waits up to a second for the
-    /// peer to acknowledge). Further offers are refused.
+    /// Closes the channel at once, without blocking the caller. Further offers are refused.
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
         let previous = std::mem::replace(&mut *lock(&self.shared.slot), Slot::Failed);
-        if let Slot::Open(open) = previous {
-            let _ = thread::Builder::new()
-                .name("hydra-channel-close".into())
-                .spawn(move || open.mux.close());
+        if let Slot::Open(link) = previous {
+            link.close();
         }
     }
 }
 
 /// Queues a CLIENT_STATUS on an open channel; false when the writer is backed up or gone.
-fn send_status(open: &Open, status: ClientStatus<'_>) -> bool {
+fn send_status(link: &Link, status: ClientStatus<'_>) -> bool {
     match channel::client_status(CLIENT_NAME, CLIENT_VERSION, status) {
-        Ok(frame) => open.outgoing.try_send(frame).is_ok(),
+        Ok(frame) => link.send(frame),
         Err(error) => {
             eprintln!("Hydra channel: the client status is not sent: {error:#}");
             // Trying again would fail the same way.
             true
         }
     }
-}
-
-fn open(host: &str, port: u16) -> Result<Multiplexer> {
-    let mut last_error = None;
-    for address in (host, port)
-        .to_socket_addrs()
-        .with_context(|| format!("Cannot resolve {host}"))?
-    {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-            Ok(socket) => {
-                return Multiplexer::new(socket).context("TCPModem handshake failed");
-            }
-            Err(error) => last_error = Some(error),
-        }
-    }
-    match last_error {
-        Some(error) => Err(error).context("Cannot connect"),
-        None => bail!("{host} has no addresses"),
-    }
-}
-
-/// `Read` for a stream the reader thread shares with the writer.
-struct Incoming(Arc<VirtualStream>);
-
-impl Read for Incoming {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        (&*self.0).read(buf)
-    }
-}
-
-/// Opens the protocol's stream, presents the token and, once welcomed, starts the reader and
-/// writer threads.
-fn start(mux: Multiplexer, token: &str, shared: &Arc<Shared>) -> Result<Open> {
-    let mux = Arc::new(mux);
-    let stream = Arc::new(
-        mux.create_stream()
-            .context("Cannot open the channel stream")?,
-    );
-    stream.set_read_timeout(Some(WELCOME_TIMEOUT));
-    (&*stream).write_all(&channel::hello(token)?)?;
-    (&*stream).flush()?;
-    let mut incoming = BufReader::new(Incoming(stream.clone()));
-    match channel::read_frame(&mut incoming, channel::MAX_WELCOME_FRAME) {
-        Ok(Some(frame)) if frame.kind == channel::WELCOME => {}
-        Ok(Some(frame)) => bail!("expected WELCOME, got message {}", frame.kind),
-        Ok(None) => bail!("the server refused our token"),
-        Err(error) => return Err(error).context("the server refused our token"),
-    }
-    stream.set_read_timeout(None);
-
-    let (outgoing, queued) = mpsc::sync_channel::<Vec<u8>>(OUTGOING_LIMIT);
-    let reader_shared = shared.clone();
-    let reader_mux = mux.clone();
-    let answers = outgoing.clone();
-    thread::Builder::new()
-        .name("hydra-reader".into())
-        .spawn(move || {
-            loop {
-                let frame = match channel::read_frame(&mut incoming, channel::MAX_FRAME) {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => break,
-                    Err(error) => {
-                        if reader_mux.is_open() && !reader_shared.closed.load(Ordering::Acquire) {
-                            eprintln!("Hydra channel read failed: {error}");
-                        }
-                        break;
-                    }
-                };
-                match channel::decode(&frame) {
-                    // Answered here, so that the time the server measures is the network's.
-                    Ok(Some(Event::Ping(id))) => {
-                        let _ = answers.try_send(channel::ping(id));
-                    }
-                    Ok(Some(event)) => {
-                        let mut events = lock(&reader_shared.events);
-                        if events.len() >= EVENT_LIMIT {
-                            events.pop_front();
-                        }
-                        events.push_back(event);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        eprintln!("Hydra channel: bad message from the server: {error:#}");
-                        break;
-                    }
-                }
-            }
-            // The server hung up or broke the protocol: this channel is done.
-            reader_mux.close();
-        })
-        .context("Could not start the Hydra reader thread")?;
-
-    let writer_stream = stream;
-    thread::Builder::new()
-        .name("hydra-writer".into())
-        .spawn(move || {
-            for frame in queued {
-                let mut out = &*writer_stream;
-                if out.write_all(&frame).and_then(|()| out.flush()).is_err() {
-                    break;
-                }
-            }
-        })
-        .context("Could not start the Hydra writer thread")?;
-    Ok(Open { mux, outgoing })
 }

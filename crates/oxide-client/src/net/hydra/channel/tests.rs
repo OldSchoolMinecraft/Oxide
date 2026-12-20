@@ -488,3 +488,54 @@ fn builtin_emote_fingerprints() {
         println!("{} {}", emote_fingerprint(&clip.source), clip.id);
     }
 }
+
+/// The transport's and voice chat's messages, byte for byte as the plugin's
+/// `golden/wire-format.txt` records them (`datagram.*` and `voice.*` there).
+#[test]
+fn transport_messages_match_the_plugin() -> Result<()> {
+    use crate::hydra::voice;
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+    const KEY: u64 = 0x0102_0304_0506_0708;
+    let offer = server::datagram_offer(KEY, 25569);
+    assert_eq!(hex(&offer), "0000000b08010203040506070863e1");
+    assert_eq!(hex(&datagram_path(true)), "000000020901");
+    assert_eq!(hex(&datagram_path(false)), "000000020900");
+    // As datagrams: the key, then the message without its length.
+    assert_eq!(
+        hex(&datagram(KEY, &datagram_probe(7))),
+        "01020304050607080a00000007"
+    );
+    let said = voice::frame(300, voice::FRAME_END, &[1, 2, 3])?;
+    assert_eq!(hex(&said), "0000000732012c01010203");
+    assert_eq!(
+        hex(&datagram(u64::MAX - 1, &said)),
+        "fffffffffffffffe32012c01010203"
+    );
+    assert_eq!(
+        hex(&voice::server::heard(0x0A0B_0C0D, 300, 1, &[4, 5, 6, 7])),
+        "0000000c320a0b0c0d012c0104050607"
+    );
+    assert_eq!(hex(&voice::server::report(100, 93)), "00000005330064005d");
+
+    let offer = read_frame(&mut &offer[..], MAX_FRAME)?.expect("a frame");
+    assert_eq!(read_datagram_offer(&offer)?, (KEY, 25569));
+    let short = Frame {
+        kind: DATAGRAM_OFFER,
+        payload: vec![0; 9],
+    };
+    assert!(read_datagram_offer(&short).is_err());
+    for kind in [
+        HELLO,
+        WELCOME,
+        DATAGRAM_OFFER,
+        DATAGRAM_PATH,
+        DATAGRAM_PROBE,
+    ] {
+        assert!(is_transport_message(kind));
+        assert!(!DECODED.contains(&kind));
+    }
+    assert!(!is_transport_message(voice::frame(1, 0, &[1])?[4]));
+    Ok(())
+}

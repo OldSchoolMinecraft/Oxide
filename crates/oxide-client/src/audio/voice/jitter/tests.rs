@@ -139,6 +139,23 @@ fn late_and_repeated_frames_are_dropped() {
     assert_eq!(jitter.stats.played, 4);
 }
 
+/// Datagrams may overtake one another: frames play by their number, not as they came.
+#[test]
+fn frames_that_come_out_of_order_play_in_order() {
+    let packets = packets();
+    let mut jitter = Jitter::new().unwrap();
+    let start = Instant::now();
+    for seq in [0_u16, 2, 1, 4, 3] {
+        jitter.push(seq, seq == 4, &packets[usize::from(seq)], start);
+    }
+    play(&mut jitter, start, 10);
+    assert_eq!(jitter.stats.played, 5);
+    assert_eq!(
+        jitter.stats.late + jitter.stats.concealed + jitter.stats.recovered,
+        0
+    );
+}
+
 #[test]
 fn sequence_numbers_wrap() {
     let packets = packets();
