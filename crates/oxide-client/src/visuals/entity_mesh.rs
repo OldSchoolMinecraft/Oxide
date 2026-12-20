@@ -788,25 +788,29 @@ pub fn build_visible_world(
     let frustum = crate::render_scene::Frustum::new(
         camera.relative_matrix(size.0 as f32 / size.1.max(1) as f32),
     );
-    let mut visible = 0;
-    let filtered = entities.tracked.values().filter(|entity| {
-        let keep = entity.byte(0) & 0x20 == 0
-            && entity.item_group != crate::entities::ItemGroup::Joined
-            && in_render_range(entity, entity.transform(now).0, origin, distance_times)
-            && frustum.contains(visibility_bounds(entity, now, origin));
-        visible += usize::from(keep);
-        keep
-    });
-    let mut mesh = build_filtered_into(
-        spare(),
-        filtered,
-        now,
-        time,
-        terrain,
-        origin,
-        camera.forward(),
-        appearances,
-    );
+    let in_view: Vec<&Entity> = (entities.tracked.values())
+        .filter(|entity| {
+            entity.byte(0) & 0x20 == 0
+                && entity.item_group != crate::entities::ItemGroup::Joined
+                && in_render_range(entity, entity.transform(now).0, origin, distance_times)
+                && frustum.contains(visibility_bounds(entity, now, origin))
+        })
+        .collect();
+    let visible = in_view.len();
+    let view = camera.forward();
+    let build = |mesh, part: &[&Entity]| {
+        let part = part.iter().copied();
+        build_filtered_into(mesh, part, now, time, terrain, origin, view, appearances)
+    };
+    // A plain mob reads no player's look.
+    let plain_build = |mesh, part: &[&Entity]| {
+        let part = part.iter().copied();
+        build_filtered_into(mesh, part, now, time, terrain, origin, view, None)
+    };
+    let mut mesh = match crew::crew().filter(|_| visible >= CROWD) {
+        Some(crew) => build_crowd(crew, &in_view, &build, &plain_build),
+        None => build(spare(), &in_view),
+    };
     append_pickups(&mut mesh, entities, now, terrain, origin, camera.forward());
     if let Some(terrain) = terrain {
         crate::spawners::append(&mut mesh, terrain, now, origin);
@@ -816,6 +820,93 @@ pub fn build_visible_world(
     }
     (mesh, visible)
 }
+
+/// So many entities in view or more are built by a crew of threads (`crew`).
+const CROWD: usize = 32;
+
+/// A game's own mob, built from what it is alone: no global state of the game's is read or
+/// changed for it, so it can be built on any thread. A player's look, a pet's texture layer, an
+/// emote's models and an arrow's kept shape are all looked up or kept, and are not.
+fn plain(entity: &Entity) -> bool {
+    matches!(entity.kind, Kind::Mob(50..=57 | 90..=95)) && entity.emote.is_none()
+}
+
+/// The entities a thread of the crew is given, which are `plain`.
+struct Plain<'a>(&'a [&'a Entity]);
+// SAFETY: what is not `Sync` of an `Entity` is its arrow's kept shape, which is never touched
+// for a plain one.
+unsafe impl Sync for Plain<'_> {}
+unsafe impl Send for Plain<'_> {}
+
+/// `build` of the entities in view, a stretch of them to each thread of the crew where it is
+/// all plain, the rest on this one in order; joined in order.
+fn build_crowd(
+    crew: &crew::Crew,
+    in_view: &[&Entity],
+    build: &dyn Fn(Mesh, &[&Entity]) -> Mesh,
+    plain_build: &(dyn Fn(Mesh, &[&Entity]) -> Mesh + Sync),
+) -> Mesh {
+    thread_local! {
+        /// The stretches' meshes, emptied, kept for their room: grown from nothing each frame
+        /// they cost more than the vertices in them (`recycle`).
+        static PARTS: std::cell::RefCell<Vec<Mesh>> = std::cell::RefCell::default();
+    }
+    let parts = crew.size() + 1;
+    let length = in_view.len().div_ceil(parts);
+    let stretches: Vec<&[&Entity]> = in_view.chunks(length).collect();
+    // The crew takes those of the first stretches it can; the last is this thread's.
+    let given = (stretches.len() - 1).min(crew.size());
+    let mine: Vec<bool> = (stretches.iter().enumerate())
+        .map(|(at, part)| at >= given || !part.iter().all(|e| plain(e)))
+        .collect();
+    let shared: Vec<Plain<'_>> = stretches.iter().map(|part| Plain(part)).collect();
+    let mut kept = PARTS.with(|parts| std::mem::take(&mut *parts.borrow_mut()));
+    kept.resize_with(stretches.len(), Mesh::default);
+    let room: Vec<std::sync::Mutex<Option<Mesh>>> = (kept.drain(..))
+        .map(|mesh| std::sync::Mutex::new(Some(mesh)))
+        .collect();
+    let take = |at: usize| {
+        let mut held = room[at].lock().unwrap_or_else(|e| e.into_inner());
+        held.take().unwrap_or_default()
+    };
+    let (shared, mine, take) = (&shared, &mine, &take);
+    let mut built: Vec<Option<Mesh>> = (0..stretches.len()).map(|_| None).collect();
+    let mut own = Vec::new();
+    let theirs = crew.run(
+        given,
+        &|at| (!mine[at]).then(|| plain_build(take(at), shared[at].0)),
+        || {
+            for (at, part) in stretches.iter().enumerate() {
+                if mine[at] {
+                    own.push((at, build(take(at), part)));
+                }
+            }
+        },
+    );
+    for (at, mesh) in theirs.into_iter().enumerate() {
+        built[at] = mesh;
+    }
+    for (at, mesh) in own {
+        built[at] = Some(mesh);
+    }
+    let mut mesh = spare();
+    let (vertices, indices) = built.iter().flatten().fold((0, 0), |(v, i), part| {
+        (v + part.vertices.len(), i + part.indices.len())
+    });
+    mesh.vertices.reserve(vertices);
+    mesh.indices.reserve(indices);
+    for part in built.iter_mut().flatten() {
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.extend_from_slice(&part.vertices);
+        mesh.indices.extend(part.indices.iter().map(|i| i + base));
+        part.vertices.clear();
+        part.indices.clear();
+    }
+    PARTS.with(|parts| *parts.borrow_mut() = built.into_iter().flatten().collect());
+    mesh
+}
+
+mod crew;
 
 thread_local! {
     /// The buffers of the last world's worth of entities drawn, emptied (`recycle`).
