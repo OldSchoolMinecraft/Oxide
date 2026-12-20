@@ -362,6 +362,8 @@ pub enum Event {
     /// The player's own emote, by its id.
     EmoteStarted(String),
     EmoteEnded(String),
+    /// What happened to a block or an item of a mod's in the singleplayer world.
+    World(crate::content::WorldEvent),
     /// What a mod told the others (`oxide.events.emit`): `name` begins with its id.
     Message {
         name: String,
@@ -387,13 +389,20 @@ impl Event {
             Self::EntityRemoved(_) => "entity_removed",
             Self::EmoteStarted(_) => "emote_started",
             Self::EmoteEnded(_) => "emote_ended",
+            Self::World(event) => match event {
+                crate::content::WorldEvent::Ticked { .. } => "block_ticked",
+                crate::content::WorldEvent::Broken { .. } => "block_broken",
+                crate::content::WorldEvent::Used { .. } => "block_used",
+                crate::content::WorldEvent::ItemUsed { .. } => "item_used",
+                crate::content::WorldEvent::Arrived { .. } => "arrived",
+            },
             Self::Message { name, .. } => name,
         }
     }
 }
 
 /// The names `oxide.events.on` accepts.
-pub const EVENTS: [&str; 15] = [
+pub const EVENTS: [&str; 20] = [
     "tick",
     "frame",
     "join",
@@ -409,6 +418,11 @@ pub const EVENTS: [&str; 15] = [
     "entity_removed",
     "emote_started",
     "emote_ended",
+    "block_ticked",
+    "block_broken",
+    "block_used",
+    "item_used",
+    "arrived",
 ];
 
 /// A change a mod asked for. The game applies them in one place, after the callbacks return.
@@ -428,6 +442,8 @@ pub enum ModCommand {
     Emote(EmoteRequest),
     /// The other mods are to be told something: the event's full name, and its data.
     Emit(String, serde_json::Value),
+    /// Something asked of the singleplayer world.
+    World(crate::content::WorldOrder),
 }
 
 /// One of the game's sounds a mod asked to be played (`oxide.audio.play`).
@@ -502,6 +518,58 @@ impl Drop for TileClaims {
         });
     }
 }
+
+thread_local! {
+    /// Which of `FREE_ITEM_TILES` are taken.
+    static ITEM_TILES_TAKEN: std::cell::RefCell<[bool; FREE_ITEM_TILES.len()]> =
+        const { std::cell::RefCell::new([false; FREE_ITEM_TILES.len()]) };
+}
+
+/// The tiles of the sheet of items a mod holds. They are free again when this is dropped.
+#[derive(Debug, Default)]
+pub struct ItemTileClaims(Vec<u8>);
+
+impl ItemTileClaims {
+    /// One more tile, or `None` when every free tile of the sheet is taken.
+    pub fn claim(&mut self) -> Option<u8> {
+        let tile = ITEM_TILES_TAKEN.with_borrow_mut(|taken| {
+            let index = taken.iter().position(|taken| !taken)?;
+            taken[index] = true;
+            Some(FREE_ITEM_TILES[index])
+        })?;
+        self.0.push(tile);
+        Some(tile)
+    }
+}
+
+impl Drop for ItemTileClaims {
+    fn drop(&mut self) {
+        let _ = ITEM_TILES_TAKEN.try_with(|taken| {
+            let mut taken = taken.borrow_mut();
+            for tile in &self.0 {
+                if let Some(index) = FREE_ITEM_TILES.iter().position(|free| free == tile) {
+                    taken[index] = false;
+                }
+            }
+        });
+    }
+}
+
+/// The tiles of `gui/items.png` nothing of Beta's is drawn from, in the order mods are
+/// given them: its lower rows, but for the dyes' two columns and the two records.
+pub const FREE_ITEM_TILES: [u8; 102] = {
+    let mut tiles = [0; 102];
+    let (mut at, mut tile) = (0, 144_u16);
+    while tile < 256 {
+        let dye = tile < 192 && tile % 16 >= 14;
+        if tile != 151 && tile != 167 && !dye && tile != 240 && tile != 241 {
+            tiles[at] = tile as u8;
+            at += 1;
+        }
+        tile += 1;
+    }
+    tiles
+};
 
 /// The atlas tiles nothing of Beta's is drawn from, in the order mods are given them. The
 /// rows of the first half of the atlas are left alone: texture packs paint there.
@@ -607,7 +675,14 @@ pub const MAX_TEXTURE_SIDE: u32 = 1024;
 pub const MAX_MAPS: usize = 4;
 /// Atlas tiles a mod may fill, the side of the picture it fills one with, and the blocks
 /// it may draw its own way.
-pub const MAX_TILES: usize = 32;
+pub const MAX_TILES: usize = 64;
+/// Tiles of the sheet of items a mod may fill.
+pub const MAX_ITEM_TILES: usize = 102;
+/// Blocks, items, recipes and dimensions a mod may add.
+pub const MAX_BLOCKS: usize = 96;
+pub const MAX_ITEMS: usize = 512;
+pub const MAX_RECIPES: usize = 1024;
+pub const MAX_DIMENSIONS: usize = 4;
 pub const MAX_TILE_SIDE: u32 = 256;
 pub const MAX_BLOCK_MODELS: usize = 32;
 /// The blocks a mod may give shapes of its own, and the boxes of one.
@@ -717,6 +792,13 @@ pub struct ModState {
     pub tiles: Vec<TileSlot>,
     pub tile_claims: TileClaims,
     pub tiles_changed: bool,
+    /// The tiles of the sheet of items the mod filled.
+    pub item_tiles: Vec<TileSlot>,
+    pub item_tile_claims: ItemTileClaims,
+    pub item_tiles_changed: bool,
+    /// The blocks, items, recipes and dimensions the mod adds to the game's own.
+    pub content: crate::content::Content,
+    pub content_changed: bool,
     /// The blocks the mod draws its own way, by id.
     pub models: BTreeMap<u8, BlockModel>,
     pub models_changed: bool,

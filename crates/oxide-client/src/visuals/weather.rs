@@ -34,8 +34,8 @@ pub fn surface(terrain: &Terrain, x: i32, z: i32) -> Option<i32> {
     let chunk = terrain.chunks.get(&(x.div_euclid(16), z.div_euclid(16)))?;
     // Rain asks this of hundreds of columns a frame: the blocks that stop it are looked up
     // once, and a column's blocks lie side by side.
-    static STOPS: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
-    let stops = STOPS.get_or_init(|| {
+    static STOPS: crate::content::Table<[bool; 256]> = crate::content::Table::new();
+    let stops = STOPS.get(|| {
         std::array::from_fn(|id| {
             matches!(id, 8..=11) || crate::registry::block(id as u8).is_some_and(|b| b.solid)
         })

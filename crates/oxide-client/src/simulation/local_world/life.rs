@@ -673,7 +673,17 @@ impl LocalWorld {
                 next: 0,
                 title: "Leaving the Nether",
                 centre,
-                arrive: false,
+                arrive: Arrival::Stay,
+            });
+        } else if self.player.dimension != 0 {
+            // Nor can one respawn in a dimension a mod added.
+            let centre = self.player.feet;
+            self.leave_to(0, centre)?;
+            self.building.push(Building {
+                next: 0,
+                title: "Loading level",
+                centre,
+                arrive: Arrival::Stay,
             });
         }
         // Minecraft.respawn: the bed slept in, if it's still there with room beside it
@@ -725,7 +735,7 @@ impl LocalWorld {
             next: 0,
             title: "Respawning",
             centre: feet,
-            arrive: false,
+            arrive: Arrival::Stay,
         });
         self.player = self.new_player(feet);
         if at_bed.is_some() {

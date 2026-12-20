@@ -3575,3 +3575,444 @@ fn the_benchmark_scene_of_lamps_is_built() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// A dimension, blocks and items a mod added, in a world: the journey there and the land
+/// built about where the player comes out, its chunks kept in a folder of its own, the
+/// rules of the mod's blocks, what the mods are told and what they may ask, falling out of
+/// the bottom, and a world left there that opens there again only while the mod runs.
+#[test]
+fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
+    use crate::{
+        content::{BlockKind, Content, Installing, ItemKind, Shape, Tool, ToolKind, WorldEvent, WorldOrder},
+        dimension::{Dimension, Feature, Land, Tree},
+    };
+    const STONE: u8 = 220;
+    const TURF: u8 = 221;
+    const SOIL: u8 = 222;
+    const FLOWER: u8 = 223;
+    const TORCH: u8 = 224;
+    const SAPLING: u8 = 225;
+    const LOG: u8 = 226;
+    const LEAVES: u8 = 227;
+    const PICK: u16 = 5000;
+    const WAND: u16 = 5001;
+    let mut content = Content::default();
+    content.blocks.insert(
+        STONE,
+        BlockKind {
+            tool: Some((Tool::Pickaxe, 0)),
+            needs_tool: true,
+            placed: 1,
+            ..BlockKind::default()
+        },
+    );
+    for id in [TURF, SOIL, LOG] {
+        content.blocks.insert(id, BlockKind::default());
+    }
+    content.blocks.insert(
+        LEAVES,
+        BlockKind {
+            shape: Shape::Cutout,
+            opacity: 1,
+            ..BlockKind::default()
+        },
+    );
+    content.blocks.insert(
+        FLOWER,
+        BlockKind {
+            shape: Shape::Cross,
+            solid: false,
+            opacity: 0,
+            hardness: 0.,
+            stands_on: vec![TURF, SOIL],
+            ..BlockKind::default()
+        },
+    );
+    content.blocks.insert(
+        SAPLING,
+        BlockKind {
+            shape: Shape::Cross,
+            solid: false,
+            opacity: 0,
+            hardness: 0.,
+            stands_on: vec![TURF, SOIL],
+            ticks: true,
+            usable: true,
+            ..BlockKind::default()
+        },
+    );
+    content.blocks.insert(
+        TORCH,
+        BlockKind {
+            shape: Shape::Torch,
+            solid: false,
+            opacity: 0,
+            hardness: 0.,
+            emission: 14,
+            ..BlockKind::default()
+        },
+    );
+    content.items.insert(
+        PICK,
+        ItemKind {
+            max_stack: 1,
+            max_damage: 59,
+            tool: Some(ToolKind {
+                tool: Tool::Pickaxe,
+                speed: 2.,
+                level: 0,
+            }),
+            ..ItemKind::default()
+        },
+    );
+    content.items.insert(
+        WAND,
+        ItemKind {
+            usable: true,
+            ..ItemKind::default()
+        },
+    );
+    content.claims.push((326, Some(block::GLOWSTONE)));
+    content.dimensions.insert(
+        7,
+        Dimension {
+            name: "the Sky".into(),
+            land: Land {
+                stone: STONE,
+                top: TURF,
+                filler: SOIL,
+            },
+            features: vec![Feature::Plants {
+                block: FLOWER,
+                count: 2,
+                chance: 1,
+            }],
+            time: Some(6000),
+            weather: false,
+            below: Some((0, 127.)),
+            ..Dimension::default()
+        },
+    );
+    let _installed = Installing::new(content);
+
+    let dir = std::env::temp_dir().join(format!("oxide-mod-dimension-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut inventory = Inventory::default();
+    let home = world.player.feet;
+    let build = |world: &mut LocalWorld| -> Result<Vec<&'static str>> {
+        let mut screens = Vec::new();
+        while let Some((title, _)) = world.building() {
+            if screens.last() != Some(&title) {
+                screens.push(title);
+            }
+            world.stream(Duration::from_millis(8))?;
+            world.build_some(Duration::from_millis(50))?;
+        }
+        Ok(screens)
+    };
+    let travel = |to| WorldOrder::Travel {
+        to,
+        x: None,
+        y: None,
+        z: None,
+    };
+
+    // A dimension no mod added is nowhere to go; the one that was added is.
+    world.order(travel(9), &mut inventory);
+    world.tick()?;
+    assert_eq!(world.player.dimension, 0);
+    assert!(world.building().is_none());
+    world.order(travel(7), &mut inventory);
+    world.tick()?;
+    assert_eq!(world.player.dimension, 7);
+    assert_eq!(world.terrain.lighting.dimension, 7);
+    assert_eq!(build(&mut world)?, ["Entering the Sky"]);
+    // The player stands on the land, near where they left, and the mods are told.
+    let feet = world.player.feet;
+    assert_eq!(world.moved.take(), Some(feet));
+    assert!((feet.x - home.x).abs() <= 121. && (feet.z - home.z).abs() <= 121.);
+    let under = feet.floor().as_ivec3() - IVec3::Y;
+    assert!(
+        [TURF, SOIL, STONE].contains(&world.terrain.block(under)),
+        "standing on {}",
+        world.terrain.block(under)
+    );
+    assert!(!world.colliding(feet));
+    let arrived = std::mem::take(&mut world.mod_events);
+    assert!(
+        arrived.contains(&WorldEvent::Arrived {
+            dimension: 7,
+            at: feet.to_array()
+        }),
+        "{arrived:?}"
+    );
+    // It is always noon there, it never rains, and none of Beta's creatures come.
+    world.time = 18_000;
+    world.weather.raining = true;
+    for _ in 0..40 {
+        world.player.feet = feet;
+        world.tick()?;
+    }
+    assert_eq!(world.sky_time(), 6000);
+    assert!(!world.has_weather());
+    assert_eq!(world.sky_subtracted, 0);
+    assert!(!world.entities.values().any(|e| matches!(e.kind, Kind::Mob(_))));
+    assert!(dir.join("DIM7").is_dir());
+
+    // The rules of the mod's blocks. A clear patch of turf to work on:
+    let base = under + IVec3::new(0, 0, 0);
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.set_block(base + IVec3::new(x, 0, z), TURF, 0);
+            for y in 1..=6 {
+                world.set_block(base + IVec3::new(x, y, z), block::AIR, 0);
+            }
+        }
+    }
+    world.entities.clear();
+    world.mod_events.clear();
+    let hit = |world: &LocalWorld, pos: IVec3, face: u8| BlockHit {
+        pos,
+        face,
+        state: world.terrain.block_state(pos),
+        bounds: Default::default(),
+        distance: 0.,
+    };
+    let hold = |inventory: &mut Inventory, id: u16, count: u8| {
+        inventory.selected = 0;
+        inventory.slots[36] = Some(ItemStack {
+            id,
+            count,
+            damage: 0,
+        });
+    };
+    // A flower stands on turf, and comes away when the turf does.
+    let beside = base + IVec3::new(2, 0, 0);
+    hold(&mut inventory, FLOWER.into(), 2);
+    world.place(hit(&world, beside, 1), &mut inventory);
+    assert_eq!(world.terrain.block(beside + IVec3::Y), FLOWER);
+    world.set_block(beside, block::AIR, 0);
+    assert_eq!(world.terrain.block(beside + IVec3::Y), block::AIR);
+    // It is not put on stone, which it cannot stand on.
+    world.set_block(beside, STONE, 0);
+    world.place(hit(&world, beside, 1), &mut inventory);
+    assert_eq!(world.terrain.block(beside + IVec3::Y), block::AIR);
+    // A torch leans from the wall it is put on, lights the place, and falls with the wall.
+    world.set_block(beside + IVec3::Y, STONE, 0);
+    hold(&mut inventory, TORCH.into(), 1);
+    world.place(hit(&world, beside + IVec3::Y, 4), &mut inventory);
+    let torch = beside + IVec3::new(-1, 1, 0);
+    assert_eq!(world.terrain.block_state(torch), (TORCH, 2));
+    light_queue::drain(&mut world);
+    assert_eq!(
+        world.terrain.chunks[&chunk_of(torch)].get_block_light(torch),
+        14
+    );
+    world.set_block(beside + IVec3::Y, block::AIR, 0);
+    assert_eq!(world.terrain.block(torch), block::AIR);
+    // The stone a player puts down is marked; bare hands leave nothing of it, a pickaxe of
+    // the mod's leaves the stone and wears, and the mods are told of both.
+    for (tool, left) in [(0, 0), (PICK, 1)] {
+        world.set_block(beside + IVec3::Y, block::AIR, 0);
+        hold(&mut inventory, STONE.into(), 1);
+        world.place(hit(&world, beside, 1), &mut inventory);
+        assert_eq!(world.terrain.block_state(beside + IVec3::Y), (STONE, 1));
+        inventory.slots[36] = (tool != 0).then_some(ItemStack {
+            id: tool,
+            count: 1,
+            damage: 0,
+        });
+        world.entities.clear();
+        world.mod_events.clear();
+        assert_eq!(world.remove(beside + IVec3::Y, &mut inventory), Some((STONE, 1)));
+        let items: Vec<ItemStack> = world
+            .entities
+            .values()
+            .filter_map(|e| match e.kind {
+                Kind::Item { stack, .. } => Some(stack),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items.len(), left, "with tool {tool}: {items:?}");
+        assert_eq!(
+            world.mod_events,
+            [WorldEvent::Broken {
+                at: (beside + IVec3::Y).to_array(),
+                block: (STONE, 1),
+                tool,
+            }]
+        );
+        if tool != 0 {
+            assert_eq!(items[0].id, u16::from(STONE));
+            assert_eq!(inventory.slots[36].map(|s| s.damage), Some(1));
+        }
+    }
+    // A block that is used and an item that is: the mods are told, and nothing else happens.
+    world.set_block(base + IVec3::new(-2, 1, 0), SAPLING, 0);
+    world.mod_events.clear();
+    hold(&mut inventory, block::STONE.into(), 5);
+    world.place(hit(&world, base + IVec3::new(-2, 1, 0), 1), &mut inventory);
+    hold(&mut inventory, WAND, 1);
+    world.place(hit(&world, base, 1), &mut inventory);
+    world.use_item(&mut inventory);
+    // Beta's own item on the block a mod claimed it for, and on any other.
+    world.set_block(base + IVec3::new(-2, 0, 2), block::GLOWSTONE, 0);
+    hold(&mut inventory, 326, 1);
+    world.place(hit(&world, base + IVec3::new(-2, 0, 2), 1), &mut inventory);
+    assert_eq!(inventory.slots[36].map(|s| s.id), Some(326), "the water stays in the bucket");
+    let told: Vec<&'static str> = world
+        .mod_events
+        .iter()
+        .map(|event| match event {
+            WorldEvent::Used { .. } => "used",
+            WorldEvent::ItemUsed { on: Some(_), .. } => "item on a block",
+            WorldEvent::ItemUsed { on: None, .. } => "item",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(told, ["used", "item on a block", "item", "item on a block"]);
+    assert_eq!(world.terrain.block(base + IVec3::new(-2, 2, 0)), block::AIR);
+    assert_eq!(world.terrain.block(base + IVec3::Y), block::AIR);
+
+    // What a mod may ask of the world: blocks, a tree in a sapling's place, a drop, a gift.
+    world.order(
+        WorldOrder::Fill {
+            from: (base + IVec3::new(-1, 1, -2)).to_array(),
+            to: (base + IVec3::new(1, 1, -2)).to_array(),
+            block: (STONE, 0),
+        },
+        &mut inventory,
+    );
+    assert!((-1..=1).all(|x| world.terrain.block(base + IVec3::new(x, 1, -2)) == STONE));
+    let tree = Tree {
+        log: (LOG, 0),
+        leaves: (LEAVES, 0),
+        tall: false,
+    };
+    let soil = Land {
+        stone: SOIL,
+        top: TURF,
+        filler: SOIL,
+    };
+    let sapling = base + IVec3::new(-2, 1, 0);
+    // No room under a roof: the sapling stays.
+    world.set_block(sapling + IVec3::Y * 3, STONE, 0);
+    world.order(
+        WorldOrder::Grow {
+            at: sapling.to_array(),
+            tree,
+            soil,
+        },
+        &mut inventory,
+    );
+    assert_eq!(world.terrain.block(sapling), SAPLING);
+    world.set_block(sapling + IVec3::Y * 3, block::AIR, 0);
+    for y in 1..12 {
+        for x in -4..=0 {
+            for z in -2..=2 {
+                let at = base + IVec3::new(x, y, z);
+                if at != sapling {
+                    world.set_block(at, block::AIR, 0);
+                }
+            }
+        }
+    }
+    world.order(
+        WorldOrder::Grow {
+            at: sapling.to_array(),
+            tree,
+            soil,
+        },
+        &mut inventory,
+    );
+    assert_eq!(world.terrain.block(sapling), LOG);
+    assert_eq!(world.terrain.block(sapling - IVec3::Y), SOIL);
+    assert!((3..8).any(|y| world.terrain.block(sapling + IVec3::new(1, y, 0)) == LEAVES));
+    inventory.slots = [None; 45];
+    world.order(
+        WorldOrder::Give(ItemStack {
+            id: WAND,
+            count: 3,
+            damage: 0,
+        }),
+        &mut inventory,
+    );
+    assert_eq!(inventory.slots[36].map(|s| (s.id, s.count)), Some((WAND, 3)));
+    world.order(
+        WorldOrder::SetSlot {
+            slot: 37,
+            stack: Some(ItemStack {
+                id: PICK,
+                count: 1,
+                damage: 0,
+            }),
+        },
+        &mut inventory,
+    );
+    assert_eq!(inventory.slots[37].map(|s| s.id), Some(PICK));
+    world.order(WorldOrder::Launch([0., 2., 0.]), &mut inventory);
+    assert_eq!(world.knocked, Some(DVec3::new(0., 2., 0.)));
+    assert!(world.softened);
+
+    // Left there, the world opens there again, the land as it was left.
+    world.player.feet = feet;
+    world.save(true)?;
+    drop(world);
+    assert!(dir.join("DIM7").join("region").is_dir());
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    assert_eq!(world.player.dimension, 7);
+    assert_eq!(world.terrain.block(sapling), LOG);
+    assert_eq!(world.terrain.block(base + IVec3::new(1, 1, -2)), STONE);
+
+    // Out of the bottom of it, the player falls out of the Overworld's sky.
+    world.player.feet = DVec3::new(feet.x, -3., feet.z);
+    world.tick()?;
+    assert_eq!(world.player.dimension, 0);
+    assert_eq!(build(&mut world)?, ["Leaving the Sky"]);
+    assert_eq!(world.player.feet, DVec3::new(feet.x, 127., feet.z));
+    assert_eq!(world.moved.take(), Some(world.player.feet));
+    assert!(world.has_weather());
+    // And a journey within the Overworld only sets them down elsewhere.
+    world.order(
+        WorldOrder::Travel {
+            to: 0,
+            x: Some(feet.x + 3.),
+            y: Some(90.),
+            z: None,
+        },
+        &mut inventory,
+    );
+    world.tick()?;
+    assert!(world.building().is_none());
+    assert_eq!(world.moved.take(), Some(DVec3::new(feet.x + 3., 90., feet.z)));
+
+    // Dying in the mod's dimension, the player is back in the Overworld.
+    world.order(travel(7), &mut inventory);
+    world.tick()?;
+    build(&mut world)?;
+    assert_eq!(world.player.dimension, 7);
+    world.player.health = 0;
+    world.respawn()?;
+    assert_eq!(world.player.dimension, 0);
+    build(&mut world)?;
+    assert_eq!(world.player.health, 20);
+    world.save(true)?;
+    drop(world);
+
+    // Without the mod, a world left in its dimension does not open as something else.
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    world.order(travel(7), &mut inventory);
+    world.tick()?;
+    build(&mut world)?;
+    world.save(true)?;
+    drop(world);
+    drop(_installed);
+    let refused = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false));
+    assert!(
+        refused.is_err_and(|error| error.to_string().contains("dimension 7")),
+        "a world in a dimension no mod adds must not open"
+    );
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

@@ -112,6 +112,9 @@ impl App {
         if let Some(velocity) = session.velocity.take() {
             self.player.velocity = velocity;
         }
+        if std::mem::take(&mut session.fall_forgotten) {
+            self.player.fall_distance = 0.;
+        }
         self.player.velocity += std::mem::take(&mut session.push);
         self.player.shove(std::mem::take(&mut session.shove));
         let listener = self.camera.precise_position();

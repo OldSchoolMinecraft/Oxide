@@ -35,6 +35,9 @@ pub fn name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
     if stack.id == 43 {
         return Some("Double Step");
     }
+    if let Some(own) = own_name(stack) {
+        return Some(own).filter(|name| !name.is_empty());
+    }
     let item = items().get(&stack.id)?;
     item.names
         .get(if item.subtypes {
@@ -46,16 +49,34 @@ pub fn name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
         .map(String::as_str)
         .filter(|s| !s.is_empty())
 }
-/// Every item ID, blocks' items included, in ID order (Item.itemsList).
+/// The name of a block or an item a mod added.
+fn own_name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
+    if let Some(kind) = u8::try_from(stack.id).ok().and_then(crate::content::kind) {
+        return Some(kind.name(stack.damage));
+    }
+    crate::content::item(stack.id).map(|item| item.name(stack.damage))
+}
+/// Whether a mod's block or item is another thing by its damage; `None` for Beta's own.
+fn own_subtypes(id: u16) -> Option<bool> {
+    if let Some(kind) = u8::try_from(id).ok().and_then(crate::content::kind) {
+        return Some(kind.subtypes);
+    }
+    crate::content::item(id).map(|item| item.subtypes)
+}
+/// Every item ID, blocks' items included, in ID order (Item.itemsList), and then the
+/// blocks and items the mods added.
 pub fn ids() -> impl Iterator<Item = u16> {
-    items().keys().copied()
+    let own = crate::content::current().into_iter().flat_map(|content| {
+        (content.blocks.keys().map(|&id| u16::from(id))).chain(content.items.keys().copied())
+    });
+    items().keys().copied().chain(own)
 }
 /// Item.getHasSubtypes: the damage value names a different item.
 pub fn has_subtypes(id: u16) -> bool {
-    items().get(&id).is_some_and(|item| item.subtypes)
+    own_subtypes(id).unwrap_or_else(|| items().get(&id).is_some_and(|item| item.subtypes))
 }
 pub fn same_kind(a: crate::inventory::ItemStack, b: crate::inventory::ItemStack) -> bool {
-    a.id == b.id && (!items().get(&a.id).is_some_and(|item| item.subtypes) || a.damage == b.damage)
+    a.id == b.id && (!has_subtypes(a.id) || a.damage == b.damage)
 }
 
 #[cfg(test)]

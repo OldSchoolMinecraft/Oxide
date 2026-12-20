@@ -6,7 +6,7 @@ use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Value};
 use super::Context;
 use crate::{inventory::ItemStack, modding::mod_events::InventoryView};
 
-fn stack(lua: &Lua, stack: ItemStack) -> mlua::Result<Table> {
+pub(super) fn stack(lua: &Lua, stack: ItemStack) -> mlua::Result<Table> {
     let row = lua.create_table_with_capacity(0, 5)?;
     row.raw_set("id", stack.id)?;
     row.raw_set("count", stack.count)?;

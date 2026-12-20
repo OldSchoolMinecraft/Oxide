@@ -103,6 +103,10 @@ pub mod material {
         id != super::LEAVES && crate::registry::block(id).is_some_and(|b| b.opaque)
     }
     pub fn get_slipperiness(id: u8) -> f32 {
-        if id == super::ICE { 0.98 } else { 0.6 }
+        if id == super::ICE {
+            0.98
+        } else {
+            crate::content::kind(id).map_or(0.6, |kind| kind.slipperiness)
+        }
     }
 }

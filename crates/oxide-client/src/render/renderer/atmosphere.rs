@@ -169,6 +169,7 @@ impl Atmosphere {
             sunrise: DynamicMesh::default(),
             clouds: DynamicMesh::default(),
             show_clouds: true,
+            dimension_clouds: None,
             cloud_topology: None,
             volume: cloud_volume::Volume::new(device, &pipeline_layout, shader, format),
             volume_glow: 0.,
@@ -185,6 +186,11 @@ impl Atmosphere {
             glow_sky: 0.,
         }
     }
+    /// Whether clouds are drawn: the player's choice, and not in a mod's dimension that
+    /// has none.
+    pub(super) fn clouds_shown(&self) -> bool {
+        self.show_clouds && self.dimension_clouds != Some(None)
+    }
     pub(super) fn update(
         &mut self,
         device: &wgpu::Device,
@@ -200,7 +206,7 @@ impl Atmosphere {
             camera.position,
             ticks,
             self.fancy_clouds,
-            self.height,
+            self.dimension_clouds.flatten().unwrap_or(self.height),
             self.texture_size,
         );
         // A mod's sky: its stars turned as it says, or as the game turns its own.
@@ -306,7 +312,7 @@ impl Atmosphere {
             }
             return 0;
         }
-        if !self.show_clouds || self.cloud_topology == Some(clouds.topology) {
+        if !self.clouds_shown() || self.cloud_topology == Some(clouds.topology) {
             return 0;
         }
         let mesh = crate::sky::cloud_mesh(clouds.topology);

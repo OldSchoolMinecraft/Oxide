@@ -207,7 +207,7 @@ impl Octaves {
         Self((0..count).map(|_| Perlin::new(random)).collect())
     }
     /// NoiseGeneratorOctaves.generateNoise(x, z): each octave samples (x, z, 0) as its (x, y, z).
-    fn at(&self, x: f64, z: f64) -> f64 {
+    pub(crate) fn at(&self, x: f64, z: f64) -> f64 {
         let mut frequency = 1.;
         let mut sum = 0.;
         for octave in &self.0 {
@@ -322,6 +322,8 @@ pub struct Generator {
     trees: Octaves,
     /// ChunkProviderHell, which the Nether uses instead.
     pub(crate) hell: Option<Box<crate::nether::Hell>>,
+    /// A dimension of a mod's own, which is made in the Overworld's place.
+    pub(crate) islands: Option<Box<crate::dimension::Islands>>,
 }
 
 /// MapGenBase.range.
@@ -343,7 +345,24 @@ impl Generator {
             depth: octaves(16),
             trees: octaves(8),
             hell: None,
+            islands: None,
         }
+    }
+
+    /// The generator of a dimension by its number: Beta's own two, or one a mod added.
+    /// `None` for a number no running mod knows.
+    pub fn of(seed: i64, dimension: i8) -> Option<Self> {
+        Some(match dimension {
+            0 => Self::new(seed),
+            -1 => Self::nether(seed),
+            other => Self {
+                islands: Some(Box::new(crate::dimension::Islands::new(
+                    seed,
+                    crate::content::dimension(other)?,
+                ))),
+                ..Self::new(seed)
+            },
+        })
     }
 
     /// WorldProviderHell's generator, for the Nether of the world with `seed`.
@@ -365,6 +384,9 @@ impl Generator {
     pub fn chunk(&self, cx: i32, cz: i32) -> Arc<Chunk> {
         if let Some(hell) = &self.hell {
             return hell.chunk(cx, cz);
+        }
+        if let Some(islands) = &self.islands {
+            return islands.chunk(cx, cz);
         }
         let mut random = JavaRandom::new(
             i64::from(cx)

@@ -111,3 +111,17 @@ anim.list|return oxide.anim.list()[1].id == "wave"
 mods.list|return oxide.mods.list()[1].id == "test.mod"
 mods.export|oxide.mods.export("f", function() end) oxide.mods.export("f", nil) return true
 mods.call|return not pcall(oxide.mods.call, "nobody", "f")
+blocks.add|oxide.blocks.add(200, { name = "Sky Stone", tile = 1, tiles = { top = 2, [1] = { side = 3 } }, colors = { [1] = 0x38ACEC }, drops = { item = 280, count = { 1, 2 } }, tool = "pickaxe", on = { 2 } }) oxide.blocks.add(201, { shape = "torch", tile = 80, light = 14 }) oxide.blocks.add(201, nil) return true
+items.add|oxide.items.add(5000, { name = "Wand", icon = oxide.assets.item_tile("dot.png"), tool = { kind = "sword", speed = 4, level = 1 }, attack = 6, places = { 1, 0 } }) oxide.items.add(5001, { icon = 144 }) oxide.items.add(5001, nil) return true
+items.claim|oxide.items.claim(326, 89) oxide.items.claim(280) return true
+recipes.add|oxide.recipes.add({ output = { 280, 4 }, shape = { "#", "#" }, key = { ["#"] = 1 } }) oxide.recipes.add({ output = 1, ingredients = { 4, { 35, 14 } } }) oxide.recipes.add({ output = 265, smelt = 1 }) return true
+dimensions.add|oxide.dimensions.add(5, { name = "the Sky", land = { stone = 1, top = 2, filler = 3 }, features = { { kind = "vein", block = 16, size = 8, count = 4 }, { kind = "trees", kinds = { { log = 17, leaves = { 18, 1 } } } }, { kind = "cloud", block = 35, chance = 5 } }, sky = 0xC0C0FF, time = 6000, clouds = false, below = { dimension = 0, y = 127 } }) oxide.dimensions.add(6, nil) return true
+assets.item_tile|local tile = oxide.assets.item_tile("dot.png") return tile >= 144 and tile == oxide.assets.item_tile("dot.png")
+world.set_block|return oxide.world.set_block(8, 65, 8, 1) == false
+world.fill|return oxide.world.fill(0, 65, 0, 3, 66, 3, 1) == false
+world.drop|return oxide.world.drop(8, 66, 8, { 280, 2 }) == false
+world.grow_tree|return oxide.world.grow_tree(8, 65, 8, { log = 17, leaves = 18, soil = { 2, 3 } }) == false
+player.travel|return oxide.player.travel(-1) == false and oxide.player.travel(99) == false
+player.launch|return oxide.player.launch(0, 1, 0) == false
+inventory.give|return oxide.inventory.give(280) == false
+inventory.set|return oxide.inventory.set(36, { 280, 2 }) == false

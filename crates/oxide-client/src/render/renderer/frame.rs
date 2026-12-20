@@ -358,7 +358,7 @@ impl Renderer {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
         }
-        if self.atmosphere.enabled && self.atmosphere.show_clouds && self.atmosphere.volume.shows()
+        if self.atmosphere.enabled && self.atmosphere.clouds_shown() && self.atmosphere.volume.shows()
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
             // BetterWeather draws its chunks out to half as far again as the fog reaches.
@@ -366,7 +366,7 @@ impl Renderer {
                 .volume
                 .draw(&mut pass, self.render_distance * 1.5, self.view().frustum);
         } else if self.atmosphere.enabled
-            && self.atmosphere.show_clouds
+            && self.atmosphere.clouds_shown()
             && !self.atmosphere.volume.active
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
@@ -495,7 +495,7 @@ impl Renderer {
         // The pack's `clouds` property can turn the vanilla layer off.
         let clouds = pipeline.pack.native_clouds
             && self.atmosphere.enabled
-            && self.atmosphere.show_clouds
+            && self.atmosphere.clouds_shown()
             && self.atmosphere.clouds.count > 0;
         // A pack's weather program already drew sorted rain and snow, and its
         // particle program the sorted part of the particle mesh.

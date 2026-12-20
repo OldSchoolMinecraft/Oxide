@@ -247,10 +247,11 @@ impl SaveFiles {
         self.flush_regions()?;
         self.regions.clear();
         self.absent.clear();
-        self.chunks = if dimension == -1 {
-            self.dir.join("DIM-1")
-        } else {
+        // WorldProvider.getSaveFolder: the Nether's DIM-1, and a mod's dimension likewise.
+        self.chunks = if dimension == 0 {
             self.dir.clone()
+        } else {
+            self.dir.join(format!("DIM{dimension}"))
         };
         crate::fs::create_dir_all(&self.chunks)?;
         Ok(())
@@ -517,7 +518,9 @@ impl<T> Save<T> {
             .all(|k| raw.get(k).is_some())
             .then(|| glam::IVec3::new(raw.int("SpawnX"), raw.int("SpawnY"), raw.int("SpawnZ")));
         Ok(Some(PlayerData {
-            dimension: if raw.int("Dimension") == -1 { -1 } else { 0 },
+            // Beta's own two, or one a mod added: a number that is none of them is the
+            // Overworld, as it is in Beta.
+            dimension: i8::try_from(raw.int("Dimension")).unwrap_or(0),
             fall_distance: raw.float("FallDistance"),
             air: raw.get("Air").map_or(300, |_| raw.short("Air")),
             // Entity.readFromNBT: a speed over 10 is dropped.

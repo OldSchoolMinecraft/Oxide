@@ -75,6 +75,9 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
     if let Some(hell) = &generator.hell {
         return hell.populate(level, (cx, cz));
     }
+    if let Some(islands) = &generator.islands {
+        return islands.populate(level, (cx, cz));
+    }
     let seed = generator.seed;
     let (bx, bz) = (cx * 16, cz * 16);
     let biome = Biome::of(&generator.climate, bx + 16, bz + 16);
@@ -256,7 +259,7 @@ impl Tree {
 
 impl<L: Level> Blocks<'_, L> {
     /// WorldGenLakes.
-    fn lake(&mut self, p: IVec3, liquid_id: u8) {
+    pub(crate) fn lake(&mut self, p: IVec3, liquid_id: u8) {
         let (x, mut y, z) = (p.x - 8, p.y, p.z - 8);
         while y > 0 && self.air(IVec3::new(x, y, z)) {
             y -= 1;

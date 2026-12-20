@@ -11,7 +11,14 @@ fn flags(id: u16) -> (bool, bool) {
         })
         .iter()
         .find(|f| f.0 == id)
-        .map_or((false, false), |f| (f.1, f.2))
+        // A mod's tool is held by its handle, as Beta's are.
+        .map_or_else(
+            || {
+                let held = crate::content::item(id).is_some_and(|item| item.handheld);
+                (held, false)
+            },
+            |f| (f.1, f.2),
+        )
 }
 pub fn rotates_in_first_person(id: u16) -> bool {
     flags(id).1

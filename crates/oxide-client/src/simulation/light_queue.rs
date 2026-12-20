@@ -8,7 +8,6 @@ use crate::{
     lighting,
 };
 use glam::IVec3;
-use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -62,8 +61,8 @@ fn key(p: IVec3) -> ChunkKey {
 }
 /// Block.lightOpacity, as a table: column scans run for nearly every block the queue relights.
 fn opacities() -> &'static [u8; 256] {
-    static TABLE: OnceLock<[u8; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| std::array::from_fn(|id| lighting::properties(id as u8).opacity))
+    static TABLE: crate::content::Table<[u8; 256]> = crate::content::Table::new();
+    TABLE.get(|| std::array::from_fn(|id| lighting::properties(id as u8).opacity))
 }
 fn opacity(id: u8) -> i32 {
     i32::from(opacities()[usize::from(id)])

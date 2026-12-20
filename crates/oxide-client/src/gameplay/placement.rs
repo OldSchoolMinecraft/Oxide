@@ -62,7 +62,10 @@ fn normal(t: &Terrain, p: IVec3) -> bool {
 /// floor also a fence (BlockTorch.func_31028_g).
 fn holds(t: &Terrain, id: u8, p: IVec3, side: u8) -> bool {
     let q = p - delta(side);
-    normal(t, q) || side == 1 && matches!(id, TORCH | REDSTONE_TORCH_LIT) && t.block(q) == FENCE
+    normal(t, q)
+        || side == 1
+            && (matches!(id, TORCH | REDSTONE_TORCH_LIT) || crate::content::torch(id))
+            && t.block(q) == FENCE
 }
 fn solid(t: &Terrain, p: IVec3) -> bool {
     registry::block(t.block(p)).is_some_and(|b| b.solid)
@@ -85,7 +88,10 @@ pub fn block_item(id: u16) -> Option<u8> {
         355 => Some(BED),
         356 => Some(REPEATER),
         295 => Some(WHEAT),
-        _ => None,
+        // A block a mod added is its own item, and an item of a mod's may place a block.
+        _ => (u8::try_from(id).ok())
+            .filter(|&block| crate::content::kind(block).is_some())
+            .or_else(|| crate::content::item(id)?.places.map(|(block, _)| block)),
     }
 }
 pub fn plan(
@@ -116,7 +122,12 @@ pub fn plan(
         WOOL => stack.damage as u8 & 15,
         LOG | SAPLING => stack.damage as u8 & 3,
         SLAB => stack.damage as u8 & 3,
-        _ => 0,
+        _ => match (crate::content::kind(id), crate::content::item(stack.id)) {
+            (_, Some(item)) => item.places.map_or(0, |(_, metadata)| metadata),
+            (Some(kind), _) if kind.subtypes => (stack.damage as u8 | kind.placed) & 15,
+            (Some(kind), _) => kind.placed & 15,
+            _ => 0,
+        },
     };
     if !(0..128).contains(&p.y)
         || p.y == 127 && registry::block(id)?.solid
@@ -174,7 +185,13 @@ pub fn plan(
                 })
         }
         PISTON_EXT | PISTON_MOVING => false,
-        _ => true,
+        id if crate::content::torch(id) => {
+            [5, 4, 3, 2, 1].iter().any(|&side| holds(t, id, p, side))
+        }
+        // A mod's block that must stand on something.
+        _ => crate::content::kind(id).is_none_or(|kind| {
+            kind.stands_on.is_empty() || kind.stands_on.contains(&t.block(below))
+        }),
     };
     if !support {
         return None;
@@ -203,6 +220,20 @@ pub fn plan(
                         5
                     }
                 }
+            };
+        }
+        id if crate::content::torch(id) => {
+            let side = if f > 0 && holds(t, id, p, f) {
+                f
+            } else {
+                [5, 4, 3, 2, 1].into_iter().find(|&s| holds(t, id, p, s))?
+            };
+            m = match side {
+                5 => 1,
+                4 => 2,
+                3 => 3,
+                2 => 4,
+                _ => 5,
             };
         }
         LADDER => {

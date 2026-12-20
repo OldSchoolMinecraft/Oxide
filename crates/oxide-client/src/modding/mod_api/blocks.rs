@@ -146,8 +146,8 @@ fn block_id(value: f64) -> mlua::Result<u8> {
         return Err(mlua::Error::runtime("a block's id is from 1 to 255"));
     }
     let id = value as u8;
-    if crate::registry::block(id).is_none() {
-        return Err(mlua::Error::runtime(format!("Beta has no block {id}")));
+    if !crate::content::known_block(id) {
+        return Err(mlua::Error::runtime(format!("there is no block {id}")));
     }
     Ok(id)
 }

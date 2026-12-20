@@ -3,7 +3,7 @@ use crate::{block, chunk::CHUNK_HEIGHT};
 use bytemuck::{Pod, Zeroable};
 use glam::IVec3;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use crate::terrain::{ChunkPos, Terrain};
 
@@ -737,7 +737,9 @@ fn face_visible(id: u8, neighbor: u8) -> bool {
         false
     } else {
         !block::material::is_opaque_cube(neighbor)
-            && !(id == neighbor && matches!(id, block::ICE | block::GLASS))
+            && !(id == neighbor
+                && (matches!(id, block::ICE | block::GLASS)
+                    || crate::content::shape(id) == Some(crate::content::Shape::Clear)))
     }
 }
 
@@ -864,7 +866,15 @@ pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u8, [f32; 3], f32) {
                     .unsigned_abs()
                     .min(255) as u8
             });
-            (tile, white, 0.)
+            // A mod's block has the colour the mod gave it, and one that is seen through
+            // is drawn as ice is.
+            let (tint, clear) = crate::content::kind(id).map_or((white, false), |kind| {
+                (
+                    kind.colors[usize::from(state & 15)],
+                    kind.shape == crate::content::Shape::Clear,
+                )
+            });
+            (tile, tint, if clear { 40. } else { 0. })
         }
     }
 }
@@ -1073,9 +1083,9 @@ impl Mesh {
                 );
             }
         }
-        static OPAQUE: OnceLock<[bool; 256]> = OnceLock::new();
+        static OPAQUE: crate::content::Table<[bool; 256]> = crate::content::Table::new();
         let opaque = OPAQUE
-            .get_or_init(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)));
+            .get(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)));
         const X_STRIDE: usize = 16 * CHUNK_HEIGHT;
         let mesh = self;
         for x in 0..16 {
@@ -1758,7 +1768,20 @@ pub(crate) fn plant(id: u8, state: u8) -> Option<(u32, [f32; 3])> {
         block::RED_MUSHROOM => 28,
         block::SUGAR_CANES => 73,
         block::WHEAT => 88 + u32::from(state.min(7)),
-        _ => return None,
+        // A mod's plant.
+        _ => match crate::content::kind(id) {
+            Some(kind)
+                if matches!(
+                    kind.shape,
+                    crate::content::Shape::Cross
+                        | crate::content::Shape::Torch
+                        | crate::content::Shape::Pane
+                ) =>
+            {
+                u32::from(kind.tiles[usize::from(state & 15)][0])
+            }
+            _ => return None,
+        },
     };
     Some((
         tile,

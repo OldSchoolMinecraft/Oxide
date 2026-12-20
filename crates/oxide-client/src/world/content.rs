@@ -1,0 +1,668 @@
+//! What mods add to the game's own lists: blocks, items, recipes and dimensions that Beta
+//! does not have. The game's tables are Beta's and never change; this is read beside them,
+//! wherever one of them is asked about an id it does not know.
+//!
+//! The mods' content is installed whole, in one piece, whenever a mod that adds any starts
+//! or stops. The meshing and generating workers read it as the game's thread does, so the
+//! piece installed is never changed afterwards: a new one takes its place, and the old one
+//! is left where it is for whoever still reads it. Installs are rare (a mod starting), and
+//! a piece is a few kilobytes.
+
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
+};
+
+use crate::{geometry::BoundingBox, inventory::ItemStack, registry};
+
+/// The first block id a mod may take: Beta's own end at 96.
+pub const FIRST_BLOCK: u8 = 97;
+
+/// How a block is drawn and what it is to what touches it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// A whole cube that hides what is behind it.
+    #[default]
+    Cube,
+    /// A whole cube with holes in its picture, as leaves are: every face is drawn.
+    Cutout,
+    /// A whole cube seen through, as ice is: no face is drawn between two of a kind.
+    Clear,
+    /// Two crossed planes, as a flower is. Nothing bumps into it.
+    Cross,
+    /// Beta's torch, standing on a block or leaning from a wall, drawn from the mod's tile.
+    Torch,
+    /// A thin upright sheet seen through, as the Nether's portal is: it joins its own kind
+    /// to the east and west, or else to the north and south. Nothing bumps into it.
+    Pane,
+}
+
+/// The tools that dig a block faster, by Beta's own kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tool {
+    Pickaxe,
+    Shovel,
+    Axe,
+    Sword,
+    Hoe,
+}
+
+impl Tool {
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "pickaxe" => Self::Pickaxe,
+            "shovel" => Self::Shovel,
+            "axe" => Self::Axe,
+            "sword" => Self::Sword,
+            "hoe" => Self::Hoe,
+            _ => return None,
+        })
+    }
+
+    /// Beta's own tools of this kind: each its id, how fast it digs what it is made for
+    /// (EnumToolMaterial.efficiencyOnProperMaterial) and its harvest level.
+    fn betas(self) -> [(u16, f32, u8); 5] {
+        // Wood, stone, iron, diamond, gold.
+        let ids = match self {
+            Self::Pickaxe => [270, 274, 257, 278, 285],
+            Self::Shovel => [269, 273, 256, 277, 284],
+            Self::Axe => [271, 275, 258, 279, 286],
+            Self::Sword => [268, 272, 267, 276, 283],
+            Self::Hoe => [290, 291, 292, 293, 294],
+        };
+        let made = [(2., 0), (4., 1), (6., 2), (8., 3), (12., 0)];
+        std::array::from_fn(|at| (ids[at], made[at].0, made[at].1))
+    }
+}
+
+/// What a block leaves when it is dug.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drop {
+    /// Only for this metadata of the block; for all of them if left out.
+    pub metadata: Option<u8>,
+    /// The item or block left; 0 for nothing.
+    pub item: u16,
+    /// How many, from the least to the most.
+    pub count: (u8, u8),
+    /// The damage the item has; the block's metadata if left out.
+    pub damage: Option<u16>,
+}
+
+/// A block of a mod's own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockKind {
+    pub name: String,
+    /// Its names by the damage of its item, where its metadata makes it another thing.
+    pub names: Vec<(u8, String)>,
+    /// The item keeps the block's metadata as its damage, and places it again.
+    pub subtypes: bool,
+    pub shape: Shape,
+    /// It stops what walks into it.
+    pub solid: bool,
+    pub hardness: f32,
+    pub resistance: f32,
+    /// Beta's name for the sound of stepping on it, such as `step.stone`.
+    pub sound: String,
+    /// Its tiles by metadata and then by face, in Beta's order: bottom, top, north, south,
+    /// west, east.
+    pub tiles: [[u8; 6]; 16],
+    /// The colour its picture is drawn in, by metadata: white for the picture as it is.
+    pub colors: [[f32; 3]; 16],
+    /// How much light it stops, from 0 to 255, and how much it gives, from 0 to 15.
+    pub opacity: u8,
+    pub emission: u8,
+    /// What it leaves, the first that fits its metadata; itself where none does.
+    pub drops: Vec<Drop>,
+    /// The kind of tool that digs it faster and the least level of one that harvests it
+    /// (0 wood and gold, 1 stone, 2 iron, 3 diamond).
+    pub tool: Option<(Tool, u8)>,
+    /// Without such a tool it leaves nothing.
+    pub needs_tool: bool,
+    /// Block.slipperiness: 0.6 for all of Beta's but ice.
+    pub slipperiness: f32,
+    /// The blocks it must stand on, as a flower on grass; it comes away when it does not.
+    /// Empty for a block that needs nothing under it.
+    pub stands_on: Vec<u8>,
+    /// Bits set in the metadata of one a player puts down, which tell it from those the
+    /// world was made with.
+    pub placed: u8,
+    /// How many ticks its item burns in a furnace; 0 for what does not burn.
+    pub fuel: u16,
+    /// The game tells the mods of the random ticks it is given.
+    pub ticks: bool,
+    /// The game tells the mods when the player uses it, and the click does nothing else.
+    pub usable: bool,
+}
+
+impl Default for BlockKind {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            names: Vec::new(),
+            subtypes: false,
+            shape: Shape::Cube,
+            solid: true,
+            hardness: 1.,
+            resistance: 5.,
+            sound: "step.stone".into(),
+            tiles: [[1; 6]; 16],
+            colors: [[1.; 3]; 16],
+            opacity: 255,
+            emission: 0,
+            drops: Vec::new(),
+            tool: None,
+            needs_tool: false,
+            slipperiness: 0.6,
+            stands_on: Vec::new(),
+            placed: 0,
+            fuel: 0,
+            ticks: false,
+            usable: false,
+        }
+    }
+}
+
+impl BlockKind {
+    /// The block as the game's own table of blocks has Beta's.
+    fn registered(&self) -> registry::Block {
+        let whole = !matches!(self.shape, Shape::Cross | Shape::Torch | Shape::Pane);
+        let bounds = if whole {
+            BoundingBox::CUBE
+        } else {
+            // BlockFlower's box.
+            BoundingBox::new(0.3, 0., 0.3, 0.7, 0.6, 0.7)
+        };
+        registry::Block {
+            hardness: self.hardness,
+            resistance: self.resistance,
+            harvest_by_hand: !self.needs_tool,
+            opaque: self.shape == Shape::Cube,
+            solid: self.solid && whole,
+            bounds: [if self.shape == Shape::Pane {
+                BoundingBox::CUBE
+            } else {
+                bounds
+            }; 16],
+            pickable: [true; 16],
+            textures: self.tiles.map(|faces| faces.map(i16::from)),
+            sound: self.sound.clone(),
+            volume: 1.,
+            pitch: 1.,
+        }
+    }
+
+    /// What one of these leaves when dug, with `roll` giving a number below its argument:
+    /// the item, how many and its damage. `None` for nothing.
+    pub fn dropped(
+        &self,
+        id: u8,
+        metadata: u8,
+        mut roll: impl FnMut(u32) -> u32,
+    ) -> Option<ItemStack> {
+        let Some(drop) =
+            (self.drops.iter()).find(|drop| drop.metadata.is_none_or(|m| m == metadata))
+        else {
+            return Some(ItemStack {
+                id: id.into(),
+                count: 1,
+                damage: if self.subtypes { metadata.into() } else { 0 },
+            });
+        };
+        let (least, most) = drop.count;
+        let count = least + roll(u32::from(most.saturating_sub(least)) + 1) as u8;
+        (drop.item != 0 && count != 0).then_some(ItemStack {
+            id: drop.item,
+            count,
+            damage: drop.damage.unwrap_or(metadata.into()),
+        })
+    }
+
+    pub fn name(&self, damage: u16) -> &str {
+        (self.names.iter())
+            .find(|(of, _)| u16::from(*of) == damage)
+            .map_or(&self.name, |(_, name)| name)
+    }
+}
+
+/// What a tool of a mod's own digs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolKind {
+    pub tool: Tool,
+    /// How fast it digs what it is made for: Beta's wood is 2, its diamond 8.
+    pub speed: f32,
+    /// Its harvest level: 0 wood, 1 stone, 2 iron, 3 diamond.
+    pub level: u8,
+}
+
+/// An item of a mod's own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemKind {
+    pub name: String,
+    pub names: Vec<(u16, String)>,
+    pub subtypes: bool,
+    /// Its picture on the sheet of items: a tile of the mods' own page of it.
+    pub icon: u16,
+    pub icons: Vec<(u16, u16)>,
+    pub max_stack: u8,
+    /// How much use it takes; 0 for what does not wear.
+    pub max_damage: u16,
+    pub tool: Option<ToolKind>,
+    /// What a hit with it takes from a creature, in half hearts; a bare hand's 1 if left out.
+    pub attack: Option<i16>,
+    /// What eating it heals, in half hearts.
+    pub food: Option<i16>,
+    /// The block it places, and with what metadata.
+    pub places: Option<(u8, u8)>,
+    /// How many ticks it burns in a furnace.
+    pub fuel: Option<u16>,
+    /// The game tells the mods when the player uses it.
+    pub usable: bool,
+    /// Held as a tool is, by its handle.
+    pub handheld: bool,
+}
+
+impl Default for ItemKind {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            names: Vec::new(),
+            subtypes: false,
+            icon: 0,
+            icons: Vec::new(),
+            max_stack: 64,
+            max_damage: 0,
+            tool: None,
+            attack: None,
+            food: None,
+            places: None,
+            fuel: None,
+            usable: false,
+            handheld: false,
+        }
+    }
+}
+
+impl ItemKind {
+    pub fn name(&self, damage: u16) -> &str {
+        (self.names.iter())
+            .find(|(of, _)| *of == damage)
+            .map_or(&self.name, |(_, name)| name)
+    }
+
+    pub fn icon(&self, damage: u16) -> u16 {
+        (self.icons.iter())
+            .find(|(of, _)| *of == damage)
+            .map_or(self.icon, |(_, icon)| *icon)
+    }
+}
+
+/// A recipe of a mod's own, as CraftingManager holds Beta's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recipe {
+    /// The grid's width for a shaped recipe; 0 for a shapeless one.
+    pub width: usize,
+    pub height: usize,
+    /// Each cell's item and damage, -1 for any damage; `None` for an empty cell.
+    pub ingredients: Vec<Option<(u16, i32)>>,
+    pub output: ItemStack,
+}
+
+impl Recipe {
+    fn accepts(ingredient: Option<(u16, i32)>, stack: Option<ItemStack>) -> bool {
+        match (ingredient, stack) {
+            (None, None) => true,
+            (Some((id, damage)), Some(stack)) => {
+                id == stack.id && (damage < 0 || damage == i32::from(stack.damage))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a crafting grid `size` cells a side holds just this recipe.
+    pub fn matches(&self, grid: &[Option<ItemStack>], size: usize) -> bool {
+        if self.width == 0 {
+            let mut used = vec![false; self.ingredients.len()];
+            return grid.iter().flatten().all(|stack| {
+                let found = (self.ingredients.iter().enumerate()).position(|(at, ingredient)| {
+                    !used[at] && Self::accepts(*ingredient, Some(*stack))
+                });
+                found.map(|at| used[at] = true).is_some()
+            }) && used.iter().all(|used| *used);
+        }
+        let (w, h) = (self.width, self.height);
+        w <= size
+            && h <= size
+            && (0..=size - w).any(|ox| {
+                (0..=size - h).any(|oy| {
+                    [false, true].into_iter().any(|mirror| {
+                        (0..size * size).all(|cell| {
+                            let (x, y) = (cell % size, cell / size);
+                            let inside = x >= ox && x < ox + w && y >= oy && y < oy + h;
+                            let ingredient = inside
+                                .then(|| {
+                                    let column = if mirror { w - 1 - (x - ox) } else { x - ox };
+                                    self.ingredients[column + (y - oy) * w]
+                                })
+                                .flatten();
+                            Self::accepts(ingredient, grid[cell])
+                        })
+                    })
+                })
+            })
+    }
+}
+
+/// Something that happened in a singleplayer world to a block or an item of a mod's own,
+/// for the mods to be told of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WorldEvent {
+    /// A block that asked to hear of its random ticks was given one.
+    Ticked { at: [i32; 3], block: (u8, u8) },
+    /// The player dug a mod's block out, with this item in hand (0 for none).
+    Broken {
+        at: [i32; 3],
+        block: (u8, u8),
+        tool: u16,
+    },
+    /// The player used a block that asked to hear of it, on this face of it.
+    Used {
+        at: [i32; 3],
+        face: u8,
+        block: (u8, u8),
+        item: Option<ItemStack>,
+    },
+    /// The player used an item: on the face of a block, or on nothing.
+    ItemUsed {
+        item: ItemStack,
+        on: Option<([i32; 3], u8)>,
+    },
+    /// The player arrived in a dimension, at these feet.
+    Arrived { dimension: i8, at: [f64; 3] },
+}
+
+/// Something a mod asks of a singleplayer world. A server's world is the server's own: these
+/// do nothing there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WorldOrder {
+    /// A block is to be another, the blocks beside it told as when a player places one.
+    SetBlock { at: [i32; 3], block: (u8, u8) },
+    /// The blocks of a box are to be one block, from its least corner to its greatest.
+    Fill {
+        from: [i32; 3],
+        to: [i32; 3],
+        block: (u8, u8),
+    },
+    /// The player is to go to another dimension: to these coordinates, their own where one
+    /// is left out, and the top of the land where no height is given.
+    Travel {
+        to: i8,
+        x: Option<f64>,
+        y: Option<f64>,
+        z: Option<f64>,
+    },
+    /// An item is to be dropped in the world.
+    Drop { at: [f64; 3], stack: ItemStack },
+    /// The player is to be given an item; what does not fit is dropped at their feet.
+    Give(ItemStack),
+    /// One of the player's slots, by Beta's numbers from 9 to 44, is to hold this.
+    SetSlot { slot: u8, stack: Option<ItemStack> },
+    /// A tree is to grow at a place, on the soil given, if there is room for it.
+    Grow {
+        at: [i32; 3],
+        tree: crate::dimension::Tree,
+        soil: crate::dimension::Land,
+    },
+    /// The player is to move at this speed, in blocks a tick, and the fall so far is
+    /// forgotten: a block that throws them up, or lets them down gently.
+    Launch([f64; 3]),
+}
+
+/// The most blocks one `Fill` changes.
+pub const MAX_FILL: i64 = 32768;
+
+/// Everything the mods add, as one piece.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Content {
+    pub blocks: BTreeMap<u8, BlockKind>,
+    pub items: BTreeMap<u16, ItemKind>,
+    pub recipes: Vec<Recipe>,
+    /// What an item smelts to, by its id.
+    pub smelting: BTreeMap<u16, ItemStack>,
+    pub dimensions: BTreeMap<i8, crate::dimension::Dimension>,
+    /// The uses of items the mods take for their own: an item, and the block it is used on
+    /// or any use of it at all.
+    pub claims: Vec<(u16, Option<u8>)>,
+}
+
+impl Content {
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+            && self.items.is_empty()
+            && self.recipes.is_empty()
+            && self.smelting.is_empty()
+            && self.dimensions.is_empty()
+            && self.claims.is_empty()
+    }
+}
+
+/// The piece installed, with what is worked out of it once.
+pub struct Installed {
+    pub content: Content,
+    blocks: Vec<Option<registry::Block>>,
+    kinds: Vec<Option<BlockKind>>,
+    /// How fast a tool digs a block and whether it harvests it, where a mod's block or a
+    /// mod's tool is one of the two.
+    tools: BTreeMap<(u16, u8), (f32, bool)>,
+}
+
+impl Installed {
+    fn new(content: Content) -> Self {
+        let mut blocks: Vec<Option<registry::Block>> = (0..256).map(|_| None).collect();
+        let mut kinds: Vec<Option<BlockKind>> = (0..256).map(|_| None).collect();
+        for (&id, kind) in &content.blocks {
+            blocks[usize::from(id)] = Some(kind.registered());
+            kinds[usize::from(id)] = Some(kind.clone());
+        }
+        let mut tools = BTreeMap::new();
+        // Beta's tools on the mods' blocks, and the mods' tools on them.
+        for (&id, kind) in &content.blocks {
+            let Some((tool, level)) = kind.tool else {
+                continue;
+            };
+            for (beta, speed, made) in tool.betas() {
+                tools.insert((beta, id), (speed, made >= level));
+            }
+            for (&item, of) in &content.items {
+                if let Some(own) = of.tool.filter(|own| own.tool == tool) {
+                    tools.insert((item, id), (own.speed, own.level >= level));
+                }
+            }
+        }
+        // The mods' tools on Beta's blocks: what Beta's tool of the same kind and level
+        // digs, at the mod's tool's own speed.
+        for (&item, of) in &content.items {
+            let Some(own) = of.tool else {
+                continue;
+            };
+            let betas = own.tool.betas();
+            let like = betas[..4]
+                .iter()
+                .find(|(_, _, level)| *level == own.level.min(3))
+                .map_or(betas[0].0, |(id, ..)| *id);
+            for block in 1..FIRST_BLOCK {
+                if let Some((speed, harvests)) = registry::beta_tool(like, block) {
+                    let speed = if speed > 1. { own.speed } else { speed };
+                    tools.insert((item, block), (speed, harvests));
+                }
+            }
+        }
+        Self {
+            content,
+            blocks,
+            kinds,
+            tools,
+        }
+    }
+}
+
+static CURRENT: AtomicPtr<Installed> = AtomicPtr::new(std::ptr::null_mut());
+/// Counts the installs, so that what is worked out from the content can tell it is stale.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The mods' content as it stands; `None` while no mod adds any.
+pub fn installed() -> Option<&'static Installed> {
+    let current = CURRENT.load(Ordering::Acquire);
+    // Never freed: see the module's note.
+    (!current.is_null()).then(|| unsafe { &*current })
+}
+
+/// The block ids mods have said they add, before the game has installed them: what a mod
+/// says of its own new block in the same breath (its light's colour, say) is not refused.
+static CLAIMED: [std::sync::atomic::AtomicBool; 256] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; 256];
+
+pub fn claim(id: u8) {
+    CLAIMED[usize::from(id)].store(true, Ordering::Relaxed);
+}
+
+/// Whether a block is one of the game's, a mod's, or about to be one of a mod's.
+pub fn known_block(id: u8) -> bool {
+    registry::block(id).is_some() || CLAIMED[usize::from(id)].load(Ordering::Relaxed)
+}
+
+/// Puts the mods' content in place of what was installed before.
+pub fn install(content: Content) {
+    for (id, claimed) in CLAIMED.iter().enumerate() {
+        claimed.store(content.blocks.contains_key(&(id as u8)), Ordering::Relaxed);
+    }
+    let next = if content.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        Box::into_raw(Box::new(Installed::new(content)))
+    };
+    CURRENT.store(next, Ordering::Release);
+    EPOCH.fetch_add(1, Ordering::Release);
+}
+
+pub fn current() -> Option<&'static Content> {
+    installed().map(|installed| &installed.content)
+}
+
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Acquire)
+}
+
+/// A mod's block as the game's table of blocks has Beta's.
+pub fn block(id: u8) -> Option<&'static registry::Block> {
+    installed()?.blocks[usize::from(id)].as_ref()
+}
+
+pub fn kind(id: u8) -> Option<&'static BlockKind> {
+    installed()?.kinds[usize::from(id)].as_ref()
+}
+
+pub fn item(id: u16) -> Option<&'static ItemKind> {
+    installed()?.content.items.get(&id)
+}
+
+/// How fast a tool digs a block and whether it harvests it, where a mod made either.
+pub fn tool(tool: u16, block: u8) -> Option<(f32, bool)> {
+    installed()?.tools.get(&(tool, block)).copied()
+}
+
+/// How many ticks an item of a mod's burns in a furnace, its blocks' items among them.
+pub fn fuel(id: u16) -> i32 {
+    let block = u8::try_from(id).ok().and_then(kind).map(|kind| kind.fuel);
+    let item = item(id).and_then(|item| item.fuel);
+    block.or(item).map_or(0, i32::from)
+}
+
+/// Whether a block is a torch of a mod's own, which stands and leans as Beta's does.
+pub fn torch(id: u8) -> bool {
+    shape(id) == Some(Shape::Torch)
+}
+
+pub fn shape(id: u8) -> Option<Shape> {
+    kind(id).map(|kind| kind.shape)
+}
+
+/// What the mods' recipes make of a crafting grid.
+pub fn crafted(grid: &[Option<ItemStack>], size: usize) -> Option<ItemStack> {
+    (current()?.recipes.iter())
+        .find(|recipe| recipe.matches(grid, size))
+        .map(|recipe| recipe.output)
+}
+
+pub fn smelted(input: u16) -> Option<ItemStack> {
+    current()?.smelting.get(&input).copied()
+}
+
+/// Whether the use of an item, on a block or on nothing, is a mod's: the game then does
+/// nothing with the click but tell the mods.
+pub fn claimed_use(item: u16, on: Option<u8>) -> bool {
+    let Some(content) = current() else {
+        return false;
+    };
+    content.items.get(&item).is_some_and(|item| item.usable)
+        || (content.claims.iter())
+            .any(|&(claimed, block)| claimed == item && (block.is_none() || block == on))
+}
+
+pub fn dimension(id: i8) -> Option<&'static crate::dimension::Dimension> {
+    current()?.dimensions.get(&id)
+}
+
+/// A table worked out from the game's blocks, the mods' among them, and worked out again
+/// when the mods' content is another. Reading it costs two loads, as a `OnceLock` does.
+pub struct Table<T: 'static>(AtomicPtr<(u64, T)>);
+
+impl<T: 'static> Table<T> {
+    pub const fn new() -> Self {
+        Self(AtomicPtr::new(std::ptr::null_mut()))
+    }
+
+    pub fn get(&self, make: impl FnOnce() -> T) -> &'static T {
+        let held = self.0.load(Ordering::Acquire);
+        let now = epoch();
+        // Never freed, as the content is not.
+        if let Some((epoch, table)) = (!held.is_null()).then(|| unsafe { &*held })
+            && *epoch == now
+        {
+            return table;
+        }
+        let made: &'static (u64, T) = Box::leak(Box::new((now, make())));
+        self.0
+            .store(std::ptr::from_ref(made).cast_mut(), Ordering::Release);
+        &made.1
+    }
+}
+
+impl<T: 'static> Default for Table<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Holds the mods' content still for a test that installs some, and takes it away after.
+#[cfg(test)]
+pub struct Installing(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Installing {
+    pub fn new(content: Content) -> Self {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        install(content);
+        Self(guard)
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Drop for Installing {
+    fn drop(&mut self) {
+        install(Content::default());
+    }
+}
+
+#[cfg(test)]
+mod tests;

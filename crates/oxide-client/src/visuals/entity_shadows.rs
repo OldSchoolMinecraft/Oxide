@@ -5,17 +5,22 @@ use crate::{
     terrain::Terrain,
 };
 use glam::{DVec3, IVec3};
-use std::sync::OnceLock;
 use web_time::Instant;
 
 fn normal_block(id: u8) -> bool {
-    static NORMAL: OnceLock<[bool; 256]> = OnceLock::new();
-    NORMAL.get_or_init(|| {
+    static NORMAL: crate::content::Table<[bool; 256]> = crate::content::Table::new();
+    NORMAL.get(|| {
         let data: serde_json::Value =
             serde_json::from_str(include_str!("../../../../data/vanilla-shadows.json")).unwrap();
         let mut normal = [false; 256];
         for id in data["normal_blocks"].as_array().unwrap() {
             normal[id.as_u64().unwrap() as usize] = true;
+        }
+        // A whole cube a mod added is as Beta's own.
+        if let Some(content) = crate::content::current() {
+            for (&id, kind) in &content.blocks {
+                normal[usize::from(id)] = kind.shape == crate::content::Shape::Cube;
+            }
         }
         normal
     })[usize::from(id)]

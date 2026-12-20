@@ -52,6 +52,9 @@ pub(crate) struct Drawing {
     /// The atlas tiles the mods have filled, and what the atlas held there before.
     tiles: Vec<mod_events::TileSlot>,
     saved_tiles: Vec<(u8, image::RgbaImage)>,
+    /// The tiles of the sheet of items the mods have filled, and what it held there.
+    item_tiles: Vec<mod_events::TileSlot>,
+    saved_item_tiles: Vec<(u8, image::RgbaImage)>,
     /// The atlas and its animations as they were, while it is enlarged for the mods' tiles.
     native_atlas: Option<(
         image::RgbaImage,
@@ -202,6 +205,60 @@ impl Drawing {
                 image::imageops::FilterType::Nearest,
             );
             image::imageops::replace(&mut atlas.pixels, &fitted, i64::from(x), i64::from(y));
+        }
+    }
+
+    /// The tiles of the sheet of items the mods have filled now.
+    pub(crate) fn set_item_tiles(&mut self, tiles: Vec<mod_events::TileSlot>) {
+        self.item_tiles = tiles;
+    }
+
+    /// Paints the mods' pictures into a sheet of items that has none of them, each fitted
+    /// to the sheet's tiles.
+    pub(crate) fn paint_items(&mut self, atlas: &mut assets::Atlas) {
+        self.saved_item_tiles.clear();
+        let sheet = &mut atlas.ui.layers[2];
+        let (width, height) = (sheet.width() / 16, sheet.height() / 16);
+        if width == 0 || height == 0 {
+            return;
+        }
+        for slot in &self.item_tiles {
+            let Some(picture) =
+                image::RgbaImage::from_raw(slot.width, slot.height, slot.rgba.to_vec())
+            else {
+                continue;
+            };
+            let (x, y) = (
+                u32::from(slot.tile % 16) * width,
+                u32::from(slot.tile / 16) * height,
+            );
+            if !(self.saved_item_tiles.iter()).any(|(saved, _)| *saved == slot.tile) {
+                let under = image::imageops::crop_imm(&*sheet, x, y, width, height);
+                self.saved_item_tiles.push((slot.tile, under.to_image()));
+            }
+            let fitted = image::imageops::resize(
+                &picture,
+                width,
+                height,
+                image::imageops::FilterType::Nearest,
+            );
+            image::imageops::replace(sheet, &fitted, i64::from(x), i64::from(y));
+        }
+    }
+
+    /// Puts back what the sheet of items held under the mods' pictures.
+    pub(crate) fn unpaint_items(&mut self, atlas: &mut assets::Atlas) {
+        let sheet = &mut atlas.ui.layers[2];
+        let (width, height) = (sheet.width() / 16, sheet.height() / 16);
+        for (tile, under) in self.saved_item_tiles.drain(..) {
+            if under.dimensions() == (width, height) {
+                image::imageops::replace(
+                    sheet,
+                    &under,
+                    i64::from(u32::from(tile % 16) * width),
+                    i64::from(u32::from(tile / 16) * height),
+                );
+            }
         }
     }
 
@@ -504,8 +561,23 @@ impl App {
         let models = self.mods.take_models();
         let lights = self.mods.take_light_colors();
         let looks = self.mods.take_looks();
+        // The blocks, items, recipes and dimensions the mods add, before anything is
+        // drawn or dug by them.
+        let content = self.mods.take_content();
+        let added = content.is_some();
+        if let Some(content) = content {
+            crate::content::install(content);
+        }
+        if let Some(tiles) = self.mods.take_item_tiles() {
+            self.mod_draw.unpaint_items(&mut self.atlas);
+            self.mod_draw.set_item_tiles(tiles);
+            self.mod_draw.paint_items(&mut self.atlas);
+            if let Some(renderer) = &mut self.renderer {
+                renderer.reload_assets(&self.atlas);
+            }
+        }
         crate::lighting::set_shading(self.mods.shading());
-        let mut remesh = tiles.is_some() || models.is_some() || lights.is_some();
+        let mut remesh = tiles.is_some() || models.is_some() || lights.is_some() || added;
         if let Some(looked) = looks {
             remesh |= mesh::set_looks(looked.looks);
             self.set_glows(looked.glows);
@@ -792,6 +864,7 @@ impl App {
         pack: Option<&std::path::Path>,
     ) {
         self.mod_draw.paint(atlas, pack);
+        self.mod_draw.paint_items(atlas);
     }
 
     /// Whether the game's own minimap is the one in use: not while a mod stands in for it.
@@ -824,7 +897,16 @@ impl App {
         let view = self.mod_view(None);
         let taken = taken_keys(&self.gui.options);
         self.mods.set_freed_keys(freed_keys(&self.gui.options));
+        // What happened to the mods' blocks and items in a singleplayer world.
+        if let Some(session) = &mut self.remote {
+            self.mods.world_events(session.take_local_mod_events());
+        }
         self.mods.update(view, paused, chat, &taken);
+        // And what they ask of it in return.
+        let orders = self.mods.take_world_orders();
+        if let Some(session) = &mut self.remote {
+            session.order_local(orders);
+        }
         // The display ticks Beta gave the blocks the mods listen for since the last turn.
         let hits = self.ambient.take_display_hits();
         if self.remote.is_some() && !paused {

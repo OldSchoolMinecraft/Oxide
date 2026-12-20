@@ -15,10 +15,10 @@ use anyhow::{Context, Result, bail, ensure};
 pub const FORMAT: u64 = 1;
 /// The API this client implements, as major and minor. Major 0 is not frozen: a minor step
 /// may still change what a function does.
-pub const API_VERSION: (u32, u32) = (0, 9);
+pub const API_VERSION: (u32, u32) = (0, 10);
 /// The API's features: the names a manifest may list under `uses`, and the names a server
 /// will be able to block.
-pub const FEATURES: [&str; 18] = [
+pub const FEATURES: [&str; 21] = [
     "ui",
     "input",
     "storage",
@@ -37,6 +37,9 @@ pub const FEATURES: [&str; 18] = [
     "player.move",
     "chat.read",
     "chat.send",
+    "content",
+    "world.write",
+    "inventory.write",
 ];
 
 const MAX_ENTRIES: usize = 4096;

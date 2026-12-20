@@ -169,8 +169,44 @@ pub fn tab_of(id: u16) -> Option<Tab> {
         261 | 262 | 267 | 268 | 272 | 276 | 283 | 298..=317 => Combat,
         263..=266 | 280 | 281 | 287..=289 | 295 | 296 | 318 | 334 | 336..=338 => Materials,
         344 | 348 | 351 | 353 => Materials,
-        _ => return None,
+        _ => return own_tab(id),
     })
+}
+
+/// The tab of a block or an item a mod added: whole blocks with the building blocks and the
+/// rest with the decorations, tools, weapons and food with their kind, and anything else
+/// with the materials. A block that cannot be dug, as a portal, is in none.
+fn own_tab(id: u16) -> Option<Tab> {
+    use crate::content::{Shape, Tool};
+    if let Some(kind) = u8::try_from(id).ok().and_then(crate::content::kind) {
+        return (kind.hardness >= 0.).then_some(match kind.shape {
+            Shape::Cube | Shape::Cutout | Shape::Clear => Tab::Building,
+            Shape::Cross | Shape::Torch | Shape::Pane => Tab::Decorations,
+        });
+    }
+    let item = crate::content::item(id)?;
+    Some(match item.tool {
+        Some(tool) if tool.tool == Tool::Sword => Tab::Combat,
+        Some(_) => Tab::Tools,
+        None if item.food.is_some() => Tab::Food,
+        None => Tab::Materials,
+    })
+}
+
+/// The damage values of a mod's block or item that are things of their own: those it gave
+/// names, but for the ones that only mark a block a player put down.
+fn own_kinds(id: u16) -> Option<Vec<u16>> {
+    if let Some(kind) = u8::try_from(id).ok().and_then(crate::content::kind) {
+        let named = (kind.names.iter())
+            .map(|(damage, _)| *damage)
+            .filter(|damage| kind.subtypes && damage & kind.placed == 0 && *damage != 0);
+        return Some(std::iter::once(0).chain(named.map(u16::from)).collect());
+    }
+    let item = crate::content::item(id)?;
+    let named = (item.names.iter())
+        .map(|(damage, _)| *damage)
+        .filter(|damage| item.subtypes && *damage != 0);
+    Some(std::iter::once(0).chain(named).collect())
 }
 
 /// The damage values that are items of their own (Block.getSubBlocks and Item.getSubItems):
@@ -192,11 +228,19 @@ pub fn items(tab: Tab) -> Vec<ItemStack> {
     if tab == Tab::Inventory {
         return Vec::new();
     }
+    // Beta's own, and then what the mods added.
+    let own = crate::content::current().into_iter().flat_map(|content| {
+        (content.blocks.keys().map(|&id| u16::from(id))).chain(content.items.keys().copied())
+    });
     (1..=96)
         .chain(256..=359)
         .chain([2256, 2257])
+        .chain(own)
         .filter(|&id| tab_of(id).is_some_and(|t| tab == Tab::Search || t == tab))
-        .flat_map(|id| kinds(id).iter().map(move |&damage| stack(id, damage)))
+        .flat_map(|id| {
+            let kinds = own_kinds(id).unwrap_or_else(|| kinds(id).to_vec());
+            kinds.into_iter().map(move |damage| stack(id, damage))
+        })
         .collect()
 }
 

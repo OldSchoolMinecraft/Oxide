@@ -96,8 +96,8 @@ struct Face {
 }
 
 fn faces() -> &'static [Face; 256] {
-    static FACES: OnceLock<[Face; 256]> = OnceLock::new();
-    FACES.get_or_init(|| {
+    static FACES: crate::content::Table<[Face; 256]> = crate::content::Table::new();
+    FACES.get(|| {
         std::array::from_fn(|id| {
             let id = id as u8;
             let material = acoustics::material(id);

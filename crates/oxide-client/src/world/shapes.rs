@@ -16,7 +16,7 @@ pub fn selection(pos: IVec3, id: u8, meta: u8) -> Option<BoundingBox> {
     ) {
         return None;
     }
-    if matches!(id, TORCH | REDSTONE_TORCH | REDSTONE_TORCH_LIT) {
+    if matches!(id, TORCH | REDSTONE_TORCH | REDSTONE_TORCH_LIT) || crate::content::torch(id) {
         let w = 0.15_f32 as f64;
         let bb = match meta & 7 {
             1 => BoundingBox::new(0., 0.2_f32 as f64, 0.5 - w, w * 2., 0.8_f32 as f64, 0.5 + w),
@@ -118,7 +118,10 @@ pub fn collision(pos: IVec3, id: u8, meta: u8) -> impl ExactSizeIterator<Item = 
             });
             Some(BoundingBox::new(0., 0., 0., 1., 0.5, 1.))
         }
-        _ => registry::block(id).map(|b| b.bounds[usize::from(meta & 15)]),
+        // A mod's block that stops nothing has no box to bump into.
+        _ => registry::block(id)
+            .filter(|b| b.solid || crate::content::kind(id).is_none())
+            .map(|b| b.bounds[usize::from(meta & 15)]),
     };
     let count = usize::from(bb.is_some()) + usize::from(second.is_some());
     [

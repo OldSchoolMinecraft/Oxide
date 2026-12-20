@@ -113,22 +113,37 @@ fn registry() -> &'static Registry {
         r
     })
 }
+/// A block by its id: one of Beta's, or one a mod added.
 pub fn block(id: u8) -> Option<&'static Block> {
-    registry().blocks[id as usize].as_ref()
+    registry().blocks[id as usize]
+        .as_ref()
+        .or_else(|| crate::content::block(id))
+}
+/// How fast one of Beta's tools digs one of Beta's blocks, and whether it harvests it.
+pub fn beta_tool(tool: u16, id: u8) -> Option<(f32, bool)> {
+    registry().tools.get(&(tool, id)).copied()
+}
+/// The same for any tool and block, a mod's among them.
+fn tool_on(tool: u16, id: u8) -> Option<(f32, bool)> {
+    beta_tool(tool, id).or_else(|| crate::content::tool(tool, id))
 }
 /// FurnaceRecipes.getSmeltingResult.
 pub fn smelted(input: u16) -> Option<crate::inventory::ItemStack> {
-    registry().smelting.get(&input).copied()
+    (registry().smelting.get(&input).copied()).or_else(|| crate::content::smelted(input))
 }
 /// Every furnace recipe as an input ID and its result, in FurnaceRecipes' map order.
 pub fn smelting_list() -> &'static [(u16, crate::inventory::ItemStack)] {
     &registry().smelting_list
 }
 pub fn max_stack(id: u16) -> u8 {
-    registry().max_stack.get(&id).copied().unwrap_or(64)
+    (registry().max_stack.get(&id).copied())
+        .or_else(|| crate::content::item(id).map(|item| item.max_stack))
+        .unwrap_or(64)
 }
 pub fn max_damage(id: u16) -> u16 {
-    registry().max_damage.get(&id).copied().unwrap_or(0)
+    (registry().max_damage.get(&id).copied())
+        .or_else(|| crate::content::item(id).map(|item| item.max_damage))
+        .unwrap_or(0)
 }
 /// Block.getExplosionResistance.
 pub fn explosion_resistance(id: u8) -> f32 {
@@ -136,7 +151,7 @@ pub fn explosion_resistance(id: u8) -> f32 {
 }
 pub fn harvest(tool: u16, id: u8) -> bool {
     block(id).is_some_and(|b| {
-        b.harvest_by_hand || registry().tools.get(&(tool, id)).is_some_and(|t| t.1)
+        b.harvest_by_hand || tool_on(tool, id).is_some_and(|t| t.1)
     })
 }
 pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
@@ -149,7 +164,7 @@ pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
     if !harvest(tool, id) {
         return 1. / b.hardness / 100.;
     }
-    let mut speed = registry().tools.get(&(tool, id)).map_or(1., |t| t.0);
+    let mut speed = tool_on(tool, id).map_or(1., |t| t.0);
     if in_water {
         speed /= 5.;
     }

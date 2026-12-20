@@ -223,6 +223,12 @@ pub struct LocalWorld {
     portal_cooldown: i32,
     /// Minecraft.usePortal is due at the end of the tick.
     travelling: bool,
+    /// A mod threw the player or let them down gently: the fall so far is forgotten.
+    pub(crate) softened: bool,
+    /// A journey to another dimension a mod asked for, which the end of the tick begins.
+    journey: Option<Journey>,
+    /// What the mods are to be told of this world since the session last looked.
+    pub(crate) mod_events: Vec<crate::content::WorldEvent>,
     /// The level folder (SaveHandler.getSaveDirectory), where SinglePlayerCommands keeps its
     /// settings and waypoints.
     pub(crate) dir: std::path::PathBuf,
@@ -323,7 +329,51 @@ struct Building {
     next: usize,
     title: &'static str,
     centre: DVec3,
-    arrive: bool,
+    arrive: Arrival,
+}
+
+/// What places the player once a loading screen's terrain is built.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrival {
+    /// Nothing: the player is where they are to be.
+    Stay,
+    /// The Teleporter: the nearest Nether portal, or a new one.
+    Portal,
+    /// The top of the land at the player's column, or of the nearest land there is.
+    Land,
+}
+
+/// A journey to another dimension that a mod asked for, or that falling out of the bottom
+/// of a dimension begins (`oxide.player.travel`, `Dimension::below`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Journey {
+    pub to: i8,
+    /// Where the player arrives; their own x and z if left out, and the top of the land
+    /// there if no height is given.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+}
+
+/// A loading screen's title that is not one of Beta's own, kept for as long as the game runs.
+fn title(text: String) -> &'static str {
+    static TITLES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut titles = TITLES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = titles.iter().find(|known| **known == text) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(text.into_boxed_str());
+    titles.push(kept);
+    kept
+}
+
+/// The generator of a dimension, or why a world cannot be opened in it.
+fn generator(seed: i64, dimension: i8) -> Result<Generator> {
+    Generator::of(seed, dimension).ok_or_else(|| {
+        anyhow::anyhow!(
+            "This world is in dimension {dimension}, which a mod added and no running mod adds now"
+        )
+    })
 }
 
 fn build_key(at: DVec3) -> impl Fn(usize) -> ChunkKey {
@@ -367,7 +417,10 @@ fn weapon_damage(id: u16) -> i32 {
         275 => 4,
         258 => 5,
         279 => 6,
-        _ => 1,
+        // What a mod said its item takes; a bare hand's 1 if it said nothing.
+        _ => crate::content::item(id)
+            .and_then(|item| item.attack)
+            .map_or(1, i32::from),
     }
 }
 
@@ -525,11 +578,7 @@ impl LocalWorld {
             time: save.time(),
             terrain: Terrain::empty(),
             extra: BTreeMap::new(),
-            generator: Arc::new(if dimension == -1 {
-                Generator::nether(save.seed())
-            } else {
-                Generator::new(save.seed())
-            }),
+            generator: Arc::new(generator(save.seed(), dimension)?),
             generating: generating::Generating::new(),
             generated_here: (0, Duration::ZERO),
             saving: saving::Saving::new(files)?,
@@ -617,6 +666,9 @@ impl LocalWorld {
             portal_time: (0., 0.),
             portal_cooldown: 0,
             travelling: false,
+            softened: false,
+            journey: None,
+            mod_events: Vec::new(),
             dir: dir.to_owned(),
             cheats: commands::Cheats::default(),
             kept: None,
@@ -627,8 +679,8 @@ impl LocalWorld {
         // World's constructor: the saved player's dimension picks the world that opens.
         world.player.dimension = dimension;
         world.terrain.lighting.dimension = dimension;
-        if dimension == -1 {
-            world.saving.set_dimension(-1)?;
+        if dimension != 0 {
+            world.saving.set_dimension(dimension)?;
         }
         world.terrain.lighting.climate = Arc::new(crate::biome::Climate::new(world.save.seed()));
         if new {
@@ -833,7 +885,7 @@ impl LocalWorld {
         self.cheat_tick();
         self.tick_tiles();
         // World.updateWeather: the Nether has none.
-        if !self.in_nether() {
+        if self.has_weather() {
             self.weather.update(&mut self.random);
         }
         // World.isAllPlayersFullyAsleep: unless a monster comes for the sleeper, morning,
@@ -858,8 +910,10 @@ impl LocalWorld {
         // WorldProviderHell.calculateCelestialAngle is always midnight.
         self.sky_subtracted = if self.in_nether() {
             11
+        } else if self.has_weather() {
+            world_tick::sky_subtracted(self.sky_time(), &self.weather)
         } else {
-            world_tick::sky_subtracted(self.time, &self.weather)
+            world_tick::sky_subtracted(self.sky_time(), &Weather::default())
         };
         let time = self.time + 1;
         // SaveHandler and McRegionChunkLoader print a failed save and carry on.
@@ -895,15 +949,159 @@ impl LocalWorld {
                 next: 0,
                 title,
                 centre,
-                arrive: true,
+                arrive: Arrival::Portal,
             });
         }
+        // Out of the bottom of a dimension that has another under it.
+        if self.journey.is_none()
+            && self.player.health > 0
+            && self.player.feet.y < -2.
+            && let Some(dimension) = crate::content::dimension(self.player.dimension)
+            && let Some((to, height)) = dimension.below
+        {
+            self.journey = Some(Journey {
+                to,
+                x: None,
+                y: Some(height),
+                z: None,
+            });
+        }
+        if let Some(journey) = self.journey.take() {
+            self.go(journey)?;
+        }
         Ok(())
+    }
+
+    /// Sets the player on their way to another dimension, as a mod asked: the old world is
+    /// saved and left, and the new one built about where they arrive, behind a loading
+    /// screen. Nothing happens for a dimension there is not, or the one they are in.
+    fn go(&mut self, journey: Journey) -> Result<()> {
+        let from = self.player.dimension;
+        // Within the dimension they are in, the player is only set down somewhere else.
+        if journey.to == from {
+            if journey.x.is_some() || journey.y.is_some() || journey.z.is_some() {
+                let feet = &mut self.player.feet;
+                feet.x = journey.x.unwrap_or(feet.x);
+                feet.y = journey.y.unwrap_or(feet.y);
+                feet.z = journey.z.unwrap_or(feet.z);
+                self.knocked = Some(DVec3::ZERO);
+                self.moved = Some(self.player.feet);
+                self.softened = true;
+            }
+            return Ok(());
+        }
+        if Generator::of(self.save.seed(), journey.to).is_none() {
+            return Ok(());
+        }
+        let name = |dimension: i8| match dimension {
+            0 => None,
+            -1 => Some("the Nether".to_owned()),
+            other => crate::content::dimension(other)
+                .map(|dimension| dimension.name.clone())
+                .filter(|name| !name.is_empty())
+                .or_else(|| Some(format!("dimension {other}"))),
+        };
+        let shown = match (name(journey.to), name(from)) {
+            (Some(to), _) => title(format!("Entering {to}")),
+            (None, Some(from)) => title(format!("Leaving {from}")),
+            (None, None) => "Loading level",
+        };
+        let mut feet = self.player.feet;
+        feet.x = journey.x.unwrap_or(feet.x);
+        feet.z = journey.z.unwrap_or(feet.z);
+        feet.y = journey.y.unwrap_or(127.);
+        self.leave_to(journey.to, feet)?;
+        self.building.push(Building {
+            next: 0,
+            title: shown,
+            centre: feet,
+            arrive: if journey.y.is_some() {
+                Arrival::Stay
+            } else {
+                Arrival::Land
+            },
+        });
+        Ok(())
+    }
+
+    /// Does what a mod asked of the world (`crate::content::WorldOrder`).
+    pub(crate) fn order(&mut self, order: crate::content::WorldOrder, inventory: &mut Inventory) {
+        use crate::content::WorldOrder;
+        match order {
+            WorldOrder::SetBlock { at, block } => {
+                self.set_block(IVec3::from_array(at), block.0, block.1);
+            }
+            WorldOrder::Fill { from, to, block } => {
+                for x in from[0]..=to[0] {
+                    for y in from[1].max(0)..=to[1].min(127) {
+                        for z in from[2]..=to[2] {
+                            self.set_block(IVec3::new(x, y, z), block.0, block.1);
+                        }
+                    }
+                }
+            }
+            WorldOrder::Travel { to, x, y, z } => {
+                self.journey = Some(Journey { to, x, y, z });
+            }
+            WorldOrder::Drop { at, stack } => {
+                use block_update::Level;
+                self.spawn_item(DVec3::from_array(at), stack, None, 10);
+            }
+            WorldOrder::Give(mut stack) => {
+                let mut slots = inventory.slots;
+                if !give(&mut slots, &mut stack) && stack.count > 0 {
+                    use block_update::Level;
+                    self.spawn_item(self.player.feet + DVec3::Y, stack, None, 10);
+                }
+                inventory.set_player_slots(slots);
+            }
+            WorldOrder::Grow { at, tree, soil } => {
+                let at = IVec3::from_array(at);
+                // A sapling gives way to its tree, and stays if the tree has no room.
+                if (1..127).contains(&at.y) && self.terrain.chunks.contains_key(&chunk_of(at)) {
+                    let before = self.terrain.block_state(at);
+                    self.blocks(|b| {
+                        b.set(at, block::AIR);
+                        if !b.grow(tree, at, soil) {
+                            b.set_with_meta(at, before.0, before.1);
+                        }
+                    });
+                }
+            }
+            WorldOrder::Launch(velocity) => {
+                self.knocked = Some(DVec3::from_array(velocity));
+                self.softened = true;
+            }
+            WorldOrder::SetSlot { slot, stack } => {
+                if (9..45).contains(&slot) {
+                    let mut slots = inventory.slots;
+                    slots[usize::from(slot)] = stack;
+                    inventory.set_player_slots(slots);
+                }
+            }
+        }
     }
 
     /// WorldProvider.isHellWorld.
     pub(crate) fn in_nether(&self) -> bool {
         self.player.dimension == -1
+    }
+
+    /// Whether it rains and storms here: not in the Nether, nor where a mod's dimension
+    /// has no weather.
+    pub(crate) fn has_weather(&self) -> bool {
+        match self.player.dimension {
+            -1 => false,
+            0 => true,
+            other => crate::content::dimension(other).is_none_or(|dimension| dimension.weather),
+        }
+    }
+
+    /// The time the sky shows: the world's, or the hour a mod's dimension always has.
+    pub(crate) fn sky_time(&self) -> i64 {
+        crate::content::dimension(self.player.dimension)
+            .and_then(|dimension| dimension.time)
+            .unwrap_or(self.time)
     }
 
     /// Release 1.6.4's game mode, Survival or Creative, kept in level.dat as `GameType`.
@@ -939,8 +1137,23 @@ impl LocalWorld {
             self.building[0].next = next;
         } else {
             self.building.remove(0);
-            if arrive {
-                self.arrive(true);
+            match arrive {
+                Arrival::Stay => {
+                    self.knocked = Some(DVec3::ZERO);
+                    self.moved = Some(self.player.feet);
+                    self.arrive(false);
+                }
+                Arrival::Portal => self.arrive(true),
+                Arrival::Land => {
+                    self.land();
+                    self.arrive(false);
+                }
+            }
+            if self.building.is_empty() {
+                self.mod_events.push(crate::content::WorldEvent::Arrived {
+                    dimension: self.player.dimension,
+                    at: self.player.feet.to_array(),
+                });
             }
         }
         Ok(())
@@ -958,15 +1171,24 @@ impl LocalWorld {
     /// eight times as far out, the old world saved and dropped, and the new one's generator.
     fn leave(&mut self) -> Result<()> {
         let to = if self.in_nether() { 0 } else { -1 };
+        let scale = if to == -1 { 1. / 8. } else { 8. };
+        let mut feet = self.player.feet;
+        feet.x *= scale;
+        feet.z *= scale;
+        self.leave_to(to, feet)
+    }
+
+    /// Minecraft.changeWorld for any dimension: the player is put at `feet` in it, the old
+    /// world saved and dropped, and the new one's generator made.
+    fn leave_to(&mut self, to: i8, feet: DVec3) -> Result<()> {
+        let made = generator(self.save.seed(), to)?;
         // World.setEntityDead: off its mount.
         if let Some(v) = self.vehicle.take()
             && let Some(mount) = self.entities.get_mut(&v)
         {
             mount.rider = None;
         }
-        let scale = if to == -1 { 1. / 8. } else { 8. };
-        self.player.feet.x *= scale;
-        self.player.feet.z *= scale;
+        self.player.feet = feet;
         self.player.dimension = to;
         // Minecraft.changeWorld: the old world is saved and left.
         self.save(true)?;
@@ -994,12 +1216,7 @@ impl LocalWorld {
         self.saving.set_dimension(to)?;
         self.prefetch.clear();
         self.stream_origin = None;
-        let seed = self.save.seed();
-        self.generator = Arc::new(if to == -1 {
-            Generator::nether(seed)
-        } else {
-            Generator::new(seed)
-        });
+        self.generator = Arc::new(made);
         self.terrain.lighting.dimension = to;
         self.centre = current_chunk(self.player.feet);
         Ok(())
@@ -1007,6 +1224,44 @@ impl LocalWorld {
 
     /// The end of Minecraft.usePortal, the terrain built: the Teleporter puts a living player
     /// in the nearest portal, or a new one.
+    /// Stands the player on the top of the land at their column, or on the nearest land
+    /// there is in the terrain just built where there is none under them: islands leave
+    /// wide gaps.
+    fn land(&mut self) {
+        /// The terrain is built 8 chunks out from the player's.
+        const REACH: i32 = 120;
+        let from = self.player.feet.floor().as_ivec3();
+        let solid: [bool; 256] = std::array::from_fn(|id| {
+            crate::registry::block(id as u8).is_some_and(|block| block.solid)
+        });
+        let mut best: Option<(i32, IVec3)> = None;
+        for dx in -REACH..=REACH {
+            for dz in -REACH..=REACH {
+                let far = dx * dx + dz * dz;
+                if best.is_some_and(|(nearest, _)| nearest <= far) {
+                    continue;
+                }
+                let (x, z) = (from.x + dx, from.z + dz);
+                let Some(chunk) = self.terrain.chunks.get(&(x >> 4, z >> 4)) else {
+                    continue;
+                };
+                // The highest block to stand on with room for the player over it.
+                let column = chunk.column(x, z);
+                let top = (1..126).rev().find(|&y| {
+                    solid[usize::from(column[y])] && column[y + 1] == 0 && column[y + 2] == 0
+                });
+                if let Some(y) = top {
+                    best = Some((far, IVec3::new(x, y as i32 + 1, z)));
+                }
+            }
+        }
+        if let Some((_, at)) = best {
+            self.player.feet = at.as_dvec3() + DVec3::new(0.5, 0., 0.5);
+        }
+        self.knocked = Some(DVec3::ZERO);
+        self.moved = Some(self.player.feet);
+    }
+
     fn arrive(&mut self, alive: bool) {
         if alive {
             // Minecraft.usePortal calls setLocationAndAngles twice, and each adds yOffset to
