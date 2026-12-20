@@ -88,23 +88,25 @@ struct Faces {
     capacity: u32,
     /// The most it may grow to.
     most: u32,
+    /// The shaders read it (`Draws::Culled`); or else it is drawn as vertices.
+    read: bool,
     free: Vec<(u32, u32)>,
 }
 
 impl Faces {
-    fn new(device: &wgpu::Device, most: u32) -> Self {
+    fn new(device: &wgpu::Device, most: u32, read: bool) -> Self {
         let capacity = ROOM.min(most);
         Self {
-            buffer: Self::buffer(device, capacity),
+            buffer: Self::buffer(device, capacity, read),
             capacity,
             most,
+            read,
             free: vec![(0, capacity)],
         }
     }
-    fn buffer(device: &wgpu::Device, faces: u32) -> wgpu::Buffer {
-        // Read by the shaders where they can, or else as vertices (`Draws::Direct`).
-        let culled = if cull::able(device) {
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX
+    fn buffer(device: &wgpu::Device, faces: u32, read: bool) -> wgpu::Buffer {
+        let culled = if read {
+            wgpu::BufferUsages::STORAGE
         } else {
             wgpu::BufferUsages::VERTEX
         };
@@ -145,7 +147,7 @@ impl Faces {
         if capacity < self.capacity + count {
             return false;
         }
-        let buffer = Self::buffer(device, capacity);
+        let buffer = Self::buffer(device, capacity, self.read);
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&self.buffer, 0, &buffer, 0, u64::from(self.capacity) * FACE);
         queue.submit([encoder.finish()]);
@@ -385,7 +387,7 @@ impl Tiles {
             averages,
             views,
             indices,
-            faces: Faces::new(device, most),
+            faces: Faces::new(device, most, culled),
             tiles: HashMap::new(),
             shown: Vec::new(),
             listed: Vec::new(),
@@ -643,7 +645,7 @@ impl Tiles {
         self.listed_from = None;
         self.visible.clear();
         if self.faces.capacity > ROOM {
-            self.faces = Faces::new(device, self.faces.most);
+            self.faces = Faces::new(device, self.faces.most, self.faces.read);
             self.forget_bindings();
         } else {
             self.faces.free = vec![(0, self.faces.capacity)];
