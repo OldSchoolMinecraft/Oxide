@@ -83,7 +83,8 @@ impl Buffers {
             })
         };
         let none = wgpu::BufferUsages::empty();
-        let (runs, groups) = (u64::from(runs), u64::from(groups));
+        // None is empty: a binding may not be.
+        let (runs, groups) = (u64::from(runs.max(64)), u64::from(groups.max(256)));
         Self {
             runs: buffer(
                 "Far land's runs",
@@ -241,6 +242,7 @@ impl Cull {
     /// Takes the runs in view: those whose faces are to be found, each part's together and in
     /// the parts' order, and those to draw as they are. `shared` is what the land is drawn
     /// with beside its faces.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,

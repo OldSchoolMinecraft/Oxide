@@ -102,8 +102,9 @@ impl Faces {
         }
     }
     fn buffer(device: &wgpu::Device, faces: u32) -> wgpu::Buffer {
+        // Read by the shaders where they can, or else as vertices (`Draws::Direct`).
         let culled = if cull::able(device) {
-            wgpu::BufferUsages::STORAGE
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX
         } else {
             wgpu::BufferUsages::VERTEX
         };

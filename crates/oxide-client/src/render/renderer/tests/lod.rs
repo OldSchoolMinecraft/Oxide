@@ -51,10 +51,12 @@ fn far_land_renders() -> Result<()> {
         detail: given("OXIDE_LOD_DETAIL", 1.),
         loaded: 0,
     };
+    // Above first: drawn with none of the land waiting for the depth of the rest, before
+    // anything ever has, which once left a buffer of no size.
     let views = [
+        ("above", 220., Vec3::new(1., -0.45, -0.3)),
         ("ground", surface + 2.6, Vec3::new(1., -0.02, 0.6)),
         ("hill", surface + 30., Vec3::new(-0.7, -0.15, 1.)),
-        ("above", 220., Vec3::new(1., -0.45, -0.3)),
     ];
     let mut camera = Camera::new(&terrain);
     let mut capture =
