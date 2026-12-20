@@ -476,6 +476,8 @@ pub struct Session {
     pub damage_feedback: crate::damage_feedback::DamageFeedback,
     pub dimension: i8,
     pub velocity: Option<glam::DVec3>,
+    /// A mod threw the player or let them down gently: the fall so far is forgotten.
+    pub fall_forgotten: bool,
     /// Motion added to the player by native singleplayer's explosions.
     pub push: glam::DVec3,
     /// How far moving blocks pushed the player (TileEntityPiston), for its movement.
@@ -801,6 +803,7 @@ impl Session {
             damage_feedback: Default::default(),
             dimension: 0,
             velocity: None,
+            fall_forgotten: false,
             push: glam::DVec3::ZERO,
             shove: glam::DVec3::ZERO,
             respawned: false,

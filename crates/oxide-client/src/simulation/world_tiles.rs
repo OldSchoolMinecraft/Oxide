@@ -94,6 +94,8 @@ pub(crate) fn burn_time(stack: Option<ItemStack>) -> i32 {
         Some(263) => 1600,
         Some(327) => 20000,
         Some(id) if id == u16::from(block::SAPLING) => 100,
+        // What a mod said burns.
+        Some(id) => crate::content::fuel(id),
         _ => 0,
     }
 }

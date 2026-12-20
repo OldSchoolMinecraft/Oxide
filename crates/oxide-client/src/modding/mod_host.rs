@@ -52,6 +52,9 @@ const PARTICLES_WAITING: usize = 1024;
 const SOUNDS_WAITING: usize = 64;
 /// Events waiting for the mods to have time for them; past this the newest are left out.
 const EVENTS_WAITING: usize = 8192;
+/// What the mods ask of the singleplayer world between two of the game's turns; past this
+/// the rest are left out.
+const WORLD_ORDERS: usize = 16384;
 /// Blocks told of as changed in one chunk at a time: more than this is another chunk in its
 /// place, and is told of as that.
 const CHUNK_CHANGES: usize = 512;
@@ -174,6 +177,8 @@ pub struct ModHost {
     world_until: f64,
     /// The mods' atlas tiles or block models changed since the game last took them.
     tiles_dirty: bool,
+    item_tiles_dirty: bool,
+    content_dirty: bool,
     models_dirty: bool,
     lights_dirty: bool,
     weather_dirty: bool,
@@ -185,6 +190,7 @@ pub struct ModHost {
     sounds: Vec<SoundRequest>,
     /// Creative flight a mod started or ended, for the game to see to.
     flight: Option<bool>,
+    world_orders: Vec<crate::content::WorldOrder>,
     emotes: Vec<EmoteRequest>,
     clips: Vec<ClipRequest>,
     pictures: Vec<crate::ambient_particles::PictureParticle>,
@@ -282,6 +288,8 @@ impl ModHost {
             entities_until: 0.,
             world_until: 0.,
             tiles_dirty: false,
+            item_tiles_dirty: false,
+            content_dirty: false,
             models_dirty: false,
             lights_dirty: false,
             weather_dirty: false,
@@ -291,6 +299,7 @@ impl ModHost {
             particles: Vec::new(),
             sounds: Vec::new(),
             flight: None,
+            world_orders: Vec::new(),
             emotes: Vec::new(),
             clips: Vec::new(),
             pictures: Vec::new(),
@@ -451,6 +460,8 @@ impl ModHost {
                 self.active = false;
                 // The game takes back the atlas tiles and the block models.
                 self.tiles_dirty = true;
+                self.item_tiles_dirty = true;
+                self.content_dirty = true;
                 self.models_dirty = true;
                 self.lights_dirty = true;
                 self.looks_dirty = true;
@@ -669,6 +680,8 @@ impl ModHost {
         let mut state = state.borrow_mut();
         // Its atlas tiles and its block models go with it.
         self.tiles_dirty |= !state.tiles.is_empty();
+        self.item_tiles_dirty |= !state.item_tiles.is_empty();
+        self.content_dirty |= !state.content.is_empty();
         self.models_dirty |= !state.models.is_empty();
         self.lights_dirty |= !state.light_colors.is_empty();
         self.looks_dirty |= !state.shapes.is_empty() || !state.glows.is_empty();
@@ -727,6 +740,8 @@ impl ModHost {
                 self.world_until = self.clock + WORLD_KEPT;
             }
             self.tiles_dirty |= std::mem::take(&mut state.tiles_changed);
+            self.item_tiles_dirty |= std::mem::take(&mut state.item_tiles_changed);
+            self.content_dirty |= std::mem::take(&mut state.content_changed);
             self.models_dirty |= std::mem::take(&mut state.models_changed);
             self.lights_dirty |= std::mem::take(&mut state.lights_changed);
             self.looks_dirty |= std::mem::take(&mut state.looks_changed);
@@ -782,6 +797,11 @@ impl ModHost {
                 }
                 ModCommand::RenderMap(request) => self.map_requests.push(request),
                 ModCommand::Fly(flying) => self.flight = Some(flying),
+                ModCommand::World(order) => {
+                    if self.world_orders.len() < WORLD_ORDERS {
+                        self.world_orders.push(order);
+                    }
+                }
                 ModCommand::Emote(request) => self.emotes.push(request),
                 ModCommand::Emit(name, data) => {
                     let event = Event::Message { name, data };
@@ -1121,6 +1141,36 @@ impl ModHost {
                 .filter(|slot| slot.vm.is_some())
                 .flat_map(|slot| slot.state.borrow().tiles.clone())
                 .collect()
+        })
+    }
+
+    /// The tiles of the sheet of items the running mods have filled, if they changed.
+    pub fn take_item_tiles(&mut self) -> Option<Vec<TileSlot>> {
+        std::mem::take(&mut self.item_tiles_dirty).then(|| {
+            self.slots
+                .iter()
+                .filter(|slot| slot.vm.is_some())
+                .flat_map(|slot| slot.state.borrow().item_tiles.clone())
+                .collect()
+        })
+    }
+
+    /// The blocks, items, recipes and dimensions the running mods add, if they changed
+    /// since this was last asked. Where two mods add a thing by one number, the one loaded
+    /// later wins.
+    pub fn take_content(&mut self) -> Option<crate::content::Content> {
+        std::mem::take(&mut self.content_dirty).then(|| {
+            let mut all = crate::content::Content::default();
+            for state in self.running() {
+                let own = &state.content;
+                all.claims.extend(own.claims.iter().copied());
+                all.blocks.extend(own.blocks.clone());
+                all.items.extend(own.items.clone());
+                all.recipes.extend(own.recipes.iter().cloned());
+                all.smelting.extend(own.smelting.clone());
+                all.dimensions.extend(own.dimensions.clone());
+            }
+            all
         })
     }
 
@@ -1783,6 +1833,21 @@ impl ModHost {
     }
 
     /// Creative flight a mod started or ended since this was last asked.
+    /// Tells the mods what happened to their blocks and items in the singleplayer world.
+    pub fn world_events(&mut self, events: Vec<crate::content::WorldEvent>) {
+        for event in events {
+            let event = Event::World(event);
+            if self.listened(event.name()) {
+                self.tell(event);
+            }
+        }
+    }
+
+    /// What the mods asked of the singleplayer world since this was last asked.
+    pub fn take_world_orders(&mut self) -> Vec<crate::content::WorldOrder> {
+        std::mem::take(&mut self.world_orders)
+    }
+
     pub fn take_flight(&mut self) -> Option<bool> {
         self.flight.take()
     }

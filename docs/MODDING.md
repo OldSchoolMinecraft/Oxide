@@ -9,8 +9,9 @@ functions below. It covers events, timers, key bindings, storage, the player and
 move, the client, chat, the other entities, the inventory, drawing on the HUD and in the
 world, screens and forms, maps of the terrain, reading blocks, light, biomes and weather,
 how blocks are drawn and lit, particles, sounds, the sky, the fog, the camera, the player's
-emotes, and mods calling each other. What is still to come is listed at the end. Native
-builds only: the browser build has no mods.
+emotes, mods calling each other, and blocks, items, recipes and whole dimensions of a mod's
+own in singleplayer. What is still to come is listed at the end. Native builds only: the
+browser build has no mods.
 
 **Every mod has all of it.** There are no hooks kept for some mods: what the mods below do is
 done with the functions listed here, which any mod can call on the same terms, and nothing in
@@ -427,6 +428,68 @@ words after the name, and the line goes to no server. `/mods commands` lists eve
 commands. The first mod to start has a name two mods both add, and a mod's command takes the
 place of a server's or singleplayer's command of the same name for as long as it runs.
 
+### Blocks, items and dimensions of a mod's own
+
+A mod can add to the game's own lists: blocks, items, recipes, and dimensions to travel to.
+It says what each thing is, once, as it starts; the game then digs, drops, places, crafts,
+lights, draws and generates it as it does Beta's own, with no script running while it does.
+
+```lua
+local STONE, TURF, SOIL, GEM = 200, 201, 202, 5000
+
+oxide.blocks.add(STONE, {
+	name = "Sky Stone", tile = oxide.assets.tile("stone.png"),
+	hardness = 0.5, tool = "pickaxe", needs_tool = true,
+})
+oxide.blocks.add(TURF, {
+	name = "Sky Turf", sound = "grass", tool = "shovel",
+	tiles = { top = oxide.assets.tile("turf_top.png"), side = oxide.assets.tile("turf_side.png"), bottom = 2 },
+	drops = { item = SOIL },
+})
+oxide.blocks.add(SOIL, { name = "Sky Soil", tile = 2, sound = "gravel", tool = "shovel" })
+oxide.items.add(GEM, { name = "Sky Gem", icon = oxide.assets.item_tile("gem.png") })
+oxide.recipes.add({ output = { STONE, 4 }, shape = { "GG", "GG" }, key = { G = GEM } })
+
+oxide.dimensions.add(5, {
+	name = "the Sky",
+	land = { stone = STONE, top = TURF, filler = SOIL },
+	features = {
+		{ kind = "vein", block = 14, size = 8, count = 6, below = 64 },
+		{ kind = "trees", count = 1, kinds = { { log = 17, leaves = 18 } } },
+	},
+	sky = 0xC0C0FF, time = 6000, clouds = false, weather = false,
+	below = { dimension = 0, y = 127 },
+})
+
+-- A gem used anywhere takes the player there, or home again.
+oxide.items.claim(GEM)
+oxide.events.on("item_used", function(item)
+	if item.id == GEM then
+		oxide.player.travel(if oxide.player.dimension() == 5 then 0 else 5)
+	end
+end)
+```
+
+- **Numbers are the mod's to choose and to keep.** A world stores a block by its number, as
+  Beta does: blocks take 97 to 255, items 360 to 31999. A mod that changes a number changes
+  what the worlds made with it hold. Where two mods take one number, the one loaded later
+  has it.
+- **A world needs its mod.** A world left in a dimension a mod added opens only while a mod
+  adds that dimension; without it the game says so rather than open it as something else.
+  The mod's blocks in a world's chunks stay there, and are drawn as nothing until it is back.
+- **Singleplayer.** The game's own world is what these change. On a server the blocks and
+  items are still known, so that a world holding them is drawn, but `world.set_block`,
+  `player.travel` and the rest of what changes a world return false there: the world is the
+  server's.
+- What a block does beyond being dug and placed is the mod's to script from what it is told:
+  `block_ticked` (a sapling's growth), `block_broken`, `block_used`, `item_used`, `arrived`,
+  and `block_changed` for everything else. What it asks in return (`world.set_block`,
+  `world.fill`, `world.grow_tree`, `world.drop`, `player.launch`, `inventory.give`) is done
+  when the script returns, in the order it asked.
+- A dimension's land is made by the game from the mod's description, on its workers: islands
+  in an empty sky, which is the one kind of land so far, and the features listed, in order.
+  A script never runs while a chunk is made.
+
 ### Weather
 
 `oxide.weather.set` puts weather of the mod's own in the game's place, as BetterWeather has
@@ -531,7 +594,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
 <!-- api:begin -->
-API version 0.9.
+API version 0.10.
 
 | Function | Feature | What it does |
 | --- | --- | --- |
@@ -597,7 +660,7 @@ API version 0.9.
 | `oxide.assets.model(path: string, texture: string?) -> Model` | `ui` | A model from the pack for `w:model`: Bedrock geometry (`.geo.json`, which Blockbench writes), with a PNG of the same name beside it or `texture`. `texture` may instead name one of the game's own pictures of mobs and armour, such as `game:mob/cow.png`: the model wears it as the texture pack in use has it, and again when the player changes pack, and is clear until the game has given it. Its picture is fitted to 64 pixels square, and counts as one of the mod's images. |
 | `oxide.assets.text(path: string) -> string` | `ui` | The text of a `.json`, `.csv` or `.lang` file under the pack's `assets/`, 1 MiB at most. |
 | `oxide.assets.json(path: string) -> any` | `ui` | What a `.json` file under the pack's `assets/` holds, as tables. |
-| `oxide.assets.tile(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number` | `world.draw` | Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, which grows to the picture's, up to 64 pixels a side, where the player's textures are coarser; the picture itself is 256 pixels a side at most. A mod fills at most 32 tiles and all the mods together 70; the tiles are free again when the mod stops. |
+| `oxide.assets.tile(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number` | `world.draw` | Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, which grows to the picture's, up to 64 pixels a side, where the player's textures are coarser; the picture itself is 256 pixels a side at most. A mod fills at most 64 tiles and all the mods together 70; the tiles are free again when the mod stops. |
 | `oxide.world.block(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The block at a place and its metadata: 0 for air. Nothing where no chunk is loaded or outside a world. The first call may give nothing: the game fills the blocks in while a mod reads them, as it does for `light` and `weather`. They are a tick old at most, and reach 10 chunks from the player. |
 | `oxide.world.light(x: number, y: number, z: number) -> (number?, number?)` | `world.read` | The light the blocks give a place and the light the sky gives it, each from 0 to 15, as the chunk holds them: the sky's is not dimmed by night or rain. |
 | `oxide.world.brightness(x: number, y: number, z: number) -> number?` | `world.read` | How bright a place is drawn just now, from 0 to 1, night, rain and the player's Brightness setting counted in. Meant for the `light` of what `oxide.render` draws. |
@@ -648,6 +711,20 @@ API version 0.9.
 | `oxide.mods.list() -> { { id: string, name: string, version: string } }` | none | The mods that are running, this one among them. |
 | `oxide.mods.export(name: string, offered: ((...any) -> ...any)?) -> ()` | none | Lets the other mods call a function of this one by `name`; nil takes it back. A mod offers at most 64. |
 | `oxide.mods.call(id: string, name: string, ...any) -> ...any` | none | Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 2 ms at most, and that time is the caller's too. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`. |
+| `oxide.blocks.add(id: number, block: { [string]: any }?) -> ()` | `content` | Adds a block to the game's own, by a number from 97 to 255 that Beta does not use: the game digs, drops, places, lights and draws it as it does Beta's, in singleplayer and wherever a world holds one. nil takes it away. `name` is what players read, with `names` by the item's damage; `subtypes` has the item keep the block's metadata. `shape` is `cube` (the default), `cutout` (a cube with holes in its picture, as leaves), `clear` (a cube seen through, as ice), `cross` (a plant), `torch` or `pane` (a thin sheet, as a portal); `solid` says whether it stops what walks into it. `tile` is its picture for every face, from the terrain atlas or `oxide.assets.tile`, and `tiles` names faces (`top`, `bottom`, `side`, `north`, `south`, `west`, `east`) or, by metadata, a tile or such a table; `color` and `colors` by metadata tint it. `hardness`, `resistance`, `slipperiness` and `sound` (`stone`, `wood`, `gravel`, `grass`, `cloth`, `sand`, `glass`) are Beta's. `light` is what it gives, 0 to 15, and `opacity` what it stops, 0 to 255. `tool` (`pickaxe`, `shovel`, `axe`, `sword`, `hoe`) digs it faster, `level` is the least that harvests it (0 wood, 1 stone, 2 iron, 3 diamond) and `needs_tool` leaves nothing without one. `drops` is what it leaves, `{ item, count, damage, metadata }` or a list of them with the first that fits its metadata taken, `count` a number or `{ least, most }`; false for nothing, itself if left out. `on` lists the blocks it must stand on, `placed` is metadata set on one a player puts down, `fuel` the ticks its item burns, `ticks` has its random ticks told as `block_ticked` and `usable` its use as `block_used`. A mod adds at most 96. |
+| `oxide.items.add(id: number, item: { [string]: any }?) -> ()` | `content` | Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. A mod adds at most 512. |
+| `oxide.items.claim(item: number, block: number?) -> ()` | `content` | Takes the use of an item for the mod's own: when the player uses `item` on `block`, or anywhere at all if no block is given, the game does nothing with the click but tell the mods (`item_used`). It may be one of Beta's items: a bucket of water on glowstone, say. A mod takes at most 256. |
+| `oxide.recipes.add(recipe: { [string]: any }) -> ()` | `content` | Adds a recipe to the crafting grid or the furnace. `output` is what is made: an item's id, or `{ id, count, damage }`. A shaped recipe has `shape`, one to three rows of letters with a space for an empty cell, and `key`, what each letter is: an id, or `{ id, damage }` (any damage if left out). A shapeless one has `ingredients`, a list of the same. `smelt` is the id of what a furnace smelts into `output`. Beta's own recipes come first where both fit. A mod adds at most 1024, which go when it stops. |
+| `oxide.dimensions.add(id: number, dimension: { [string]: any }?) -> ()` | `content` | Adds a dimension to singleplayer, by a number from 1 to 127: nil takes it away. Its chunks are kept in the world's `DIM<id>` folder, as the Nether's are in `DIM-1`. `name` is what the loading screen calls it ("the Aether"). `land` is `{ stone, top, filler }`: islands of `stone` floating in an empty sky, as Beta's unused sky dimension has them, topped with `top` over `filler`. `features` are what is put on them, in order, each a table with a `kind`: `lake` (`liquid`, `chance`), `vein` (`block`, `size`, `count`, `below`), `plants` (`block`, `count`, `chance`), `cloud` (`block`, `size`, `flat`, `chance`, `from`, `span`), `shelf` (`block`, `chance`, `below`), `trees` (`count`, `kinds`: each `{ log, leaves, tall, weight }`) and `spring` (`liquid`, `count`); a block is an id or `{ id, metadata }`, `chance` is one chunk in so many and `count` so many tries a chunk. `sky` and `fog` are colours as `0xRRGGBB`, `time` an hour it always is (6000 noon), `clouds` their height or false, `weather` whether it rains, and `below` `{ dimension, y }`: where a player who falls out of the bottom comes out. None of Beta's creatures spawn there. A mod adds at most 4. |
+| `oxide.assets.item_tile(path: string) -> number` | `content` | Puts a picture from the mod's pack on the sheet of items, in one of the tiles Beta leaves unused, and returns the tile's number for an item's `icon`. The picture is fitted to the sheet's tiles and is 256 pixels a side at most. All the mods together fill at most 102; the tiles are free again when the mod stops. |
+| `oxide.world.set_block(x: number, y: number, z: number, id: number, metadata: number?) -> boolean` | `world.write` | Has a block of a singleplayer world be another, the blocks beside it told as when a player places one; 0 is air. It is done after the script returns. False on a server, whose world is its own, outside a world, or when the mod has asked too much at once. |
+| `oxide.world.fill(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, id: number, metadata: number?) -> boolean` | `world.write` | Has every block of the box between two corners be one block, in a singleplayer world: 32768 blocks at most. False as `world.set_block` is. |
+| `oxide.world.drop(x: number, y: number, z: number, item: number \| { number }) -> boolean` | `world.write` | Drops an item in a singleplayer world: an id, or `{ id, count, damage }`. False as `world.set_block` is. |
+| `oxide.world.grow_tree(x: number, y: number, z: number, tree: { [string]: any }) -> boolean` | `world.write` | Grows a tree at a place in a singleplayer world, in place of whatever plant stands there, which stays if the tree has no room: `log` and `leaves` are blocks (an id, or `{ id, metadata }`), `tall` has a tall trunk under a ball of leaves rather than Beta's small round tree, and `soil` lists the block it grows on and the one that is left under it. False as `world.set_block` is. |
+| `oxide.player.travel(dimension: number, x: number?, y: number?, z: number?) -> boolean` | `player.move` | Sends the player to another dimension in singleplayer: 0 the Overworld, -1 the Nether, or one a mod added. They come out at `x` and `z`, their own if left out, and at `y` or else on top of the land there, the nearest in the land that is built about them (120 blocks); the game builds the land behind a loading screen and then tells the mods (`arrived`). To the dimension they are in, it only sets them down at the place given. False on a server, outside a world, or for a dimension there is not. |
+| `oxide.player.launch(vx: number, vy: number, vz: number) -> boolean` | `player.move` | Has the player move at a speed, in blocks a tick and at most 10 each way, and forgets how far they have fallen: a block that throws them up, or lets them down gently. Singleplayer only; false elsewhere. |
+| `oxide.inventory.give(item: number \| { number }) -> boolean` | `inventory.write` | Gives the player an item in singleplayer: an id, or `{ id, count, damage }`. What does not fit is dropped at their feet. False on a server or outside a world. |
+| `oxide.inventory.set(slot: number, item: (number \| { number })?) -> boolean` | `inventory.write` | Puts an item in one of the player's slots in singleplayer, by Beta's numbers from 9 to 44 (36 to 44 the hotbar), or empties it with nil. False on a server or outside a world. |
 
 | Event | Handler | When |
 | --- | --- | --- |
@@ -666,6 +743,11 @@ API version 0.9.
 | `entity_removed` | `(id: number)` | An entity went out of view or is gone. |
 | `emote_started` | `(id: string)` | The player began an emote. |
 | `emote_ended` | `(id: string)` | The player's emote ended. |
+| `block_ticked` | `(x: number, y: number, z: number, id: number, metadata: number)` | A block a mod added with `ticks` was given a random tick in singleplayer, as Beta gives a sapling its own. |
+| `block_broken` | `(x: number, y: number, z: number, id: number, metadata: number, tool: number)` | The player dug out a block a mod added, or any block with a tool a mod added, in singleplayer: `tool` is the item in hand, 0 for none. |
+| `block_used` | `(x: number, y: number, z: number, id: number, metadata: number, face: number, item: Item?)` | The player used a block a mod added with `usable`, in singleplayer: on `face` of it (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east), with `item` in hand. |
+| `item_used` | `(item: Item, x: number?, y: number?, z: number?, face: number?)` | The player used an item a mod added with `usable`, or one a mod took the use of (`items.claim`), in singleplayer: on a face of the block at `x`, `y`, `z`, or on nothing. |
+| `arrived` | `(dimension: number, x: number, y: number, z: number)` | The player came out in a dimension, in singleplayer, the land about them built: through a portal, by `player.travel`, or back from the dead. |
 
 | Canvas | Type | What it does |
 | --- | --- | --- |
@@ -957,7 +1039,10 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 | Memory | 32 MiB, or the manifest's `memory_mib` up to 128 | The allocation fails as an error |
 | Drawing | 20,000 vertices a frame in the HUD layers, and as many in a screen; 256 changes of image, filter or mask; 256 characters a call | The rest is left out |
 | Images and maps | 64 in all, 16 MiB decoded; an image 1024 pixels a side and 4 MiB as a file; 4 maps | Loading one raises an error |
-| Atlas tiles | 32 a mod, 70 for all the mods together; a picture 256 pixels a side | `assets.tile` raises an error |
+| Atlas tiles | 64 a mod, 70 for all the mods together; a picture 256 pixels a side | `assets.tile` raises an error |
+| Item tiles | 102 for all the mods together; a picture 256 pixels a side | `assets.item_tile` raises an error |
+| Blocks, items, recipes, dimensions | 96 blocks, 512 items, 1024 recipes, 4 dimensions and 256 claimed uses a mod; 64 features a dimension | Adding one raises an error |
+| Changes to a world | 8192 asked between two of the game's turns; a fill of 32768 blocks | The function returns false; a larger fill raises an error |
 | Block models | 32 blocks a mod; whole cubes only | `blocks.model` raises an error |
 | Particles | 256 asked for between two of the game's turns; 1000 in the air for all the mods together | `particles.spawn` returns false; the rest are left out |
 | Block shapes | 32 blocks a mod, 64 boxes each; no whole opaque cube and no liquid | `blocks.shape` raises an error |
@@ -993,6 +1078,10 @@ hears the keys only while it is open, and the player can always close it. The VM
 `setfenv`, and only source text is ever compiled. Luau's own libraries and the `oxide`
 tables are read-only.
 
+In a singleplayer world a mod can add blocks, items, recipes and dimensions of its own,
+change blocks, drop and give items, set the player's slots, throw the player and send them
+to another dimension: the world is the player's own. None of it reaches a server's world.
+
 A mod can make the player sneak, sprint and fly, change how fast and high they move, have
 them play an emote, and send chat as the player (which the player is shown, with the mod's
 name). It can read what the player carries and has open, where the other entities the client knows of are, read
@@ -1019,4 +1108,7 @@ decision that has not been made:
   `oxide.blocked` says nil until then.
 - The game's own zoom and staff flight as mods that come with the client, and reading the
   permissions a server gave (the same list, A3).
-- Entities of a mod's own that the game moves and animates, beyond what `w:model` draws.
+- Entities of a mod's own that the game moves and animates, beyond what `w:model` draws:
+  the creatures of a mod's dimension.
+- Containers of a mod's own (a furnace of another kind), land of other kinds than islands,
+  and a mod's blocks, items and dimensions on a server.

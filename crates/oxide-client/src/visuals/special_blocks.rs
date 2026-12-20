@@ -24,6 +24,11 @@ struct Properties {
     flammable: bool,
 }
 pub fn item_in_3d(id: u8) -> bool {
+    // A mod's block is held as a block if it is a whole cube, and flat if it is not.
+    if let Some(shape) = crate::content::shape(id) {
+        use crate::content::Shape;
+        return matches!(shape, Shape::Cube | Shape::Cutout | Shape::Clear);
+    }
     matches!(
         models().properties[usize::from(id)].render_type,
         0 | 10 | 11 | 13 | 16
@@ -292,14 +297,36 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
     } else {
         meta
     };
-    let Some(shape) = shape(id, meta, variant(terrain, pos, id)) else {
+    // A torch of a mod's own is Beta's torch, and a pane of one the Nether's portal, each
+    // drawn from the mod's tile.
+    let own = crate::content::kind(id).and_then(|kind| {
+        let tile = u32::from(kind.tiles[usize::from(meta & 15)][0]);
+        match kind.shape {
+            crate::content::Shape::Torch => Some((50, tile)),
+            crate::content::Shape::Pane => Some((90, tile)),
+            _ => None,
+        }
+    });
+    let own_tile = own.map(|(_, tile)| tile);
+    let pane = own.is_some_and(|(as_block, _)| as_block == 90);
+    let own_id = id;
+    let (id, across) = match own {
+        Some((90, _)) => {
+            let joined = terrain.block(pos + IVec3::X) == own_id
+                || terrain.block(pos - IVec3::X) == own_id;
+            (90, usize::from(joined))
+        }
+        Some((as_block, _)) => (as_block, 0),
+        None => (id, variant(terrain, pos, id)),
+    };
+    let Some(shape) = shape(id, if pane { 0 } else { meta }, across) else {
         return false;
     };
     for quad in shape.vertices.as_chunks::<4>().0 {
         let p = quad.map(|v| Vec3::from_array(v.position));
         let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
         if id == 90 {
-            let across_x = variant(terrain, pos, id) == 0;
+            let across_x = across == 0;
             if (if across_x {
                 normal.x.abs()
             } else {
@@ -308,7 +335,7 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
             {
                 continue;
             }
-            if terrain.block(pos + normal.round().as_ivec3()) == 90 {
+            if terrain.block(pos + normal.round().as_ivec3()) == own_id {
                 continue;
             }
         }
@@ -348,8 +375,14 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
         for (v, samples) in quad.iter().zip(light) {
             let mut v = *v;
             v.position = (pos.as_vec3() + Vec3::from_array(v.position)).to_array();
+            if let Some(tile) = own_tile {
+                v.tile = tile;
+            }
             (v.shade, v.tile) = crate::mesh::Vertex::gpu_lit(1., samples, v.tile);
-            if id == 90 {
+            if pane {
+                // The mod's own picture, seen through as ice is.
+                v.mode = 40.;
+            } else if id == 90 {
                 v.mode = 19.;
             }
             mesh.vertices.push(v);

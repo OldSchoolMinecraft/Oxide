@@ -15,13 +15,19 @@ pub struct Overlays {
 }
 
 fn normal(terrain: &Terrain, pos: IVec3) -> bool {
-    static NORMAL: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
-    NORMAL.get_or_init(|| {
+    static NORMAL: crate::content::Table<[bool; 256]> = crate::content::Table::new();
+    NORMAL.get(|| {
         let data: serde_json::Value =
             serde_json::from_str(include_str!("../../../../data/vanilla-poses.json")).unwrap();
         let mut result = [false; 256];
         for id in data["normal_blocks"].as_array().unwrap() {
             result[id.as_u64().unwrap() as usize] = true;
+        }
+        // A whole cube a mod added is as Beta's own.
+        if let Some(content) = crate::content::current() {
+            for (&id, kind) in &content.blocks {
+                result[usize::from(id)] = kind.shape == crate::content::Shape::Cube;
+            }
         }
         result
     })[usize::from(terrain.block(pos))]

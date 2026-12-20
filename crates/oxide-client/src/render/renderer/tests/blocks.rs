@@ -1369,3 +1369,170 @@ fn tall_grass_offsets_and_dark_drops_render() -> Result<()> {
     }
     Ok(())
 }
+
+/// A dimension a mod adds, as the game makes and draws it: the land is generated and
+/// decorated from the mod's description, with the mod's own blocks, and pictures are taken
+/// of it. With `OXIDE_TEST_MOD` naming a mod's folder it is that mod's first dimension; left
+/// out, a small mod made here of Beta's own pictures.
+#[test]
+#[ignore = "GPU: generates and draws a mod's dimension; pictures in .local/screenshots/mod-dimension"]
+fn mod_dimension_renders() -> Result<()> {
+    use crate::modding::mod_host::ModHost;
+    use glam::{IVec3, Vec3};
+    let mut atlas = vanilla_test_atlas()?;
+    let root = std::env::temp_dir().join(format!("oxide-gpu-mod-dimension-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let installed = root.join("mods/local/islands");
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    let given = std::env::var_os("OXIDE_TEST_MOD").map(std::path::PathBuf::from);
+    match &given {
+        Some(folder) => copy(folder, &installed)?,
+        None => {
+            std::fs::create_dir_all(installed.join("scripts"))?;
+            std::fs::write(
+                installed.join("mod.json"),
+                r#"{"format":1,"id":"islands","version":"1.0.0","api":"0.10"}"#,
+            )?;
+            std::fs::write(
+                installed.join("scripts/main.luau"),
+                r#"
+                oxide.blocks.add(200, { name = "Sky Stone", tile = 16, hardness = 1, tool = "pickaxe" })
+                oxide.blocks.add(201, { name = "Sky Turf", tiles = { top = 66, side = 68, bottom = 2 }, sound = "grass" })
+                oxide.blocks.add(202, { name = "Sky Soil", tile = 2, sound = "gravel" })
+                oxide.blocks.add(203, { name = "Cloud", shape = "clear", solid = false, tile = 66, opacity = 3,
+                    colors = { [1] = 0x38ACEC } })
+                oxide.blocks.add(204, { name = "Glow Ore", tile = 105, light = 12 })
+                oxide.blocks.add(205, { name = "Sky Flower", shape = "cross", tile = 12, on = { 201, 202 } })
+                oxide.dimensions.add(5, {
+                    name = "the Sky",
+                    land = { stone = 200, top = 201, filler = 202 },
+                    features = {
+                        { kind = "vein", block = 204, size = 12, count = 12 },
+                        { kind = "plants", block = 205, count = 3 },
+                        { kind = "cloud", block = { 203, 1 }, size = 12, chance = 4, from = 40, span = 50 },
+                        { kind = "cloud", block = 203, size = 40, flat = true, chance = 6, from = 4, span = 20 },
+                        { kind = "trees", count = 1, kinds = { { log = 17, leaves = 18 } } },
+                        { kind = "lake", liquid = 9, chance = 3 },
+                    },
+                    sky = 0xC0C0FF, fog = 0x8080A0, time = 6000, clouds = false, weather = false,
+                })
+                "#,
+            )?;
+        }
+    }
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+    let content = host
+        .take_content()
+        .filter(|content| !content.dimensions.is_empty())
+        .with_context(|| format!("the mod added no dimension: {:#?}", host.log(20)))?;
+    let (&dimension, spec) = content.dimensions.iter().next().expect("checked");
+    let (sky, land) = (spec.sky, spec.land);
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(host.take_tiles().unwrap_or_default());
+    drawing.paint(&mut atlas, None);
+    drawing.set_item_tiles(host.take_item_tiles().unwrap_or_default());
+    drawing.paint_items(&mut atlas);
+    crate::mesh::set_opaque_tiles(atlas.opaque_tiles());
+    let blocks = content.blocks.len();
+    let _installed = crate::content::Installing::new(content);
+
+    // The land about the origin, generated and decorated as a world's is.
+    let generator = crate::generation::Generator::of(20_261_220, dimension)
+        .context("the game knows no such dimension")?;
+    let mut area = crate::decoration::tests::Area::new(&generator);
+    let reach = 7;
+    for cx in -reach..=reach {
+        for cz in -reach..=reach {
+            area.load((cx, cz));
+        }
+    }
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.lighting.fancy = true;
+    terrain.lighting.colors = Arc::new(atlas.colors.clone());
+    terrain.lighting.dimension = dimension;
+    let mut used = std::collections::BTreeMap::new();
+    for (&key, chunk) in &area.chunks {
+        for &id in &chunk.block {
+            *used.entry(id).or_insert(0_usize) += 1;
+        }
+        terrain.chunks.insert(key, chunk.clone());
+    }
+    anyhow::ensure!(
+        used.get(&land.stone).copied().unwrap_or(0) > 10_000
+            && used.get(&land.top).copied().unwrap_or(0) > 1_000,
+        "the land is not made of the mod's blocks: {used:?}"
+    );
+    println!("{blocks} blocks added; in the land: {used:?}");
+
+    // The highest land near the middle, to stand on and to look at.
+    let top = |x: i32, z: i32| {
+        (1..127)
+            .rev()
+            .find(|&y| terrain.block(IVec3::new(x, y, z)) == land.top)
+    };
+    let (mut best, mut at) = (0, IVec3::ZERO);
+    for x in -40..40 {
+        for z in -40..40 {
+            if let Some(y) = top(x, z).filter(|&y| y > best) {
+                (best, at) = (y, IVec3::new(x, y, z));
+            }
+        }
+    }
+    anyhow::ensure!(best > 0, "no land near the middle");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/mod-dimension");
+    std::fs::create_dir_all(&dir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1280, 720),
+    ))?;
+    let mut camera = Camera::new(&terrain);
+    let stand = at.as_vec3() + Vec3::new(0.5, 2.62, 0.5);
+    let mut pictures = Vec::new();
+    for (name, eye, target) in [
+        ("standing", stand, stand + Vec3::new(10., -1.5, 6.)),
+        ("across", stand + Vec3::new(0., 6., 0.), stand + Vec3::new(-20., -4., -12.)),
+        (
+            "above",
+            Vec3::new(0., 150., 70.),
+            Vec3::new(0., 60., 0.),
+        ),
+        ("below", Vec3::new(30., 6., 30.), Vec3::new(0., 60., 0.)),
+    ] {
+        camera.look_at(eye, target);
+        renderer.set_environment(&terrain, 6000, 0., camera.position);
+        renderer.update_camera(&camera);
+        let image = renderer.capture_image()?;
+        image.save(dir.join(format!("{name}.png")))?;
+        pictures.push((name, image));
+    }
+    // The sky has the mod's colour, and the land is in the picture.
+    if let Some(sky) = sky {
+        let (_, above) = &pictures[2];
+        let corner = above.get_pixel(4, 4).0;
+        let want = sky.map(|channel| (channel * 255.) as i32);
+        anyhow::ensure!(
+            (0..3).all(|i| (i32::from(corner[i]) - want[i]).abs() < 60),
+            "the sky is {corner:?}, not near {want:?}"
+        );
+    }
+    for (name, image) in &pictures {
+        let first = image.get_pixel(0, 0);
+        let other = image.pixels().filter(|pixel| *pixel != first).count();
+        anyhow::ensure!(other > 20_000, "{name} shows next to nothing: {other} pixels");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

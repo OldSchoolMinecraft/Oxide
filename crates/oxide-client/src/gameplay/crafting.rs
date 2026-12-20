@@ -66,7 +66,7 @@ pub fn recipes() -> &'static [Recipe] {
 }
 
 pub fn result(grid: &[Option<ItemStack>], size: usize) -> Option<ItemStack> {
-    matching(raw_recipes(), grid, size)
+    matching(raw_recipes(), grid, size).or_else(|| crate::content::crafted(grid, size))
 }
 
 /// CraftingManager.craft on an Alpha 1.2.6 server.

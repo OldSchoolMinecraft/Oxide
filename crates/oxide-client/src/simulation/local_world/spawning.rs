@@ -10,6 +10,10 @@ impl LocalWorld {
     /// hops of up to 5 blocks, each spawning where the mob could stand and its getCanSpawnHere
     /// allows, at least 24 blocks from the player and the spawn point, up to four a chunk.
     pub(super) fn spawn_mobs(&mut self) {
+        // A dimension a mod added has none of Beta's creatures.
+        if crate::content::dimension(self.player.dimension).is_some() {
+            return;
+        }
         let eyes = self.eyes();
         let centre = IVec3::new(
             (eyes.x / 16.).floor() as i32,

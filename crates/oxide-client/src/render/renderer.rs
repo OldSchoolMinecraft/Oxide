@@ -952,12 +952,18 @@ impl Renderer {
             };
         }
         let day = crate::lighting::daylight(time, lighting.dimension);
-        let mut sky = crate::lighting::sky_rgb(
-            lighting
-                .climate
-                .sky_temperature(position.x.floor() as i32, position.z.floor() as i32),
-        )
-        .map(|c| c * day);
+        // A dimension a mod added may have a sky and a fog of its own colour.
+        let own = crate::content::dimension(lighting.dimension);
+        self.atmosphere.dimension_clouds = own.map(|dimension| dimension.clouds);
+        let mut sky = (own.and_then(|dimension| dimension.sky))
+            .unwrap_or_else(|| {
+                crate::lighting::sky_rgb(
+                    lighting
+                        .climate
+                        .sky_temperature(position.x.floor() as i32, position.z.floor() as i32),
+                )
+            })
+            .map(|c| c * day);
         if rain > 0. {
             let gray = (sky[0] * 0.3 + sky[1] * 0.59 + sky[2] * 0.11) * 0.6;
             sky = sky.map(|c| c * (1. - rain * 0.75) + gray * rain * 0.75);
@@ -972,7 +978,8 @@ impl Renderer {
         // which is black, so it is darker the farther it reaches; no weather falls there.
         self.nether = lighting.dimension == -1;
         let blend = 1. - (1. / f32::from(4 - distance)).powf(0.25);
-        let mut fog = [192. / 255., 216. / 255., 1.];
+        let mut fog =
+            (own.and_then(|dimension| dimension.fog)).unwrap_or([192. / 255., 216. / 255., 1.]);
         for i in 0..3 {
             fog[i] *= day * if i == 2 { 0.91 } else { 0.94 } + if i == 2 { 0.09 } else { 0.06 };
         }
@@ -1542,6 +1549,9 @@ struct Atmosphere {
     sunrise: DynamicMesh,
     clouds: DynamicMesh,
     show_clouds: bool,
+    /// The clouds of a mod's dimension: none, or at a height of its own; `None` for the
+    /// game's own sky.
+    dimension_clouds: Option<Option<f32>>,
     cloud_topology: Option<crate::sky::CloudTopology>,
     /// The clouds of a mod's weather, drawn in place of the game's while one is set.
     volume: cloud_volume::Volume,

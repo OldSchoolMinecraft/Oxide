@@ -107,14 +107,20 @@ impl block_update::Level for LocalWorld {
         self.in_nether()
     }
     fn weather(&self) -> Weather {
-        if self.in_nether() {
-            Weather::default()
-        } else {
+        if self.has_weather() {
             self.weather
+        } else {
+            Weather::default()
         }
     }
     fn sky_subtracted(&self) -> i32 {
         self.sky_subtracted
+    }
+    fn mod_ticked(&mut self, p: IVec3, id: u8, meta: u8) {
+        self.mod_events.push(crate::content::WorldEvent::Ticked {
+            at: p.to_array(),
+            block: (id, meta),
+        });
     }
     fn biome(&self, x: i32, z: i32) -> Biome {
         Biome::of(&self.generator.climate, x, z)

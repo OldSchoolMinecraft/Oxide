@@ -21,7 +21,7 @@ use crate::{
     terrain::Terrain,
 };
 use glam::{DVec3, IVec3};
-use std::{cmp::Reverse, collections::BinaryHeap, sync::OnceLock};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// A low-pass corner at or above this is no filter at all.
 pub const OPEN: f32 = 20_000.;
@@ -101,8 +101,8 @@ pub fn reflection(id: u8) -> [f32; BANDS] {
 /// from a sound that passes through it. Mass stops highs first; boards give way to lows,
 /// panes pass highs on, and cloth swallows them.
 pub fn taking(id: u8) -> [f32; BANDS] {
-    static TABLE: OnceLock<[[f32; BANDS]; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| {
+    static TABLE: crate::content::Table<[[f32; BANDS]; 256]> = crate::content::Table::new();
+    TABLE.get(|| {
         std::array::from_fn(|id| {
             let id = id as u8;
             let sound = crate::registry::block(id).map_or("", |block| block.sound.as_str());
@@ -121,8 +121,8 @@ pub fn taking(id: u8) -> [f32; BANDS] {
 }
 
 pub fn material(id: u8) -> Material {
-    static TABLE: OnceLock<[Material; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| std::array::from_fn(|id| describe(id as u8)))[usize::from(id)]
+    static TABLE: crate::content::Table<[Material; 256]> = crate::content::Table::new();
+    TABLE.get(|| std::array::from_fn(|id| describe(id as u8)))[usize::from(id)]
 }
 
 pub fn liquid(id: u8) -> bool {

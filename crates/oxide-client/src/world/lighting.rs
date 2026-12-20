@@ -6,7 +6,7 @@ use crate::{
 };
 use glam::{DVec3, IVec3, Vec3};
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicU8, Ordering},
 };
 
@@ -45,8 +45,8 @@ pub struct Properties {
     pub ao_transparent: bool,
 }
 pub fn properties(id: u8) -> Properties {
-    static TABLE: OnceLock<[Properties; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| {
+    static TABLE: crate::content::Table<[Properties; 256]> = crate::content::Table::new();
+    TABLE.get(|| {
         let mut table = [Properties::default(); 256];
         for line in include_str!("../../../../data/vanilla-light-properties.csv")
             .lines()
@@ -58,6 +58,17 @@ pub fn properties(id: u8) -> Properties {
                 emission: c[2].parse().unwrap(),
                 ao_transparent: c[3] == "true",
             };
+        }
+        // The mods' blocks: only a whole cube that hides what is behind it darkens the
+        // corners beside it.
+        if let Some(content) = crate::content::current() {
+            for (&id, kind) in &content.blocks {
+                table[usize::from(id)] = Properties {
+                    opacity: kind.opacity,
+                    emission: kind.emission,
+                    ao_transparent: kind.shape != crate::content::Shape::Cube,
+                };
+            }
         }
         table
     })[usize::from(id)]

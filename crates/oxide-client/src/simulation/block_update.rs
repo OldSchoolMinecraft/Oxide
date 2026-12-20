@@ -98,6 +98,8 @@ pub trait Level {
     /// BlockNote.onNeighborBlockChange: TileEntityNote.previousRedstoneState follows the
     /// power, and the note plays as it comes on.
     fn note_powered(&mut self, _p: IVec3, _powered: bool) {}
+    /// A block of a mod's own that asked to hear of its random ticks was given one.
+    fn mod_ticked(&mut self, _p: IVec3, _id: u8, _meta: u8) {}
     /// TileEntityDispenser.getRandomStackFromInventory: one item from a random stack.
     fn take_dispensed(&mut self, _p: IVec3) -> Option<ItemStack> {
         None
@@ -266,7 +268,7 @@ pub(crate) fn normal(id: u8) -> bool {
             | 86..=89
             | 91
             | 95
-    )
+    ) || crate::content::shape(id) == Some(crate::content::Shape::Cube)
 }
 
 pub(crate) fn key(p: IVec3) -> ChunkKey {
@@ -839,6 +841,10 @@ impl<L: Level> Blocks<'_, L> {
                 self.break_off(p);
             }
             block::RAIL | block::POWERED_RAIL => self.rail_changed(p, id, from),
+            // A mod's block that has lost what it stood on.
+            _ if crate::content::kind(id).is_some() && !self.can_stay(p, id) => {
+                self.break_off(p);
+            }
             _ => {}
         }
     }
@@ -857,6 +863,17 @@ impl<L: Level> Blocks<'_, L> {
         }
         // BlockBed: the head drops nothing and draws nothing.
         if id == block::BED && meta & 8 != 0 {
+            return;
+        }
+        // A mod's block leaves what the mod said it does.
+        if let Some(kind) = crate::content::kind(id) {
+            let random = &mut self.world_random;
+            let left = kind.dropped(id, meta, |bound| random.int(bound) as u32);
+            if let Some(stack) = left
+                && self.world_random.float() <= chance
+            {
+                self.drop_stack(p, stack);
+            }
             return;
         }
         for _ in 0..quantity_dropped(id, &mut self.world_random) {
@@ -938,6 +955,20 @@ impl<L: Level> Blocks<'_, L> {
     /// it (canBlockStay, or canPlaceBlockAt and the side its metadata faces).
     pub(crate) fn can_stay(&mut self, p: IVec3, id: u8) -> bool {
         let below = self.id(p - IVec3::Y);
+        if let Some(kind) = crate::content::kind(id) {
+            // A mod's torch holds on as BlockTorch does.
+            if kind.shape == crate::content::Shape::Torch {
+                let floor = normal(below) || below == block::FENCE;
+                let walls = SIDES.map(|s| self.normal(p + s));
+                return (walls.contains(&true) || floor)
+                    && match self.meta(p) {
+                        m @ 1..=4 => walls[usize::from(m) - 1],
+                        5 => floor,
+                        _ => true,
+                    };
+            }
+            return kind.stands_on.is_empty() || kind.stands_on.contains(&below);
+        }
         match id {
             block::TORCH | block::REDSTONE_TORCH | block::REDSTONE_TORCH_LIT => {
                 let floor = normal(below) || below == block::FENCE;

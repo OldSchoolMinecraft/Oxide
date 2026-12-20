@@ -14,6 +14,7 @@ mod camera;
 mod chat;
 mod client;
 mod commands;
+mod content;
 mod convert;
 mod core;
 mod fog;
@@ -359,6 +360,7 @@ impl Vm {
         camera::install(&lua, &oxide, &context)?;
         inventory::install(&lua, &oxide, &context)?;
         anim::install(&lua, &oxide, &context)?;
+        content::install(&lua, &oxide, &context)?;
         {
             let state = context.state.borrow();
             let clock = mods::Clock {
@@ -561,6 +563,47 @@ impl Vm {
                 Event::EntityRemoved(id) => self.call(&handler, *id, budget, errors),
                 Event::EmoteStarted(id) | Event::EmoteEnded(id) => {
                     self.call(&handler, id.as_str(), budget, errors);
+                }
+                Event::World(event) => {
+                    use crate::content::WorldEvent;
+                    let held = |item: Option<crate::inventory::ItemStack>| {
+                        item.and_then(|item| inventory::stack(&self.lua, item).ok())
+                    };
+                    match *event {
+                        WorldEvent::Ticked { at, block } => {
+                            let [x, y, z] = at;
+                            self.call(&handler, (x, y, z, block.0, block.1), budget, errors);
+                        }
+                        WorldEvent::Broken { at, block, tool } => {
+                            let [x, y, z] = at;
+                            self.call(&handler, (x, y, z, block.0, block.1, tool), budget, errors);
+                        }
+                        WorldEvent::Used {
+                            at,
+                            face,
+                            block,
+                            item,
+                        } => {
+                            let [x, y, z] = at;
+                            self.call(
+                                &handler,
+                                (x, y, z, block.0, block.1, face, held(item)),
+                                budget,
+                                errors,
+                            );
+                        }
+                        WorldEvent::ItemUsed { item, on } => {
+                            let place = on.map(|(at, face)| (at[0], at[1], at[2], face));
+                            let (x, y, z, face) = match place {
+                                Some((x, y, z, face)) => (Some(x), Some(y), Some(z), Some(face)),
+                                None => (None, None, None, None),
+                            };
+                            self.call(&handler, (held(Some(item)), x, y, z, face), budget, errors);
+                        }
+                        WorldEvent::Arrived { dimension, at } => {
+                            self.call(&handler, (dimension, at[0], at[1], at[2]), budget, errors);
+                        }
+                    }
                 }
                 // Each handler has a copy of its own.
                 Event::Message { data, .. } => {

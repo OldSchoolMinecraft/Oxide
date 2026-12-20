@@ -17,8 +17,8 @@ impl Session {
         session.inventory.slots = player.slots;
         session.seed = Some(world.seed());
         session.spawn_point = world.spawn;
-        session.world_time = world.time;
-        session.raining = world.weather.wet() && !world.in_nether();
+        session.world_time = world.sky_time();
+        session.raining = world.weather.wet() && world.has_weather();
         session.dimension = world.player.dimension;
         session.entities.own_id = Some(1);
         session.entities.own_feet = player.feet;
@@ -83,12 +83,14 @@ impl Session {
             self.strikes += 1;
             self.strike(self.strikes, p.as_dvec3(), Some(seed));
         }
-        if world.time != self.world_time || self.paused {
-            self.world_time = world.time;
+        // A mod's dimension may always have one hour: the sky stands still at it.
+        let shown = world.sky_time();
+        if shown != self.world_time || self.paused || shown != world.time {
+            self.world_time = shown;
             self.time_received = Instant::now();
         }
-        self.raining = world.weather.wet() && !world.in_nether();
-        self.storm = if world.in_nether() {
+        self.raining = world.weather.wet() && world.has_weather();
+        self.storm = if !world.has_weather() {
             [0.; 2]
         } else {
             [
@@ -233,6 +235,7 @@ impl Session {
         if let Some(velocity) = world.knocked.take() {
             self.velocity = Some(velocity);
         }
+        self.fall_forgotten |= std::mem::take(&mut world.softened);
         for explosion in std::mem::take(&mut world.explosions) {
             if self.explosions.len() < 64 {
                 self.explosions.push(explosion);
@@ -331,6 +334,22 @@ impl Session {
     }
     pub fn set_local_clock(&mut self, time: i64) {
         self.with_world(|_, world| world.time = time);
+    }
+    /// Does in the singleplayer world what the mods asked of it; nothing on a server.
+    pub fn order_local(&mut self, orders: Vec<crate::content::WorldOrder>) {
+        if orders.is_empty() {
+            return;
+        }
+        self.with_world(|session, world| {
+            for order in orders {
+                world.order(order, &mut session.inventory);
+            }
+        });
+    }
+    /// What happened to the mods' blocks and items in the singleplayer world since this
+    /// was last asked.
+    pub fn take_local_mod_events(&mut self) -> Vec<crate::content::WorldEvent> {
+        (self.local.as_mut()).map_or_else(Vec::new, |world| std::mem::take(&mut world.mod_events))
     }
     /// HowManyItems in singleplayer: InventoryPlayer.addItemStackToInventory, losing what
     /// doesn't fit.

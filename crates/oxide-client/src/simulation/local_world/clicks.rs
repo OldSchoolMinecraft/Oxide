@@ -108,9 +108,23 @@ impl LocalWorld {
             267 | 268 | 272 | 276 | 283 => 2,
             256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 1,
             359 if matches!(id, block::LEAVES | block::COBWEB) => 1,
-            _ => 0,
+            // A mod's tool wears as Beta's of its kind does.
+            _ => match crate::content::item(tool).and_then(|item| item.tool) {
+                Some(own) if own.tool == crate::content::Tool::Sword => 2,
+                Some(_) => 1,
+                None => 0,
+            },
         };
         damage_item(&mut inventory.slots[index], amount);
+        // The mods hear of a block of theirs dug out, and of any dug with a tool of theirs.
+        if removed && (crate::content::kind(id).is_some() || crate::content::item(tool).is_some())
+        {
+            self.mod_events.push(crate::content::WorldEvent::Broken {
+                at: pos.to_array(),
+                block: (id, meta),
+                tool,
+            });
+        }
         if removed && harvest {
             self.harvest(pos, id, meta, inventory.slots[index].map_or(0, |s| s.id));
         }
@@ -154,6 +168,27 @@ impl LocalWorld {
         let state = self.terrain.block_state(hit.pos);
         if placement::activates(state) {
             self.activate(hit.pos, inventory);
+            return;
+        }
+        // A block of a mod's that is used, or an item a mod takes the use of on this block:
+        // the mods are told, and the click does nothing else.
+        let held = inventory.slots[36 + usize::from(inventory.selected)];
+        if crate::content::kind(state.0).is_some_and(|kind| kind.usable) {
+            self.mod_events.push(crate::content::WorldEvent::Used {
+                at: hit.pos.to_array(),
+                face: hit.face,
+                block: state,
+                item: held,
+            });
+            return;
+        }
+        if let Some(item) = held
+            && crate::content::claimed_use(item.id, Some(state.0))
+        {
+            self.mod_events.push(crate::content::WorldEvent::ItemUsed {
+                item,
+                on: Some((hit.pos.to_array(), hit.face)),
+            });
             return;
         }
         // BlockRedstoneOre.blockActivated glows, then lets the item be used.
@@ -454,6 +489,11 @@ impl LocalWorld {
         let Some(stack) = inventory.slots[index] else {
             return;
         };
+        if crate::content::claimed_use(stack.id, None) {
+            self.mod_events
+                .push(crate::content::WorldEvent::ItemUsed { item: stack, on: None });
+            return;
+        }
         if stack.id == 261 {
             self.shoot(inventory);
             return;
@@ -488,7 +528,10 @@ impl LocalWorld {
             349 => 2,
             350 => 5,
             357 => 1,
-            _ => 0,
+            // What a mod said its item heals.
+            id => crate::content::item(id)
+                .and_then(|item| item.food)
+                .unwrap_or(0),
         };
         inventory.slots[index] = if heal > 0 {
             self.heal(heal);
@@ -697,7 +740,14 @@ impl LocalWorld {
                 }
                 // ItemSaddle.hitEntity saddles a pig too.
                 329 => saddle(&mut mob, &mut inventory.slots[index]),
-                _ => {}
+                // A mod's sword wears by 1 and its tools by 2, as Beta's do.
+                id => match crate::content::item(id).and_then(|item| item.tool) {
+                    Some(own) if own.tool == crate::content::Tool::Sword => {
+                        damage_item(&mut inventory.slots[index], 1);
+                    }
+                    Some(_) => damage_item(&mut inventory.slots[index], 2),
+                    None => {}
+                },
             }
         }
         self.entities.insert(id, mob);

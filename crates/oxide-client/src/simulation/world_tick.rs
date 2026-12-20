@@ -435,7 +435,17 @@ impl<L: Level> Blocks<'_, L> {
             | block::REDSTONE_TORCH
             | block::REDSTONE_TORCH_LIT
             | block::DETECTOR_RAIL => self.tick(p, id, true),
-            _ => {}
+            _ => {
+                // A mod's block: it comes away where it cannot stand, and the mod is told
+                // of the tick if it asked to be.
+                if let Some(kind) = crate::content::kind(id)
+                    && self.stay_or_go(p, id)
+                    && kind.ticks
+                {
+                    let meta = self.meta(p);
+                    self.level.mod_ticked(p, id, meta);
+                }
+            }
         }
     }
     /// BlockTorch.onBlockAdded: face the first full cube in -X, +X, -Z, +Z order, else the

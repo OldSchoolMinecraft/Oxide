@@ -176,6 +176,10 @@ pub fn item_tile(stack: ItemStack) -> Option<u32> {
         ),
         256..=359 => Some(u32::from(ITEM_TILES[usize::from(stack.id - 256)])),
         2256..=2257 => Some(u32::from(stack.id - 2256 + 240)),
+        // An item a mod added, by the tile of the sheet its picture was put in.
+        id if id >= 256 => {
+            crate::content::item(id).map(|item| u32::from(item.icon(stack.damage)))
+        }
         _ => None,
     }
 }

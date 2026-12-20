@@ -257,8 +257,8 @@ pub(super) fn append_section(
 }
 
 fn opaque_table() -> &'static [bool; 256] {
-    static TABLE: OnceLock<[bool; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)))
+    static TABLE: crate::content::Table<[bool; 256]> = crate::content::Table::new();
+    TABLE.get(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)))
 }
 
 /// Section-local cell of (slice, row, column) in a plane of `direction`.
