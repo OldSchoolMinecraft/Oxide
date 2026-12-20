@@ -326,7 +326,8 @@ fn crowded_world_skips_offscreen() {
         pitch: 0.,
     });
     let started = Instant::now();
-    let (culled, visible) = build_visible_world(&crowd, now, 0., None, &camera, (640, 480), None);
+    let (culled, visible) =
+        build_visible_world(&crowd, now, 0., None, &camera, (640, 480), 1., None);
     let culled_ms = started.elapsed().as_secs_f64() * 1000.;
     assert_eq!(visible, 1);
     let started = Instant::now();
@@ -359,7 +360,7 @@ fn crowded_world_skips_offscreen() {
     );
     crowd.tracked.clear();
     assert!(
-        build_visible_world(&crowd, now, 0., None, &camera, (640, 480), None)
+        build_visible_world(&crowd, now, 0., None, &camera, (640, 480), 1., None)
             .0
             .indices
             .is_empty()
@@ -404,10 +405,18 @@ fn entities_cull_beyond_range() {
         let entity = &entities.tracked[&(id as i32)];
         let position = entity.transform(now).0;
         assert_eq!(
-            in_render_range(entity, position, glam::DVec3::ZERO),
+            in_render_range(entity, position, glam::DVec3::ZERO, 1.),
             *expected,
             "{kind:?} at {z}"
         );
+        // Drawn twice as far, what was in range still is, and so is all of this.
+        assert!(in_render_range(entity, position, glam::DVec3::ZERO, 2.));
+    }
+    // Twice a pig's 57.6 blocks, and no further.
+    let pig = &entities.tracked[&0];
+    for (z, expected) in [(115., true), (116., false)] {
+        let at = glam::DVec3::new(0., 0., z);
+        assert_eq!(in_render_range(pig, at, glam::DVec3::ZERO, 2.), expected);
     }
 }
 
@@ -1760,7 +1769,7 @@ fn world_mesh_buffers_are_filled_again() {
         pitch: 10.,
     });
     let build =
-        |crowd: &Entities| build_visible_world(crowd, now, 0., None, &camera, (640, 480), None);
+        |crowd: &Entities| build_visible_world(crowd, now, 0., None, &camera, (640, 480), 1., None);
     let bytes = |mesh: &Mesh| bytemuck::cast_slice::<_, u8>(&mesh.vertices).to_vec();
     let (first, seen) = build(&crowd);
     assert!(seen > 100 && first.vertices.len() > 40_000);

@@ -1788,7 +1788,7 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     let row = host.rows().remove(0);
     assert_eq!(
         (row.name.as_str(), row.version.as_str(), &row.status),
-        ("BetterWeather", "0.1.3", &Status::Enabled),
+        ("BetterWeather", "0.1.4", &Status::Enabled),
         "{:#?}",
         host.log(20)
     );
@@ -1804,6 +1804,26 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
             .iter()
             .all(|slot| (slot.width, slot.height) == (16, 16))
     );
+    // Legacypack has rings of its own for the mod, twice as fine: each frame is the pack's.
+    let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/texturepacks/legacypack.zip");
+    let rings = "assets/better_weather/textures/water_circles.png";
+    let rings = crate::assets::pack_images(&pack, &[rings])
+        .remove(0)
+        .expect("Legacypack has the rings");
+    assert_eq!(rings.dimensions(), (32, 192));
+    let mut atlas = crate::assets::Atlas::preview();
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(tiles.clone());
+    drawing.paint(&mut atlas, Some(&pack));
+    let side = atlas.pixels.width() / 16;
+    assert_eq!(side, 32, "the atlas is as fine as the rings");
+    for (frame, slot) in (0_u32..).zip(&tiles[1..]) {
+        let (x, y) = (u32::from(slot.tile % 16), u32::from(slot.tile / 16));
+        let drawn = image::imageops::crop_imm(&atlas.pixels, x * side, y * side, side, side);
+        let given = image::imageops::crop_imm(&rings, 0, frame * 32, 32, 32);
+        assert_eq!(drawn.to_image(), given.to_image(), "frame {frame}");
+    }
     // Its weather: the original's maps and its config's defaults.
     let weather = host
         .take_weather()

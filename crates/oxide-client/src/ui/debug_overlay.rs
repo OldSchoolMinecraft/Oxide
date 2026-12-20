@@ -45,6 +45,8 @@ pub struct DebugOverlay {
     pub detailed: bool,
     /// The joined server's protocol, named on the first line. Singleplayer is Beta 1.7.3.
     pub version: Version,
+    /// The seed of the player's own world. None on a server.
+    pub seed: Option<i64>,
     renderer_backend: Option<wgpu::Backend>,
     gpu_vendor: u32,
     gpu_busy_source: Option<Option<std::path::PathBuf>>,
@@ -529,6 +531,7 @@ impl DebugOverlay {
             }
             coordinates_y += 20.;
         }
+        let seed = self.seed.map(|seed| format!("Seed: {seed}"));
         for (i, line) in [
             format!("x: {}", self.pose.feet.x),
             format!("y: {}", self.pose.feet.y + 1.62),
@@ -539,6 +542,7 @@ impl DebugOverlay {
             ),
         ]
         .iter()
+        .chain(&seed)
         .enumerate()
         {
             b.text(line, 2., coordinates_y + i as f32 * 8., [0.88; 3]);

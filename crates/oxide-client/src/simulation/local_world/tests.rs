@@ -3431,6 +3431,7 @@ fn crowd_timings() -> Result<()> {
                 Some(&session.terrain),
                 &camera,
                 (1280, 720),
+                1.,
                 None,
             );
             (vertices, visible) = (mesh.vertices.len(), seen);

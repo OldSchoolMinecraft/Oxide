@@ -302,6 +302,82 @@ fn servers_have_betas_render_distances_and_keep_their_own() -> Result<()> {
 }
 
 #[test]
+fn distant_land_can_be_off_and_then_the_view_is_all_chunks() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-distant-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    options.set_view_chunks(96);
+    assert_eq!(options.label(Setting::DistantLand), "Distant Land: ON");
+    assert!(options.far_land().is_some());
+    options.change(Setting::DistantLand);
+    assert_eq!(options.label(Setting::DistantLand), "Distant Land: OFF");
+    // As far as chunks are ever drawn, every one of them loaded and in full.
+    assert_eq!(options.far_land(), None);
+    assert_eq!(options.view_chunks(), 32);
+    assert_eq!(options.local_view(true), (32, 34));
+    assert_eq!(options.distance(), 512.);
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    // Switched on again the view is as long as it was.
+    options.change(Setting::DistantLand);
+    assert_eq!(options.view_chunks(), 96);
+    // While it is off, what is past 32 chunks is not among the choices.
+    options.change(Setting::DistantLand);
+    for chunks in [2, 4, 8, 12, 16, 20, 24, 28, 32, 2] {
+        options.change(Setting::RenderDistance);
+        assert_eq!(options.view_chunks(), chunks);
+        assert_eq!(options.far_land(), None);
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn land_detail_and_entity_distance_are_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-detail-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    for (label, times) in [
+        ("Auto", 1.),
+        ("High", 2.),
+        ("Ultra", 4.),
+        ("Low", 0.5),
+        ("Auto", 1.),
+    ] {
+        assert_eq!(
+            options.label(Setting::LandDetail),
+            format!("Land Detail: {label}")
+        );
+        assert_eq!(options.land_detail_times(), times);
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path), options);
+        options.change(Setting::LandDetail);
+    }
+    for (label, times) in [
+        ("Beta", 1.),
+        ("1.5x", 1.5),
+        ("2x", 2.),
+        ("3x", 3.),
+        ("4x", 4.),
+        ("Beta", 1.),
+    ] {
+        assert_eq!(
+            options.label(Setting::EntityDistance),
+            format!("Entity Distance: {label}")
+        );
+        assert_eq!(options.entity_distance_times(), times);
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path), options);
+        options.change(Setting::EntityDistance);
+    }
+    // A file edited by hand past the last of them is the last.
+    std::fs::write(&path, "land_detail:200\nentity_distance:200\n")?;
+    let options = Settings::load(&path);
+    assert_eq!(options.land_detail_times(), 4.);
+    assert_eq!(options.entity_distance_times(), 4.);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn full_detail_is_kept_and_leaves_no_far_land_where_it_covers_the_view() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-full-{}.txt", std::process::id()));
     let mut options = Settings::default();
@@ -788,6 +864,7 @@ fn options_round_trip_and_invalid_values() -> Result<()> {
         .into_iter()
         .chain(Setting::VIDEO)
         .chain(Setting::PERFORMANCE)
+        .chain(Setting::DETAIL)
         .chain(Setting::OXIDE)
         .chain(Setting::MULTIPLAYER)
     {

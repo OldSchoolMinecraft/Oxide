@@ -991,6 +991,109 @@ fn cloud_volume_renders() -> Result<()> {
     Ok(())
 }
 
+/// The rings rain makes on water in BetterWeather, as the mod has them and as Legacypack
+/// does. The pictures go to `.local/screenshots/better-weather/`.
+#[test]
+#[ignore = "GPU: captures the rings of a mod's rain on water"]
+fn water_rings_follow_the_texture_pack() -> Result<()> {
+    use crate::modding::{
+        mod_events::{PackPicture, TileSlot},
+        mod_weather::{RainColumns, WeatherField, precipitation, tests::better_weather},
+    };
+    use glam::{DVec3, IVec3};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sheet = image::open(root.join("mods/better-weather/assets/textures/water_circles.png"))?
+        .into_rgba8();
+    let mut spec = better_weather();
+    spec.eternal_rain = true;
+    let tiles: Vec<_> = (0_u32..)
+        .zip(spec.circle_tiles.context("the mod has rings")?)
+        .map(|(frame, tile)| TileSlot {
+            tile,
+            width: 16,
+            height: 16,
+            rgba: Arc::new(
+                image::imageops::crop_imm(&sheet, 0, frame * 16, 16, 16)
+                    .to_image()
+                    .into_raw(),
+            ),
+            pack: Some(PackPicture {
+                path: "assets/better_weather/textures/water_circles.png".into(),
+                part: [0, frame * 16, 16, 16],
+                of: [16, 96],
+            }),
+        })
+        .collect();
+    let mut terrain = crate::weather::test_world();
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 64, z), crate::block::WATER_STILL, 0);
+        }
+    }
+    let eye = DVec3::new(8.5, 67.5, 2.5);
+    let rain = WeatherField {
+        spec: Arc::new(spec),
+        time: 3.,
+        storm: 0.,
+        height: 108,
+    };
+    let dir = root.join(".local/screenshots/better-weather");
+    std::fs::create_dir_all(&dir)?;
+    let mut shots = Vec::new();
+    for (name, pack) in [
+        ("mod", None),
+        (
+            "legacypack",
+            Some(root.join("assets/texturepacks/legacypack.zip")),
+        ),
+    ] {
+        let mut atlas = vanilla_test_atlas()?;
+        let mut drawing = crate::app::mods::Drawing::default();
+        drawing.set_tiles(tiles.clone());
+        drawing.paint(&mut atlas, pack.as_deref());
+        let mut renderer = pollster::block_on(Renderer::new(
+            None,
+            &Mesh::build(&terrain),
+            &atlas,
+            (1280, 720),
+        ))?;
+        let mut camera = Camera::new(&terrain);
+        camera.look_at(eye.as_vec3(), eye.as_vec3() + glam::Vec3::new(0., -0.8, 1.));
+        // The rings alone, without the sheets of rain in front of them.
+        let mut mesh = precipitation(&rain, &terrain, eye, true, &mut RainColumns::default());
+        let ringed: Vec<u32> = mesh
+            .indices
+            .iter()
+            .copied()
+            .filter(|&index| mesh.vertices[index as usize].mode == 2.)
+            .collect();
+        anyhow::ensure!(!ringed.is_empty());
+        mesh.indices = ringed;
+        renderer.set_mod_weather(Some(crate::renderer::ModWeather {
+            rain: mesh,
+            dim: 0.,
+            cloud: 0.,
+            fog: 0.,
+            darkness: 0.,
+            glow: 0.,
+        }));
+        renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
+        renderer.update_water(&camera);
+        renderer.update_camera(&camera);
+        let shot = renderer.capture_image()?;
+        shot.save(dir.join(format!("rings-{name}.png")))?;
+        shots.push(shot);
+    }
+    let changed = shots[0]
+        .pixels()
+        .zip(shots[1].pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    println!("{changed} pixels differ between the mod's rings and the pack's");
+    anyhow::ensure!(changed > 500);
+    Ok(())
+}
+
 /// What BetterWeather's clouds cost a frame, at 1920x1080 with the whole volume built: the
 /// time of a frame with them and without, from places and in directions that see few of
 /// them and many. With `OXIDE_COST_OUT` the pictures go to that folder, so that two builds

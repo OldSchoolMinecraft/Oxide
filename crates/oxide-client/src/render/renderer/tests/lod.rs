@@ -35,14 +35,18 @@ fn far_land_renders() -> Result<()> {
     let world = World {
         seed: 173,
         colors: terrain.lighting.colors.clone(),
-        folder: None,
+        // Kept from one run to the next, the land is generated once for them all.
+        folder: std::env::var_os("OXIDE_LOD_FOLDER").map(Into::into),
         level: None,
         fancy: true,
         smooth: true,
     };
+    let given = |name: &str, default: f32| {
+        std::env::var(name).map_or(default, |value| value.parse().unwrap())
+    };
     let spec = LodSpec {
-        distance: 1024.,
-        detail: std::env::var("OXIDE_LOD_DETAIL").map_or(1., |v| v.parse().unwrap()),
+        distance: given("OXIDE_LOD_DISTANCE", 1024.),
+        detail: given("OXIDE_LOD_DETAIL", 1.),
         loaded: 0,
     };
     let views = [

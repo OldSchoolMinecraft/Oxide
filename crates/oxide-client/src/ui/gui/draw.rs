@@ -223,6 +223,7 @@ impl Gui {
                     | Screen::Pets
                     | Screen::Dogs
                     | Screen::Performance
+                    | Screen::Detail
                     | Screen::Controls
                     | Screen::ModControls
                     | Screen::VoiceChat
@@ -255,6 +256,7 @@ impl Gui {
                 | Screen::Pets
                 | Screen::Dogs
                 | Screen::Performance
+                | Screen::Detail
                 | Screen::Controls
                 | Screen::ModControls
                 | Screen::VoiceChat
@@ -332,6 +334,7 @@ impl Gui {
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
             | Screen::Performance
+            | Screen::Detail
             | Screen::Controls => self.draw_settings(b, w, h),
             // GuiSelectWorld.
             Screen::Singleplayer => self.draw_world_list(b, w, h),
@@ -957,6 +960,7 @@ impl Gui {
             Screen::OxideSettings => "Oxide Settings",
             Screen::MultiplayerSettings => "Multiplayer Settings",
             Screen::Performance => "Performance",
+            Screen::Detail => "Distance & Detail",
             _ => "Controls",
         };
         b.text(

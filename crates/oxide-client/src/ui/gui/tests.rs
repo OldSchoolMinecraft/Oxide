@@ -1205,6 +1205,7 @@ fn settings_menus_fit() {
         Screen::VideoSettings,
         Screen::MultiplayerSettings,
         Screen::Performance,
+        Screen::Detail,
     ] {
         gui.screen = screen;
         let controls = buttons(&gui, 320., 240.);
@@ -1283,6 +1284,8 @@ fn settings_menus_fit() {
             (Setting::Brightness, Screen::VideoSettings),
             (Setting::SmoothZoom, Screen::VideoSettings),
             (Setting::DebugPerformance, Screen::Performance),
+            (Setting::DistantLand, Screen::Detail),
+            (Setting::EntityDistance, Screen::Detail),
             (Setting::DebugWatermark, Screen::OxideSettings),
             (Setting::DroppedItems, Screen::OxideSettings),
             (Setting::RaytracedAudio, Screen::RaytracedAudio),
@@ -1531,8 +1534,10 @@ fn performance_controls_fit() {
     assert_eq!(done.rect[0] + done.rect[2] / 2., 160.);
     assert!(done.rect[1] >= slider.rect[1] + slider.rect[3]);
     assert!(done.rect[1] + done.rect[3] <= 240.);
-    for (index, setting) in Setting::PERFORMANCE.into_iter().enumerate() {
-        let action = Action::Change(setting);
+    // Distance & Detail... is beside Render Distance, and leads back to this screen.
+    let mut actions = Setting::PERFORMANCE.map(Action::Change).to_vec();
+    actions.insert(1, Action::Detail);
+    for (index, action) in actions.into_iter().enumerate() {
         let [x, y, width, height] = entries
             .iter()
             .find(|entry| entry.action == action)
@@ -1551,6 +1556,19 @@ fn performance_controls_fit() {
         gui.click([160., slider.rect[1] + 10.], (320, 240)),
         Some(Action::SetSlider(Setting::GraphicsQuality, 0.5))
     );
+    gui.screen = Screen::Detail;
+    // How the distant land is drawn is nothing to choose while there is none.
+    for shown in [true, false] {
+        gui.options.distant_land = shown;
+        for button in buttons(&gui, 320., 240.) {
+            let of_it = [Setting::FullDetail, Setting::LandDetail]
+                .map(Action::Change)
+                .contains(&button.action);
+            assert_eq!(button.enabled, shown || !of_it, "{}", button.label);
+        }
+    }
+    gui.settings_back();
+    assert_eq!(gui.screen, Screen::Performance);
 }
 
 #[test]
@@ -1576,7 +1594,9 @@ fn performance_and_video_hover_hints() {
     let performance = Setting::PERFORMANCE
         .into_iter()
         .chain([Setting::GraphicsQuality])
-        .map(Action::Change);
+        .map(Action::Change)
+        .chain([Action::Detail]);
+    let detail = Setting::DETAIL.into_iter().map(Action::Change);
     let video = Setting::VIDEO
         .into_iter()
         .map(|setting| match setting {
@@ -1586,6 +1606,7 @@ fn performance_and_video_hover_hints() {
         .chain([Action::Performance]);
     let screens = [
         (Screen::Performance, performance.collect::<Vec<_>>()),
+        (Screen::Detail, detail.collect()),
         (Screen::VideoSettings, video.collect()),
     ];
     for (screen, actions) in &screens {

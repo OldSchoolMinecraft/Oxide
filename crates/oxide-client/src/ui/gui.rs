@@ -59,6 +59,8 @@ pub enum Screen {
     LoginSettings,
     SaveLogin,
     Performance,
+    /// Performance > Distance & Detail...: how far the world is drawn, and how finely.
+    Detail,
     Controls,
     /// The Controls screen's page of the mods' keys.
     ModControls,
@@ -251,6 +253,7 @@ pub enum Action {
     PreviousPlayerMarker(crate::settings::Setting),
     SetSlider(Setting, f32),
     Performance,
+    Detail,
     Controls,
     Rebind(usize),
     /// The Controls screen's other page of keys, and back.
@@ -501,6 +504,7 @@ impl Gui {
             | Screen::Pets
             | Screen::Dogs
             | Screen::Performance
+            | Screen::Detail
             | Screen::Language
             | Screen::VoiceChat
             | Screen::VoicePlayers
@@ -532,6 +536,10 @@ impl Gui {
             }
             Screen::VoicePlayers => {
                 self.screen = Screen::VoiceChat;
+                return;
+            }
+            Screen::Detail => {
+                self.screen = Screen::Performance;
                 return;
             }
             Screen::ModControls => {
@@ -1474,9 +1482,21 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
             "How far terrain is drawn. In a singleplayer Overworld what lies past Full \
              Detail is drawn more simply. Servers have a setting of their own, Far to Tiny."
         }
+        DistantLand => {
+            "Draws the land past Full Detail more simply, in singleplayer. OFF draws every \
+             chunk in full, up to 32 chunks: nothing changes shape as you fly, for a lower FPS."
+        }
         FullDetail => {
-            "How much of the view is drawn block for block. Past it land is drawn more \
-             simply, for far less work. 32 chunks draws all of a 32 chunk view in full."
+            "How much of the view is drawn block for block, with its mobs. More hides the \
+             change to simpler land when flying, and costs FPS and memory."
+        }
+        LandDetail => {
+            "How far off Distant Land stays fine. High and Ultra help past 32 chunks and \
+             need a strong graphics card with memory to spare. Low is faster."
+        }
+        EntityDistance => {
+            "How far off mobs, items and other entities are drawn. Beta hides small ones \
+             soon: a chicken at 21 blocks, a pig at 58. Further costs FPS near many."
         }
         FrameLimit => {
             "Caps the frame rate. It cannot raise FPS, but a cap keeps the machine \
@@ -1598,7 +1618,13 @@ fn raytraced_hint(setting: Setting) -> Option<&'static str> {
 /// What a button of a screen with hints says of itself while the pointer is on it.
 fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
     match (screen, action) {
-        (Screen::Performance, Action::Change(setting)) => performance_hint(setting),
+        (Screen::Performance | Screen::Detail, Action::Change(setting)) => {
+            performance_hint(setting)
+        }
+        (Screen::Performance, Action::Detail) => Some(
+            "How far land and mobs are drawn and how finely, and whether distant land is \
+             drawn more simply.",
+        ),
         (Screen::VideoSettings, Action::Change(setting)) => video_hint(setting),
         (Screen::RaytracedAudio, Action::Change(setting)) => raytraced_hint(setting),
         (Screen::OxideSettings, Action::Change(Setting::ChatOxideMark)) => Some(
@@ -1628,6 +1654,7 @@ fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Op
     if !matches!(
         gui.screen,
         Screen::Performance
+            | Screen::Detail
             | Screen::VideoSettings
             | Screen::RaytracedAudio
             | Screen::OxideSettings
@@ -1659,7 +1686,8 @@ fn performance_grid_top(height: f32) -> f32 {
 }
 
 fn performance_slider_y(height: f32) -> f32 {
-    let rows = crate::settings::Setting::PERFORMANCE.len().div_ceil(2);
+    // The options, and the button of the Distance & Detail screen.
+    let rows = (crate::settings::Setting::PERFORMANCE.len() + 1).div_ceil(2);
     performance_grid_top(height) + rows as f32 * 24.
 }
 

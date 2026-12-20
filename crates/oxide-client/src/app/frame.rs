@@ -219,6 +219,12 @@ impl App {
             .as_ref()
             .map(|s| s.version())
             .unwrap_or_default();
+        // As the map's slime chunks: a server's seed is its own to tell.
+        self.hud.debug.seed = self
+            .remote
+            .as_ref()
+            .filter(|s| s.is_local() || self.local_server.is_some())
+            .and_then(|s| s.seed);
         if self.show_performance {
             let stats = self
                 .renderer
@@ -424,6 +430,7 @@ impl App {
                         terrain,
                         view,
                         size,
+                        self.gui.options.entity_distance_times(),
                         Some(&self.appearances),
                     )
                 },
