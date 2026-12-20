@@ -107,9 +107,10 @@ pub struct LodSpec {
 }
 
 impl LodSpec {
-    /// How far off chunks are generated for real.
+    /// How far off chunks are generated for real. Coarser cells than usual show them all the
+    /// same: the estimate's hills and trees are not where the world's are.
     fn generated(self) -> f64 {
-        f64::from((GENERATED * self.detail).min(self.distance))
+        f64::from((GENERATED * self.detail.max(1.)).min(self.distance))
     }
 }
 

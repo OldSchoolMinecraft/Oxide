@@ -64,6 +64,39 @@ fn hidden_watermark_keeps_counters() {
 }
 
 #[test]
+fn the_worlds_seed_is_under_the_coordinates() {
+    let widths = [6; 256];
+    let render = |overlay: &DebugOverlay| {
+        let mut b = Builder {
+            mesh: Default::default(),
+            scale: 1.,
+            glyph_widths: &widths,
+        };
+        overlay.build(&mut b, (320, 240), (320., 240.));
+        b.mesh.vertices
+    };
+    let mut overlay = DebugOverlay::default();
+    let without = render(&overlay);
+    overlay.seed = Some(-4172144997902289642);
+    let with = render(&overlay);
+    let mut line = Builder {
+        mesh: Default::default(),
+        scale: 1.,
+        glyph_widths: &widths,
+    };
+    line.text("Seed: -4172144997902289642", 2., 96., [0.88; 3]);
+    let line = line.mesh.vertices;
+    assert_eq!(with.len(), without.len() + line.len());
+    let bytes =
+        |vertices: &[crate::mesh::Vertex]| -> Vec<u8> { bytemuck::cast_slice(vertices).to_vec() };
+    let wanted = bytes(&line);
+    assert!(
+        with.windows(line.len())
+            .any(|vertices| bytes(vertices) == wanted)
+    );
+}
+
+#[test]
 fn panel_names_bottleneck_and_spike() {
     let mut overlay = DebugOverlay {
         performance: true,

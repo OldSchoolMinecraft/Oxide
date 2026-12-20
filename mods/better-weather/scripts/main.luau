@@ -45,7 +45,9 @@ local CONFIG = {
 local mod = {}
 
 function mod.init()
-	-- A cloud cell's picture, and the six frames of the ring a raindrop makes on water.
+	-- A cloud cell's picture, and the six frames of the ring a raindrop makes on water. The
+	-- original read the rings through the texture pack, so a pack made for it brings its own
+	-- under the original's path, at whatever size it likes: `pack` names that file.
 	local cloud = oxide.assets.tile("textures/cloud.png")
 	local circles: { number } = {}
 	for frame = 0, 5 do
@@ -54,6 +56,7 @@ function mod.init()
 			y = frame * 16,
 			width = 16,
 			height = 16,
+			pack = "assets/better_weather/textures/water_circles.png",
 		})
 	end
 

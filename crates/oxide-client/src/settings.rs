@@ -36,6 +36,16 @@ const SERVER_VIEWS: [(&str, i32); 4] = [("Far", 16), ("Normal", 8), ("Short", 4)
 const FULL_CHUNKS: [i32; 7] = [AUTO_FULL_CHUNKS, 8, 12, 16, 20, 24, MAX_VIEW_CHUNKS];
 /// Auto's: see DocOps docs/PERFORMANCE.md, "Far land built in", for what it was chosen by.
 const AUTO_FULL_CHUNKS: i32 = 12;
+/// How far each level of the land's detail reaches beside what the window's size asks for.
+const LAND_DETAILS: [(&str, f32); 4] = [("Auto", 1.), ("Low", 0.5), ("High", 2.), ("Ultra", 4.)];
+/// How many times Beta's own distance entities are drawn to.
+const ENTITY_DISTANCES: [(&str, f64); 5] = [
+    ("Beta", 1.),
+    ("1.5x", 1.5),
+    ("2x", 2.),
+    ("3x", 3.),
+    ("4x", 4.),
+];
 pub(crate) const KEEP_EXTRA_CHUNKS: i32 = 2;
 
 /// Offline mode (`--offline`): nothing is downloaded, neither textures nor sounds.
@@ -140,7 +150,11 @@ pub enum Setting {
     GpuPreference,
     Clouds,
     EntityShadows,
+    /// Whether the view goes on past the chunks drawn in full, at less detail (`far_land`).
+    DistantLand,
     FullDetail,
+    LandDetail,
+    EntityDistance,
     /// Beta's render distance, for servers, wherever it is asked for.
     ServerDistance,
     GraphicsQuality,
@@ -328,11 +342,18 @@ impl Setting {
         Self::Fullscreen,
         Self::VSync,
     ];
-    pub const PERFORMANCE: [Self; 14] = [
+    /// The Distance & Detail screen, which the Performance screen opens.
+    pub const DETAIL: [Self; 6] = [
         Self::RenderDistance,
+        Self::DistantLand,
         Self::FullDetail,
-        Self::MeshThreads,
+        Self::LandDetail,
+        Self::EntityDistance,
         Self::ChunkBudget,
+    ];
+    pub const PERFORMANCE: [Self; 12] = [
+        Self::RenderDistance,
+        Self::MeshThreads,
         Self::GpuPreference,
         Self::FrameLimit,
         Self::LowLatency,
@@ -518,6 +539,13 @@ pub struct Settings {
     pub chunk_budget: u8,
     /// How much of the view is drawn in full: its place in `FULL_CHUNKS`.
     pub full_detail: u8,
+    /// The view goes on past those at less detail. Without it every chunk of the view is
+    /// drawn in full, and it ends at `MAX_VIEW_CHUNKS`.
+    pub distant_land: bool,
+    /// How fine that land is: its place in `LAND_DETAILS`.
+    pub land_detail: u8,
+    /// How far entities are drawn: its place in `ENTITY_DISTANCES`.
+    pub entity_distance: u8,
     pub prefer_integrated_gpu: bool,
     pub clouds: bool,
     pub entity_shadows: bool,
@@ -803,6 +831,9 @@ impl Default for Settings {
             mesh_threads: 0,
             chunk_budget: 0,
             full_detail: 0,
+            distant_land: true,
+            land_detail: 0,
+            entity_distance: 0,
             prefer_integrated_gpu: false,
             clouds: true,
             entity_shadows: true,
@@ -1018,8 +1049,31 @@ impl Settings {
         if self.on_server {
             SERVER_VIEWS.get(id).map_or(16, |&(_, chunks)| chunks)
         } else {
-            VIEW_CHUNKS.get(id).copied().unwrap_or(16)
+            VIEW_CHUNKS
+                .get(id)
+                .copied()
+                .unwrap_or(16)
+                .min(self.furthest_view())
         }
+    }
+
+    /// The longest view there is to choose in singleplayer.
+    fn furthest_view(&self) -> i32 {
+        if self.distant_land {
+            VIEW_CHUNKS[VIEW_CHUNKS.len() - 1]
+        } else {
+            MAX_VIEW_CHUNKS
+        }
+    }
+
+    /// How far each level of the land's detail reaches, beside the window's own measure.
+    pub fn land_detail_times(&self) -> f32 {
+        LAND_DETAILS[usize::from(self.land_detail).min(LAND_DETAILS.len() - 1)].1
+    }
+
+    /// How many times Beta's distance entities are drawn to.
+    pub fn entity_distance_times(&self) -> f64 {
+        ENTITY_DISTANCES[usize::from(self.entity_distance).min(ENTITY_DISTANCES.len() - 1)].1
     }
 
     /// Chooses how much is drawn in full, nearest to `chunks`.
@@ -1047,7 +1101,7 @@ impl Settings {
     pub fn far_land(&self) -> Option<(f32, i32)> {
         let full = FULL_CHUNKS[usize::from(self.full_detail).min(FULL_CHUNKS.len() - 1)];
         let view = self.view_chunks();
-        (!self.on_server && view > full).then_some(((view * 16) as f32, full))
+        (self.distant_land && !self.on_server && view > full).then_some(((view * 16) as f32, full))
     }
 
     /// The chunks singleplayer loads to each side of the player's, and those it keeps:
@@ -1251,6 +1305,16 @@ impl Settings {
                 0 => "Full Detail: Auto".into(),
                 id => format!("Full Detail: {} chunks", FULL_CHUNKS[usize::from(id)]),
             },
+            DistantLand => format!("Distant Land: {}", on(self.distant_land)),
+            LandDetail => format!(
+                "Land Detail: {}",
+                LAND_DETAILS[usize::from(self.land_detail).min(LAND_DETAILS.len() - 1)].0
+            ),
+            EntityDistance => format!(
+                "Entity Distance: {}",
+                ENTITY_DISTANCES[usize::from(self.entity_distance).min(ENTITY_DISTANCES.len() - 1)]
+                    .0
+            ),
             SmoothLighting => format!("Smooth Lighting: {}", on(self.smooth_lighting)),
             Anaglyph => format!("3D Anaglyph: {}", on(self.anaglyph)),
             ViewBobbing => format!("View Bobbing: {}", on(self.view_bobbing)),
@@ -1384,10 +1448,11 @@ impl Settings {
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
             RenderDistance if !self.on_server => {
-                let current = self.view_chunks();
+                let (current, furthest) = (self.view_chunks(), self.furthest_view());
                 self.render_distance = VIEW_CHUNKS
                     .iter()
                     .enumerate()
+                    .filter(|&(_, &radius)| radius <= furthest)
                     .min_by_key(|&(_, &radius)| (radius <= current, radius))
                     .unwrap()
                     .0 as u8;
@@ -1431,6 +1496,19 @@ impl Settings {
             ChunkBudget => self.chunk_budget = (self.chunk_budget + 1) % 4,
             FullDetail => {
                 self.full_detail = (self.full_detail + 1) % FULL_CHUNKS.len() as u8;
+            }
+            DistantLand => self.distant_land = !self.distant_land,
+            LandDetail => {
+                // From Auto up, and then Low.
+                self.land_detail = match self.land_detail {
+                    0 => 2,
+                    2 => 3,
+                    3 => 1,
+                    _ => 0,
+                }
+            }
+            EntityDistance => {
+                self.entity_distance = (self.entity_distance + 1) % ENTITY_DISTANCES.len() as u8;
             }
             GpuPreference => self.prefer_integrated_gpu = !self.prefer_integrated_gpu,
             Clouds => self.clouds = !self.clouds,
@@ -1608,6 +1686,9 @@ impl Settings {
         number!(mesh_threads, 8);
         number!(chunk_budget, 3);
         number!(full_detail, FULL_CHUNKS.len() as u8 - 1);
+        boolean!(distant_land, "distant_land");
+        number!(land_detail, LAND_DETAILS.len() as u8 - 1);
+        number!(entity_distance, ENTITY_DISTANCES.len() as u8 - 1);
         boolean!(prefer_integrated_gpu, "prefer_integrated_gpu");
         boolean!(clouds, "clouds");
         boolean!(entity_shadows, "entity_shadows");
@@ -1934,6 +2015,9 @@ impl Settings {
             mesh_threads,
             chunk_budget,
             full_detail,
+            distant_land,
+            land_detail,
+            entity_distance,
             prefer_integrated_gpu,
             clouds,
             entity_shadows,

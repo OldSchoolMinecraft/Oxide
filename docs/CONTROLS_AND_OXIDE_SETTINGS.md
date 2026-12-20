@@ -13,9 +13,25 @@ default is 16 chunks. The old Far, Normal, Short and Tiny settings still load as
 and 2 chunks.
 
 In a singleplayer Overworld, only the chunks nearest you are loaded and drawn in full. The
-rest of the view is the same land drawn more simply, for far less work. **Full Detail** in
-**Performance** says how many chunks are drawn in full: Auto, 8, 12, 16, 20, 24 or 32.
-With 32, a view of 32 chunks is drawn in full to its edge, as it was before.
+rest of the view is the same land drawn more simply, for far less work. These options are
+under **Performance > Distance & Detail...**:
+
+- **Distant Land** switches that simpler land on or off. With it off, every chunk of the view
+  is loaded and drawn in full, and the longest view is 32 chunks. Nothing changes shape as
+  you fly, but it costs far more FPS and memory. A longer Render Distance comes back when
+  you switch it on again.
+- **Full Detail** says how many chunks are drawn in full: Auto (12), 8, 12, 16, 20, 24 or 32.
+  Raise it if you notice the land changing as you fly. With 32, a view of 32 chunks is drawn
+  in full to its edge.
+- **Land Detail** says how far off the simpler land stays fine. Auto goes by the size of your
+  window, and already draws a view of 32 chunks block by block, so High and Ultra only
+  change longer views. At 128 chunks Ultra needs about 1 GB of graphics memory for the land,
+  where Auto needs about 300 MB. Low is for slower graphics cards.
+- **Entity Distance** says how far off mobs, dropped items and other entities are drawn, on
+  servers too. Beta's own rule goes by size: a chicken is hidden at 21 blocks, a pig at 58.
+  1.5x to 4x draws them that many times further, as far as the chunks and the server's own
+  limits go.
+- **Local Chunks** is described below.
 
 The simpler land has the same blocks, colours, textures, trees, water and light. Detail
 falls only where a block is too small on your screen to be told apart, and zooming in

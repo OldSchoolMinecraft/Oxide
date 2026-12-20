@@ -852,7 +852,7 @@ impl Atlas {
         crate::pet::ghast::set_skin(&self.skins[Skin::Ghast as usize]);
     }
 
-    fn preview() -> Self {
+    pub(crate) fn preview() -> Self {
         // Original development colors, generated in memory for --preview-colors.
         let mut pixels = RgbaImage::new(256, 256);
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {

@@ -150,6 +150,7 @@ fn entity_culling_matches_pixels() -> Result<()> {
                     Some(&terrain),
                     &camera,
                     size,
+                    1.,
                     None,
                 );
                 renderer.replace_relative_entities(&culled, origin);
@@ -182,8 +183,16 @@ fn entity_culling_matches_pixels() -> Result<()> {
         pitch: 0.,
     });
     renderer.resize(640, 480);
-    let (mesh, count) =
-        crate::entity_mesh::build_visible_world(&distant, now, 0., None, &camera, (640, 480), None);
+    let (mesh, count) = crate::entity_mesh::build_visible_world(
+        &distant,
+        now,
+        0.,
+        None,
+        &camera,
+        (640, 480),
+        1.,
+        None,
+    );
     assert_eq!(count, 1);
     assert!(
         mesh.vertices

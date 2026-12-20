@@ -592,11 +592,6 @@ impl Renderer {
         if changes.reset {
             lod.clear();
         }
-        for key in changes.dropped {
-            if let Some(tile) = lod.tiles.remove(&key) {
-                lod.release(tile);
-            }
-        }
         for mesh in changes.built {
             if let Some(old) = lod.tiles.remove(&mesh.key) {
                 lod.release(old);
@@ -627,6 +622,13 @@ impl Renderer {
                     heights: mesh.heights,
                 },
             );
+        }
+        // After those built: a tile that came once the camera had left it is in both, and
+        // would otherwise be held for good.
+        for key in changes.dropped {
+            if let Some(tile) = lod.tiles.remove(&key) {
+                lod.release(tile);
+            }
         }
         if let Some(shown) = changes.shown {
             lod.shown = shown;

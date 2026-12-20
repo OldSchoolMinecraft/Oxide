@@ -512,6 +512,7 @@ impl App {
                 self.gui.appearance_cache_notice = "Clearing skin/cloak cache...".into();
             }
             Action::Performance => self.gui.screen = Screen::Performance,
+            Action::Detail => self.gui.screen = Screen::Detail,
             Action::Controls => {
                 self.gui.pending_binding = None;
                 self.gui.more_controls = false;
@@ -1204,6 +1205,7 @@ impl App {
                 | Screen::MinimapRadar
                 | Screen::MinimapControls
                 | Screen::RaytracedAudio
+                | Screen::Detail
                 | Screen::VoiceChat
                 | Screen::VoicePlayers
                 | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),

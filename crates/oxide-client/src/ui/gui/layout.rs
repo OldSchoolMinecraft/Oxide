@@ -92,7 +92,8 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         | Screen::VideoSettings
         | Screen::MultiplayerSettings
         | Screen::OxideSettings
-        | Screen::Performance => settings_buttons(gui, &mut add, w, h),
+        | Screen::Performance
+        | Screen::Detail => settings_buttons(gui, &mut add, w, h),
         Screen::SoundSettings => sound_buttons(gui, &mut add, w, h),
         Screen::RaytracedAudio => raytraced_buttons(gui, &mut add, w, h),
         Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
@@ -562,6 +563,7 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         Screen::VideoSettings => &crate::settings::Setting::VIDEO,
         Screen::OxideSettings => &crate::settings::Setting::OXIDE,
         Screen::MultiplayerSettings => &crate::settings::Setting::MULTIPLAYER,
+        Screen::Detail => &crate::settings::Setting::DETAIL,
         _ => &crate::settings::Setting::PERFORMANCE,
     };
     let top = match screen {
@@ -581,8 +583,18 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
                 Action::Performance,
             );
         }
+        // Distance & Detail... is beside Render Distance, which is on that screen too.
+        if screen == Screen::Performance && i == 1 {
+            add(
+                [w / 2. + 5., top, 150., 20.],
+                "Distance & Detail...",
+                true,
+                Action::Detail,
+            );
+        }
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
+            Screen::Performance if i >= 1 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
             // beside Credits, the pets beside Discord, Classic Walk beside the item
             // tooltips, the Creative menu beside the dropped items, and Chat Omega alone
@@ -609,7 +621,9 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
                 20.,
             ],
             &label,
-            true,
+            // These two are of the land Distant Land draws.
+            gui.options.distant_land
+                || !matches!(setting, Setting::FullDetail | Setting::LandDetail),
             if *setting == crate::settings::Setting::SmoothLighting {
                 Action::ToggleSmoothLighting
             } else {

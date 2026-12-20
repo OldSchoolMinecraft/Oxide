@@ -745,8 +745,14 @@ fn visibility_bounds(
 }
 
 // Entity.isInRangeToRenderDist: Beta draws an entity within 64 average box edges,
-// 10x for other players and 4x for thrown objects and fishing hooks.
-fn in_render_range(entity: &Entity, position: glam::DVec3, origin: glam::DVec3) -> bool {
+// 10x for other players and 4x for thrown objects and fishing hooks. `times` is how many
+// times that far the player has them drawn (Entity Distance).
+fn in_render_range(
+    entity: &Entity,
+    position: glam::DVec3,
+    origin: glam::DVec3,
+    times: f64,
+) -> bool {
     let size = match crate::targeting::entity_bounds(&entity.kind, entity.byte(16), position) {
         Some(bounds) => bounds.size(),
         None => match entity.kind {
@@ -763,10 +769,11 @@ fn in_render_range(entity: &Entity, position: glam::DVec3, origin: glam::DVec3) 
         } => 4.,
         _ => 1.,
     };
-    let range = (size.x + size.y + size.z) / 3. * 64. * weight;
+    let range = (size.x + size.y + size.z) / 3. * 64. * weight * times;
     position.distance_squared(origin) < range * range
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_visible_world(
     entities: &Entities,
     now: Instant,
@@ -774,6 +781,7 @@ pub fn build_visible_world(
     terrain: Option<&crate::terrain::Terrain>,
     camera: &crate::camera::Camera,
     size: (u32, u32),
+    distance_times: f64,
     appearances: Option<&crate::player_appearance::Appearances>,
 ) -> (Mesh, usize) {
     let origin = camera.precise_position();
@@ -784,7 +792,7 @@ pub fn build_visible_world(
     let filtered = entities.tracked.values().filter(|entity| {
         let keep = entity.byte(0) & 0x20 == 0
             && entity.item_group != crate::entities::ItemGroup::Joined
-            && in_render_range(entity, entity.transform(now).0, origin)
+            && in_render_range(entity, entity.transform(now).0, origin, distance_times)
             && frustum.contains(visibility_bounds(entity, now, origin));
         visible += usize::from(keep);
         keep

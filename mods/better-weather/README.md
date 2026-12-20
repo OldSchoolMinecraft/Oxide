@@ -38,7 +38,9 @@ try it without installing: `oxide-client --mod-dev mods/better-weather`.
   now and then a shower passes in fair weather too.
 - **Splashes only where it rains.** The drops that splash on the ground fall only where
   rain is falling, not everywhere the game's weather says it is raining.
-- **Rings on water**, where rain falls on still water near you.
+- **Rings on water**, where rain falls on still water near you. A texture pack made for
+  the original brings its own: `assets/better_weather/textures/water_circles.png` in the
+  pack, six square frames one under another, of any size.
 - **Fog and sky.** Rain does not darken the sky or bring the fog in: under a rain cloud
   you see as far and as bright as in the open (the original did both; `rainFog` and
   `rainDarkness` bring them back). Fly into a cloud and you are in fog.
@@ -102,8 +104,8 @@ Six more are this port's own:
   only with `eternalRain`.
 - The clouds are built on another thread, one chunk at a time, nearest first: after
   joining a world the sky fills in over a second or two.
-- The maps cannot be replaced by a texture pack, and the config is in the script, not in
-  `config/better_weather.cfg`.
+- Of the mod's pictures a texture pack can replace the rings on water, and not the clouds'
+  picture or the maps. The config is in the script, not in `config/better_weather.cfg`.
 
 ## Credit and licence
 

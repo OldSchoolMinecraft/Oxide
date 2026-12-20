@@ -5,13 +5,19 @@ use super::*;
 
 /// A cell of the land is to be about this many pixels wide on the screen, wherever it is.
 const PIXELS: f32 = 2.5;
+/// The most detail there is: cells of one block reach 2048 blocks, which is all of the
+/// longest view.
+const MOST_DETAIL: f32 = 4.;
 
 /// How far each level of detail reaches (`LodSpec::detail`) for a window so many pixels high
 /// with a field of view of so many radians. Never less than 1, at which all of a view of 32
 /// chunks is drawn block by block; and by quarters, for the window to be dragged about.
-fn detail(height: u32, field_of_view: f32) -> f32 {
+///
+/// `times` is the player's own choice (Land Detail): how many times as far as that.
+fn detail(height: u32, field_of_view: f32, times: f32) -> f32 {
     let a_block_off = height as f32 / 2. / (field_of_view / 2.).tan();
-    (a_block_off / PIXELS / 256. * 4.).round().clamp(4., 8.) / 4.
+    let auto = (a_block_off / PIXELS / 256. * 4.).round().clamp(4., 8.) / 4.;
+    (auto * times).min(MOST_DETAIL)
 }
 
 /// The builder, while there is land to draw.
@@ -96,7 +102,11 @@ impl App {
         let zoom = Zoom::new(times, camera.forward(), f64::from(across));
         let spec = LodSpec {
             distance,
-            detail: detail(height, camera.field_of_view()),
+            detail: detail(
+                height,
+                camera.field_of_view(),
+                self.gui.options.land_detail_times(),
+            ),
             loaded: self.gui.options.local_view(true).0,
         };
         let lod = self.far_land.lod.get_or_insert_with(|| Lod::new(spec));
@@ -122,11 +132,13 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::detail;
+    use super::MOST_DETAIL;
 
     #[test]
     fn detail_follows_the_size_of_a_block_on_the_screen() {
         let degrees = |fov: f32| fov.to_radians();
+        let chosen = |height, fov, times| super::detail(height, fov, times);
+        let detail = |height, fov| chosen(height, fov, 1.);
         // A view of 32 chunks is drawn block by block on any screen.
         assert_eq!(detail(480, degrees(110.)), 1.);
         assert_eq!(detail(720, degrees(70.)), 1.);
@@ -135,5 +147,9 @@ mod tests {
         assert_eq!(detail(1440, degrees(70.)), 1.5);
         assert!(detail(1080, degrees(50.)) > detail(1080, degrees(70.)));
         assert_eq!(detail(4320, degrees(30.)), 2.);
+        // The player's choice is beside that, and never past the most there is.
+        assert_eq!(chosen(1080, degrees(70.), 0.5), 0.625);
+        assert_eq!(chosen(1080, degrees(70.), 2.), 2.5);
+        assert_eq!(chosen(4320, degrees(30.), 4.), MOST_DETAIL);
     }
 }

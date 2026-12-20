@@ -350,6 +350,7 @@ fn chat_layers_and_shadows_render() -> Result<()> {
             Some(&terrain),
             &camera,
             (960, 720),
+            1.,
             None,
         )
         .0;
@@ -384,6 +385,7 @@ fn chat_layers_and_shadows_render() -> Result<()> {
             Some(&terrain),
             &camera,
             (960, 720),
+            1.,
             None,
         )
         .0;
@@ -511,6 +513,7 @@ fn requested_vanilla_ui_and_mob_regressions() -> Result<()> {
         (Screen::Controls, "controls"),
         (Screen::VideoSettings, "video-settings"),
         (Screen::Performance, "performance"),
+        (Screen::Detail, "distance-and-detail"),
     ] {
         gui.screen = screen;
         gui.options_parent = Screen::Pause;
