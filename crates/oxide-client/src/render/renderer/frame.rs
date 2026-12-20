@@ -53,6 +53,11 @@ impl Renderer {
             self.frustum = Some(frustum);
             let mut visible = std::mem::take(&mut self.visible_chunks);
             let (culling, indices, draws) = self.collect_visible_chunks(&mut visible);
+            if self.batched {
+                let sections = visible.iter();
+                let sections = sections.map(|gpu| (gpu.storage, gpu.cutout_start, gpu.count));
+                self.batches.prepare(&self.device, &self.queue, sections);
+            }
             self.visible_chunks = visible;
             self.visibility_settings = Some(settings);
             self.stats.culling = culling;
@@ -196,14 +201,16 @@ impl Renderer {
         Some(halo)
     }
 
-    fn encode_world(
+    /// A pass over the world: the `first` of them clears what was there, and the `last`
+    /// leaves no depth.
+    fn begin_world<'a>(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &'a mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         bindings: &wgpu::BindGroup,
         depth: &wgpu::TextureView,
-    ) {
-        let lit = self.lit_pipelines();
+        (first, last): (bool, bool),
+    ) -> wgpu::RenderPass<'a> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oxide frame"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -211,15 +218,27 @@ impl Renderer {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: if first {
+                        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.),
-                    store: wgpu::StoreOp::Discard,
+                    load: if first {
+                        wgpu::LoadOp::Clear(0.)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: if last {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
                 }),
                 stencil_ops: None,
             }),
@@ -230,6 +249,24 @@ impl Renderer {
         if let Some(glow) = self.glow() {
             pass.set_bind_group(2, &glow.bindings, &[]);
         }
+        pass
+    }
+
+    fn encode_world(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        bindings: &wgpu::BindGroup,
+        depth: &wgpu::TextureView,
+    ) {
+        let lit = self.lit_pipelines();
+        // What is drawn and what is not yet: the land past the nearest waits for a pass of
+        // its own, to be held against what hides it.
+        #[cfg(not(target_arch = "wasm32"))]
+        let waits = self.lod.waits();
+        #[cfg(target_arch = "wasm32")]
+        let waits = false;
+        let mut pass = self.begin_world(encoder, view, bindings, depth, (true, !waits));
         pass.set_pipeline(lit.terrain);
         if self.index_count > 0 {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -239,11 +276,17 @@ impl Renderer {
         // Every opaque face before any alpha-tested one: a pipeline that can
         // discard turns off hidden-surface removal on Apple GPUs.
         let visible = self.visible_chunks_in_depth_order();
+        let batched = self.batched && matches!(visible, std::borrow::Cow::Borrowed(_));
         // Buffers stay bound across both pipelines; a page's buffers are
         // bound again only when the next section lies in another page.
         let mut bound = None;
         for (pipeline, alpha_tested) in [(lit.chunk_opaque, false), (lit.chunk, true)] {
             pass.set_pipeline(pipeline);
+            if batched {
+                self.chunk_pages
+                    .draw_batches(&mut pass, &mut bound, &self.batches, alpha_tested);
+                continue;
+            }
             for gpu in visible.iter() {
                 let range = if alpha_tested {
                     gpu.cutout_start..gpu.count
@@ -260,6 +303,13 @@ impl Renderer {
         // The land beyond the chunks, where there is none of them.
         #[cfg(not(target_arch = "wasm32"))]
         self.lod.draw(&mut pass);
+        #[cfg(not(target_arch = "wasm32"))]
+        if waits {
+            drop(pass);
+            self.lod.cull(&self.device, encoder, depth);
+            pass = self.begin_world(encoder, view, bindings, depth, (false, true));
+            self.lod.draw_found(&mut pass);
+        }
         // Sky draws just past all terrain depth, so opaque terrain rejects its fragments.
         pass.set_pipeline(&self.sky_pipeline);
         pass.draw(0..3, 0..1);
@@ -358,7 +408,9 @@ impl Renderer {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
         }
-        if self.atmosphere.enabled && self.atmosphere.clouds_shown() && self.atmosphere.volume.shows()
+        if self.atmosphere.enabled
+            && self.atmosphere.clouds_shown()
+            && self.atmosphere.volume.shows()
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
             // BetterWeather draws its chunks out to half as far again as the fog reaches.

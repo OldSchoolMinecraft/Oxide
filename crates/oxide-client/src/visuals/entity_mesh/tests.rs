@@ -1993,3 +1993,145 @@ fn a_first_person_emote_shows_the_left_arm_alone() {
     }
     assert_eq!(seen, 4);
 }
+
+/// What drawing a crowd costs at each Entity Distance: 400 mobs of every kind on the ground,
+/// 20 to 250 blocks around the camera. The mesh is built as a frame builds it, and handed back.
+#[test]
+#[ignore = "prints timings; run on purpose, in release"]
+fn entity_distance_timings() -> anyhow::Result<()> {
+    use crate::entities::{Entities, Kind, Update};
+    use glam::DVec3;
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    let mut random = crate::biome::JavaRandom::new(7);
+    let kinds = [50, 51, 52, 54, 90, 91, 92, 93, 95, 55];
+    for id in 0..400 {
+        let angle = random.double() * std::f64::consts::TAU;
+        let far = 20. + random.double() * 230.;
+        let kind = kinds[id as usize % kinds.len()];
+        entities.apply(
+            Update::Spawn {
+                id: id + 1,
+                kind: Kind::Mob(kind),
+                position: DVec3::new(angle.cos() * far, 64., angle.sin() * far),
+                yaw: (random.double() * 360.) as f32,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+    }
+    let terrain = crate::terrain::Terrain::empty();
+    let mut camera = crate::camera::Camera::new(&terrain);
+    for times in [1., 1.5, 2., 3., 4.] {
+        let (mut took, mut vertices, mut visible) = (Vec::new(), 0, 0);
+        for turn in 0..64 {
+            let yaw = turn as f32 * std::f32::consts::TAU / 64.;
+            camera.set_remote(crate::protocol::Pose {
+                feet: DVec3::new(0., 68., 0.),
+                yaw: yaw.to_degrees(),
+                pitch: 8.,
+            });
+            let started = std::time::Instant::now();
+            for _ in 0..5 {
+                let (mesh, seen) = crate::entity_mesh::build_visible_world(
+                    &entities,
+                    now,
+                    0.,
+                    None,
+                    &camera,
+                    (1280, 720),
+                    times,
+                    None,
+                );
+                (vertices, visible) = (vertices + mesh.vertices.len(), visible + seen);
+                crate::entity_mesh::recycle(mesh);
+            }
+            took.push(started.elapsed().as_secs_f64() * 1e6 / 5.);
+        }
+        took.sort_by(f64::total_cmp);
+        let mean = took.iter().sum::<f64>() / took.len() as f64;
+        println!(
+            "{times}x: mesh {:.0} us at the median, {mean:.0} us mean; {} entities, {} KiB a frame",
+            took[took.len() / 2],
+            visible / 320,
+            vertices / 320 * size_of::<crate::mesh::Vertex>() / 1024,
+        );
+    }
+    Ok(())
+}
+
+/// A crowd built by the crew of threads is the mesh one thread would have built, to the bit:
+/// mobs of every kind among players and arrows, whose meshes are built on the game's thread.
+#[test]
+fn a_crowd_built_by_many_is_built_as_by_one() -> anyhow::Result<()> {
+    use crate::entities::{Entities, Kind, Update};
+    use glam::DVec3;
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    let mut random = crate::biome::JavaRandom::new(3);
+    for id in 0..200 {
+        let kind = match id % 23 {
+            0 => Kind::Player(format!("p{id}")),
+            11 => Kind::Mob(156),
+            _ => Kind::Mob(
+                [50, 51, 52, 53, 54, 55, 56, 57, 90, 91, 92, 93, 94, 95][id as usize % 14],
+            ),
+        };
+        entities.apply(
+            Update::Spawn {
+                id: id + 1,
+                kind,
+                position: DVec3::new(
+                    random.double() * 40. - 20.,
+                    64.,
+                    10. + random.double() * 30.,
+                ),
+                yaw: (random.double() * 360.) as f32,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+    }
+    let terrain = crate::terrain::Terrain::empty();
+    let mut camera = crate::camera::Camera::new(&terrain);
+    camera.set_remote(crate::protocol::Pose {
+        feet: DVec3::new(0., 66., 0.),
+        yaw: 0.,
+        pitch: 5.,
+    });
+    let (mesh, visible) =
+        super::build_visible_world(&entities, now, 0., None, &camera, (1280, 720), 4., None);
+    assert!(
+        visible >= super::CROWD && super::crew::crew().is_some(),
+        "{visible} in view"
+    );
+    let view: Vec<_> = (entities.tracked.values()).collect();
+    let mut seen = Vec::new();
+    let frustum = crate::render_scene::Frustum::new(camera.relative_matrix(1280. / 720.));
+    let origin = camera.precise_position();
+    for entity in view {
+        if entity.byte(0) & 0x20 == 0
+            && super::in_render_range(entity, entity.transform(now).0, origin, 4.)
+            && frustum.contains(super::visibility_bounds(entity, now, origin))
+        {
+            seen.push(entity);
+        }
+    }
+    let alone = super::build_filtered(
+        seen.into_iter(),
+        now,
+        0.,
+        None,
+        origin,
+        camera.forward(),
+        None,
+    );
+    assert_eq!(mesh.indices, alone.indices);
+    assert!(mesh.vertices.len() == alone.vertices.len());
+    let bits =
+        |mesh: &crate::mesh::Mesh| -> Vec<u8> { bytemuck::cast_slice(&mesh.vertices).to_vec() };
+    assert!(bits(&mesh) == bits(&alone), "the vertices differ");
+    Ok(())
+}

@@ -100,6 +100,15 @@ struct Options {
     /// Draw this many chunks in full in the benchmark, and the rest at less detail.
     #[arg(long, value_name = "CHUNKS", requires = "benchmark")]
     benchmark_full: Option<i32>,
+    /// Whether the benchmark draws land past the chunks drawn in full (Distant Land).
+    #[arg(long, value_name = "ON", requires = "benchmark")]
+    benchmark_distant_land: Option<bool>,
+    /// How fine the land is in the benchmark (Land Detail): low, auto, high or ultra.
+    #[arg(long, value_name = "LEVEL", requires = "benchmark")]
+    benchmark_land_detail: Option<String>,
+    /// How many times as far as Beta's the benchmark draws entities (Entity Distance).
+    #[arg(long, value_name = "TIMES", requires = "benchmark")]
+    benchmark_entity_distance: Option<f64>,
     /// Run the benchmark with this shader pack (a ZIP or folder) loaded. Debug builds only:
     /// release builds have no shader packs.
     #[arg(long, value_name = "PACK", requires = "benchmark")]
@@ -247,6 +256,18 @@ fn main() -> Result<()> {
         }
         if let Some(chunks) = options.benchmark_full {
             fixed.set_full_chunks(chunks);
+        }
+        if let Some(on) = options.benchmark_distant_land {
+            fixed.distant_land = on;
+        }
+        if let Some(level) = &options.benchmark_land_detail {
+            anyhow::ensure!(
+                fixed.set_land_detail(level),
+                "--benchmark-land-detail takes low, auto, high or ultra, not {level}"
+            );
+        }
+        if let Some(times) = options.benchmark_entity_distance {
+            fixed.set_entity_distance(times);
         }
         fixed
     } else {

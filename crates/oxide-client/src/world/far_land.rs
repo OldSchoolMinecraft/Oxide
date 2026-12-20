@@ -57,7 +57,7 @@ mod mesh;
 
 use columns::{ChunkLod, Layer, PINE, WHITE, bytes, tiles};
 pub use mesh::{
-    CURTAINS, DOWN, EAST, FACINGS, LodVertex, MAX_FACES, NORTH, PLANTS, SOUTH, TileMesh, UP, WEST,
+    CURTAINS, DOWN, EAST, FACINGS, LodFace, NORTH, PLANTS, SOUTH, TileMesh, UP, WEST, shades,
 };
 use mesh::{tile_cells, tile_mesh};
 
@@ -1312,7 +1312,7 @@ impl Lod {
         while bytes < UPLOAD
             && let Some(mesh) = self.waiting.pop_front()
         {
-            bytes += size_of_val(&mesh.vertices[..]);
+            bytes += size_of_val(&mesh.faces[..]);
             self.building.remove(&mesh.key);
             changed |= self.built.insert(mesh.key);
             changes.built.push(mesh);

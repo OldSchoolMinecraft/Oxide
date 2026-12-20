@@ -1076,6 +1076,25 @@ impl Settings {
         ENTITY_DISTANCES[usize::from(self.entity_distance).min(ENTITY_DISTANCES.len() - 1)].1
     }
 
+    /// Chooses the land's detail by its name, if there is one so called.
+    pub fn set_land_detail(&mut self, name: &str) -> bool {
+        let found = LAND_DETAILS
+            .iter()
+            .position(|(level, _)| level.eq_ignore_ascii_case(name));
+        self.land_detail = found.map_or(self.land_detail, |id| id as u8);
+        found.is_some()
+    }
+
+    /// Chooses how far entities are drawn, nearest to so many times Beta's distance.
+    pub fn set_entity_distance(&mut self, times: f64) {
+        self.entity_distance = (0..ENTITY_DISTANCES.len())
+            .min_by(|&a, &b| {
+                let off = |id: usize| (ENTITY_DISTANCES[id].1 - times).abs();
+                off(a).total_cmp(&off(b))
+            })
+            .unwrap() as u8;
+    }
+
     /// Chooses how much is drawn in full, nearest to `chunks`.
     pub fn set_full_chunks(&mut self, chunks: i32) {
         self.full_detail = (1..FULL_CHUNKS.len())

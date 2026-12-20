@@ -100,12 +100,13 @@ impl SectionOctree {
         }
     }
 
-    /// Adds or moves `key` to `bounds`, refitting only its ancestors.
-    pub fn insert(&mut self, key: SectionPos, bounds: Bounds) {
+    /// Adds or moves `key` to `bounds`, refitting only its ancestors. Gives its leaf's number:
+    /// its own until it is removed, and no greater than there have been nodes.
+    pub fn insert(&mut self, key: SectionPos, bounds: Bounds) -> u32 {
         if let Some(&leaf) = self.leaves.get(&key) {
             self.nodes[leaf as usize].bounds = bounds;
             self.refit(self.nodes[leaf as usize].parent);
-            return;
+            return leaf;
         }
         let at = coordinate(key);
         let root_at = at >> u32::from(LEVELS);
@@ -134,6 +135,7 @@ impl SectionOctree {
         self.counts[node as usize] = 1;
         self.nodes[node as usize].bounds = bounds;
         self.leaves.insert(key, node);
+        node
     }
 
     /// Removes `key`, freeing branches left empty.
@@ -187,9 +189,9 @@ impl SectionOctree {
         }
     }
 
-    /// Calls `visit` for every section in view. Leaves get exactly the test of
+    /// Calls `visit` for every section in view with its leaf and its bounds. Leaves get exactly the test of
     /// [`section_visible`]; branches are skipped or trusted only with `MARGIN`.
-    pub fn visit(&self, view: &View, mut visit: impl FnMut(SectionPos)) -> CullStats {
+    pub fn visit(&self, view: &View, mut visit: impl FnMut(SectionPos, u32, Bounds)) -> CullStats {
         let mut stats = CullStats::default();
         let all_planes = if view.frustum.is_some() { 0b11_1111 } else { 0 };
         // Depth-first; at most 8 pending children per level.
@@ -213,7 +215,7 @@ impl SectionOctree {
                 };
                 if leaf {
                     stats.sections_visible += 1;
-                    visit(node.key);
+                    visit(node.key, index, node.bounds);
                     continue;
                 }
                 for &child in node.children.iter().filter(|&&c| c != NONE) {

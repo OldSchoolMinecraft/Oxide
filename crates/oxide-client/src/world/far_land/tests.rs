@@ -1,6 +1,6 @@
 use super::{
     columns::{MOST, PLANT, WATER},
-    mesh::{Cells, IS_CURTAIN},
+    mesh::{Cells, IS_CURTAIN, LodVertex},
     *,
 };
 use crate::block;
@@ -265,10 +265,11 @@ fn cells(usual: &[Layer], other: &[((i32, i32), &[Layer])]) -> Cells {
 }
 
 /// The faces of a tile that look one way, as their corners.
-fn looking(mesh: &TileMesh, way: u8) -> Vec<&[LodVertex]> {
+fn looking(mesh: &TileMesh, way: u8) -> Vec<[LodVertex; 4]> {
     let way = usize::from(way);
-    mesh.vertices[mesh.starts[way] as usize..mesh.starts[way + 1] as usize]
-        .chunks(4)
+    mesh.faces[mesh.starts[way] as usize..mesh.starts[way + 1] as usize]
+        .iter()
+        .map(|face| face.corners())
         .collect()
 }
 
@@ -290,20 +291,20 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
         x: 0,
         z: 0,
     };
-    let tint = [100, 200, 50];
+    let tint = [101, 198, 48];
     let soil = [(tiles::GRASS_SIDE, 1), (tiles::DIRT, 3)];
     let ground = |height| Layer::stacked((0, height), tiles::GRASS, tint, &soil, tiles::STONE);
     let flat = [ground(64)];
     let mesh = tile_mesh(key, &cells(&flat, &[]), true, true);
     // One top for the whole tile, and a skirt along each of its four edges: a grass block's
     // side and the dirt under it, each one face from end to end.
-    assert_eq!(mesh.vertices.len(), (1 + 4 * 2) * 4);
+    assert_eq!(mesh.faces.len(), 1 + 4 * 2);
     assert_eq!(mesh.heights, (60., 64.));
     let [top] = looking(&mesh, UP)[..] else {
         panic!("one top");
     };
     assert!(top.iter().all(|v| v.height() == 64.
-        && v.tint == [100, 200, 50, 0]
+        && v.tint == [101, 198, 48, 0]
         && v.info == [tiles::GRASS, 255, UP, 0]));
     let far = top.iter().map(|v| v.position[0].max(v.position[1])).max();
     assert_eq!(far, Some(TILE as u8));
@@ -332,7 +333,7 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
                 .all(|v| v.info[1] == shade)
         );
         assert!(faces[0].iter().all(|v| v.tint == [255, 255, 255, 0]));
-        assert!(faces[2].iter().all(|v| v.tint == [100, 200, 50, 0]));
+        assert!(faces[2].iter().all(|v| v.tint == [101, 198, 48, 0]));
     }
     // Each is turned the way it is kept as looking.
     for way in [NORTH, WEST, UP, EAST, SOUTH] {
@@ -353,10 +354,10 @@ fn a_tile_is_a_top_for_like_cells_and_a_side_where_one_stands_clear() {
             assert!(normal.abs_diff_eq(looks, 1e-4), "{way}: {normal}");
         }
     }
-    assert_eq!(mesh.starts[FACINGS] as usize, mesh.vertices.len());
+    assert_eq!(mesh.starts[FACINGS] as usize, mesh.faces.len());
     // Nothing where there is nothing.
     let mesh = tile_mesh(key, &cells(&[], &[]), true, true);
-    assert!(mesh.vertices.is_empty() && mesh.heights == (0., 0.));
+    assert!(mesh.faces.is_empty() && mesh.heights == (0., 0.));
 }
 
 #[test]
@@ -373,7 +374,7 @@ fn every_tier_of_a_spruce_is_drawn_with_the_air_under_it() {
         Layer::stacked(
             span,
             tiles::PINE_LEAVES,
-            [20, 90, 20],
+            [20, 89, 20],
             &leaves,
             tiles::PINE_LEAVES,
         )
@@ -396,7 +397,7 @@ fn every_tier_of_a_spruce_is_drawn_with_the_air_under_it() {
     assert_eq!(under, [66., 68., 71.]);
     // Under Fast graphics the leaves are the tile after.
     let fast = tile_mesh(key, &cells(&[ground], &both), false, true);
-    assert_eq!(fast.vertices.len(), mesh.vertices.len());
+    assert_eq!(fast.faces.len(), mesh.faces.len());
     assert!(
         looking(&fast, DOWN)[0]
             .iter()
@@ -539,7 +540,7 @@ fn what_is_under_the_surface_is_closed_where_chunks_meet() {
     let low = looking(&mesh, EAST)
         .into_iter()
         .filter(|face| face[0].position[0] == 16)
-        .map(|face| reach(face).0)
+        .map(|face| reach(&face).0)
         .fold(f32::MAX, f32::min);
     assert_eq!(low, 63.);
     // Farther off no chunk is drawn in full, and there are none.
