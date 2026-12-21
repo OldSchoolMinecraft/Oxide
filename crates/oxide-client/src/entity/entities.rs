@@ -16,6 +16,15 @@ pub enum Kind {
         height: u16,
     },
     Mob(u8),
+    /// A creature of a mod's own, by its number (`content::mob_number`): the mod draws it.
+    /// Its box is `width` by `height` in 256ths of a block, and with `body` the player can
+    /// point at it.
+    Modded {
+        number: u8,
+        width: u16,
+        height: u16,
+        body: bool,
+    },
     Item {
         id: i16,
         damage: i16,
@@ -90,6 +99,8 @@ pub struct Entity {
     pub created: Instant,
     pub airborne: bool,
     pub mob_animation: crate::mob_animation::MobAnimation,
+    /// The numbers a mod's creature is drawn by, on the tick before the last and on the last.
+    pub shown: ([f32; 8], [f32; 8]),
     pub kind: Kind,
     previous_position: DVec3,
     position: DVec3,
@@ -177,6 +188,8 @@ pub struct LivingPose {
     pub wolf: (bool, (f32, f32), bool),
     /// EntityCreeper.getPowered, DataWatcher 17.
     pub powered: bool,
+    /// A mod's creature's shown numbers, on the last tick and now.
+    pub shown: ([f32; 8], [f32; 8]),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -270,6 +283,10 @@ impl Entity {
 
     pub fn hurt(&self, _now: Instant) -> bool {
         self.hurt_ticks > 0 || self.death_ticks.is_some_and(|ticks| ticks > 0)
+    }
+    /// EntityLiving.hurtTime and deathTime as the last tick left them.
+    pub fn hurt_and_death(&self) -> (u8, Option<u8>) {
+        (self.hurt_ticks, self.death_ticks)
     }
     pub fn dying(&self) -> bool {
         self.death_ticks.is_some()
@@ -718,6 +735,7 @@ impl Entities {
         (e.previous_limb_amount, e.limb_amount) = pose.limb_amount;
         e.hurt_ticks = pose.hurt;
         e.death_ticks = pose.death;
+        e.shown = pose.shown;
         e.metadata.insert(16, pose.flags);
         e.metadata.insert(18, pose.health);
         if matches!(e.kind, Kind::Mob(50)) {
@@ -1017,6 +1035,7 @@ impl Entities {
                         created: now,
                         airborne: false,
                         mob_animation: Default::default(),
+                        shown: Default::default(),
                         kind,
                         previous_position: position,
                         position,

@@ -63,7 +63,21 @@ impl App {
         } else {
             player::Cheats::default()
         };
+        // What the mods make of digging, breath and fire, in the player's own world alone.
+        let modded = self.mods.movement();
+        let playing_local = self.remote.as_ref().is_some_and(|s| s.is_local());
+        crate::registry::set_dig(if playing_local { modded.dig as f32 } else { 1. });
+        if playing_local && !modded.drown {
+            self.player.air = 300;
+        }
         if !local {
+            if playing_local && let Some(session) = &mut self.remote {
+                session.set_cheats(local_world::Cheats {
+                    water_damage: modded.drown,
+                    fire_immune: modded.fireproof,
+                    ..local_world::Cheats::default()
+                });
+            }
             return;
         }
         if !s.water_damage {
@@ -72,8 +86,8 @@ impl App {
         let cheats = local_world::Cheats {
             damage: s.damage,
             fall_damage: s.fall_damage,
-            water_damage: s.water_damage,
-            fire_immune: s.fire_immune,
+            water_damage: s.water_damage && modded.drown,
+            fire_immune: s.fire_immune || modded.fireproof,
             keep_items: s.keep_items,
             infinite_items: s.infinite_items,
             instant_kill: s.instant_kill,

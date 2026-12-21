@@ -437,6 +437,11 @@ impl crate::world_mobs::Surroundings for LocalWorld {
             .get_mut(&id)
             .filter(|e| matches!(e.kind, Kind::Mob(_)))
     }
+    fn mod_event(&mut self, event: crate::content::WorldEvent) {
+        if self.mod_events.len() < 4096 {
+            self.mod_events.push(event);
+        }
+    }
 }
 
 /// A seed for a mod's decoration of a chunk, from the world's and the chunk's place, as

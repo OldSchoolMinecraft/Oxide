@@ -250,21 +250,101 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                 f64,
                 Option<Table>,
             )| {
-                let model = model
+                let (model, bones) = model
                     .borrow::<ModelHandle>()
-                    .map(|handle| handle.model.clone())
+                    .map(|handle| (handle.model.clone(), handle.bones.clone()))
                     .map_err(|_| {
-                        mlua::Error::runtime("a model is what oxide.assets.model returned")
+                        mlua::Error::runtime(
+                            "a model is what oxide.assets.model or oxide.assets.parts returned",
+                        )
                     })?;
                 let options = Options(options);
                 let look = options.look()?;
                 let turn = |key: &str| options.number(key, 0.).map(f32::to_radians);
                 // As an entity stands: yaw clockwise from above, then its tilt.
+                let stretch = glam::Vec3::new(
+                    options.number("sx", 1.)?.clamp(0., 64.),
+                    options.number("sy", 1.)?.clamp(0., 64.),
+                    options.number("sz", 1.)?.clamp(0., 64.),
+                );
                 let place =
                     Mat3::from_euler(EulerRot::YXZ, -turn("yaw")?, turn("pitch")?, turn("roll")?)
+                        * Mat3::from_diagonal(stretch)
                         * options.number("scale", 1.)?.clamp(0., 64.);
+                // Another picture than the model's own: a creature's coat.
+                let image = match options.get::<AnyUserData>("texture")? {
+                    Some(data) => picture(&data)?,
+                    None => model.image,
+                };
+                let foot = DVec3::new(x, y, z);
+                let Some(held) = options.get::<Table>("pose")? else {
+                    with_list(&drawing, |list| {
+                        list.faces(image, &model.faces, foot, place, look);
+                    });
+                    return Ok(());
+                };
+                // Held as the pose says: each bone named, its turn in ModelRenderer's angles.
+                let mut poses: Vec<(String, crate::entity_mesh::PartPose)> = Vec::new();
+                for pair in held.pairs::<String, Value>() {
+                    let (name, value) = pair?;
+                    let mut pose = crate::entity_mesh::PartPose::default();
+                    match value {
+                        Value::Boolean(false) => pose.hidden = true,
+                        Value::Table(table) => {
+                            let part = |key: usize| table.raw_get::<Option<f32>>(key);
+                            if let (Some(rx), ry, rz) = (part(1)?, part(2)?, part(3)?) {
+                                pose.rotation = Some([rx, ry.unwrap_or(0.), rz.unwrap_or(0.)]);
+                            }
+                            let named = |key: &str| table.get::<Option<f32>>(key);
+                            if let (x, y, z) = (named("x")?, named("y")?, named("z")?)
+                                && (x.is_some() || y.is_some() || z.is_some())
+                            {
+                                let rest = bones
+                                    .bones
+                                    .iter()
+                                    .find(|bone| bone.name == name)
+                                    .map_or([0.; 3], |bone| bone.pivot);
+                                pose.pivot = Some([
+                                    x.unwrap_or(rest[0]),
+                                    y.unwrap_or(rest[1]),
+                                    z.unwrap_or(rest[2]),
+                                ]);
+                            }
+                            let scale = named("scale")?.unwrap_or(1.);
+                            pose.scale = [
+                                named("sx")?.unwrap_or(1.) * scale,
+                                named("sy")?.unwrap_or(1.) * scale,
+                                named("sz")?.unwrap_or(1.) * scale,
+                            ];
+                            pose.hidden = table.get::<Option<bool>>("hide")?.unwrap_or(false);
+                        }
+                        _ => {
+                            return Err(mlua::Error::runtime(
+                                "a part's pose is { rx, ry, rz }, with x, y, z, scale and hide by name, or false to hide it",
+                            ));
+                        }
+                    }
+                    let sound = pose.rotation.is_none_or(|turn| turn.iter().all(|a| a.is_finite()))
+                        && pose.pivot.is_none_or(|at| at.iter().all(|a| a.is_finite()))
+                        && pose.scale.iter().all(|a| a.is_finite());
+                    if sound {
+                        poses.push((name, pose));
+                    }
+                }
+                let mut faces = Vec::with_capacity(model.faces.len());
+                crate::entity_mesh::posed_faces(
+                    &bones,
+                    |_, bone| {
+                        poses
+                            .iter()
+                            .find(|(name, _)| *name == bone.name)
+                            .map(|(_, pose)| *pose)
+                            .unwrap_or_default()
+                    },
+                    |corners, shade| faces.push((corners, shade)),
+                );
                 with_list(&drawing, |list| {
-                    list.model(&model, DVec3::new(x, y, z), place, look);
+                    list.faces(image, &faces, foot, place, look);
                 });
                 Ok(())
             },

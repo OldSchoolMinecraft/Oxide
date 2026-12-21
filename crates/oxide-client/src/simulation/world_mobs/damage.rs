@@ -16,6 +16,23 @@ impl Entity {
         if self.living().expect("a mob").species == Species::Wolf {
             return self.wolf_hurt(by, amount, world);
         }
+        // A mod's creature that only its mod hurts: the hit is told and nothing more.
+        if let Some(kind) = self.living().expect("a mob").species.modded() {
+            let l = self.living().expect("a mob");
+            if kind.invulnerable && !l.mod_hit {
+                if l.health > 0 {
+                    world.mod_event(crate::content::WorldEvent::EntityAttacked {
+                        id: l.id,
+                        owner: kind.owner.clone(),
+                        name: kind.name.clone(),
+                        amount,
+                        by: by.and_then(|b| b.who),
+                        from: by.map(|b| b.at.to_array()),
+                    });
+                }
+                return false;
+            }
+        }
         // EntityPigZombie.attackEntityFrom: the player angers it and every zombie pigman
         // within 32 blocks.
         if self.living().expect("a mob").species == Species::PigZombie
@@ -30,6 +47,31 @@ impl Entity {
             self.living_mut().anger_at_player();
         }
         let hit = self.hurt_mob(by, amount, world);
+        if hit && let Some(kind) = self.living().expect("a mob").species.modded() {
+            let (l, at) = (self.living().expect("a mob"), self.position.to_array());
+            let who = by.and_then(|b| b.who);
+            let (id, owner, name) = (l.id, kind.owner.clone(), kind.name.clone());
+            world.mod_event(if l.health > 0 {
+                crate::content::WorldEvent::EntityHurt {
+                    id,
+                    owner,
+                    name,
+                    amount,
+                    by: who,
+                    health: l.health,
+                }
+            } else {
+                crate::content::WorldEvent::EntityDied {
+                    id,
+                    owner,
+                    name,
+                    at,
+                    by: who,
+                    data: l.data.clone(),
+                    shown: l.shown,
+                }
+            });
+        }
         // EntityMob.attackEntityFrom: never its own rider or mount.
         let (rider, mount) = (self.rider, self.riding.map(Target::Entity));
         let l = self.living_mut();
@@ -144,8 +186,9 @@ impl Entity {
             l.hurt_time = 10;
             true
         };
+        let thrown = l.species.modded().is_none_or(|kind| kind.knockback);
         if fresh {
-            if let Some(attacker) = from {
+            if let Some(attacker) = from.filter(|_| thrown) {
                 let (mut dx, mut dz) = (attacker.x - position.x, attacker.z - position.z);
                 while dx * dx + dz * dz < 1e-4 {
                     dx = (world.math_random() - world.math_random()) * 0.01;
@@ -206,6 +249,24 @@ impl Entity {
         let position = self.position;
         let l = self.living_mut();
         let item = match l.species {
+            // A mod's creature: each of the drops its kind names, rolled by itself.
+            Species::Mod(_) => {
+                let drops = l.species.modded().map_or(&[][..], |kind| &kind.drops);
+                for drop in drops {
+                    let (least, most) = drop.count;
+                    let span = u32::from(most.saturating_sub(least)) + 1;
+                    let count = u32::from(least) + l.rand.int(span) as u32;
+                    for _ in 0..count {
+                        let stack = ItemStack {
+                            id: drop.item,
+                            count: 1,
+                            damage: drop.damage.unwrap_or(0),
+                        };
+                        world.drop_item(position, stack);
+                    }
+                }
+                return;
+            }
             Species::Sheep => {
                 if l.flags & 16 == 0 {
                     let wool = ItemStack {

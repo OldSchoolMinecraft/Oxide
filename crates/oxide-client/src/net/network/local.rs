@@ -542,6 +542,7 @@ fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ti
                 fuse: l.fuse,
                 wolf: l.wolf_pose(),
                 powered: l.powered,
+                shown: (l.previous_shown, l.shown),
             },
         );
     }

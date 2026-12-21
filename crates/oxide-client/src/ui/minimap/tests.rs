@@ -343,7 +343,7 @@ fn ice_stays_blue() {
         terrain.set_remote_block(pos, below, 0);
         terrain.set_remote_block(pos + IVec3::Y, block::ICE, 0);
     }
-    let palette = Palette([Some([1., 0., 0.]); 256]);
+    let palette = Palette(vec![Some([1., 0., 0.]); 256]);
     for depth in [true, false] {
         let options = SurfaceOptions {
             depth,

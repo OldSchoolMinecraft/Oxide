@@ -762,6 +762,17 @@ impl LocalWorld {
         };
         mob.attack_mob(Some(by), damage, self);
         let alive = mob.alive();
+        if let Some(l) = mob.living()
+            && self.mod_events.len() < 4096
+        {
+            self.mod_events
+                .push(crate::content::WorldEvent::PlayerAttack {
+                    id,
+                    name: l.species.saved_name(),
+                    item: held,
+                    health: l.health,
+                });
+        }
         if let Some(stack) = held {
             match stack.id {
                 // ItemSword and ItemTool.hitEntity.
@@ -866,6 +877,21 @@ impl LocalWorld {
         let rider = mob.rider;
         let l = mob.living_mut();
         let used = match (l.species, held.map(|s| s.id)) {
+            // A mod's creature: its mod is told, and does what its interact does.
+            (Species::Mod(_), _) => {
+                if let Some(kind) = l.species.modded()
+                    && self.mod_events.len() < 4096
+                {
+                    self.mod_events
+                        .push(crate::content::WorldEvent::EntityUsed {
+                            id,
+                            owner: kind.owner.clone(),
+                            name: kind.name.clone(),
+                            item: held,
+                        });
+                }
+                true
+            }
             // EntityCow.interact.
             (Species::Cow, Some(325)) => {
                 inventory.slots[index] = Some(ItemStack {

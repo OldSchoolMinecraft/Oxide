@@ -142,3 +142,19 @@ player.travel|return oxide.player.travel(-1) == false and oxide.player.travel(99
 player.launch|return oxide.player.launch(0, 1, 0) == false
 inventory.give|return oxide.inventory.give(280) == false
 inventory.set|return oxide.inventory.set(36, { 280, 2 }) == false
+entities.add|oxide.entities.add("moa", { width = 1, height = 2, health = 10, mind = "animal", gait = "walk", drops = { item = 288, count = { 0, 2 } }, sounds = { idle = "mob.chicken" } }) return true
+entities.spawn|return oxide.entities.spawn("moa", 8, 65, 8, { yaw = 90, data = { tame = true } }) == nil
+entities.mine|return #oxide.entities.mine() == 0
+entities.near|return #oxide.entities.near(0, 60, 0, 16, 70, 16) == 0
+entities.get|return oxide.entities.get(7) == nil
+entities.set|return oxide.entities.set(7, { vx = 0, vy = 0.4, vz = 0, forward = 1, jump = true, target = "player", shown = { [1] = 2 }, data = { a = 1 }, path = { 8, 65, 8 } }) == false
+entities.remove|return oxide.entities.remove(7) == false
+entities.hurt|return oxide.entities.hurt(7, 4, { 8, 65, 8 }, true) == false
+player.hurt|return oxide.player.hurt(2, { x = 8, y = 65, z = 8 }) == false
+player.heal|return oxide.player.heal(2) == false
+player.set_max_health|return oxide.player.set_max_health(40) == false
+player.mount|return oxide.player.mount(7) == false
+player.mounted|return oxide.player.mounted() == nil
+world.explode|return oxide.world.explode(8, 65, 8, 3) == false
+world.strike|return oxide.world.strike(8, 65, 8) == false
+assets.parts|local model = oxide.assets.parts({ texture = oxide.assets.image("dot.png"), width = 64, height = 32, parts = { { name = "body", pivot = { 0, 16, 0 }, boxes = { { -4, -8, -2, 8, 8, 4, u = 16, v = 16 } } }, { name = "head", parent = "body", pivot = { 0, 8, 0 }, rotation = { 0.1, 0, 0 }, boxes = { { -4, -8, -4, 8, 8, 8, u = 0, v = 0, inflate = 0.5, mirror = true } } } } }) return model.faces == 12

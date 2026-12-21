@@ -372,7 +372,7 @@ pub const API: &[Entry] = &[
         "assets.image",
         "(path: string, options: { filter: string? }?) -> Image",
         "ui",
-        "An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side.",
+        "An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 256 images and maps, 16 MiB decoded, none over 1024 pixels a side.",
     ),
     entry(
         "assets.game",
@@ -456,7 +456,7 @@ pub const API: &[Entry] = &[
         "world.raycast",
         "(x: number, y: number, z: number, dx: number, dy: number, dz: number, reach: number?, options: { liquids: boolean? }?) -> Hit?",
         "world.read",
-        "The first block a ray from a place in a direction meets, as the game picks the block looked at; nil if it meets none. `reach` is 5 blocks if left out, 128 at most. With `liquids`, still water and lava stop it.",
+        "The first block a ray from a place in a direction meets, as the game picks the block looked at; nil if it meets none. `reach` is 5 blocks if left out, 128 at most. With `liquids`, still water and lava stop it. The hit's `side` is the face met, `bottom`, `top`, `north`, `south`, `west` or `east`, and `hit_x`, `hit_y`, `hit_z` the very place on it.",
     ),
     entry(
         "world.boxes",
@@ -630,7 +630,7 @@ pub const API: &[Entry] = &[
         "entities.list",
         "() -> { Entity }",
         "entities.read",
-        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it.",
+        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it.",
     ),
     entry(
         "inventory.slots",
@@ -720,7 +720,7 @@ pub const API: &[Entry] = &[
         "items.add",
         "(id: number, item: { [string]: any }?) -> ()",
         "content",
-        "Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage; or `tile`, with `tiles` by damage, draws it from the terrain atlas (Beta's tiles or `oxide.assets.tile`) as a sapling's item is drawn, which leaves the sheet of items for others. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. `shape` draws it as boxes in a slot, in the hand, dropped and worn, as a block's item is: boxes as `blocks.shape` takes them, `{ boxes = ..., states = ... }` with `states` by damage up to 15, each face's tile the box's or, for an item drawn from the terrain atlas (`tile`), its own. A mod adds at most 512.",
+        "Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage; or `tile`, with `tiles` by damage, draws it from the terrain atlas (Beta's tiles or `oxide.assets.tile`) as a sapling's item is drawn, which leaves the sheet of items for others. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. `armor` has it worn: `{ slot, points, like }`, `slot` one of `head`, `chest`, `legs` and `feet`, `points` what it keeps off as Beta's armour does (a helmet's and boots' 3, a chestplate's 8 and leggings' 6 if left out), wearing out by its `durability`, and `like` the armour of Beta's it is drawn as on the body (`leather`, `chain`, `iron`, `diamond` or `gold`; iron if left out). `shape` draws it as boxes in a slot, in the hand, dropped and worn, as a block's item is: boxes as `blocks.shape` takes them, `{ boxes = ..., states = ... }` with `states` by damage up to 15, each face's tile the box's or, for an item drawn from the terrain atlas (`tile`), its own. A mod adds at most 512.",
     ),
     entry(
         "items.claim",
@@ -849,6 +849,102 @@ pub const API: &[Entry] = &[
         "Takes an item or a stuck arrow that `world.items` found out of a singleplayer world, at once, and gives back its stack. nil when it is gone, outside the game's turn, or when the mod has asked too much at once.",
     ),
     entry(
+        "entities.add",
+        "(name: string, kind: { [string]: any }?) -> ()",
+        "content",
+        "Adds a kind of creature to singleplayer, by a name of the mod's own (`moa`; 1 to 32 of `a-z`, `0-9` and `_`): nil takes it away. The game moves it, lets the player point at it and hit it, has it burn, drown and fall as Beta's creatures do, saves it with its chunk and shows it in `entities.list`; the mod draws it (`oxide.render.world`, `w:model`) and tells it what to do (`entities.mine`, `entities.set`) each `world_tick`. `width` and `height` are its box (0.6 by 1.8 if left out), `health` what it starts with (10), `speed` Beta's moveSpeed (0.7), `strength` what its hit takes (2) and `step` how high a step it walks up without a jump (0.5 of a block, 2 at most). `mind` is what the game thinks for it: `none` (the default: the mod steers it), `animal` (it strolls and looks about, as a pig) or `monster` (it also hunts the player it sees and hits them when near, as a zombie). `gait` is how it moves: `walk` (the default: weight, steps, swimming), `fly` (no weight, slowed by the air, as a ghast), `drift` (where its speed takes it, stopped by blocks) or `ghost` (through anything). `monster` has it gone in Peaceful and its hits grow with the difficulty; `fireproof`, `breathes_water`, `knockback` (true), `despawns` (true: far from the player it is gone) and `fall_damage` (true) are as they read. `body = false` is for what only flies about: nothing can point at it, bump into it or shoot it. `invulnerable` has nothing hurt it but the mod: a hit is told (`entity_attacked`) and `entities.hurt` does what the mod decides. `drops` is what it leaves, `{ item, count, damage }` or a list of them, `count` a number or `{ least, most }`; `sounds` is `{ idle, hurt, death }` by Beta's names, at `volume`. A mod adds at most 64, and the mods together 255.",
+    ),
+    entry(
+        "entities.spawn",
+        "(name: string, x: number, y: number, z: number, options: { yaw: number?, data: any }?) -> number?",
+        "world.write",
+        "Puts a creature in a singleplayer world, its feet at a place, while the game runs the mod (its events, `tick` and timers): one of the mod's own kinds by its name, another mod's as `mod:name`, or one of Beta's by Beta's name (`Pig`, `Zombie`). `data` is plain data kept with it, as `storage.set` takes, 16 KiB at most written out, and saved with it. Gives its id, or nil where no chunk is loaded, outside the game's turn, or when the mod has 512 of its own in the world.",
+    ),
+    entry(
+        "entities.mine",
+        "() -> { Creature }",
+        "world.read",
+        "The mod's own creatures in the singleplayer world, as they are this tick, while the game runs the mod; empty outside its turn. Each has `id`, `name` (`mod:name`), `x`, `y`, `z` (its feet), its speed `vx`, `vy`, `vz` in blocks a tick, `yaw` and `pitch` in degrees, `width`, `height`, `health`, `hurt` and `dying` (Beta's hurtTime and deathTime), `on_ground`, `in_water`, `collided` (it walked into something), `fire`, `ticks` it has lived, `fall` (how far it has fallen), `target` and `rider` (0 for the player, or an entity's id), `riding`, `flags`, `data`, `shown` (eight numbers of the mod's own, for how it is drawn), `has_path`, and its steering `strafe`, `forward` and `jumping`.",
+    ),
+    entry(
+        "entities.near",
+        "(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> { Creature }",
+        "world.read",
+        "Every creature in a box of a singleplayer world, 128 blocks a side at most, Beta's and the mods', as `entities.mine` gives them (`name` is Beta's for Beta's: `Pig`); what a thing a mod throws may hit. Empty outside the game's turn.",
+    ),
+    entry(
+        "entities.get",
+        "(id: number) -> Creature?",
+        "world.read",
+        "One creature by its id, as `entities.mine` gives it; nil when it is gone or outside the game's turn.",
+    ),
+    entry(
+        "entities.set",
+        "(id: number, change: { [string]: any }) -> boolean",
+        "world.write",
+        "Changes a creature in a singleplayer world, at once, while the game runs the mod: only what is given. `x`, `y`, `z` move it; `vx`, `vy`, `vz` are its speed (10 at most each way); `yaw`, `pitch`, `health`, `fire`, `fall` and `flags` are as `entities.mine` reads them. `strafe`, `forward` (each from -1 to 1 as a player's keys are) and `jump` steer one that walks or flies, for this tick: the game moves it by them at its kind's speed. `target` is `\"player\"`, an entity's id, or false for nobody: a `monster` goes after it. `path` is `{ x, y, z }`, a place it walks to by the game's own path finding as far as 32 blocks, or false. `data` replaces what is kept with it (false for none), `shown = { [n] = number }` sets some of its eight shown numbers, `width` and `height` give it a box of its own, `persistent` keeps it from going when the player is far away, and `think = false` has the game leave a creature with a mind to its mod, until it is true again: one being ridden. False for no such creature, outside the game's turn, or when the mod has asked too much at once.",
+    ),
+    entry(
+        "entities.remove",
+        "(id: number) -> boolean",
+        "world.write",
+        "Takes a creature out of a singleplayer world, leaving nothing behind. False as `entities.set` is.",
+    ),
+    entry(
+        "entities.hurt",
+        "(id: number, amount: number, from: { number }?, player: boolean?) -> boolean",
+        "world.write",
+        "Hits a creature for `amount` half hearts, Beta's or a mod's, as a blow from the place `{ x, y, z }` does: thrown back from there, red for half a second, and unharmed by a second hit as weak within that time. With `player` it is the player's doing, as their sword's is: a monster turns on them. It is the one thing that hurts an `invulnerable` kind. False if it took nothing, and as `entities.set` is.",
+    ),
+    entry(
+        "player.hurt",
+        "(amount: number, options: { x: number?, y: number?, z: number?, by: number? }?) -> boolean",
+        "player.move",
+        "Hits the player for `amount` half hearts in singleplayer, before their armour takes its share, while the game runs the mod: from a place, which throws them back, and by the entity `by` if one did it. Creative mode takes nothing. False if they took nothing, on a server, or outside the game's turn.",
+    ),
+    entry(
+        "player.heal",
+        "(amount: number) -> boolean",
+        "player.move",
+        "Gives the player half hearts back in singleplayer, up to the most they may have. False for the dead, on a server, or outside the game's turn.",
+    ),
+    entry(
+        "player.set_max_health",
+        "(health: number) -> boolean",
+        "player.move",
+        "The most health the player may have in singleplayer, in half hearts: Beta's is 20, and 200 the most. It lasts until the world is left, so set it again at `join`; the game's own hearts show the first 20. False on a server or outside the game's turn.",
+    ),
+    entry(
+        "player.mount",
+        "(id: number?) -> boolean",
+        "player.move",
+        "Sets the player on a creature's back in singleplayer, as on a saddled pig, or with nil (or the creature they ride) down again. The creature goes where it goes: a mod steers its own by the player's keys (`input.is_down`, `entities.set`). False as `player.hurt` is.",
+    ),
+    entry(
+        "player.mounted",
+        "() -> number?",
+        "player.read",
+        "The id of what the player rides in singleplayer, while the game runs the mod; nil for nothing.",
+    ),
+    entry(
+        "world.explode",
+        "(x: number, y: number, z: number, size: number, flaming: boolean?) -> boolean",
+        "world.write",
+        "An explosion at a place in a singleplayer world, at once, while the game runs the mod: TNT's size is 4, a creeper's 3, and 16 the most; with `flaming` it leaves fire. False where no chunk is loaded or outside the game's turn.",
+    ),
+    entry(
+        "world.strike",
+        "(x: number, y: number, z: number) -> boolean",
+        "world.write",
+        "A lightning bolt at a block of a singleplayer world, as a storm's: seen and heard, and it harms what stands there. False as `world.explode` is.",
+    ),
+    entry(
+        "assets.parts",
+        "(model: { [string]: any }) -> Model",
+        "ui",
+        "A model made of parts as Beta's own are (ModelRenderer), for `w:model`: a creature's model ported box for box. `texture` is an image from `oxide.assets.image`, counted `width` by `height` texels (64 by 32 if left out). `parts` lists them, each `{ name, pivot = { x, y, z }, rotation = { x, y, z }, parent, boxes }`: the pivot is setRotationPoint's, in sixteenths of a block with y downwards from 24 at the feet, the rotation in radians, `parent` the name of an earlier part it turns with, and each box `{ x, y, z, width, height, depth, u = , v = , inflate = , mirror = }` as addBox takes it, from the pivot, unfolded on the texture from `u`, `v`. 64 parts of 32 boxes at most.",
+    ),
+    entry(
         "world.set_block",
         "(x: number, y: number, z: number, id: number, metadata: number?) -> boolean",
         "world.write",
@@ -894,13 +990,13 @@ pub const API: &[Entry] = &[
         "inventory.set",
         "(slot: number, item: (number | { number })?) -> boolean",
         "inventory.write",
-        "Puts an item in one of the player's slots in singleplayer, by Beta's numbers from 9 to 44 (36 to 44 the hotbar), or empties it with nil. False on a server or outside a world.",
+        "Puts an item in one of the player's slots in singleplayer, by Beta's numbers from 5 to 44 (5 to 8 the armour from the head down, 36 to 44 the hotbar), or empties it with nil. False on a server or outside a world.",
     ),
 ];
 
 /// What the events give their handlers, in the order of `EVENTS`.
 #[cfg(test)]
-pub const EVENT_DOCS: [(&str, &str, &str); 26] = [
+pub const EVENT_DOCS: [(&str, &str, &str); 32] = [
     (
         "tick",
         "()",
@@ -1019,6 +1115,36 @@ pub const EVENT_DOCS: [(&str, &str, &str); 26] = [
         "(x: number, y: number, z: number, data: any, id: number, metadata: number)",
         "That block is gone, broken or replaced by another, and its data with it: `data` is the last it held and `id` and `metadata` the block that was there. A change of the block's metadata alone keeps the data.",
     ),
+    (
+        "entity_hurt",
+        "(id: number, name: string, amount: number, by: (number | string)?, health: number)",
+        "A creature of the mod's own (`entities.add`) was hurt and lives, with `health` left: `by` is `\"player\"`, the id of the entity that hit it, or nil for a fall, fire and the like. Only the mod whose creature it is hears of it, as with the three below.",
+    ),
+    (
+        "entity_attacked",
+        "(id: number, name: string, amount: number, by: (number | string)?, x: number?, y: number?, z: number?)",
+        "A creature of a kind that only its mod hurts (`invulnerable`) was hit, for what would have been `amount`, from the place given if the hit came from one. Nothing was done to it: `entities.hurt` does what the mod decides.",
+    ),
+    (
+        "entity_died",
+        "(id: number, name: string, x: number, y: number, z: number, by: (number | string)?, data: any, shown: { number })",
+        "A creature of the mod's own died of a hit, at a place, with the data and the shown numbers it had. What its kind `drops` is dropped already; the creature itself is gone a second later.",
+    ),
+    (
+        "entity_used",
+        "(id: number, name: string, item: Item?)",
+        "The player used a creature of the mod's own (the right mouse button), with `item` in hand: a saddle put on, a creature fed or mounted (`player.mount`).",
+    ),
+    (
+        "player_hurt",
+        "(amount: number, by: number?, health: number)",
+        "The player was hurt in singleplayer, by `amount` half hearts after their armour, and has `health` left: by the entity `by`, or by a fall, fire and the like.",
+    ),
+    (
+        "attack",
+        "(id: number, name: string, item: Item?, health: number)",
+        "The player hit a creature in singleplayer, Beta's (`name` is Beta's: `Pig`) or a mod's (`mod:name`), with `item` in hand, and it has `health` left: what a sword of a mod's own does beyond its hit (`entities.set`, `entities.hurt`, `world.strike`).",
+    ),
 ];
 
 /// The canvas a HUD layer or a screen draws with.
@@ -1135,13 +1261,13 @@ pub const WORLD_CANVAS: [(&str, &str, &str); 7] = [
     (
         "model",
         "(self: WorldCanvas, model: Model, x: number, y: number, z: number, look: Look?) -> ()",
-        "A model from `oxide.assets.model`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size.",
+        "A model from `oxide.assets.model` or `oxide.assets.parts`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size. A creature standing where `entities.list` has it takes `yaw = body_yaw + 180`. `pose` holds it another way than it rests.",
     ),
 ];
 
 /// How a shape in the world is drawn: the last thing each of them takes.
 #[cfg(test)]
-pub const LOOK: [(&str, &str, &str); 15] = [
+pub const LOOK: [(&str, &str, &str); 20] = [
     (
         "color",
         "number?",
@@ -1189,6 +1315,23 @@ pub const LOOK: [(&str, &str, &str); 15] = [
     ),
     ("pitch", "number?", ""),
     ("roll", "number?", ""),
+    (
+        "sx",
+        "number?",
+        "Models: how many times their size along each of their own axes, over `scale`: a creature squashed as it lands.",
+    ),
+    ("sy", "number?", ""),
+    ("sz", "number?", ""),
+    (
+        "texture",
+        "Image?",
+        "Models: an image they wear in place of their own, laid out the same: a creature's other coat.",
+    ),
+    (
+        "pose",
+        "{ [string]: any }?",
+        "Models: how each part named is held, in place of how it rests: `{ rx, ry, rz }` its turn in radians as ModelRenderer's rotateAngleX, Y and Z, with `x`, `y`, `z` for where its pivot is, `scale` (or `sx`, `sy`, `sz`) for its size about the pivot and `hide`; or false for a part not drawn. What hangs from a part goes with it.",
+    ),
 ];
 
 /// A font of a mod's own (`oxide.assets.font`).
@@ -1534,7 +1677,7 @@ pub const MAP_OPTIONS: [(&str, &str, &str); 14] = [
 
 /// The player's movement (`oxide.player.set_movement`).
 #[cfg(test)]
-pub const MOVEMENT: [(&str, &str, &str); 7] = [
+pub const MOVEMENT: [(&str, &str, &str); 11] = [
     (
         "speed",
         "number?",
@@ -1565,6 +1708,26 @@ pub const MOVEMENT: [(&str, &str, &str); 7] = [
         "fall_damage",
         "boolean?",
         "Whether falls hurt, in singleplayer. They do if left out.",
+    ),
+    (
+        "dig",
+        "number?",
+        "How many times as fast the player digs, in singleplayer: a tool that quickens as it wears.",
+    ),
+    (
+        "reach",
+        "number?",
+        "How far the player reaches, blocks and creatures alike, from 1 to 32 blocks, in singleplayer: Beta's is 4 blocks, and 3 for creatures.",
+    ),
+    (
+        "drown",
+        "boolean?",
+        "Whether being under water takes the player's breath, in singleplayer. It does if left out.",
+    ),
+    (
+        "fireproof",
+        "boolean?",
+        "Whether fire and lava leave the player unhurt, in singleplayer. Off if left out.",
     ),
 ];
 
@@ -2021,7 +2184,7 @@ pub fn definitions() -> String {
     table("Form", &FORM);
     table("FormSpec", &FORM_SPEC);
     text.push_str(
-        "export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number }\n\n",
+        "export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number, body_yaw: number?, head_turn: number?, pitch: number?, limb_phase: number?, limb_amount: number?, hurt: number?, dying: number?, health: number?, flags: number?, burning: boolean?, partial: number?, shown: { number }?, shown_before: { number }? }\n\nexport type Creature = { id: number, name: string, mod: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, yaw: number, pitch: number, width: number, height: number, health: number, hurt: number, dying: number, on_ground: boolean, in_water: boolean, collided: boolean, fire: number, ticks: number, fall: number, target: number?, rider: number?, riding: number?, flags: number, data: any, shown: { number }, has_path: boolean, strafe: number, forward: number, jumping: boolean }\n\n",
     );
     text.push_str(
         "export type Item = { id: number, count: number, damage: number, name: string?, max_damage: number? }\n\n",

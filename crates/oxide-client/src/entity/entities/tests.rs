@@ -35,6 +35,7 @@ fn late_local_mob_keeps_world_pose() {
         fuse: 0,
         wolf: (false, (0., 0.), false),
         powered: false,
+        shown: Default::default(),
     };
     entities.pose(1, pose(None));
     // Drawn after the next tick was due but before the world ran it.

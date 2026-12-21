@@ -560,7 +560,19 @@ impl Entity {
                 kind: if block == block::GRAVEL { 71 } else { 70 },
             },
             Kind::Tnt { .. } => entities::Kind::Object { kind: 50 },
-            Kind::Mob(ref living) => entities::Kind::Mob(living.species.protocol()),
+            Kind::Mob(ref living) => match living.species {
+                crate::world_mobs::Species::Mod(number) => {
+                    let (width, height) = living.scale.unwrap_or(living.species.size());
+                    let fixed = |blocks: f32| (blocks * 256.).clamp(1., 65535.) as u16;
+                    entities::Kind::Modded {
+                        number,
+                        width: fixed(width),
+                        height: fixed(height),
+                        body: living.species.modded().is_none_or(|kind| kind.body),
+                    }
+                }
+                species => entities::Kind::Mob(species.protocol()),
+            },
             Kind::Arrow(_) => entities::Kind::Object { kind: 60 },
             Kind::Fireball { .. } => entities::Kind::Object { kind: 63 },
             Kind::Thrown { egg, .. } => entities::Kind::Object {
@@ -829,11 +841,15 @@ impl Entity {
         let tag = |pairs: Vec<(&str, Tag)>| {
             Tag::Compound(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
         };
+        let saved;
         let name = match self.kind {
             Kind::Item { .. } => "Item",
             Kind::Falling { .. } => "FallingSand",
             Kind::Tnt { .. } => "PrimedTnt",
-            Kind::Mob(ref living) => living.species.name(),
+            Kind::Mob(ref living) => {
+                saved = living.species.saved_name();
+                saved.as_str()
+            }
             Kind::Arrow(_) => "Arrow",
             Kind::Thrown { .. } => "Snowball",
             Kind::Fireball { .. } => "Fireball",

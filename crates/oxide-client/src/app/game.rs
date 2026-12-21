@@ -503,6 +503,15 @@ impl App {
         } else {
             targeting::Reach::SURVIVAL
         };
+        // A mod's reach, in the player's own world: a lance.
+        let local = self.remote.as_ref().is_some_and(|s| s.is_local());
+        let reach = match self.player.movement.reach.filter(|_| local) {
+            Some(far) => targeting::Reach {
+                block: far.max(reach.block),
+                entity: far.max(reach.entity),
+            },
+            None => reach,
+        };
         self.target = targeting::pick_within(
             terrain,
             self.remote.as_ref().map(|s| &s.entities),

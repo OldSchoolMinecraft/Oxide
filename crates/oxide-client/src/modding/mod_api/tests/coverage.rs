@@ -99,6 +99,7 @@ fn world() -> HostView {
             name: "Alex".into(),
             position: [1., 65., 1.],
             yaw: 0.,
+            pose: None,
         }],
         blocks: Some(Arc::new(WorldView {
             chunks: [((0, 0), chunk)].into(),

@@ -35,8 +35,140 @@ pub struct LooseItem {
     pub arrow: bool,
 }
 
+/// A creature in the world as a mod reads it: one of a mod's own, or one of Beta's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Creature {
+    pub id: i32,
+    /// A mod's creature's name (`aether:moa`), or Beta's (`Pig`).
+    pub name: String,
+    /// Whether a mod added its kind.
+    pub modded: bool,
+    pub position: [f64; 3],
+    pub motion: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub size: (f32, f32),
+    pub health: i32,
+    /// EntityLiving.hurtTime and deathTime.
+    pub hurt: i32,
+    pub dying: i32,
+    pub on_ground: bool,
+    pub in_water: bool,
+    /// It walked into something on its last move.
+    pub collided: bool,
+    pub fire: i32,
+    /// Entity.ticksExisted.
+    pub ticks: i32,
+    pub fall: f32,
+    /// What it is after: the player (0) or an entity.
+    pub target: Option<i32>,
+    /// Who rides it, the player (0) or an entity, and what it rides.
+    pub rider: Option<i32>,
+    pub riding: Option<i32>,
+    pub flags: u8,
+    pub data: Option<std::sync::Arc<serde_json::Value>>,
+    pub shown: [f32; 8],
+    pub has_path: bool,
+    pub steering: (f32, f32, bool),
+}
+
+/// What a mod changes of a creature: only what is given.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CreatureChange {
+    pub position: Option<[f64; 3]>,
+    pub motion: Option<[f64; 3]>,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+    pub health: Option<i32>,
+    pub strafe: Option<f32>,
+    pub forward: Option<f32>,
+    pub jump: Option<bool>,
+    /// The player (0), an entity, or nobody (`Some(None)`).
+    pub target: Option<Option<i32>>,
+    pub data: Option<Option<serde_json::Value>>,
+    pub shown: Vec<(usize, f32)>,
+    pub fire: Option<i32>,
+    pub fall: Option<f32>,
+    pub size: Option<(f32, f32)>,
+    pub persistent: Option<bool>,
+    pub flags: Option<u8>,
+    /// A place to walk to by the game's own path finding, or nowhere.
+    pub path: Option<Option<[f64; 3]>>,
+    /// Whether the game thinks for it as its kind's mind says, or leaves it to its mod.
+    pub think: Option<bool>,
+}
+
 /// What a mod may do with the singleplayer world at once.
 pub trait LiveWorld {
+    /// Adds a creature to the world: one of a mod's kinds, or one of Beta's by its name.
+    fn spawn_creature(
+        &mut self,
+        name: &str,
+        at: DVec3,
+        yaw: f32,
+        data: Option<serde_json::Value>,
+    ) -> Option<i32> {
+        let _ = (name, at, yaw, data);
+        None
+    }
+    /// The creatures of one mod's kinds (`owner`), or every creature, alive and within a box
+    /// if one is given.
+    fn creatures(&mut self, owner: Option<&str>, within: Option<(DVec3, DVec3)>) -> Vec<Creature> {
+        let _ = (owner, within);
+        Vec::new()
+    }
+    fn creature(&mut self, id: i32) -> Option<Creature> {
+        let _ = id;
+        None
+    }
+    fn change_creature(&mut self, id: i32, change: CreatureChange) -> bool {
+        let _ = (id, change);
+        false
+    }
+    /// Takes a creature out of the world, leaving nothing.
+    fn remove_creature(&mut self, id: i32) -> bool {
+        let _ = id;
+        false
+    }
+    /// Hurts a creature as a hit from a place does, by the player or by nothing.
+    fn hurt_creature(&mut self, id: i32, amount: i32, from: Option<DVec3>, player: bool) -> bool {
+        let _ = (id, amount, from, player);
+        false
+    }
+    /// Hurts the player as a hit from a place does, by an entity or by nothing; `armor`
+    /// says whether their armour takes its share.
+    fn hurt_player(&mut self, amount: i32, from: Option<DVec3>, by: Option<i32>) -> bool {
+        let _ = (amount, from, by);
+        false
+    }
+    fn heal_player(&mut self, amount: i32) -> bool {
+        let _ = amount;
+        false
+    }
+    /// The most health the player may have, in half hearts.
+    fn set_max_health(&mut self, health: i32) -> bool {
+        let _ = health;
+        false
+    }
+    /// Sets the player on a creature's back, or down from what they ride (`None`).
+    fn mount(&mut self, id: Option<i32>) -> bool {
+        let _ = id;
+        false
+    }
+    /// What the player rides.
+    fn mounted(&self) -> Option<i32> {
+        None
+    }
+    /// World.createExplosion.
+    fn explode(&mut self, at: DVec3, size: f32, flaming: bool) -> bool {
+        let _ = (at, size, flaming);
+        false
+    }
+    /// A lightning bolt at a place.
+    fn strike(&mut self, at: IVec3) -> bool {
+        let _ = at;
+        false
+    }
     /// The block at a place and its metadata; `None` where no chunk is loaded.
     fn block(&self, at: IVec3) -> Option<(u8, u8)>;
     /// A chest, furnace or dispenser at a place, with what it holds.

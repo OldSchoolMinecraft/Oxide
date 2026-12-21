@@ -1365,6 +1365,7 @@ fn rei_minimap_frame_cost() {
                 -20.5 + f64::from(i / 9) * 3.,
             ],
             yaw: 0.,
+            pose: None,
         })
         .collect();
     frame(&mut host, &view);

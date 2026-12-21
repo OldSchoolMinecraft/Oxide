@@ -2807,6 +2807,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: "Alex".into(),
             position: [20.5, 70., 8.5],
             yaw: 90.,
+            pose: None,
         },
         EntityView {
             id: 6,
@@ -2815,6 +2816,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: String::new(),
             position: [8.5, 70., 30.5],
             yaw: 0.,
+            pose: None,
         },
         EntityView {
             id: 7,
@@ -2823,6 +2825,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: String::new(),
             position: [-10.5, 60., -4.5],
             yaw: 200.,
+            pose: None,
         },
         EntityView {
             id: 8,
@@ -2831,6 +2834,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: String::new(),
             position: [0.5, 90., 0.5],
             yaw: 0.,
+            pose: None,
         },
     ];
     frame(&mut host, &mut renderer, &view);

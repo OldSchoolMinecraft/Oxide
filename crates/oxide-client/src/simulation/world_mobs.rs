@@ -31,9 +31,31 @@ pub(crate) enum Species {
     Squid,
     Ghast,
     PigZombie,
+    /// A creature of a mod's own (`oxide.entities.add`), by its number
+    /// (`content::mob_number`).
+    Mod(u8),
 }
 
 impl Species {
+    /// What a mod said of its creature; `None` for Beta's, and while the mod is not running.
+    pub(crate) fn modded(self) -> Option<&'static crate::content::MobKind> {
+        match self {
+            Self::Mod(number) => crate::content::mob(number),
+            _ => None,
+        }
+    }
+    /// How a mod's creature moves; Beta's walk.
+    pub(crate) fn gait(self) -> crate::content::MobGait {
+        self.modded().map(|kind| kind.gait).unwrap_or_default()
+    }
+    /// What the game thinks for a mod's creature; `None` for Beta's, which think for
+    /// themselves.
+    fn mind(self) -> Option<crate::content::MobMind> {
+        match self {
+            Self::Mod(_) => Some(self.modded().map(|kind| kind.mind).unwrap_or_default()),
+            _ => None,
+        }
+    }
     /// IMob: counted against the monster cap.
     pub(crate) fn hostile(self) -> bool {
         self.monster() || matches!(self, Self::Slime | Self::Ghast)
@@ -44,11 +66,16 @@ impl Species {
         matches!(
             self,
             Self::Zombie | Self::Skeleton | Self::Spider | Self::Creeper | Self::PigZombie
-        )
+        ) || self.modded().is_some_and(|kind| kind.monster)
     }
     /// Entity.isImmuneToFire.
     pub(crate) fn fireproof(self) -> bool {
         matches!(self, Self::Ghast | Self::PigZombie)
+            || self.modded().is_some_and(|kind| kind.fireproof)
+    }
+    /// EntityWaterMob.canBreatheUnderwater.
+    fn breathes_water(self) -> bool {
+        self == Self::Squid || self.modded().is_some_and(|kind| kind.breathes_water)
     }
     /// EntityLiving.moveSpeed.
     fn speed(self) -> f32 {
@@ -56,12 +83,15 @@ impl Species {
             Self::Zombie | Self::PigZombie => 0.5,
             Self::Spider => 0.8,
             Self::Wolf => 1.1,
+            Self::Mod(_) => self.modded().map_or(0.7, |kind| kind.speed),
             _ => 0.7,
         }
     }
     /// EntityMob.attackStrength.
     fn strength(self) -> i32 {
-        if matches!(self, Self::Zombie | Self::PigZombie) {
+        if let Some(kind) = self.modded() {
+            kind.strength
+        } else if matches!(self, Self::Zombie | Self::PigZombie) {
             5
         } else {
             2
@@ -70,6 +100,7 @@ impl Species {
     /// setSize: width and height.
     pub(crate) fn size(self) -> (f32, f32) {
         match self {
+            Self::Mod(_) => self.modded().map_or((0.6, 1.8), |kind| kind.size),
             Self::Pig => (0.9, 0.9),
             Self::Sheep | Self::Cow => (0.9, 1.3),
             Self::Chicken => (0.3, 0.4),
@@ -97,11 +128,21 @@ impl Species {
             Self::Wolf => 95,
             Self::Ghast => 56,
             Self::PigZombie => 57,
+            // A mod's creature is no mob of Beta's: 0, which no packet names.
+            Self::Mod(_) => 0,
         }
     }
-    /// EntityList's name, the save's "id".
+    /// EntityList's name, the save's "id"; a mod's creature's own name (`aether:moa`).
+    pub(crate) fn saved_name(self) -> String {
+        match self {
+            Self::Mod(number) => crate::content::mob_name(number).unwrap_or_default(),
+            _ => self.name().to_owned(),
+        }
+    }
+    /// EntityList's name.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Mod(_) => self.modded().map_or("Mod", |kind| kind.name.as_str()),
             Self::Pig => "Pig",
             Self::Sheep => "Sheep",
             Self::Cow => "Cow",
@@ -132,11 +173,14 @@ impl Species {
             "Wolf" => Self::Wolf,
             "Ghast" => Self::Ghast,
             "PigZombie" => Self::PigZombie,
+            // A mod's creature is saved under its mod's id and its name.
+            name if name.contains(':') => Self::Mod(crate::content::mob_number(name)?),
             _ => return None,
         })
     }
     fn living_sound(self) -> Option<&'static str> {
         Some(match self {
+            Self::Mod(_) => return self.modded()?.sounds[0].as_deref(),
             Self::Pig => "mob.pig",
             Self::Sheep => "mob.sheep",
             Self::Cow => "mob.cow",
@@ -151,6 +195,7 @@ impl Species {
     }
     fn hurt_sound(self) -> Option<&'static str> {
         Some(match self {
+            Self::Mod(_) => return self.modded()?.sounds[1].as_deref(),
             Self::Pig => "mob.pig",
             Self::Sheep => "mob.sheep",
             Self::Cow => "mob.cowhurt",
@@ -168,6 +213,7 @@ impl Species {
     }
     fn death_sound(self) -> Option<&'static str> {
         Some(match self {
+            Self::Mod(_) => return self.modded()?.sounds[2].as_deref(),
             Self::Pig => "mob.pigdeath",
             Self::Sheep => "mob.sheep",
             Self::Cow => "mob.cowhurt",
@@ -188,6 +234,7 @@ impl Species {
             Self::Cow | Self::Squid | Self::Wolf => 0.4,
             Self::Slime => 0.6,
             Self::Ghast => 10.,
+            Self::Mod(_) => self.modded().map_or(1., |kind| kind.volume),
             _ => 1.,
         }
     }
@@ -265,6 +312,8 @@ pub(crate) trait Surroundings {
     fn difficulty(&self) -> u8;
     /// Entity.fall passing a fall on to the rider.
     fn rider_fall(&mut self, rider: Target, distance: f32);
+    /// Something the mods are to be told of a creature of their own.
+    fn mod_event(&mut self, _event: crate::content::WorldEvent) {}
 }
 
 /// EntityLiving's state and the creature's own, beside what every Entity has.
@@ -340,6 +389,21 @@ pub(crate) struct Living {
     pub(crate) anger: i32,
     angry_sound: i32,
     fast: bool,
+    /// A mod's creature: what the mod keeps with it, saved with it.
+    pub(crate) data: Option<std::sync::Arc<serde_json::Value>>,
+    /// Numbers a mod sets for how its creature is drawn, now and on the last tick.
+    pub(crate) shown: [f32; 8],
+    pub(crate) previous_shown: [f32; 8],
+    /// A size of this creature's own, in place of its kind's.
+    pub(crate) scale: Option<(f32, f32)>,
+    /// Entity.ticksExisted.
+    pub(crate) ticks: i32,
+    /// A mod's creature that is never gone for being far from the player: a tamed one.
+    pub(crate) persistent: bool,
+    /// The hit being dealt is its mod's own, which an `invulnerable` kind still takes.
+    pub(crate) mod_hit: bool,
+    /// Its mod steers it for now, whatever mind its kind has: a creature being ridden.
+    pub(crate) steered: bool,
 }
 
 /// EntitySquid's swimming and the angles it's drawn with.
@@ -379,9 +443,39 @@ impl Living {
         if self.species == Species::Slime {
             let side = 0.6 * f32::from(self.flags);
             (side, side)
+        } else if let Some(scale) = self.scale {
+            scale
         } else {
             self.species.size()
         }
+    }
+    /// What a mod steers its creature by: moveStrafing, moveForward and isJumping.
+    pub(crate) fn steer(&mut self, strafe: Option<f32>, forward: Option<f32>, jump: Option<bool>) {
+        if let Some(strafe) = strafe {
+            self.strafe = strafe;
+        }
+        if let Some(forward) = forward {
+            self.forward = forward;
+        }
+        if let Some(jump) = jump {
+            self.jumping = jump;
+        }
+    }
+    pub(crate) fn steering(&self) -> (f32, f32, bool) {
+        (self.strafe, self.forward, self.jumping)
+    }
+    pub(crate) fn in_water(&self) -> bool {
+        self.in_water
+    }
+    pub(crate) fn collided(&self) -> bool {
+        self.collided_horizontally
+    }
+    /// A path a mod's creature is to walk, or none.
+    pub(crate) fn set_path(&mut self, path: Option<Path>) {
+        self.path = path;
+    }
+    pub(crate) fn has_path(&self) -> bool {
+        self.path.is_some()
     }
     /// EntitySlime.setSlimeSize: DataWatcher 16, the box and the health.
     fn set_slime_size(&mut self, size: u8) {
@@ -419,6 +513,7 @@ fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity {
             Species::Wolf => 8,
             // EntityGhast keeps EntityLiving's 10.
             Species::Ghast => 10,
+            Species::Mod(_) => species.modded().map_or(10, |kind| kind.health),
             s if s.hostile() => 20,
             _ => 10,
         },
@@ -475,6 +570,14 @@ fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity {
         anger: 0,
         angry_sound: 0,
         fast: false,
+        data: None,
+        shown: [0.; 8],
+        previous_shown: [0.; 8],
+        scale: None,
+        ticks: 0,
+        persistent: false,
+        mod_hit: false,
+        steered: false,
     };
     let mut living = living;
     match species {
@@ -605,6 +708,8 @@ impl Entity {
             }
         }
         l.previous_squish = l.squish;
+        l.previous_shown = l.shown;
+        l.ticks = l.ticks.wrapping_add(1);
         let size = self.size();
         let (yaw, pitch) = (self.yaw, self.pitch);
         let l = self.living_mut();
@@ -670,13 +775,14 @@ impl Entity {
             l.talk = if species.hostile() { -80 } else { -120 };
             self.talk(world);
         }
-        if self.alive() && self.inside_opaque(world.terrain()) {
+        let ghost = species.gait() == crate::content::MobGait::Ghost;
+        if self.alive() && !ghost && self.inside_opaque(world.terrain()) {
             self.attack_mob(None, 1, world);
         }
         let eyes = self.position + DVec3::Y * f64::from(self.eye_height());
         // EntityWaterMob.canBreatheUnderwater.
         if self.alive()
-            && species != Species::Squid
+            && !species.breathes_water()
             && crate::interactions::eyes_in_water(world.terrain(), eyes)
         {
             self.air -= 1;
@@ -783,8 +889,28 @@ impl Entity {
         } else if species == Species::Ghast {
             self.fly(strafe, forward, in_water, in_lava, world)
         } else {
-            self.move_with_heading(strafe, forward, in_water, in_lava, world)
+            use crate::content::MobGait;
+            match species.gait() {
+                MobGait::Walk => self.move_with_heading(strafe, forward, in_water, in_lava, world),
+                MobGait::Fly => self.fly(strafe, forward, in_water, in_lava, world),
+                MobGait::Drift => {
+                    let v = self.motion.velocity;
+                    let walked = self.move_entity(v, world);
+                    self.swing_limbs();
+                    walked
+                }
+                MobGait::Ghost => {
+                    self.position += self.motion.velocity;
+                    self.swing_limbs();
+                    Walked(None)
+                }
+            }
         };
+        // A mod's creature the game does not think for still ages and goes when far off.
+        if species.mind() == Some(crate::content::MobMind::None) && self.alive() {
+            self.living_mut().age += 1;
+            self.despawn(world.player());
+        }
         if species == Species::Wolf {
             self.wolf_living(world);
         }
@@ -1041,6 +1167,12 @@ impl Entity {
         if l.species == Species::Wolf && l.flags & 4 != 0 {
             return;
         }
+        if l.persistent
+            || matches!(l.species, Species::Mod(_))
+                && !l.species.modded().is_some_and(|kind| kind.despawns)
+        {
+            return;
+        }
         let distance = (p - self.position).length_squared();
         if distance > 16384. {
             self.dead = true;
@@ -1091,6 +1223,18 @@ impl Entity {
                 ("Sitting", Tag::Byte(i8::from(l.flags & 1 != 0))),
                 ("Owner", Tag::String(l.owner.clone())),
             ]),
+            Species::Mod(_) => {
+                if let Some(data) = &l.data {
+                    fields.push(("Data", Tag::String(data.to_string())));
+                }
+                fields.push(("Shown", Tag::List(5, l.shown.map(Tag::Float).into())));
+                if let Some((width, height)) = l.scale {
+                    fields.push(("Width", Tag::Float(width)));
+                    fields.push(("Height", Tag::Float(height)));
+                }
+                fields.push(("Persistent", Tag::Byte(i8::from(l.persistent))));
+                fields.push(("Flags", Tag::Byte(l.flags as i8)));
+            }
             _ => {}
         }
     }
@@ -1134,6 +1278,21 @@ pub(crate) fn mob_from_nbt(
             l.owner = owner.to_owned();
         }
     }
+    if matches!(species, Species::Mod(_)) {
+        l.data = serde_json::from_str(tag.string("Data"))
+            .ok()
+            .map(std::sync::Arc::new);
+        for (at, value) in tag.floats("Shown").into_iter().take(8).enumerate() {
+            l.shown[at] = value;
+        }
+        l.previous_shown = l.shown;
+        let (width, height) = (tag.float("Width"), tag.float("Height"));
+        if width > 0. && height > 0. {
+            l.scale = Some((width, height));
+        }
+        l.persistent = tag.byte("Persistent") != 0;
+        l.flags = tag.byte("Flags") as u8;
+    }
     // EntitySlime.readEntityFromNBT sets the size after the health, and so the health too.
     if species == Species::Slime {
         let size = tag.int("Size").saturating_add(1).clamp(1, 127) as u8;
@@ -1158,7 +1317,12 @@ pub(crate) fn slime_chunk(seed: i64, x: i32, z: i32) -> bool {
 fn path_weight(world: &mut impl Surroundings, species: Species, p: IVec3) -> f32 {
     if species.monster() {
         0.5 - world.brightness(p)
-    } else if world.terrain().block(p - IVec3::Y) == block::GRASS {
+    } else if world.terrain().block(p - IVec3::Y) == block::GRASS
+        // A mod's animal likes its own land's top as Beta's like grass.
+        || matches!(species, Species::Mod(_))
+            && crate::content::kind(world.terrain().block(p - IVec3::Y))
+                .is_some_and(|kind| kind.sound == "step.grass")
+    {
         10.
     } else {
         world.brightness(p) - 0.5

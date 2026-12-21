@@ -1332,6 +1332,7 @@ fn hydra_classic_appearance_render() -> Result<()> {
             fuse: 0,
             wolf: (false, (0., 0.), false),
             powered: false,
+            shown: Default::default(),
         },
     );
     entities.tracked.get_mut(&1).unwrap().equipment[3] = Some(crate::inventory::ItemStack {

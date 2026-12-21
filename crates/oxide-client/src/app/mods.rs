@@ -538,6 +538,9 @@ impl App {
                     Kind::Mob(94) => ("squid", String::new()),
                     Kind::Mob(55) => ("slime", String::new()),
                     Kind::Mob(_) => ("mob", String::new()),
+                    Kind::Modded { number, .. } => {
+                        ("mod", crate::content::mob_name(*number).unwrap_or_default())
+                    }
                     Kind::Item { .. } => ("item", String::new()),
                     Kind::Painting { .. } => ("painting", String::new()),
                     Kind::Object { .. } => ("object", String::new()),
@@ -552,6 +555,25 @@ impl App {
                     name,
                     position: feet.to_array(),
                     yaw: yaw.to_degrees(),
+                    pose: matches!(entity.kind, Kind::Mob(_) | Kind::Modded { .. }).then(|| {
+                        let angles = entity.model_angles(now);
+                        let (limb_phase, limb_amount) = entity.limb_pose(now);
+                        let (hurt, death) = entity.hurt_and_death();
+                        mod_events::PoseView {
+                            body_yaw: angles.body_yaw.to_degrees(),
+                            head_turn: angles.head_turn.to_degrees(),
+                            pitch: angles.pitch.to_degrees(),
+                            limb_phase,
+                            limb_amount,
+                            hurt,
+                            death,
+                            health: entity.byte(18),
+                            flags: entity.byte(16),
+                            burning: entity.byte(0) & 1 != 0,
+                            partial: entity.partial_tick(now),
+                            shown: entity.shown,
+                        }
+                    }),
                 }
             })
             .collect()
@@ -645,6 +667,9 @@ impl App {
             if let Some(renderer) = &mut self.renderer {
                 renderer.reload_assets(&self.atlas);
             }
+            // The minimap colours a block by its tile: the mods' are only now painted.
+            self.minimap_palette = minimap::Palette::from_atlas(&self.atlas.pixels);
+            self.minimap.invalidate();
             // Set before the remesh below, which sorts faces by these tiles.
             mesh::set_opaque_tiles(self.atlas.opaque_tiles());
         }

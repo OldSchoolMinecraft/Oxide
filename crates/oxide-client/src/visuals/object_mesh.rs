@@ -705,7 +705,8 @@ pub fn append_entity(
                 }
             }
         }
-        Kind::Object { .. } => {}
+        // A mod's creature is drawn by its mod (`oxide.render.world`).
+        Kind::Object { .. } | Kind::Modded { .. } => {}
         Kind::Player(_) | Kind::Mob(_) => return false,
     }
     true

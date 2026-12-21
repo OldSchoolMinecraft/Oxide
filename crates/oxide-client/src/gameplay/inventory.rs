@@ -947,6 +947,14 @@ fn player_slots_from(slots: &mut [Option<ItemStack>; 45], w: &Window) {
 pub fn armor(slots: &[Option<ItemStack>; 45]) -> u8 {
     let (mut points, mut remaining, mut maximum) = (0_u32, 0_u32, 0_u32);
     for stack in slots[5..9].iter().flatten() {
+        // A mod's armour: the points and the durability its mod gave it.
+        if let Some((item, armor)) = crate::content::armor(stack.id) {
+            let durability = u32::from(item.max_damage.max(1));
+            points += u32::from(armor.points);
+            maximum += durability;
+            remaining += durability.saturating_sub(u32::from(stack.damage));
+            continue;
+        }
         if !ARMOR.contains(&stack.id) {
             continue;
         }
@@ -967,6 +975,9 @@ const ARMOR: std::ops::RangeInclusive<u16> = 298..=317;
 fn armor_slot(id: u16) -> Option<usize> {
     if id == 86 {
         return Some(5);
+    }
+    if let Some((_, armor)) = crate::content::armor(id) {
+        return Some(5 + usize::from(armor.slot.min(3)));
     }
     ARMOR.contains(&id).then(|| 5 + usize::from(id - 298) % 4)
 }

@@ -1296,7 +1296,10 @@ fn build_filtered_into<'a>(
                     );
                 }
             }
-            Kind::Item { .. } | Kind::Painting { .. } | Kind::Object { .. } => {}
+            Kind::Item { .. }
+            | Kind::Painting { .. }
+            | Kind::Object { .. }
+            | Kind::Modded { .. } => {}
             Kind::Mob(_) => {
                 b.material = Material::Color;
                 b.tint = [0.8, 0.3, 0.8];
@@ -1547,10 +1550,15 @@ fn armor(
         let Some(stack) = stack else {
             continue;
         };
-        if !(298..=317).contains(&stack.id) {
+        // A mod's armour wears the picture of the armour of Beta's it is like.
+        let worn = match crate::content::armor(stack.id) {
+            Some((_, armor)) => 298 + u16::from(armor.like.min(4)) * 4 + slot as u16,
+            None => stack.id,
+        };
+        if !(298..=317).contains(&worn) {
             continue;
         }
-        b.material = Material::Skin(Skin::armor(stack.id, slot == 2));
+        b.material = Material::Skin(Skin::armor(worn, slot == 2));
         let inflation = if slot == 2 { 0.5 } else { 1. };
         if slot == 0 {
             b.add(
@@ -2272,7 +2280,7 @@ mod models;
 mod parrot;
 mod props;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use props::rest_faces;
+pub(crate) use props::{PartPose, posed_faces, rest_faces};
 mod upright;
 use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};
 #[cfg(test)]

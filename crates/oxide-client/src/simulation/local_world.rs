@@ -252,6 +252,8 @@ pub struct LocalWorld {
     /// The hit being dealt is one Creative mode does not stop (DamageSource.
     /// canHarmInCreative).
     harms_creative: bool,
+    /// The most health the player may have: Beta's 20, or what a mod set.
+    pub(crate) max_health: i16,
 }
 
 /// What happened to the player since the session last looked.
@@ -688,6 +690,7 @@ impl LocalWorld {
             kept: None,
             creative: save.creative(),
             harms_creative: false,
+            max_health: 20,
             save,
         };
         // World's constructor: the saved player's dimension picks the world that opens.
@@ -1101,7 +1104,7 @@ impl LocalWorld {
                 self.softened = true;
             }
             WorldOrder::SetSlot { slot, stack } => {
-                if (9..45).contains(&slot) {
+                if (5..45).contains(&slot) {
                     let mut slots = inventory.slots;
                     slots[usize::from(slot)] = stack;
                     inventory.set_player_slots(slots);

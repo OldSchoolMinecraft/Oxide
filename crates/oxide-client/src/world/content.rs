@@ -277,6 +277,20 @@ pub struct ToolKind {
     pub level: u8,
 }
 
+/// Armour of a mod's own: a piece worn in one of the four armour slots.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArmorKind {
+    /// 0 the head, 1 the chest, 2 the legs, 3 the feet.
+    pub slot: u8,
+    /// ItemArmor.damageReduceAmount: a helmet's and boots' 3, a chestplate's 8, leggings' 6.
+    pub points: u8,
+    /// Which of Beta's armours it is drawn as when worn: 0 leather, 1 chain, 2 iron,
+    /// 3 diamond, 4 gold.
+    pub like: u8,
+    /// A tint over that picture.
+    pub color: Option<[f32; 3]>,
+}
+
 /// An item of a mod's own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemKind {
@@ -308,6 +322,8 @@ pub struct ItemKind {
     /// The boxes it is drawn as, in a slot, in the hand, dropped and worn, as a block's are;
     /// by damage where `states` has it. Flat as its icon where empty.
     pub shape: crate::mesh::BlockShape,
+    /// It is worn as armour.
+    pub armor: Option<ArmorKind>,
 }
 
 impl Default for ItemKind {
@@ -329,6 +345,7 @@ impl Default for ItemKind {
             usable: false,
             handheld: false,
             shape: crate::mesh::BlockShape::default(),
+            armor: None,
         }
     }
 }
@@ -345,6 +362,133 @@ impl ItemKind {
             .find(|(of, _)| *of == damage)
             .map_or(self.icon, |(_, icon)| *icon)
     }
+}
+
+/// What the game does each tick for a creature of a mod's own, before the mod has its say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MobMind {
+    /// Nothing: the mod steers it.
+    #[default]
+    None,
+    /// EntityCreature as an animal has it: it strolls and looks about.
+    Animal,
+    /// EntityMob: it also hunts the player it sees and hits them when near.
+    Monster,
+}
+
+/// How a creature of a mod's own moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MobGait {
+    /// EntityLiving.moveEntityWithHeading: it walks, swims, falls and takes harm from falls.
+    #[default]
+    Walk,
+    /// EntityFlying's: no weight, and the air slows it.
+    Fly,
+    /// It goes where its speed takes it, stopped by blocks, with no weight and no drag.
+    Drift,
+    /// It goes where its speed takes it, through anything.
+    Ghost,
+}
+
+/// A creature of a mod's own (`oxide.entities.add`): what the game needs to know of it to
+/// move it, hurt it, save it and let the player point at it. The mod draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobKind {
+    /// Its name with its mod's id before it: `aether:moa`. A world saves it by this.
+    pub name: String,
+    pub owner: String,
+    /// setSize: width and height.
+    pub size: (f32, f32),
+    pub health: i32,
+    /// EntityLiving.moveSpeed.
+    pub speed: f32,
+    /// EntityMob.attackStrength.
+    pub strength: i32,
+    pub mind: MobMind,
+    pub gait: MobGait,
+    /// IMob: gone in Peaceful, counted with the monsters, and its hits grow with the
+    /// difficulty.
+    pub monster: bool,
+    pub fireproof: bool,
+    /// It does not drown.
+    pub breathes_water: bool,
+    /// The player can point at it and it is in the way of arrows: off for a thing that only
+    /// flies about.
+    pub body: bool,
+    /// Nothing hurts it but the mod (`entities.hurt`): a hit is only told (`entity_attacked`).
+    pub invulnerable: bool,
+    /// A hit throws it back.
+    pub knockback: bool,
+    /// Far from the player it is gone, as Beta's creatures are.
+    pub despawns: bool,
+    /// Falls hurt it.
+    pub fall_damage: bool,
+    /// Entity.stepHeight: how high a step it walks up without jumping.
+    pub step: f32,
+    /// What it leaves when it dies, each rolled by itself.
+    pub drops: Vec<Drop>,
+    /// What it says now and then, when hurt and when it dies, by Beta's names.
+    pub sounds: [Option<String>; 3],
+    pub volume: f32,
+}
+
+impl Default for MobKind {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            owner: String::new(),
+            size: (0.6, 1.8),
+            health: 10,
+            speed: 0.7,
+            strength: 2,
+            mind: MobMind::None,
+            gait: MobGait::Walk,
+            monster: false,
+            fireproof: false,
+            breathes_water: false,
+            body: true,
+            invulnerable: false,
+            knockback: true,
+            despawns: true,
+            fall_damage: true,
+            step: 0.5,
+            drops: Vec::new(),
+            sounds: [None, None, None],
+            volume: 1.,
+        }
+    }
+}
+
+/// The most kinds of creature all the mods together may add.
+pub const MAX_MOBS: usize = 255;
+
+/// The numbers the mods' kinds of creature have had since the game started, by name: a
+/// creature keeps its number while its mod is reloaded, and one whose mod is gone keeps a
+/// number nothing answers to.
+static MOB_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The number a kind of creature goes by, given the first time it is asked for; `None` once
+/// `MAX_MOBS` names have one.
+pub fn mob_number(name: &str) -> Option<u8> {
+    let mut names = MOB_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(at) = names.iter().position(|known| known == name) {
+        return Some(at as u8);
+    }
+    if names.len() >= MAX_MOBS {
+        return None;
+    }
+    names.push(name.to_owned());
+    Some((names.len() - 1) as u8)
+}
+
+/// The name a number was given for.
+pub fn mob_name(number: u8) -> Option<String> {
+    let names = MOB_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    names.get(usize::from(number)).cloned()
 }
 
 /// A recipe of a mod's own, as CraftingManager holds Beta's.
@@ -465,6 +609,58 @@ pub enum WorldEvent {
         block: (u8, u8),
         data: std::sync::Arc<serde_json::Value>,
     },
+    /// A creature of a mod's own was hurt and lives: by the player, by another entity, or
+    /// by nothing that has a name (a fall, fire).
+    EntityHurt {
+        id: i32,
+        owner: String,
+        name: String,
+        amount: i32,
+        by: Option<crate::world_mobs::Target>,
+        health: i32,
+    },
+    /// A creature that only its mod hurts (`invulnerable`) was hit: from `from`, if the hit
+    /// came from somewhere.
+    EntityAttacked {
+        id: i32,
+        owner: String,
+        name: String,
+        amount: i32,
+        by: Option<crate::world_mobs::Target>,
+        from: Option<[f64; 3]>,
+    },
+    /// A creature of a mod's own died of a hit, here, with what the mod kept with it.
+    EntityDied {
+        id: i32,
+        owner: String,
+        name: String,
+        at: [f64; 3],
+        by: Option<crate::world_mobs::Target>,
+        data: Option<std::sync::Arc<serde_json::Value>>,
+        shown: [f32; 8],
+    },
+    /// The player used a creature of a mod's own, with this in hand.
+    EntityUsed {
+        id: i32,
+        owner: String,
+        name: String,
+        item: Option<ItemStack>,
+    },
+    /// The player hit a creature, Beta's or a mod's, with this in hand; it has this health
+    /// left.
+    PlayerAttack {
+        id: i32,
+        name: String,
+        item: Option<ItemStack>,
+        health: i32,
+    },
+    /// The player was hurt, by so much after armour, and has this health left: by an entity
+    /// (`by`), or by nothing that has a name.
+    PlayerHurt {
+        amount: i32,
+        by: Option<i32>,
+        health: i32,
+    },
 }
 
 impl WorldEvent {
@@ -473,7 +669,11 @@ impl WorldEvent {
         match self {
             Self::TileLoaded { owner, .. }
             | Self::TileUnloaded { owner, .. }
-            | Self::TileRemoved { owner, .. } => Some(owner),
+            | Self::TileRemoved { owner, .. }
+            | Self::EntityHurt { owner, .. }
+            | Self::EntityAttacked { owner, .. }
+            | Self::EntityDied { owner, .. }
+            | Self::EntityUsed { owner, .. } => Some(owner),
             _ => None,
         }
     }
@@ -581,6 +781,8 @@ pub struct Content {
     pub owners: BTreeMap<u16, String>,
     /// The mods' liquids by the id of their flowing block; the still one is the next.
     pub liquids: BTreeMap<u8, LiquidKind>,
+    /// The mods' kinds of creature, by name (`aether:moa`).
+    pub mobs: BTreeMap<String, MobKind>,
 }
 
 impl Content {
@@ -592,6 +794,7 @@ impl Content {
             && self.dimensions.is_empty()
             && self.claims.is_empty()
             && self.liquids.is_empty()
+            && self.mobs.is_empty()
     }
 }
 
@@ -603,6 +806,8 @@ pub struct Installed {
     /// How fast a tool digs a block and whether it harvests it, where a mod's block or a
     /// mod's tool is one of the two.
     tools: BTreeMap<(u16, u8), (f32, bool)>,
+    /// The kinds of creature by their numbers (`mob_number`).
+    mobs: Vec<Option<MobKind>>,
 }
 
 impl Installed {
@@ -646,11 +851,22 @@ impl Installed {
                 }
             }
         }
+        let mut mobs: Vec<Option<MobKind>> = Vec::new();
+        for (name, kind) in &content.mobs {
+            if let Some(number) = mob_number(name) {
+                let number = usize::from(number);
+                if mobs.len() <= number {
+                    mobs.resize(number + 1, None);
+                }
+                mobs[number] = Some(kind.clone());
+            }
+        }
         Self {
             content,
             blocks,
             kinds,
             tools,
+            mobs,
         }
     }
 }
@@ -713,6 +929,12 @@ pub fn kind(id: u8) -> Option<&'static BlockKind> {
 
 pub fn item(id: u16) -> Option<&'static ItemKind> {
     installed()?.content.items.get(&id)
+}
+
+/// A mod's armour, by its item.
+pub fn armor(id: u16) -> Option<(&'static ItemKind, ArmorKind)> {
+    let item = item(id)?;
+    Some((item, item.armor?))
 }
 
 /// How fast a tool digs a block and whether it harvests it, where a mod made either.
@@ -784,6 +1006,11 @@ pub fn owner(id: u16) -> Option<&'static str> {
 
 pub fn dimension(id: i8) -> Option<&'static crate::dimension::Dimension> {
     current()?.dimensions.get(&id)
+}
+
+/// A kind of creature a mod added, by its number; `None` while no mod adds it.
+pub fn mob(number: u8) -> Option<&'static MobKind> {
+    installed()?.mobs.get(usize::from(number))?.as_ref()
 }
 
 /// A table worked out from the game's blocks, the mods' among them, and worked out again

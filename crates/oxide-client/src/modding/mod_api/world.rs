@@ -42,6 +42,23 @@ pub(super) fn entity_row(lua: &Lua, entity: &EntityView) -> mlua::Result<Table> 
     row.raw_set("y", entity.position[1])?;
     row.raw_set("z", entity.position[2])?;
     row.raw_set("yaw", entity.yaw)?;
+    if let Some(pose) = &entity.pose {
+        row.raw_set("body_yaw", pose.body_yaw)?;
+        row.raw_set("head_turn", pose.head_turn)?;
+        row.raw_set("pitch", pose.pitch)?;
+        row.raw_set("limb_phase", pose.limb_phase)?;
+        row.raw_set("limb_amount", pose.limb_amount)?;
+        row.raw_set("hurt", pose.hurt)?;
+        row.raw_set("dying", pose.death)?;
+        row.raw_set("health", pose.health)?;
+        row.raw_set("flags", pose.flags)?;
+        row.raw_set("burning", pose.burning)?;
+        row.raw_set("partial", pose.partial)?;
+        if entity.kind == "mod" {
+            row.raw_set("shown", pose.shown.1.to_vec())?;
+            row.raw_set("shown_before", pose.shown.0.to_vec())?;
+        }
+    }
     Ok(row)
 }
 

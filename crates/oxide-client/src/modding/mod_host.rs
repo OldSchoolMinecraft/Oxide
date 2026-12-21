@@ -1189,6 +1189,7 @@ impl ModHost {
                 all.smelting.extend(own.smelting.clone());
                 all.dimensions.extend(own.dimensions.clone());
                 all.liquids.extend(own.liquids.clone());
+                all.mobs.extend(own.mobs.clone());
                 let ids =
                     (own.blocks.keys().map(|&id| u16::from(id))).chain(own.items.keys().copied());
                 all.owners.extend(ids.map(|id| (id, state.id.clone())));

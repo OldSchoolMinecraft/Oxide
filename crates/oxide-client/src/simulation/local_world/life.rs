@@ -418,7 +418,8 @@ impl LocalWorld {
         if self.player.health <= 0 {
             self.life.death_time += 1;
         }
-        if self.difficulty == 0 && self.player.health < 20 && self.life.ticks % 20 == 0 {
+        if self.difficulty == 0 && self.player.health < self.max_health && self.life.ticks % 20 == 0
+        {
             self.heal(1);
         }
         // Entity.moveEntity: updateFallState, then burning and block collisions.
@@ -502,7 +503,8 @@ impl LocalWorld {
     /// EntityLiving.heal.
     pub(super) fn heal(&mut self, amount: i16) {
         if self.player.health > 0 {
-            self.player.health = (self.player.health + amount).min(20);
+            let most = self.max_health.max(self.player.health);
+            self.player.health = self.player.health.saturating_add(amount).min(most);
             self.life.hearts = 10;
         }
     }
@@ -601,6 +603,18 @@ impl LocalWorld {
                 }
             }
         }
+        if self.mod_events.len() < 4096 {
+            let by = match by.and_then(|b| b.who) {
+                Some(Target::Entity(id)) => Some(id),
+                _ => None,
+            };
+            self.mod_events
+                .push(crate::content::WorldEvent::PlayerHurt {
+                    amount,
+                    by,
+                    health: i32::from(self.player.health),
+                });
+        }
         if self.player.health <= 0 {
             self.die(fresh, from.map(|_| attacked_at));
         } else if fresh && self.cheats.damage {
@@ -621,7 +635,9 @@ impl LocalWorld {
         let total = amount * (25 - i32::from(crate::inventory::armor(&self.player.slots)))
             + self.life.remainder;
         for slot in &mut self.player.slots[5..9] {
-            if slot.is_some_and(|s| (298..=317).contains(&s.id)) {
+            if slot.is_some_and(|s| {
+                (298..=317).contains(&s.id) || crate::content::armor(s.id).is_some()
+            }) {
                 damage_item(slot, amount as u16);
             }
         }

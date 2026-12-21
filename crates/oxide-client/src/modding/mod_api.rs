@@ -17,6 +17,7 @@ mod commands;
 mod content;
 mod convert;
 mod core;
+mod creatures;
 mod fog;
 mod input;
 mod inventory;
@@ -365,6 +366,7 @@ impl Vm {
         content::install(&lua, &oxide, &context)?;
         tiles::install(&lua, &oxide, &context)?;
         live::install(&lua, &oxide, &context)?;
+        creatures::install(&lua, &oxide, &context)?;
         {
             let state = context.state.borrow();
             let clock = mods::Clock {
@@ -672,6 +674,67 @@ impl Vm {
                         WorldEvent::TileUnloaded { at, .. } => {
                             let [x, y, z] = at;
                             self.call(&handler, (x, y, z), budget, errors);
+                        }
+                        WorldEvent::EntityHurt {
+                            id,
+                            name,
+                            amount,
+                            by,
+                            health,
+                            ..
+                        } => {
+                            let by = creatures::attacker(&self.lua, by);
+                            self.call(&handler, (id, name, amount, by, health), budget, errors);
+                        }
+                        WorldEvent::EntityAttacked {
+                            id,
+                            name,
+                            amount,
+                            by,
+                            from,
+                            ..
+                        } => {
+                            let by = creatures::attacker(&self.lua, by);
+                            let [x, y, z] = match from {
+                                Some([x, y, z]) => [Some(x), Some(y), Some(z)],
+                                None => [None; 3],
+                            };
+                            self.call(&handler, (id, name, amount, by, x, y, z), budget, errors);
+                        }
+                        WorldEvent::EntityDied {
+                            id,
+                            name,
+                            at,
+                            by,
+                            data,
+                            shown,
+                            ..
+                        } => {
+                            let by = creatures::attacker(&self.lua, by);
+                            let data = data
+                                .and_then(|data| convert::from_json(&self.lua, &data).ok())
+                                .unwrap_or(mlua::Value::Nil);
+                            let [x, y, z] = at;
+                            self.call(
+                                &handler,
+                                (id, name, x, y, z, by, data, shown.to_vec()),
+                                budget,
+                                errors,
+                            );
+                        }
+                        WorldEvent::EntityUsed { id, name, item, .. } => {
+                            self.call(&handler, (id, name, held(item)), budget, errors);
+                        }
+                        WorldEvent::PlayerHurt { amount, by, health } => {
+                            self.call(&handler, (amount, by, health), budget, errors);
+                        }
+                        WorldEvent::PlayerAttack {
+                            id,
+                            name,
+                            item,
+                            health,
+                        } => {
+                            self.call(&handler, (id, name, held(item), health), budget, errors);
                         }
                     }
                 }

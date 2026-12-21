@@ -45,6 +45,10 @@ pub struct MovementChange {
     pub step: Option<f32>,
     pub fly: Option<bool>,
     pub fall_damage: Option<bool>,
+    pub dig: Option<f64>,
+    pub reach: Option<f64>,
+    pub drown: Option<bool>,
+    pub fireproof: Option<bool>,
 }
 
 impl MovementChange {
@@ -57,6 +61,10 @@ impl MovementChange {
         movement.step = self.step.or(movement.step);
         movement.fly = self.fly.or(movement.fly);
         movement.fall_damage = self.fall_damage.unwrap_or(movement.fall_damage);
+        movement.dig = self.dig.unwrap_or(movement.dig);
+        movement.reach = self.reach.or(movement.reach);
+        movement.drown = self.drown.unwrap_or(movement.drown);
+        movement.fireproof = self.fireproof.unwrap_or(movement.fireproof);
     }
 }
 
@@ -73,6 +81,31 @@ pub struct EntityView {
     pub position: [f64; 3],
     /// Degrees.
     pub yaw: f32,
+    /// A living thing's pose as the frame sees it; `None` for the rest.
+    pub pose: Option<PoseView>,
+}
+
+/// How a creature stands just now, for a mod that draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoseView {
+    /// Degrees: where the body faces, how far the head is turned from it, and its tilt.
+    pub body_yaw: f32,
+    pub head_turn: f32,
+    pub pitch: f32,
+    /// EntityLiving's limb swing: where the legs are in their stride, and how far they
+    /// swing.
+    pub limb_phase: f32,
+    pub limb_amount: f32,
+    /// EntityLiving.hurtTime and deathTime, and what is left of its health.
+    pub hurt: u8,
+    pub death: Option<u8>,
+    pub health: u8,
+    pub flags: u8,
+    pub burning: bool,
+    /// How far the frame is into the tick, from 0 to 1.
+    pub partial: f32,
+    /// A mod's creature's shown numbers, on the last tick and on this one.
+    pub shown: ([f32; 8], [f32; 8]),
 }
 
 /// The camera a frame is drawn from, for placing a point of the world on the screen.
@@ -409,6 +442,12 @@ impl Event {
                 crate::content::WorldEvent::TileLoaded { .. } => "tile_loaded",
                 crate::content::WorldEvent::TileUnloaded { .. } => "tile_unloaded",
                 crate::content::WorldEvent::TileRemoved { .. } => "tile_removed",
+                crate::content::WorldEvent::EntityHurt { .. } => "entity_hurt",
+                crate::content::WorldEvent::EntityAttacked { .. } => "entity_attacked",
+                crate::content::WorldEvent::EntityDied { .. } => "entity_died",
+                crate::content::WorldEvent::EntityUsed { .. } => "entity_used",
+                crate::content::WorldEvent::PlayerHurt { .. } => "player_hurt",
+                crate::content::WorldEvent::PlayerAttack { .. } => "attack",
             },
             Self::Message { name, .. } => name,
         }
@@ -416,7 +455,7 @@ impl Event {
 }
 
 /// The names `oxide.events.on` accepts.
-pub const EVENTS: [&str; 26] = [
+pub const EVENTS: [&str; 32] = [
     "tick",
     "frame",
     "join",
@@ -443,6 +482,12 @@ pub const EVENTS: [&str; 26] = [
     "tile_loaded",
     "tile_unloaded",
     "tile_removed",
+    "entity_hurt",
+    "entity_attacked",
+    "entity_died",
+    "entity_used",
+    "player_hurt",
+    "attack",
 ];
 
 /// A change a mod asked for. The game applies them in one place, after the callbacks return.
@@ -720,7 +765,7 @@ pub const MAX_SUBSCRIPTIONS: usize = 256;
 pub const MAX_TIMERS: usize = 256;
 pub const MAX_COMMANDS: usize = 64;
 /// Images and maps a mod may hold, the decoded bytes of all of them, and an image's side.
-pub const MAX_TEXTURES: usize = 64;
+pub const MAX_TEXTURES: usize = 256;
 pub const MAX_TEXTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TEXTURE_SIDE: u32 = 1024;
 pub const MAX_MAPS: usize = 4;

@@ -129,8 +129,8 @@ fn nothing_endless_or_out_of_reach_is_drawn() {
     list.line(eye, eye + DVec3::X, f32::NAN, plain(1., false));
     list.line(eye, eye + DVec3::X, 0.1, plain(f32::NAN, false));
     assert!(list.vertices.is_empty());
-    for _ in 0..MAX_VERTICES {
+    for _ in 0..MAX_WORLD_VERTICES {
         list.line(eye, eye + DVec3::X, 0.1, plain(1., false));
     }
-    assert!(list.overflowed && list.vertices.len() <= MAX_VERTICES);
+    assert!(list.overflowed && list.vertices.len() <= MAX_WORLD_VERTICES);
 }

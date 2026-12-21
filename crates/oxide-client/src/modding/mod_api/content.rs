@@ -466,7 +466,35 @@ fn item(spec: &Table) -> mlua::Result<ItemKind> {
             ));
         }
     }
+    let armor = match spec.get::<Option<Table>>("armor")? {
+        None => None,
+        Some(armor) => {
+            let slot = match armor.get::<Option<String>>("slot")?.as_deref() {
+                Some("head") => 0,
+                Some("chest") => 1,
+                Some("legs") => 2,
+                Some("feet") => 3,
+                _ => return fail("armor.slot is head, chest, legs or feet"),
+            };
+            let like = match armor.get::<Option<String>>("like")?.as_deref() {
+                Some("leather") => 0,
+                Some("chain") => 1,
+                None | Some("iron") => 2,
+                Some("diamond") => 3,
+                Some("gold") => 4,
+                Some(_) => return fail("armor.like is leather, chain, iron, diamond or gold"),
+            };
+            Some(crate::content::ArmorKind {
+                slot,
+                points: count(&armor, "points", 0., 20.)?.unwrap_or([3., 8., 6., 3.][slot as usize])
+                    as u8,
+                like,
+                color: color(armor.get::<Option<f64>>("color")?, "armor.color")?,
+            })
+        }
+    };
     Ok(ItemKind {
+        armor,
         name: spec.get::<Option<String>>("name")?.unwrap_or_default(),
         names: names(spec, 32767., |damage| damage as u16)?,
         subtypes: spec.get::<Option<bool>>("subtypes")?.unwrap_or(false),
@@ -1153,7 +1181,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     inventory.raw_set(
         "set",
         lua.create_function(move |_, (slot, item): (f64, Value)| {
-            let slot = whole(slot, 9., 44., "a slot of the player's")? as u8;
+            let slot = whole(slot, 5., 44., "a slot of the player's")? as u8;
             let stack = match item {
                 Value::Nil => None,
                 item => Some(stack(item)?),

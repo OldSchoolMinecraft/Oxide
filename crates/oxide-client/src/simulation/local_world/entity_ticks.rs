@@ -452,7 +452,15 @@ impl LocalWorld {
         let walked = mob.tick_mob(id, self);
         self.ticking = None;
         let (bounds, position, riding) = (mob.bounds(), mob.position, mob.riding);
+        let bodiless = mob
+            .living()
+            .and_then(|l| l.species.modded())
+            .is_some_and(|kind| !kind.body);
         self.entities.insert(id, mob);
+        // A mod's creature without a body pushes nothing and is pushed by nothing.
+        if bodiless {
+            return;
+        }
         if let Some((id, p)) = walked.0 {
             match id {
                 // BlockFarmland.onEntityWalking: trampled one time in four.

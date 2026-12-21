@@ -474,6 +474,9 @@ impl Entity {
             Species::Slime => return self.hop(world),
             Species::Squid => return self.steer(world),
             Species::Ghast => return self.ghast_think(world),
+            // A creature a mod steers: its own script is its mind.
+            species if species.mind() == Some(crate::content::MobMind::None) => return,
+            _ if self.living().expect("a mob").steered => return,
             _ => {}
         }
         self.creature_think(world);

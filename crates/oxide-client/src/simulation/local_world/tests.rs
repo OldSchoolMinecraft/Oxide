@@ -5082,3 +5082,656 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// A creature of a mod's own (`oxide.entities`), through the real mod host against a world:
+/// the mod adds two kinds, puts one of each down, steers the one that walks and decides what
+/// hurts the one nothing else can; the game moves them, tells of hits, deaths and uses, drops
+/// what the kind leaves, mounts the player, and saves the creature with what the mod kept.
+#[test]
+fn a_mods_creatures_live_in_a_world() -> Result<()> {
+    use crate::content::{Installing, WorldEvent};
+    use crate::modding::{mod_events::HostView, mod_host::ModHost};
+    use crate::world_mobs::Species;
+    const MANIFEST: &str = r#"{"format":1,"id":"creatures","name":"Creatures","version":"1.0.0",
+        "api":"0.12","entry":"scripts/main.luau",
+        "uses":["content","world.read","world.write","player.move","player.read","storage"]}"#;
+    const SCRIPT: &str = r#"
+local mod = {}
+function mod.init()
+    oxide.entities.add("walker", {
+        width = 0.9, height = 1.3, health = 8, speed = 0.7,
+        drops = { item = 288, count = 2 },
+    })
+    oxide.entities.add("guard", {
+        invulnerable = true, knockback = false, gait = "drift", despawns = false, health = 10,
+    })
+    oxide.events.on("arrived", function(dimension, x, y, z)
+        local walker = oxide.entities.spawn("walker", x + 0.5, y, z + 0.5, { yaw = 0, data = { tame = true } })
+        local guard = oxide.entities.spawn("creatures:guard", x + 3.5, y, z + 0.5)
+        local pig = oxide.entities.spawn("Pig", x - 3.5, y, z + 0.5)
+        print("spawned", walker ~= nil, guard ~= nil, pig ~= nil, #oxide.entities.mine())
+    end)
+    oxide.events.on("world_tick", function()
+        for _, e in oxide.entities.mine() do
+            if e.name == "creatures:walker" then
+                oxide.entities.set(e.id, { forward = 1, yaw = 0, shown = { [1] = e.ticks, [8] = 0.5 } })
+            end
+        end
+    end)
+    oxide.events.on("entity_hurt", function(id, name, amount, by, health)
+        print("hurt", name, amount, by, health)
+    end)
+    oxide.events.on("entity_attacked", function(id, name, amount, by)
+        print("attacked", name, amount, by)
+        oxide.entities.hurt(id, 3)
+    end)
+    oxide.events.on("entity_died", function(id, name, x, y, z, by, data)
+        print("died", name, by, data and data.tame)
+    end)
+    oxide.events.on("entity_used", function(id, name, item)
+        print("used", name, item and item.id, oxide.player.mount(id), oxide.player.mounted() == id)
+    end)
+    oxide.events.on("player_hurt", function(amount, by, health)
+        print("player hurt", amount, by, health)
+    end)
+    oxide.events.on("attack", function(id, name, item, health)
+        -- A mod logs twenty lines a second: the walker's last hits are not all told.
+        if health >= 7 then
+            print("attack", name, item and item.id, health)
+        end
+        if name == "Pig" then
+            print("burning", oxide.entities.set(id, { fire = 100 }), oxide.player.hurt(3), oxide.player.heal(1))
+        end
+    end)
+    oxide.items.add(5000, { name = "Sky Helmet", tile = 1, stack = 1, durability = 100, armor = { slot = "head", points = 3, like = "gold" } })
+end
+return mod
+"#;
+    let root = std::env::temp_dir().join(format!("oxide-creatures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pack = root.join("mods/local/creatures");
+    std::fs::create_dir_all(pack.join("scripts"))?;
+    std::fs::write(pack.join("mod.json"), MANIFEST)?;
+    std::fs::write(pack.join("scripts/main.luau"), SCRIPT)?;
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+    let content = host
+        .take_content()
+        .unwrap_or_else(|| panic!("the mod added nothing: {:#?}", host.log(40)));
+    assert_eq!(content.mobs.len(), 2, "{:#?}", host.log(40));
+    let _installed = Installing::new(content);
+    let walker = Species::from_name("creatures:walker").expect("a kind with a number");
+    assert_eq!(walker.size(), (0.9, 1.3));
+
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&root.join("world"), "Test", "173", 2, &cancel)?;
+    world.mod_ticks = true;
+    let mut inventory = Inventory::default();
+    let view = HostView {
+        in_world: true,
+        singleplayer: true,
+        ..HostView::default()
+    };
+    let base = world.player.feet.floor().as_ivec3() + IVec3::new(0, 8, 0);
+    for x in -8..=8 {
+        for z in -8..=24 {
+            for y in -2..=5 {
+                let id = if y < 0 { block::STONE } else { 0 };
+                world.set_block(base + IVec3::new(x, y, z), id, 0);
+            }
+        }
+    }
+    world.mod_events.clear();
+    let turn = |world: &mut LocalWorld, host: &mut ModHost, inventory: &mut Inventory| {
+        host.world_events(std::mem::take(&mut world.mod_events));
+        {
+            let mut live = Live {
+                world: &mut *world,
+                inventory: &mut *inventory,
+            };
+            let _lent = crate::modding::mod_live::lend(&mut live);
+            host.advance(view.clone(), false, Vec::new(), &[], 0.05);
+        }
+        for order in host.take_world_orders() {
+            world.order(order, inventory);
+        }
+    };
+    world.mod_events.push(WorldEvent::Arrived {
+        dimension: 0,
+        at: base.as_dvec3().to_array(),
+    });
+    turn(&mut world, &mut host, &mut inventory);
+    let log = host.log(40).join("\n");
+    assert!(log.contains("spawned true true true 2"), "{log}");
+    let find = |world: &LocalWorld, name: &str| {
+        world
+            .entities
+            .iter()
+            .find(|(_, e)| e.living().is_some_and(|l| l.species.saved_name() == name))
+            .map(|(&id, _)| id)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (walker, guard) = (
+        find(&world, "creatures:walker"),
+        find(&world, "creatures:guard"),
+    );
+    find(&world, "Pig");
+    // It is shown to the client as a mod's creature of its size, which the player can point at.
+    assert_eq!(
+        world.entities[&walker].shown(),
+        crate::entities::Kind::Modded {
+            number: match Species::from_name("creatures:walker") {
+                Some(Species::Mod(number)) => number,
+                _ => unreachable!(),
+            },
+            width: 230,
+            height: 332,
+            body: true,
+        }
+    );
+    // Steered forward at yaw 0 it walks south over the floor, and the guard, with no weight
+    // and no mind, stays where it was put.
+    let (start, post) = (
+        world.entities[&walker].position,
+        world.entities[&guard].position,
+    );
+    for _ in 0..40 {
+        world.tick()?;
+        turn(&mut world, &mut host, &mut inventory);
+    }
+    let walked = world.entities[&walker].position - start;
+    assert!(walked.z > 2. && walked.x.abs() < 0.5, "{walked}");
+    assert!(world.entities[&walker].motion.grounded);
+    assert_eq!(world.entities[&guard].position, post);
+    let shown = world.entities[&walker].living().expect("a mob").shown;
+    assert!(shown[0] >= 39. && shown[7] == 0.5, "{shown:?}");
+
+    // The player's hit: the walker takes it and is told; the guard takes only what its mod
+    // decides, with no knockback.
+    world.player.feet = world.entities[&walker].position - DVec3::new(0., 0., 1.5);
+    world.attack_entity(walker, &mut inventory);
+    world.attack_entity(guard, &mut inventory);
+    // The mod hears of the hit, and of its own hit on the guard a turn later.
+    turn(&mut world, &mut host, &mut inventory);
+    turn(&mut world, &mut host, &mut inventory);
+    let log = host.log(40).join("\n");
+    assert!(log.contains("hurt creatures:walker 1 player 7"), "{log}");
+    assert!(log.contains("attacked creatures:guard 1 player"), "{log}");
+    assert!(log.contains("hurt creatures:guard 3 nil 7"), "{log}");
+    assert!(log.contains("attack creatures:walker nil 7"), "{log}");
+    // A hit on one of Beta's own is told too, and what the mod does about it is done: the
+    // pig set alight, the player hurt by three and healed by one.
+    let pig = find(&world, "Pig");
+    world.attack_entity(pig, &mut inventory);
+    turn(&mut world, &mut host, &mut inventory);
+    let log = host.log(40).join("\n");
+    assert!(log.contains("attack Pig nil 9"), "{log}");
+    assert!(log.contains("burning true true true"), "{log}");
+    assert_eq!(world.entities[&pig].fire, 100);
+    assert_eq!(world.player.health, 18);
+    // The mod's helmet is armour: worn, it keeps off what a helmet of Beta's does, and it
+    // goes in the head's slot alone.
+    let helmet = |id| {
+        let mut slots = [None; 45];
+        slots[5] = Some(ItemStack {
+            id,
+            count: 1,
+            damage: 0,
+        });
+        crate::inventory::armor(&slots)
+    };
+    assert_eq!(helmet(5000), helmet(314));
+    assert!(helmet(5000) > 0);
+    assert_eq!(world.entities[&guard].living().expect("a mob").health, 7);
+    assert_eq!(world.entities[&guard].motion.velocity, DVec3::ZERO);
+
+    // Used, it takes the player on its back.
+    world.use_on_entity(walker, &mut inventory);
+    turn(&mut world, &mut host, &mut inventory);
+    let log = host.log(40).join("\n");
+    assert!(log.contains("used creatures:walker nil true true"), "{log}");
+    assert_eq!(world.vehicle, Some(walker));
+
+    // Saved and read back, it is the same kind with what the mod kept.
+    let saved = world.entities[&walker].to_nbt();
+    let read = Entity::from_nbt(&saved, 7).expect("a creature");
+    let l = read.living().expect("a mob");
+    assert_eq!(l.species.saved_name(), "creatures:walker");
+    assert_eq!(
+        l.data.as_deref(),
+        Some(&serde_json::json!({ "tame": true }))
+    );
+    assert_eq!(l.shown[7], 0.5);
+
+    // Killed, it tells its mod and leaves what its kind drops.
+    for _ in 0..12 {
+        world
+            .entities
+            .get_mut(&walker)
+            .expect("alive or dying")
+            .living_mut()
+            .hearts_reset();
+        world.attack_entity(walker, &mut inventory);
+    }
+    turn(&mut world, &mut host, &mut inventory);
+    let log = host.log(60).join("\n");
+    assert!(log.contains("died creatures:walker player true"), "{log}");
+    let feathers: u32 = world
+        .entities
+        .values()
+        .filter_map(|e| match e.kind {
+            Kind::Item { stack, .. } if stack.id == 288 => Some(u32::from(stack.count)),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(feathers, 2);
+    for _ in 0..30 {
+        world.tick()?;
+        turn(&mut world, &mut host, &mut inventory);
+    }
+    assert!(!world.entities.contains_key(&walker));
+    assert_eq!(world.vehicle, None);
+    drop(host);
+    drop(world);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// A mod kept outside the repository, run by the real mod host against a world for a while:
+/// `OXIDE_TEST_MOD` names its folder, `OXIDE_TEST_MOD_TICKS` how long (400 ticks if left
+/// out), and `OXIDE_TEST_MOD_DIMENSION` a dimension of its own to go to first. It fails if the
+/// mod adds nothing or logs an error; what the mod logs is printed. With
+/// `OXIDE_TEST_MOD_SCRIPT`, a Luau file is run in the mod as an extra script named `test`,
+/// which the mod's own scripts need not know of: it is required after the mod has started.
+///
+/// That script can act as the player would, by printing a line `TEST <n> <what> ...` with
+/// `n` counting up from 1; each is done once, after the turn it was printed in:
+/// `use <entity>` (the right button on a creature, then the held item's use),
+/// `attack <entity>`, `hold <item> <count> <damage>` (into the hand), `empty` (the hand),
+/// `give <slot> <item> <count> <damage>` (a slot from 5 to 44), `use_item` (the right button
+/// at nothing), `use_block <x> <y> <z>` (a mod's usable block used on its top), `place <x>
+/// <y> <z> <id> <metadata>` (a block put down as the player's), `move <x> <y> <z>` (the
+/// feet), `ground` (the feet onto the land under them), `look <yaw> <pitch>`, `keys
+/// <control> ...` (the controls held from then on: forward, back, left, right, jump, sneak;
+/// none to let go) and `hurt <amount>` (the player, as from a fall).
+#[test]
+#[ignore = "needs OXIDE_TEST_MOD, the folder of a mod to run"]
+fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
+    use crate::content::{Installing, WorldEvent};
+    use crate::modding::{mod_events::HostView, mod_host::ModHost};
+    let Some(source) = std::env::var_os("OXIDE_TEST_MOD") else {
+        return Ok(());
+    };
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    let root = std::env::temp_dir().join(format!("oxide-mod-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pack = root.join("mods/local/tested");
+    copy(Path::new(&source), &pack)?;
+    if let Some(script) = std::env::var_os("OXIDE_TEST_MOD_SCRIPT") {
+        std::fs::copy(script, pack.join("scripts/test.luau"))?;
+        let main = pack.join("scripts/main.luau");
+        let text = std::fs::read_to_string(&main)?;
+        // The test's script starts after the mod's own `init`.
+        let text = text.replacen(
+            "return mod",
+            "local started = mod.init\nfunction mod.init()\n\tstarted()\n\trequire(\"test\")\nend\nreturn mod",
+            1,
+        );
+        std::fs::write(main, text)?;
+    }
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+    let content = host
+        .take_content()
+        .unwrap_or_else(|| panic!("the mod added nothing: {:#?}", host.log(80)));
+    println!(
+        "{} blocks, {} items, {} recipes, {} kinds of creature, {} dimensions; {:?} terrain tiles, {:?} item tiles",
+        content.blocks.len(),
+        content.items.len(),
+        content.recipes.len(),
+        content.mobs.len(),
+        content.dimensions.len(),
+        host.take_tiles().map(|tiles| tiles.len()),
+        host.take_item_tiles().map(|tiles| tiles.len()),
+    );
+    let dimension = std::env::var("OXIDE_TEST_MOD_DIMENSION")
+        .ok()
+        .and_then(|number| number.parse::<i8>().ok());
+    let _installed = Installing::new(content);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&root.join("world"), "Test", "173", 2, &cancel)?;
+    world.mod_ticks = true;
+    let mut inventory = Inventory::default();
+    let ticks = std::env::var("OXIDE_TEST_MOD_TICKS")
+        .ok()
+        .and_then(|ticks| ticks.parse::<u32>().ok())
+        .unwrap_or(400);
+    if let Some(to) = dimension {
+        world.order(
+            crate::content::WorldOrder::Travel {
+                to,
+                x: None,
+                y: None,
+                z: None,
+            },
+            &mut inventory,
+        );
+    }
+    let mut slowest = Duration::ZERO;
+    let mut most_drawn = 0;
+    let (mut done, mut controls) = (0_u32, [false; 6]);
+    // The feet onto the highest block of the column they are in.
+    let ground = |world: &mut LocalWorld| {
+        let feet = world.player.feet.floor().as_ivec3();
+        if let Some(top) = (1..127)
+            .rev()
+            .find(|&y| world.terrain.block(IVec3::new(feet.x, y, feet.z)) != block::AIR)
+        {
+            world.player.feet.y = f64::from(top + 1);
+            world.on_ground = true;
+        }
+    };
+    for tick in 0..ticks {
+        world.tick()?;
+        while world.building().is_some() {
+            world.build_some(Duration::from_secs(60))?;
+        }
+        if tick == 0 {
+            ground(&mut world);
+        }
+        let feet = world.player.feet;
+        // The chunks near the player, as the game shares them with the mods.
+        let centre = chunk_of(feet.floor().as_ivec3());
+        let mut chunks = BTreeMap::new();
+        for x in centre.0 - 6..=centre.0 + 6 {
+            for z in centre.1 - 6..=centre.1 + 6 {
+                if let Some(chunk) = world.terrain.chunks.get(&(x, z)) {
+                    chunks.insert((x, z), Arc::clone(chunk));
+                }
+            }
+        }
+        let view = HostView {
+            in_world: true,
+            singleplayer: true,
+            world: "Test".into(),
+            now: f64::from(tick) * 0.05,
+            time: Some(world.time as f64),
+            blocks: Some(Arc::new(crate::modding::mod_events::WorldView {
+                chunks,
+                rain: 0.,
+                thunder: 0.,
+            })),
+            player: crate::modding::mod_events::PlayerView {
+                position: feet.to_array(),
+                yaw: world.player.yaw,
+                pitch: world.player.pitch,
+                velocity: world.motion.to_array(),
+                on_ground: world.on_ground,
+                health: world.player.health,
+                dimension: world.player.dimension,
+                ..Default::default()
+            },
+            inventory: crate::modding::mod_events::InventoryView {
+                slots: inventory.slots,
+                selected: inventory.selected,
+                cursor: None,
+                window: None,
+            },
+            controls,
+            ..HostView::default()
+        };
+        if tick == 0 {
+            world.mod_events.push(WorldEvent::Arrived {
+                dimension: world.player.dimension,
+                at: feet.to_array(),
+            });
+        }
+        host.world_events(std::mem::take(&mut world.mod_events));
+        let began = Instant::now();
+        {
+            let mut live = Live {
+                world: &mut world,
+                inventory: &mut inventory,
+            };
+            let _lent = crate::modding::mod_live::lend(&mut live);
+            host.advance(view.clone(), false, Vec::new(), &[], 0.05);
+        }
+        slowest = slowest.max(began.elapsed());
+        for order in host.take_world_orders() {
+            world.order(order, &mut inventory);
+        }
+        // What the test's script asks to have done as the player would do it.
+        for line in host.log(400) {
+            let Some(rest) = line.split("TEST ").nth(1) else {
+                continue;
+            };
+            let mut words = rest.split_whitespace();
+            let Some(number) = words.next().and_then(|n| n.parse::<u32>().ok()) else {
+                continue;
+            };
+            if number <= done {
+                continue;
+            }
+            done = number;
+            let words: Vec<&str> = words.collect();
+            let num = |at: usize| {
+                words
+                    .get(at)
+                    .and_then(|word| word.parse::<f64>().ok())
+                    .unwrap_or(0.)
+            };
+            let hand = 36 + usize::from(inventory.selected);
+            let stack = |from: usize| ItemStack {
+                id: num(from) as u16,
+                count: (num(from + 1) as u8).max(1),
+                damage: num(from + 2) as u16,
+            };
+            let at = IVec3::new(num(1) as i32, num(2) as i32, num(3) as i32);
+            match words.first().copied() {
+                Some("use") => {
+                    world.use_on_entity(num(1) as i32, &mut inventory);
+                    world.use_item(&mut inventory);
+                }
+                Some("attack") => world.attack_entity(num(1) as i32, &mut inventory),
+                Some("hold") => inventory.slots[hand] = Some(stack(1)),
+                Some("empty") => inventory.slots[hand] = None,
+                Some("give") => {
+                    let slot = (num(1) as usize).clamp(5, 44);
+                    inventory.slots[slot] = Some(stack(2));
+                }
+                Some("use_item") => world.use_item(&mut inventory),
+                Some("use_block") => {
+                    let block = world.terrain.block_state(at);
+                    world.mod_events.push(WorldEvent::Used {
+                        at: at.to_array(),
+                        face: 1,
+                        block,
+                        item: inventory.slots[hand],
+                    });
+                }
+                Some("place") => {
+                    let (id, meta) = (num(4) as u8, num(5) as u8);
+                    world.set_block(at, id, meta);
+                    world.mod_events.push(WorldEvent::Placed {
+                        at: at.to_array(),
+                        block: (id, meta),
+                        face: 1,
+                        item: ItemStack {
+                            id: u16::from(id),
+                            count: 1,
+                            damage: u16::from(meta),
+                        },
+                        yaw: 0.,
+                        pitch: 0.,
+                    });
+                }
+                Some("move") => {
+                    world.player.feet = DVec3::new(num(1), num(2), num(3));
+                }
+                Some("ground") => ground(&mut world),
+                Some("look") => {
+                    world.player.yaw = num(1) as f32;
+                    world.player.pitch = num(2) as f32;
+                }
+                Some("keys") => {
+                    controls = crate::modding::mod_events::CONTROLS
+                        .map(|control| words[1..].contains(&control));
+                }
+                Some("hurt") => {
+                    world.attack(num(1) as i32);
+                }
+                _ => {}
+            }
+        }
+        // A frame, drawn from behind the player: the mod's creatures as the game would
+        // list them, so that what draws them runs too.
+        let mut drawn = view;
+        drawn.camera = Some(crate::modding::mod_events::CameraView {
+            matrix: glam::Mat4::IDENTITY,
+            eye: feet + DVec3::new(0., 1.62, 0.),
+        });
+        drawn.entities = world
+            .entities
+            .iter()
+            .filter_map(|(&id, e)| {
+                let l = e.living()?;
+                let crate::world_mobs::Species::Mod(_) = l.species else {
+                    return None;
+                };
+                Some(crate::modding::mod_events::EntityView {
+                    id,
+                    kind: "mod",
+                    species: 0,
+                    name: l.species.saved_name(),
+                    position: e.position.to_array(),
+                    yaw: e.yaw,
+                    pose: Some(crate::modding::mod_events::PoseView {
+                        body_yaw: l.body_yaw,
+                        head_turn: e.yaw - l.body_yaw,
+                        pitch: e.pitch,
+                        limb_phase: l.limb_phase,
+                        limb_amount: l.limb_amount,
+                        hurt: l.hurt_time.clamp(0, 255) as u8,
+                        death: (l.health <= 0).then_some(l.death_time.clamp(0, 255) as u8),
+                        health: l.health.clamp(0, 255) as u8,
+                        flags: l.flags,
+                        burning: e.fire > 0,
+                        partial: 0.5,
+                        shown: (l.previous_shown, l.shown),
+                    }),
+                })
+            })
+            .collect();
+        host.frame(Some(drawn), 0.05, true);
+        let mut composite = crate::modding::mod_world::WorldComposite::default();
+        host.compose_world(&mut composite);
+        most_drawn = most_drawn.max(composite.vertices.len());
+    }
+    println!("the most corners drawn in the world in a frame: {most_drawn}");
+    let log = host.log(400);
+    for line in &log {
+        println!("{line}");
+    }
+    let creatures = world
+        .entities
+        .values()
+        .filter_map(|e| e.living())
+        .filter(|l| matches!(l.species, crate::world_mobs::Species::Mod(_)))
+        .count();
+    println!(
+        "after {ticks} ticks: {creatures} creatures of the mod's, the slowest turn {slowest:?}, the player at {:?} in dimension {}",
+        world.player.feet, world.player.dimension
+    );
+    let wrong: Vec<&String> = log
+        .iter()
+        .filter(|line| {
+            let line = line.to_lowercase();
+            line.contains("error") || line.contains("stopped") || line.contains("time limit")
+        })
+        .collect();
+    assert!(wrong.is_empty(), "the mod logged errors: {wrong:#?}");
+    drop(host);
+    drop(world);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// A mod's kind of creature walks up as high a step as its kind says (Entity.stepHeight):
+/// one of a whole block walks over a block in its way, and one of Beta's half is stopped.
+#[test]
+fn a_mods_creature_steps_as_high_as_its_kind_says() -> Result<()> {
+    use crate::content::{Content, Installing, MobKind};
+    use crate::modding::mod_live::{CreatureChange, LiveWorld};
+    let mut content = Content::default();
+    for (name, step) in [("steps:high", 1.), ("steps:low", 0.5)] {
+        content.mobs.insert(
+            name.into(),
+            MobKind {
+                name: name.into(),
+                owner: "steps".into(),
+                step,
+                ..MobKind::default()
+            },
+        );
+    }
+    let _installed = Installing::new(content);
+    let root = std::env::temp_dir().join(format!("oxide-steps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&root.join("world"), "Test", "173", 2, &cancel)?;
+    let mut inventory = Inventory::default();
+    // A floor with a wall one block high across it, four blocks south.
+    let base = world.player.feet.floor().as_ivec3() + IVec3::new(0, 8, 0);
+    for x in -4..=4 {
+        for z in -4..=12 {
+            for y in -2..=5 {
+                let id = if y < 0 || (y == 0 && z == 4) {
+                    block::STONE
+                } else {
+                    0
+                };
+                world.set_block(base + IVec3::new(x, y, z), id, 0);
+            }
+        }
+    }
+    let mut spawn = |name: &str, x: f64| {
+        Live {
+            world: &mut world,
+            inventory: &mut inventory,
+        }
+        .spawn_creature(name, base.as_dvec3() + DVec3::new(x, 0., 0.5), 0., None)
+        .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (high, low) = (spawn("steps:high", -1.5), spawn("steps:low", 2.5));
+    for _ in 0..80 {
+        for id in [high, low] {
+            let walk = CreatureChange {
+                forward: Some(1.),
+                yaw: Some(0.),
+                ..CreatureChange::default()
+            };
+            Live {
+                world: &mut world,
+                inventory: &mut inventory,
+            }
+            .change_creature(id, walk);
+        }
+        world.tick()?;
+    }
+    let wall = f64::from(base.z) + 4.;
+    let (high, low) = (world.entities[&high].position, world.entities[&low].position);
+    assert!(high.z > wall + 1., "the high stepper was stopped: {high}");
+    assert!(low.z < wall, "the low stepper got over: {low}");
+    drop(world);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

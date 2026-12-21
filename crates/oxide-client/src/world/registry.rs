@@ -152,6 +152,19 @@ pub fn explosion_resistance(id: u8) -> f32 {
 pub fn harvest(tool: u16, id: u8) -> bool {
     block(id).is_some_and(|b| b.harvest_by_hand || tool_on(tool, id).is_some_and(|t| t.1))
 }
+/// How many times as fast the player digs: what a mod makes of it in singleplayer
+/// (`oxide.player.set_movement`), 1 otherwise. Kept as the bits of an f32.
+static DIG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+pub fn set_dig(factor: f32) {
+    let factor = if factor.is_finite() {
+        factor.clamp(0., 10.)
+    } else {
+        1.
+    };
+    DIG.store(factor.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
     let Some(b) = block(id) else {
         return 0.;
@@ -163,6 +176,7 @@ pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
         return 1. / b.hardness / 100.;
     }
     let mut speed = tool_on(tool, id).map_or(1., |t| t.0);
+    speed *= f32::from_bits(DIG.load(std::sync::atomic::Ordering::Relaxed));
     if in_water {
         speed /= 5.;
     }

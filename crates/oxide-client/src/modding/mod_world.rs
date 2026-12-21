@@ -9,11 +9,13 @@ use glam::{DVec3, Vec3};
 
 use super::{
     mod_events::CameraView,
-    mod_ui::{self, Image, MAX_BATCHES, MAX_VERTICES, Material, Source},
+    mod_ui::{self, Image, MAX_BATCHES, Material, Source},
 };
 
 /// How far from the eye a mod may draw: past the furthest land.
 const REACH: f64 = 4096.;
+/// The corners a mod may draw in the world in one frame: a herd of its creatures and more.
+pub const MAX_WORLD_VERTICES: usize = 80_000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -131,7 +133,9 @@ impl WorldList {
             .batches
             .last()
             .is_some_and(|batch| batch.material == material && batch.pass == pass);
-        if self.vertices.len() + 4 > MAX_VERTICES || !fits && self.batches.len() >= MAX_BATCHES {
+        if self.vertices.len() + 4 > MAX_WORLD_VERTICES
+            || !fits && self.batches.len() >= MAX_BATCHES
+        {
             self.overflowed = true;
             return;
         }
@@ -376,13 +380,20 @@ impl WorldList {
         }
     }
 
-    /// A model standing at `foot`, turned and sized by `place`.
-    pub fn model(&mut self, model: &StillModel, foot: DVec3, place: glam::Mat3, look: Look) {
-        for (corners, shade) in &model.faces {
+    /// A model's faces wearing `image`, standing at `foot`, turned and sized by `place`.
+    pub fn faces(
+        &mut self,
+        image: Image,
+        faces: &[Face],
+        foot: DVec3,
+        place: glam::Mat3,
+        look: Look,
+    ) {
+        for (corners, shade) in faces {
             let dim = |shift: u32| ((look.rgb >> shift & 255) as f32 * shade).min(255.) as u32;
             self.quad(
-                Source::Texture(model.image.texture),
-                model.image.linear,
+                Source::Texture(image.texture),
+                image.linear,
                 corners.map(|(at, uv)| (foot + (place * at).as_dvec3(), uv)),
                 Look {
                     rgb: dim(16) << 16 | dim(8) << 8 | dim(0),
