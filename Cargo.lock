@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-client"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-modkit"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "mlua",
