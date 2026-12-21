@@ -708,7 +708,7 @@ pub const API: &[Entry] = &[
         "mods.call",
         "(id: string, name: string, ...any) -> ...any",
         "",
-        "Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 2 ms at most, and that time is the caller's too. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`.",
+        "Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 8 ms at most, and that time is the caller's too. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`.",
     ),
     entry(
         "blocks.add",

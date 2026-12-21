@@ -34,8 +34,8 @@ const TICK: f64 = 0.05;
 /// The tests run many at once on every core, and a test's thread can be kept waiting longer
 /// than a mod may run: there the limits are wide, so that only a runaway script meets them.
 /// What the limits do is tested with limits of the tests' own (`mod_api/tests.rs`).
-const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2 });
-const BATCH_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 4 });
+const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 8 });
+const BATCH_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 8 });
 const LOAD_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 2000 } else { 250 });
 const SHUTDOWN_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 50 });
 /// This many failed callbacks in this long stop a mod.
