@@ -298,27 +298,44 @@ impl App {
         let size = window.inner_size();
         self.window_size = (size.width, size.height);
         self.surface_sized = size.width > 0 && size.height > 0;
-        let open = |backend| {
-            pollster::block_on(Renderer::new_for_window(
-                window.clone(),
-                &self.mesh,
-                &self.atlas,
-                (size.width.max(1), size.height.max(1)),
-                backend,
-                self.gui.options.prefer_integrated_gpu,
-                self.options.graphics_backend == Some(settings::GraphicsBackend::Vulkan),
-            ))
+        // A renderer that panics while it starts (a driver that fails in a way wgpu does not
+        // turn into an error, or wgpu's handler on a validation error) could not open: it
+        // is not the end of the game.
+        let panicked = std::cell::Cell::new(false);
+        let open = |backend: settings::GraphicsBackend| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pollster::block_on(Renderer::new_for_window(
+                    window.clone(),
+                    &self.mesh,
+                    &self.atlas,
+                    (size.width.max(1), size.height.max(1)),
+                    backend,
+                    self.gui.options.prefer_integrated_gpu,
+                    self.options.graphics_backend == Some(settings::GraphicsBackend::Vulkan),
+                ))
+            }))
+            .unwrap_or_else(|panic| {
+                panicked.set(true);
+                let message = (panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                Err(anyhow::anyhow!(
+                    "the {} renderer panicked while starting: {message}",
+                    backend.label()
+                ))
+            })
         };
         let backend = self.options.effective_graphics_backend(&self.gui.options);
         let renderer = match open(backend) {
             // A saved choice that cannot open must not keep the game from
-            // starting; --graphics-backend still fails loudly.
+            // starting; --graphics-backend still fails loudly. Auto is tried again after
+            // a panic: one in Vulkan leaves its startup marker set, so Auto skips Vulkan.
             Err(error)
                 if self.options.graphics_backend.is_none()
-                    && backend != settings::GraphicsBackend::Auto =>
+                    && (backend != settings::GraphicsBackend::Auto || panicked.get()) =>
             {
                 eprintln!(
-                    "Saved renderer {} failed, using Auto: {error:#}",
+                    "Renderer {} failed to start, trying Auto: {error:#}",
                     backend.label()
                 );
                 self.gui.options.graphics_backend = settings::GraphicsBackend::Auto;
