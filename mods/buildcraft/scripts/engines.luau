@@ -635,8 +635,9 @@ function engines.start()
 			local before = engine.energy
 			update(engine, time)
 			if engine.part ~= 0 or engine.energy ~= before or engine.dirty or engine.output > 0 then
-				-- Kept now and then while it works, at once when it stops.
-				if engine.dirty or engine.part == 0 or time % 20 == 0 then
+				-- Kept now and then while it works, at once when it stops; engines that work
+				-- together are not all kept on the same tick.
+				if engine.dirty or engine.part == 0 or (time + engine.x + engine.z) % 20 == 0 then
 					save(engine)
 				end
 			end

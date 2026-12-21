@@ -4866,12 +4866,33 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     // front, and as much power in it as it holds, so that it frames its box and digs.
     let quarry = base + IVec3::new(0, 0, 7);
     place(&mut world, quarry, QUARRY, 0);
-    world.set_block(quarry - IVec3::Z, block::CHEST, 0);
+    // What it digs goes by a cobblestone pipe into the chest.
+    place(&mut world, quarry - IVec3::Z, ITEM_PIPE, 1);
+    world.set_block(quarry - IVec3::Z * 2, block::CHEST, 0);
     turn(&mut world, &mut host, &mut inventory);
     seed(&mut world, quarry, serde_json::json!({ "stored": 15000 }));
     turn(&mut world, &mut host, &mut inventory);
     steam_engine(&mut world, &mut host, &mut inventory, quarry - IVec3::X);
     steam_engine(&mut world, &mut host, &mut inventory, quarry + IVec3::X);
+
+    // A second quarry, empty, fed only through kinesis pipes: four steam engines, each
+    // giving into a wooden kinesis pipe over a golden line that runs into the quarry.
+    let fed = base + IVec3::new(16, 12, -16);
+    place(&mut world, fed, QUARRY, 0);
+    for n in 1..=7 {
+        place(&mut world, fed - IVec3::X * n, POWER_PIPE, 4);
+    }
+    let mut fed_engines = Vec::new();
+    for n in [1, 3, 5, 7] {
+        let pipe = fed - IVec3::X * n + IVec3::Y;
+        place(&mut world, pipe, POWER_PIPE, 0);
+        world.set_block(pipe - IVec3::Z - IVec3::Y * 2, block::STONE, 0);
+        fed_engines.push(pipe - IVec3::Z);
+    }
+    turn(&mut world, &mut host, &mut inventory);
+    for at in fed_engines {
+        steam_engine(&mut world, &mut host, &mut inventory, at);
+    }
 
     // Redstone engines powered each a way (TileEngine.checkRedstonePower takes any), each
     // put down before the wooden pipe north of it: it turns to the pipe once there.
@@ -5017,7 +5038,11 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     }
     assert_eq!(frames, 92, "{:#?}", host.log(40));
     // It has dug: what it dug is in the chest, and its data says it framed its box.
-    let quarried = items_in(&mut world, quarry - IVec3::Z, u16::from(block::COBBLESTONE));
+    let quarried = items_in(
+        &mut world,
+        quarry - IVec3::Z * 2,
+        u16::from(block::COBBLESTONE),
+    );
     assert!(
         quarried >= 1,
         "the quarry dug {quarried}: {:#?}",
@@ -5029,6 +5054,14 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
         .expect("the quarry")
         .data;
     assert_eq!(saved["built"].as_bool(), Some(true), "{saved}");
+    // The kinesis-fed quarry has framed some of its box with what came down the pipes.
+    let fed_frames = (-6..=6)
+        .flat_map(|x| (0..=4).flat_map(move |y| (1..=11).map(move |z| IVec3::new(x, y, z))))
+        .filter(|&o| world.terrain.block(fed + o) == FRAME)
+        .count();
+    let fed_saved = &world.mod_tiles[&tile_key(fed)].data;
+    println!("fed quarry: {fed_frames} frames, {fed_saved}");
+    assert!(fed_frames >= 10, "{fed_frames} frames: {fed_saved}");
     // The workbench made a crafting table of a plank from each stack, and waits for a pipe
     // to take it before it makes the next.
     let saved = &world

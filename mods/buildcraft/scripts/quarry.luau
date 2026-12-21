@@ -45,6 +45,19 @@ export type Quarry = {
 	trajectory: number,
 	visits: { { number } },
 	dirty: boolean,
+	-- Its builder (EntityRobot) while it frames its box: where it floats and is going, where
+	-- it was the tick before, and the piece its laser is on while it has the power to build.
+	robot: Robot?,
+}
+
+export type Robot = {
+	at: { number },
+	before: { number },
+	dest: { number },
+	speed: { number },
+	laser: { number }?,
+	-- Ticks since it last built, so the laser stays on between steps.
+	idle: number,
 }
 
 local loaded: { [string]: Quarry } = {}
@@ -148,7 +161,10 @@ end
 local function make_plan(q: Quarry)
 	local box = q.box
 	local clear, frames = {}, {}
+	-- Each block read once (the box is 605 of them): what is in the way top down, and the
+	-- frame's places, gathered top down and then turned bottom up.
 	for y = box[5], box[2], -1 do
+		local layer = {}
 		for x = box[1], box[4] do
 			for z = box[3], box[6] do
 				local id = oxide.world.block(x, y, z)
@@ -156,21 +172,18 @@ local function make_plan(q: Quarry)
 				if not (frame and id == B.FRAME) and not soft(id) and changeable(id) then
 					table.insert(clear, { x, y, z, false })
 				end
-			end
-		end
-	end
-	for y = box[2], box[5] do
-		for x = box[1], box[4] do
-			for z = box[3], box[6] do
-				if is_frame_place(box, x, y, z) and oxide.world.block(x, y, z) ~= B.FRAME then
-					table.insert(frames, { x, y, z, true })
+				if frame and id ~= B.FRAME then
+					table.insert(layer, { x, y, z, true })
 				end
 			end
 		end
+		table.insert(frames, 1, layer)
 	end
 	q.plan = clear
-	for _, step in frames do
-		table.insert(q.plan, step)
+	for _, layer in frames do
+		for _, step in layer do
+			table.insert(q.plan, step)
+		end
 	end
 end
 
@@ -230,6 +243,52 @@ local function take_block(q: Quarry, x: number, y: number, z: number)
 	end
 end
 
+-- EntityRobot.getNewDestination: a soft place in the 3 by 3 by 3 round where it was going,
+-- inside its box grown by one; then setDestination, at a 75th of the way a tick (the laser's
+-- power, which hastens it, is taken as at its usual 1).
+local function robot_move(q: Quarry, robot: Robot)
+	local at, dest = robot.at, robot.dest
+	robot.before = { at[1], at[2], at[3] }
+	for n = 1, 3 do
+		at[n] += robot.speed[n]
+	end
+	local dx, dy, dz = at[1] - dest[1], at[2] - dest[2], at[3] - dest[3]
+	if dx * dx + dy * dy + dz * dz > 0.04 then
+		return
+	end
+	local box = q.box
+	local found = {}
+	for x = dest[1] - 1, dest[1] + 1 do
+		for y = dest[2] - 1, dest[2] + 1 do
+			for z = dest[3] - 1, dest[3] + 1 do
+				local inside = x >= box[1] - 1 and x <= box[4] + 1 and y >= box[2] - 1 and y <= box[5] + 1
+					and z >= box[3] - 1 and z <= box[6] + 1
+				if inside and soft(oxide.world.block(x, y, z)) then
+					table.insert(found, { x, y, z })
+				end
+			end
+		end
+	end
+	if #found > 0 then
+		robot.dest = found[math.random(#found)]
+		for n = 1, 3 do
+			robot.speed[n] = (robot.dest[n] - at[n]) / 75 * 1.5
+		end
+	end
+end
+
+-- EntityRobot(world, box): at the middle of the box.
+local function make_robot(box: { number }): Robot
+	local middle = { math.floor((box[1] + box[4] + 1) / 2), math.floor((box[2] + box[5] + 1) / 2), math.floor((box[3] + box[6] + 1) / 2) }
+	return {
+		at = { middle[1], middle[2], middle[3] },
+		before = { middle[1], middle[2], middle[3] },
+		dest = middle,
+		speed = { 0, 0, 0 },
+		idle = 0,
+	}
+end
+
 -- TileQuarry.buildFrame: 25 MJ a step of the builder's.
 local function build(q: Quarry)
 	if #q.plan == 0 then
@@ -246,6 +305,11 @@ local function build(q: Quarry)
 		return
 	end
 	local step = table.remove(q.plan, 1) :: { any }
+	-- EntityRobot.updateLaser: on the piece it builds.
+	if q.robot then
+		q.robot.laser = { step[1], step[2], step[3] }
+		q.robot.idle = 0
+	end
 	local x, y, z, frame = step[1], step[2], step[3], step[4]
 	if frame then
 		local id = oxide.world.block(x, y, z)
@@ -428,7 +492,19 @@ local function update(q: Quarry)
 	if not q.built then
 		-- PowerHandler.configure for building: 50 to 100 at once, 25 to work.
 		q.handler.min, q.handler.max, q.handler.activation = 50, 100, FRAME_COST
+		local robot = q.robot or make_robot(q.box)
+		q.robot = robot
+		robot_move(q, robot)
+		robot.idle += 1
+		-- Its laser goes out when it has nothing to build (EntityLaser.hide).
+		if robot.idle > 20 then
+			robot.laser = nil
+		end
 		build(q)
+		if q.built then
+			-- TileQuarry: the builder is done, and goes.
+			q.robot = nil
+		end
 		return
 	end
 	-- And for digging: 100 to 500 at once, 64 to work.

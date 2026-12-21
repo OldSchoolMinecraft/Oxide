@@ -138,19 +138,6 @@ function powerpipes.request(pipe: any, net: Net, from: number, amount: number, t
 	state.next_query[from] += math.floor(amount)
 end
 
--- A machine beside the pipe that takes power from pipes (getReceiverOnSide).
-local function machine_on(pipe: any, net: Net, side: number): power.Receiver?
-	if not net.joined(pipe, side) or net.pipe(pipe, side) then
-		return nil
-	end
-	local d = SIDES[side]
-	local found = power.at(pipe.x + d[1], pipe.y + d[2], pipe.z + d[3])
-	if found and found.machine and not found.pipe then
-		return found
-	end
-	return nil
-end
-
 -- PipePowerWood.updateEntity: what it holds goes into its pipe, by the sides it came from.
 local function wood_update(pipe: any, net: Net, time: number)
 	local state = pipe.power :: State
@@ -203,7 +190,7 @@ local function wood_update(pipe: any, net: Net, time: number)
 	end
 end
 
--- PipeTransportPower.updateEntity.
+-- PipeTransportPower.updateEntity. What is beside it is looked up once a side for the tick.
 function powerpipes.tick(pipe: any, net: Net, time: number)
 	local state = pipe.power :: State
 	if pipe.kind == WOOD then
@@ -214,29 +201,46 @@ function powerpipes.tick(pipe: any, net: Net, time: number)
 	if pipe.kind == IRON then
 		state.max = powerpipes.MODES[state.mode]
 	end
+	local others: { [number]: any } = {}
+	local machines: { [number]: power.Receiver } = {}
+	for side = 0, 5 do
+		if net.joined(pipe, side) then
+			local other = net.pipe(pipe, side)
+			if other then
+				others[side] = other
+			else
+				local d = SIDES[side]
+				local found = power.at(pipe.x + d[1], pipe.y + d[2], pipe.z + d[3])
+				if found and found.machine and not found.pipe then
+					machines[side] = found
+				end
+			end
+		end
+	end
 	local previous = state.display
 	local display = zeros()
+	local internal, query = state.internal, state.query
 	for i = 0, 5 do
-		if state.internal[i] > 0 then
+		if internal[i] > 0 then
 			local total = 0
 			for j = 0, 5 do
-				if j ~= i and state.query[j] > 0 and (net.pipe(pipe, j) or machine_on(pipe, net, j)) then
-					total += state.query[j]
+				if j ~= i and query[j] > 0 and (others[j] or machines[j]) then
+					total += query[j]
 				end
 			end
 			for j = 0, 5 do
-				if j ~= i and state.query[j] > 0 then
+				if j ~= i and query[j] > 0 then
 					local watts = 0
-					local machine = machine_on(pipe, net, j)
-					local other = net.pipe(pipe, j)
+					local machine = machines[j]
+					local other = others[j]
 					if machine and machine.request() > 0 then
-						watts = state.internal[i] / total * state.query[j]
+						watts = internal[i] / total * query[j]
 						watts = machine.receive(watts, true)
-						state.internal[i] -= watts
+						internal[i] -= watts
 					elseif other then
-						watts = state.internal[i] / total * state.query[j]
+						watts = internal[i] / total * query[j]
 						watts = powerpipes.receive(other, opposite(j), watts, time)
-						state.internal[i] -= watts
+						internal[i] -= watts
 					end
 					display[j] += watts
 					display[i] += watts
@@ -253,28 +257,20 @@ function powerpipes.tick(pipe: any, net: Net, time: number)
 	state.overload += if highest > state.max * 0.95 then 1 else -1
 	state.overload = math.clamp(state.overload, 0, OVERLOAD_TICKS)
 	-- Machines beside it ask; the pipe asks the pipes beside it for what is asked of it.
-	for k = 0, 5 do
-		local machine = machine_on(pipe, net, k)
-		if machine then
-			local request = machine.request()
-			if request > 0 then
-				powerpipes.request(pipe, net, k, request, time)
-			end
+	for k, machine in machines do
+		local request = machine.request()
+		if request > 0 then
+			powerpipes.request(pipe, net, k, request, time)
 		end
 	end
-	for l = 0, 5 do
-		local query = 0
-		for m = 0, 5 do
-			if m ~= l then
-				query += state.query[m]
-			end
-		end
-		query = math.min(query, state.max)
-		if query ~= 0 then
-			local other = net.pipe(pipe, l)
-			if other then
-				powerpipes.request(other, net, opposite(l), query, time)
-			end
+	local asked = 0
+	for m = 0, 5 do
+		asked += state.query[m]
+	end
+	for l, other in others do
+		local wanted = math.min(asked - state.query[l], state.max)
+		if wanted ~= 0 then
+			powerpipes.request(other, net, opposite(l), wanted, time)
 		end
 	end
 end

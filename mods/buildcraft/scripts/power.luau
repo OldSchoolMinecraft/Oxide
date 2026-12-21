@@ -34,6 +34,9 @@ export type Receiver = {
 }
 
 local finders: { (x: number, y: number, z: number) -> Receiver? } = {}
+-- What `power.at` found, by x, y and z (false for nothing), until a tile comes or goes:
+-- engines and kinesis pipes ask after the same places every tick.
+local found: { [number]: { [number]: { [number]: Receiver | false } } } = {}
 local emitters: { (x: number, y: number, z: number, side: number) -> boolean } = {}
 
 -- PowerHandler.configure, with configurePowerPerdition's loss a tick.
@@ -84,11 +87,12 @@ function power.request(handler: Handler): number
 	return math.max(math.min(handler.max, handler.capacity - handler.stored), 0)
 end
 
--- An engine's or pipe's receptor for a machine's handler.
+-- An engine's or pipe's receptor for a machine's handler. Its least and most are read from
+-- the handler when asked, as a machine (the quarry) may change them while the receptor is
+-- kept (`power.at`).
+local LIMITS = { min = true, max = true }
 function power.receiver(handler: Handler): Receiver
-	return {
-		min = handler.min,
-		max = handler.max,
+	local receiver = {
 		pipe = false,
 		machine = true,
 		receive = function(energy: number, from_pipe: boolean?): number
@@ -98,6 +102,12 @@ function power.receiver(handler: Handler): Receiver
 			return power.request(handler)
 		end,
 	}
+	setmetatable(receiver, {
+		__index = function(_, name: string): number?
+			return if LIMITS[name] then (handler :: any)[name] else nil
+		end,
+	})
+	return receiver :: any
 end
 
 -- Has a part of the mod answer for the receptors at a place.
@@ -113,13 +123,45 @@ end
 
 -- The receptor at a place, if one is there.
 function power.at(x: number, y: number, z: number): Receiver?
+	local by_y = found[x]
+	local by_z = by_y and by_y[y]
+	local known = by_z and by_z[z]
+	if known ~= nil then
+		return known or nil
+	end
+	local receiver: Receiver? = nil
 	for _, find in finders do
-		local found = find(x, y, z)
-		if found then
-			return found
+		receiver = find(x, y, z)
+		if receiver then
+			break
 		end
 	end
-	return nil
+	if not by_y then
+		by_y = {}
+		found[x] = by_y
+	end
+	if not by_z then
+		by_z = {}
+		;(by_y :: any)[y] = by_z
+	end
+	;(by_z :: any)[z] = receiver or false
+	return receiver
+end
+
+-- Forgets what `power.at` found: when a tile comes or goes, and every five seconds besides.
+function power.forget()
+	found = {}
+end
+
+function power.start()
+	for _, name in { "tile_loaded", "tile_unloaded", "tile_removed", "block_placed" } do
+		oxide.events.on(name, power.forget)
+	end
+	oxide.events.on("world_tick", function(time)
+		if time % 100 == 0 then
+			power.forget()
+		end
+	end)
 end
 
 -- Whether what is at a place gives power out of `side`.

@@ -104,9 +104,13 @@ on macOS), so that `mods/local/buildcraft/mod.json` exists. Or try it without in
 - **Pipe wires** (red, blue, green and yellow): use a pipe with one to lay it on; lit
   wires carry a signal along their pipes to the gates on them.
 - **Quarry**: frames the 11 by 5 by 11 box behind it, clearing what is in the way, 25 MJ a
-  frame, then digs every block inside it down to bedrock with its arm, 64 MJ a block. What
-  it digs goes into a chest beside it, else a pipe, else out. Breaking it takes its frame
-  away; the wrench has it build the frame again.
+  frame, its builder robot lasering each piece in, then digs every block inside it down to
+  bedrock with its arm, 64 MJ a block. What it digs goes into a chest beside it, else a
+  pipe, else out. Breaking it takes its frame away; the wrench has it build the frame
+  again. It loses 2 MJ a tick, as in BuildCraft: redstone engines (0.05 MJ a tick each)
+  cannot run it; steam or combustion engines can. Engines give only to a wooden kinesis
+  pipe or a machine they face, so each engine needs its own wooden kinesis pipe into the
+  line.
 - **Auto workbench**: set its grid on its screen; it crafts what the grid makes from what
   pipes bring in, one every 256 ticks' work, and pipes draw what it made. A click on what
   the grid would make lets it use the last of each stack.
@@ -145,8 +149,7 @@ and structure pipes; oil springs as blocks of their own.
   diamond and gold, the emzuli pipe of a lapis block and gold, the quartz pipe of
   glowstone; glowstone dust stands for the ender pearl in the pulsating chipset, and iron
   ingots for iron bars in the flood gate.
-- The quarry's builder is not drawn as a robot: the box's outline shows while it frames.
-  Its box is always the default one; no landmarks.
+- The quarry's box is always the default one; no landmarks.
 - Wires and gates are drawn simply, as a plate on the pipe's open sides and a thin line
   for each wire.
 - A mod's screen is not a container: on the pipes', engines' and machines' screens a click

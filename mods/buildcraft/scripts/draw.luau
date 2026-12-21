@@ -260,6 +260,19 @@ local function quarry_arm(w: any, q: quarry.Quarry, partial: number)
 		if q.digging then
 			w:box(box[1] + 0.5, box[2] + 0.5, box[3] + 0.5, box[4] + 0.5, box[5] + 0.5, box[6] + 0.5, { edges = true, color = 0xFFD200, width = 0.06 })
 		end
+		local robot = q.robot
+		if robot then
+			-- RenderRobot: an eight-pixel cube of robot.png, unlit; and its EntityEnergyLaser.
+			local x = robot.before[1] + (robot.at[1] - robot.before[1]) * partial
+			local y = robot.before[2] + (robot.at[2] - robot.before[2]) * partial
+			local z = robot.before[3] + (robot.at[3] - robot.before[3]) * partial
+			local place: any = { x = x - 0.5, y = y - 0.5, z = z - 0.5, orientation = ids.UP }
+			model_box(w, images.robot, { 64, 32 }, place, { -4, -4, -4 }, { 8, 8, 8 }, 0, 0, 0, 1)
+			local laser = robot.laser
+			if laser then
+				w:line(x, y, z, laser[1] + 0.5, laser[2] + 0.5, laser[3] + 0.5, { color = 0xFF3030, width = 0.08, light = 1 })
+			end
+		end
 		return
 	end
 	local hx = q.before[1] + (q.head[1] - q.before[1]) * partial + 0.5
@@ -291,6 +304,7 @@ function draw.start()
 	images.drill = oxide.assets.image("blocks/blockDrillTexture.png")
 	images.drill_head = oxide.assets.image("blocks/blockDrillHeadTexture.png")
 	images.chamber = oxide.assets.image("models/chamber.png")
+	images.robot = oxide.assets.image("entities/robot.png")
 	images.trunks = {
 		[engines.BLUE] = oxide.assets.image("models/trunk_blue.png"),
 		[engines.GREEN] = oxide.assets.image("models/trunk_green.png"),
