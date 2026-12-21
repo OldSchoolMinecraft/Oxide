@@ -201,9 +201,35 @@ pub fn mod_item_boxes(id: u8, meta: u8) -> Option<&'static [crate::mesh::ShapeBo
     (!boxes.is_empty()).then_some(boxes)
 }
 
-/// A mod's block's item as a mesh of its boxes, in the block's own space, faces lit as an
-/// item's are; each face's tile the box's or the block's own.
-fn mod_item_mesh(id: u8, meta: u8, boxes: &[crate::mesh::ShapeBox]) -> Mesh {
+/// The boxes a stack is drawn as where a mod gave them: a mod's block's item, or a mod's
+/// item (`shape` in `oxide.items.add`, by damage up to 15).
+pub fn mod_stack_boxes(id: u16, damage: u16) -> Option<&'static [crate::mesh::ShapeBox]> {
+    if let Ok(block) = u8::try_from(id) {
+        return mod_item_boxes(block, damage as u8);
+    }
+    let shape = &crate::content::item(id)?.shape;
+    let boxes = match u8::try_from(damage) {
+        Ok(state) if state < 16 => shape.of(state),
+        _ => &shape.boxes,
+    };
+    (!boxes.is_empty()).then_some(boxes)
+}
+
+/// The tile, tint and mode of a face a box leaves as the stack's own: the block's, or the
+/// item's icon on the terrain atlas.
+pub fn mod_stack_face(id: u16, damage: u16, face: &crate::mesh::Face) -> (u16, [f32; 3], f32) {
+    match u8::try_from(id) {
+        Ok(block) => crate::mesh::material(block, damage as u8, face),
+        Err(_) => (
+            crate::content::item(id).map_or(0, |item| item.icon(damage)),
+            [1.; 3],
+            0.,
+        ),
+    }
+}
+
+/// A stack drawn as a mod's boxes, in the block's own space, faces lit as an item's are.
+fn mod_stack_mesh(id: u16, damage: u16, boxes: &[crate::mesh::ShapeBox]) -> Mesh {
     let mut mesh = Mesh::default();
     for part in boxes {
         let (low, high) = (Vec3::from_array(part.low), Vec3::from_array(part.high));
@@ -211,7 +237,7 @@ fn mod_item_mesh(id: u8, meta: u8, boxes: &[crate::mesh::ShapeBox]) -> Mesh {
             if part.tiles[side] == Some(crate::mesh::NO_FACE) {
                 continue;
             }
-            let (own, tint, mode) = crate::mesh::material(id, meta, face);
+            let (own, tint, mode) = mod_stack_face(id, damage, face);
             let tile = part.tiles[side].unwrap_or(own);
             let base = mesh.vertices.len() as u32;
             for corner in face.corners {
@@ -235,19 +261,47 @@ fn mod_item_mesh(id: u8, meta: u8, boxes: &[crate::mesh::ShapeBox]) -> Mesh {
     mesh
 }
 
+/// A mod's stack drawn as its boxes, made again whenever the mods' content changes.
+pub fn mod_stack_shape(id: u16, damage: u16) -> Option<&'static Mesh> {
+    mod_stack_boxes(id, damage)?;
+    // By id and damage, damage past 15 as 16.
+    static MESHES: crate::content::Table<std::collections::HashMap<(u16, u16), Mesh>> =
+        crate::content::Table::new();
+    let meshes = MESHES.get(|| {
+        let items = crate::content::current()
+            .into_iter()
+            .flat_map(|content| content.items.keys().copied());
+        (1..256_u16)
+            .chain(items)
+            .flat_map(|id| (0..=16_u16).map(move |damage| (id, damage)))
+            .filter_map(|(id, damage)| {
+                let boxes = mod_stack_boxes(id, damage)?;
+                Some(((id, damage), mod_stack_mesh(id, damage, boxes)))
+            })
+            .collect()
+    });
+    meshes.get(&(id, damage.min(16)))
+}
+
+/// Whether a stack is drawn as a block is, in three dimensions.
+pub fn stack_in_3d(id: u16, damage: u16) -> bool {
+    match u8::try_from(id) {
+        Ok(block) => item_in_3d(block),
+        Err(_) => mod_stack_boxes(id, damage).is_some(),
+    }
+}
+
+/// The mesh a stack drawn in three dimensions has, where it is not a plain cube.
+pub fn stack_shape(id: u16, damage: u16) -> Option<&'static Mesh> {
+    match u8::try_from(id) {
+        Ok(block) => inventory_shape(block, damage as u8),
+        Err(_) => mod_stack_shape(id, damage),
+    }
+}
+
 pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
     if mod_item_boxes(id, meta).is_some() {
-        // Made again whenever the mods' content changes.
-        static ITEMS: crate::content::Table<Vec<Option<Mesh>>> = crate::content::Table::new();
-        let items = ITEMS.get(|| {
-            (0..4096_usize)
-                .map(|n| {
-                    let (id, meta) = ((n / 16) as u8, (n % 16) as u8);
-                    mod_item_boxes(id, meta).map(|boxes| mod_item_mesh(id, meta, boxes))
-                })
-                .collect()
-        });
-        return items[usize::from(id) * 16 + usize::from(meta & 15)].as_ref();
+        return mod_stack_shape(u16::from(id), u16::from(meta & 15));
     }
     if inventory_bounds(id).is_some() {
         // One for each damage value, which picks a slab's texture.

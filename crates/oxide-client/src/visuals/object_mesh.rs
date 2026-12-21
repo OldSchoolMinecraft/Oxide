@@ -568,7 +568,8 @@ pub fn append_entity(
                 _ => *count,
             };
             let block_id = *id as u8;
-            let is_3d = *id < 256 && crate::special_blocks::item_in_3d(block_id);
+            // A block's item, or a mod's item it gave boxes.
+            let is_3d = crate::special_blocks::stack_in_3d(*id as u16, *damage as u16);
             // Release 1.12's RenderEntityItem, for the items Beta draws as flat sprites.
             let thick = !is_3d && items_3d();
             let copies = if thick {
@@ -650,9 +651,11 @@ pub fn append_entity(
                     };
                 }
                 if is_3d {
-                    let scale = if !crate::special_blocks::normal_render(block_id)
-                        && block_id != 44
-                        && !matches!(block_id, 29 | 33)
+                    // A mod's item drawn as boxes is no normal block either.
+                    let scale = if *id >= 256
+                        || !crate::special_blocks::normal_render(block_id)
+                            && block_id != 44
+                            && !matches!(block_id, 29 | 33)
                     {
                         0.5
                     } else {
@@ -662,7 +665,7 @@ pub fn append_entity(
                         * Mat4::from_rotation_y(age / 20. + entity.drop_phase)
                         * Mat4::from_scale(Vec3::splat(scale));
                     if let Some(shape) =
-                        crate::special_blocks::inventory_shape(block_id, *damage as u8)
+                        crate::special_blocks::stack_shape(*id as u16, *damage as u16)
                     {
                         let mut shape = shape.clone();
                         for v in &mut shape.vertices {

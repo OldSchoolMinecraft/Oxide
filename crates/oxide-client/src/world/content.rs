@@ -305,6 +305,9 @@ pub struct ItemKind {
     pub usable: bool,
     /// Held as a tool is, by its handle.
     pub handheld: bool,
+    /// The boxes it is drawn as, in a slot, in the hand, dropped and worn, as a block's are;
+    /// by damage where `states` has it. Flat as its icon where empty.
+    pub shape: crate::mesh::BlockShape,
 }
 
 impl Default for ItemKind {
@@ -325,6 +328,7 @@ impl Default for ItemKind {
             fuel: None,
             usable: false,
             handheld: false,
+            shape: crate::mesh::BlockShape::default(),
         }
     }
 }

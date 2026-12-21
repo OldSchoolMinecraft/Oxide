@@ -482,6 +482,23 @@ fn item(spec: &Table) -> mlua::Result<ItemKind> {
         fuel: count(spec, "fuel", 0., 32000.)?.map(|v| v as u16),
         usable: spec.get::<Option<bool>>("usable")?.unwrap_or(false),
         handheld: (spec.get::<Option<bool>>("handheld")?).unwrap_or(tool.is_some()),
+        shape: match spec.get::<Option<Table>>("shape")? {
+            None => crate::mesh::BlockShape::default(),
+            Some(table) => {
+                let shape = super::blocks::item_shape(&table)?;
+                // A face left out is drawn with the item's own tile: only a tile of the
+                // terrain atlas can be.
+                let bare = (shape.boxes.iter())
+                    .chain(shape.states.values().flatten())
+                    .any(|part| part.tiles.contains(&None));
+                if bare && !atlas {
+                    return fail(
+                        "an item's shape takes its faces' tiles from the terrain atlas: give it `tile`, or each box a tile",
+                    );
+                }
+                shape
+            }
+        },
     })
 }
 

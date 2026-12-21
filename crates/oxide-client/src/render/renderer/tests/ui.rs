@@ -3098,6 +3098,13 @@ fn a_mods_modelled_blocks_as_items() -> Result<()> {
     drawing.paint(&mut atlas, None);
     drawing.set_item_tiles(host.take_item_tiles().unwrap_or_default());
     drawing.paint_items(&mut atlas);
+    // Its items drawn as boxes: the pipes.
+    let mut boxed: Vec<u16> = (content.items.iter())
+        .filter(|(_, item)| !item.shape.boxes.is_empty())
+        .map(|(&id, _)| id)
+        .collect();
+    boxed.sort_unstable();
+    anyhow::ensure!(boxed.len() >= 29, "only {} items with boxes", boxed.len());
     let _installed = crate::content::Installing::new(content);
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/mod-items");
@@ -3140,6 +3147,27 @@ fn a_mods_modelled_blocks_as_items() -> Result<()> {
     renderer
         .capture_image()?
         .save(dir.join("buildcraft-items.png"))?;
+    let mut builder = crate::hud::Builder {
+        mesh: Mesh::default(),
+        scale: 2.,
+        glyph_widths: &atlas.ui.glyph_widths,
+    };
+    builder.solid([0., 0., 320., 120.], [0.55; 3]);
+    for (i, id) in boxed.into_iter().enumerate() {
+        builder.item(
+            crate::inventory::ItemStack {
+                id,
+                count: 1,
+                damage: 0,
+            },
+            4. + (i % 15) as f32 * 20.,
+            4. + (i / 15) as f32 * 20.,
+        );
+    }
+    renderer.replace_ui(&builder.mesh, true);
+    renderer
+        .capture_image()?
+        .save(dir.join("buildcraft-pipe-items.png"))?;
     drop(host);
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

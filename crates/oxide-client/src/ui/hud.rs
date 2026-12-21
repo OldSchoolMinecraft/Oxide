@@ -1219,7 +1219,9 @@ impl Builder<'_> {
         }
     }
     pub fn item(&mut self, stack: ItemStack, x: f32, y: f32) {
-        if let Some(tile) = item_tile(stack) {
+        if let Some(boxes) = crate::special_blocks::mod_stack_boxes(stack.id, stack.damage) {
+            self.boxes_icon(stack, boxes, x, y);
+        } else if let Some(tile) = item_tile(stack) {
             self.sprite(
                 [x, y, 16., 16.],
                 [(tile % 16 * 16) as f32, (tile / 16 * 16) as f32, 16., 16.],
@@ -1282,45 +1284,17 @@ impl Builder<'_> {
                     ],
                     _ => &[[0., 0., 0., 1., 1., 1.]],
                 });
-            // A mod's block with boxes for its item is drawn as them, each face's tile the
-            // box's where it has one.
-            let parts: Vec<([f32; 6], [Option<u16>; 6])> =
-                match crate::special_blocks::mod_item_boxes(id, stack.damage as u8) {
-                    Some(boxes) => boxes
-                        .iter()
-                        .map(|part| {
-                            let [a, b, c] = part.low;
-                            let [d, e, f] = part.high;
-                            ([a, b, c, d, e, f], part.tiles)
-                        })
-                        .collect(),
-                    None => cuboids.iter().map(|bounds| (*bounds, [None; 6])).collect(),
-                };
-            let boxed = crate::special_blocks::mod_item_boxes(id, stack.damage as u8).is_some();
             let mut icon = Mesh::default();
-            // Each face's box, by its place in `parts`, and how far that box's middle is.
-            let mut face_box: Vec<f32> = Vec::new();
-            for (bounds, tiles) in &parts {
-                let middle = transform.transform_point3(
-                    (glam::Vec3::from_slice(&bounds[..3]) + glam::Vec3::from_slice(&bounds[3..]))
-                        / 2.,
-                );
+            for bounds in cuboids {
                 let min = glam::Vec3::from_slice(&bounds[..3]);
                 let max = glam::Vec3::from_slice(&bounds[3..]);
-                for side in [0, 2, 4] {
-                    let face = &mesh::FACES[side];
-                    if tiles[side] == Some(mesh::NO_FACE) {
-                        continue;
-                    }
+                for face in [&mesh::FACES[0], &mesh::FACES[2], &mesh::FACES[4]] {
                     let damage = if matches!(id, 29 | 33) {
                         1
                     } else {
                         stack.damage as u8
                     };
                     let (mut tile, tint, mode) = mesh::material(id, damage, face);
-                    if let Some(own) = tiles[side] {
-                        tile = own;
-                    }
                     if matches!(id, 29 | 33) && face.normal == glam::IVec3::Y {
                         // Reset full piston bounds before choosing the cap. The
                         // registry's world capture may retain extended bounds.
@@ -1382,34 +1356,90 @@ impl Builder<'_> {
                     }
                     icon.indices
                         .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-                    face_box.push(middle.z);
                 }
             }
-            // The GUI pass has no depth attachment. Paint cuboid faces far to near; a mod's
-            // boxes a box at a time, as a big face of one may reach nearer than a small box
-            // standing on it.
-            let mut faces: Vec<_> = (icon.indices.as_chunks::<6>().0.iter().copied())
-                .zip(face_box)
-                .collect();
-            faces.sort_by(|(a, a_box), (b, b_box)| {
+            // The GUI pass has no depth attachment. Paint cuboid faces far to near.
+            let mut faces: Vec<_> = icon.indices.as_chunks::<6>().0.to_vec();
+            faces.sort_by(|a, b| {
                 let depth = |f: &[u32; 6]| {
                     f.iter()
                         .map(|&i| icon.vertices[i as usize].position[2])
                         .sum::<f32>()
                 };
-                let by_box = if boxed {
-                    a_box.total_cmp(b_box)
-                } else {
-                    std::cmp::Ordering::Equal
-                };
-                by_box.then_with(|| depth(b).total_cmp(&depth(a)))
+                depth(b).total_cmp(&depth(a))
             });
-            let faces: Vec<_> = faces.into_iter().map(|(face, _)| face).collect();
             icon.indices = faces.into_iter().flatten().collect();
             self.mesh.append(icon);
         } else {
             self.text("?", x + 5., y + 4., [1.; 3]);
         }
+    }
+
+    /// A stack a mod gave boxes (a block's `item`, an item's `shape`), drawn as a block's
+    /// item is: the three faces seen of each box, each face's tile the box's or the
+    /// stack's own.
+    fn boxes_icon(&mut self, stack: ItemStack, boxes: &[mesh::ShapeBox], x: f32, y: f32) {
+        // RenderItem.drawItemIntoGui, as for a block.
+        let transform = glam::Mat4::from_translation(glam::Vec3::new(x + 8., y + 8., 7.))
+            * glam::Mat4::from_scale(glam::Vec3::new(10., 10., -10.))
+            * glam::Mat4::from_rotation_x(210_f32.to_radians())
+            * glam::Mat4::from_rotation_y((-45_f32).to_radians())
+            * glam::Mat4::from_translation(glam::Vec3::splat(-0.5));
+        let mut icon = Mesh::default();
+        // How far each face's box is: the GUI pass has no depth attachment, so the boxes
+        // are painted far to near, a box at a time, as a big face of one may reach nearer
+        // than a small box standing on it.
+        let mut face_box: Vec<f32> = Vec::new();
+        for part in boxes {
+            let (min, max) = (glam::Vec3::from(part.low), glam::Vec3::from(part.high));
+            let middle = transform.transform_point3((min + max) / 2.).z;
+            for side in [0, 2, 4] {
+                if part.tiles[side] == Some(mesh::NO_FACE) {
+                    continue;
+                }
+                let face = &mesh::FACES[side];
+                let (own, tint, mode) =
+                    crate::special_blocks::mod_stack_face(stack.id, stack.damage, face);
+                let tile = part.tiles[side].unwrap_or(own);
+                let light = gui_light(
+                    transform.transform_vector3(tessellator_normal(face.normal.as_vec3())),
+                );
+                let base = icon.vertices.len() as u32;
+                for corner in face.corners {
+                    let p = min + glam::Vec3::from_array(corner) * (max - min);
+                    let position = transform.transform_point3(p);
+                    icon.vertices.push(Vertex {
+                        #[cfg(debug_assertions)]
+                        prism: Default::default(),
+                        position_low: [0.; 3],
+                        position: [position.x * self.scale, position.y * self.scale, position.z],
+                        uv: mesh::face_uv(face.normal, p).map(|v| v.clamp(0., 1.)),
+                        tint,
+                        shade: light,
+                        mode,
+                        tile: u32::from(tile),
+                    });
+                }
+                icon.indices
+                    .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                face_box.push(middle);
+            }
+        }
+        let mut faces: Vec<_> = (icon.indices.as_chunks::<6>().0.iter().copied())
+            .zip(face_box)
+            .collect();
+        faces.sort_by(|(a, a_box), (b, b_box)| {
+            let depth = |f: &[u32; 6]| {
+                f.iter()
+                    .map(|&i| icon.vertices[i as usize].position[2])
+                    .sum::<f32>()
+            };
+            a_box
+                .total_cmp(b_box)
+                .then_with(|| depth(b).total_cmp(&depth(a)))
+        });
+        icon.indices = faces.into_iter().flat_map(|(face, _)| face).collect();
+        self.mesh.append(icon);
     }
 }
 

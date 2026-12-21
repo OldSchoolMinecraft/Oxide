@@ -24,7 +24,7 @@ pub fn rotates_in_first_person(id: u16) -> bool {
     flags(id).1
 }
 pub fn in_3d(stack: ItemStack) -> bool {
-    stack.id < 256 && crate::special_blocks::item_in_3d(stack.id as u8)
+    stack.id != 0 && crate::special_blocks::stack_in_3d(stack.id, stack.damage)
 }
 pub fn hand_transform(stack: ItemStack, player: bool) -> Mat4 {
     let t = |x, y, z| Mat4::from_translation(Vec3::new(x, y, z));
@@ -58,9 +58,7 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
         return;
     }
     if in_3d(stack) {
-        if let Some(shape) =
-            crate::special_blocks::inventory_shape(stack.id as u8, stack.damage as u8)
-        {
+        if let Some(shape) = crate::special_blocks::stack_shape(stack.id, stack.damage) {
             let mut shape = shape.clone();
             for v in &mut shape.vertices {
                 v.position = frame

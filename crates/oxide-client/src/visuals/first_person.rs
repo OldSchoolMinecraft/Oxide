@@ -138,10 +138,9 @@ impl FirstPerson {
                 } else {
                     Mat4::IDENTITY
                 };
-            if (1..256).contains(&stack.id) && crate::special_blocks::item_in_3d(stack.id as u8) {
+            if stack.id != 0 && crate::special_blocks::stack_in_3d(stack.id, stack.damage) {
                 let id = stack.id as u8;
-                if let Some(shape) = crate::special_blocks::inventory_shape(id, stack.damage as u8)
-                {
+                if let Some(shape) = crate::special_blocks::stack_shape(stack.id, stack.damage) {
                     let mut shape = shape.clone();
                     for v in &mut shape.vertices {
                         v.position = transform

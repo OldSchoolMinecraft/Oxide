@@ -203,6 +203,9 @@ local function gate_tile_name(kind: number, autarchic: boolean, lit: boolean): s
 end
 
 -- One pipe block, for a transport: its kinds' tiles, items and recipes.
+-- A pipe's item, and a pipe block's: a tube along its length.
+local PIPE_ITEM = { boxes = { { 0.25, 0, 0.25, 0.75, 1, 0.75 } } }
+
 local function add_block(block: number, transport: string)
 	local kinds = KINDS_OF[transport]
 	local names: { [number]: string } = {}
@@ -236,7 +239,8 @@ local function add_block(block: number, transport: string)
 		by_meta[kind] = standard
 		table.insert(drops, { metadata = kind, item = spec.item, damage = 0 })
 		local icon = if transport == "items" and kind == DIAMOND then tile("pipeItemsDiamond_item") else standard
-		oxide.items.add(spec.item, { name = spec.name, tile = icon, places = { block, kind } })
+		-- PipeItemRenderer: a tube end to end, of the pipe's picture for its item.
+		oxide.items.add(spec.item, { name = spec.name, tile = icon, places = { block, kind }, shape = PIPE_ITEM })
 		if spec.sides then
 			-- BuildCraftTransport.buildPipe: eight from a row of its material, glass between.
 			local sides = spec.sides :: { any }
@@ -265,7 +269,7 @@ local function add_block(block: number, transport: string)
 		lets_place = true,
 		redstone = true,
 		-- PipeItemRenderer: its item is a tube, end to end.
-		item = { boxes = { { 0.25, 0, 0.25, 0.75, 1, 0.75 } } },
+		item = PIPE_ITEM,
 	})
 	-- The wrench turns wooden and iron pipes, paints lapis ones and sets the iron kinesis
 	-- pipe's limit; nothing else is done with the click.

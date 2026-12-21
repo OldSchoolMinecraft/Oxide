@@ -38,7 +38,7 @@ fn what_a_script_adds_is_what_the_game_is_given() {
             tool = { kind = "pickaxe", speed = 6, level = 2 }, attack = 4,
         })
         oxide.items.add(401, { name = "Seeds", icon = 151, places = { 197, 3 }, food = 2, usable = true })
-        oxide.items.add(402, { name = "Pipe", tile = 300, tiles = { [1] = 301 } })
+        oxide.items.add(402, { name = "Pipe", tile = 300, tiles = { [1] = 301 }, shape = { boxes = { { 0.25, 0, 0.25, 0.75, 1, 0.75 } } } })
         oxide.items.claim(326, 89)
         oxide.items.claim(326, 89)
         oxide.recipes.add({ output = 400, shape = { "ZZZ", " Y ", " Y " }, key = { Z = 169, Y = { 280, 0 } } })
@@ -130,6 +130,13 @@ fn what_a_script_adds_is_what_the_game_is_given() {
     assert_eq!(engine.of(2).len(), 1);
     assert_eq!(engine.of(2)[0].tiles[2], Some(156));
     assert!(content.blocks[&169].item_shape.boxes.is_empty());
+    // The pipe is a tube; the pickaxe flat.
+    let pipe = &content.items[&402].shape;
+    assert_eq!(
+        (pipe.boxes.len(), pipe.boxes[0].low, pipe.boxes[0].tiles),
+        (1, [0.25, 0., 0.25], [None; 6])
+    );
+    assert!(content.items[&400].shape.boxes.is_empty());
     let pick = &content.items[&400];
     assert_eq!(
         (pick.max_stack, pick.max_damage, pick.attack),
@@ -241,6 +248,10 @@ fn what_a_script_gets_wrong_is_refused_with_the_reason() {
         (
             "oxide.items.add(400, { tile = 2, icons = { 3 } })",
             "has no `icons`",
+        ),
+        (
+            "oxide.items.add(400, { icon = 1, shape = { boxes = { { 0, 0, 0, 1, 1, 1 } } } })",
+            "from the terrain atlas",
         ),
         ("oxide.recipes.add({ output = 1 })", "a shape and a key"),
         (

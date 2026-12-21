@@ -231,7 +231,38 @@ fn a_mods_block_item_is_drawn_as_its_boxes() {
     };
     let mut content = Content::default();
     content.blocks.insert(198, engine);
+    // A pipe's item, a tube of its terrain tile; and a flat item beside it.
+    content.items.insert(
+        3000,
+        crate::content::ItemKind {
+            name: "Pipe".into(),
+            icon: 160,
+            atlas: true,
+            shape: BlockShape {
+                boxes: vec![ShapeBox {
+                    low: [0.25, 0., 0.25],
+                    high: [0.75, 1., 0.75],
+                    tiles: [None; 6],
+                }],
+                ..BlockShape::default()
+            },
+            ..crate::content::ItemKind::default()
+        },
+    );
+    content.items.insert(
+        3001,
+        crate::content::ItemKind {
+            name: "Gear".into(),
+            icon: 3,
+            ..crate::content::ItemKind::default()
+        },
+    );
     let _installed = Installing::new(content);
+    assert!(stack_in_3d(3000, 0) && !stack_in_3d(3001, 0));
+    let tube = stack_shape(3000, 7).expect("the tube");
+    assert_eq!(tube.vertices.len(), 6 * 4);
+    assert!(tube.vertices.iter().all(|v| v.tile == 160));
+    assert!(stack_shape(3001, 0).is_none());
     assert!(item_in_3d(198));
     // Six faces of the base, five of the trunk.
     let mesh = inventory_shape(198, 0).expect("its boxes");
