@@ -17,6 +17,8 @@ fn context<'a>(window: Option<(u8, u8, &'a [Option<ItemStack>])>) -> Context<'a>
 
 #[test]
 fn item_list_matches_hmi() {
+    // Beta's alone: no mod's content while it looks.
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let items = all_items();
     assert_eq!(items[0], stack(1, 0));
     let count = |id| items.iter().filter(|i| i.id == id).count();

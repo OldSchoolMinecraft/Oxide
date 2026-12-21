@@ -448,7 +448,8 @@ fn a_mods_particle_sinks_lands_and_fades() {
     let (u, v) = (200 % 16, 200 / 16);
     for vertex in &mesh.vertices {
         assert!(vertex.uv[0] >= u as f32 / 16. && vertex.uv[0] <= (u + 1) as f32 / 16.);
-        assert!(vertex.uv[1] >= v as f32 / 16. && vertex.uv[1] <= (v + 1) as f32 / 16.);
+        let rows = crate::assets::ATLAS_ROWS as f32;
+        assert!(vertex.uv[1] >= v as f32 / rows && vertex.uv[1] <= (v + 1) as f32 / rows);
         assert!((vertex.tint[2] / vertex.tint[1] - 0.25).abs() < 1e-6);
     }
     let width = |mesh: &Mesh| {

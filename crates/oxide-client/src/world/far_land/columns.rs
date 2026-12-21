@@ -213,7 +213,11 @@ fn looks() -> &'static [Look] {
                     id if block::material::is_opaque_cube(id) => Kind::Solid,
                     _ => Kind::Hidden,
                 };
-                let tile = |face: &mesh::Face| mesh::material(id, state, face).0;
+                // A vertex of the far land has a byte for its tile: one of a mod's in the
+                // atlas's lower rows is drawn there as stone.
+                let tile = |face: &mesh::Face| {
+                    u8::try_from(mesh::material(id, state, face).0).unwrap_or(tiles::STONE)
+                };
                 let (top, side) = match (kind, id) {
                     (_, block::ICE) => (tiles::ICE, tiles::ICE),
                     // Still water's tile all round: its flowing tile is two tiles wide.

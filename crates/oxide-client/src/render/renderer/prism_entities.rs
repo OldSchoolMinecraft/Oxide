@@ -154,13 +154,7 @@ fn sheet_uv(mode: f32, tile: u32, [u, v]: [f32; 2], skin_side: u32) -> Option<(S
         // and 11 a fire sheet (its flowing-water tile repeats, and is native).
         // 1 is a grass block's side; `prepare` draws its overlay after it.
         11 if tile == 206 => return None,
-        0 | 1 | 11 | 38 | 40 => (
-            Sheet::Atlas,
-            [
-                ((tile % 16) as f32 + u) / 16.,
-                ((tile / 16) as f32 + v) / 16.,
-            ],
-        ),
+        0 | 1 | 11 | 38 | 40 => (Sheet::Atlas, crate::assets::atlas_uv(tile, u, v)),
         _ => return None,
     })
 }
@@ -343,10 +337,7 @@ pub(super) fn prepare(
             if grass_side && !overlay_copies.contains_key(&corner) {
                 let mut copy = vertices[corner];
                 let [u, v] = copy.uv.map(unit);
-                copy.prism.atlas_uv = [
-                    ((GRASS_SIDE_OVERLAY % 16) as f32 + u) / 16.,
-                    ((GRASS_SIDE_OVERLAY / 16) as f32 + v) / 16.,
-                ];
+                copy.prism.atlas_uv = crate::assets::atlas_uv(GRASS_SIDE_OVERLAY, u, v);
                 copy.prism.normal = normal;
                 if copy.prism.color[3] == 0 {
                     let [r, g, b] = copy

@@ -60,7 +60,7 @@ assets.font|return oxide.assets.font("dot.png", { columns = 2, rows = 2, chars =
 assets.model|return oxide.assets.model("cube.geo.json").faces == 6
 assets.text|return oxide.assets.text("data.json") == "[1, 2]"
 assets.json|return oxide.assets.json("data.json")[2] == 2
-assets.tile|return oxide.assets.tile("dot.png") > 0
+assets.tile|return oxide.assets.tile("dot.png") > 0 and oxide.assets.tile("dot.png", { frames = { time = 2, order = { 0, 0 } } }) > 0 and not pcall(oxide.assets.tile, "dot.png", { frames = { order = { 5 } } })
 world.block|return oxide.world.block(8, 64, 8) == 1
 world.light|return select("#", oxide.world.light(8, 65, 8)) == 2
 world.brightness|return oxide.world.brightness(8, 65, 8) == 1
@@ -112,12 +112,29 @@ mods.list|return oxide.mods.list()[1].id == "test.mod"
 mods.export|oxide.mods.export("f", function() end) oxide.mods.export("f", nil) return true
 mods.call|return not pcall(oxide.mods.call, "nobody", "f")
 blocks.add|oxide.blocks.add(200, { name = "Sky Stone", tile = 1, tiles = { top = 2, [1] = { side = 3 } }, colors = { [1] = 0x38ACEC }, drops = { item = 280, count = { 1, 2 } }, tool = "pickaxe", on = { 2 } }) oxide.blocks.add(201, { shape = "torch", tile = 80, light = 14 }) oxide.blocks.add(201, nil) return true
-items.add|oxide.items.add(5000, { name = "Wand", icon = oxide.assets.item_tile("dot.png"), tool = { kind = "sword", speed = 4, level = 1 }, attack = 6, places = { 1, 0 } }) oxide.items.add(5001, { icon = 144 }) oxide.items.add(5001, nil) return true
+items.add|oxide.items.add(5000, { name = "Wand", icon = oxide.assets.item_tile("dot.png"), tool = { kind = "sword", speed = 4, level = 1 }, attack = 6, places = { 1, 0 } }) oxide.items.add(5001, { icon = 144 }) oxide.items.add(5001, nil) oxide.items.add(5002, { tile = 300 }) return true
 items.claim|oxide.items.claim(326, 89) oxide.items.claim(280) return true
 recipes.add|oxide.recipes.add({ output = { 280, 4 }, shape = { "#", "#" }, key = { ["#"] = 1 } }) oxide.recipes.add({ output = 1, ingredients = { 4, { 35, 14 } } }) oxide.recipes.add({ output = 265, smelt = 1 }) return true
+recipes.craft|oxide.recipes.add({ output = { 280, 9 }, shape = { "#" }, key = { ["#"] = 3 } }) local torch = oxide.recipes.craft({ [2] = 263, [5] = 280 }) local small = oxide.recipes.craft({ size = 2, 3 }) return torch.id == 50 and torch.count == 4 and small.id == 280 and oxide.recipes.craft({}) == nil and not pcall(oxide.recipes.craft, { [10] = 1 })
+recipes.smelt|return oxide.recipes.smelt(15).id == 265 and oxide.recipes.smelt(1) == nil
+items.burn_time|return oxide.items.burn_time(263) == 1600 and oxide.items.burn_time({ 5, 3 }) == 300 and oxide.items.burn_time(1) == 0
+blocks.info|local stone, water = oxide.blocks.info(1), oxide.blocks.info(9) return stone.hardness == 1.5 and stone.solid and stone.opaque and not stone.mod and stone.liquid == nil and water.liquid == "water" and oxide.blocks.info(89).light == 15 and oxide.blocks.info(200) == nil
+items.info|local coal, charcoal = oxide.items.info(263), oxide.items.info({ 263, 1, 1 }) return coal.name == "Coal" and charcoal.name == "Charcoal" and coal.subtypes and coal.mod == nil and oxide.items.info(1).block and oxide.items.info(276).durability > 0 and oxide.items.info(31000) == nil
+items.find|local found = oxide.items.find(" charcoal ") return #found == 1 and found[1].id == 263 and found[1].damage == 1 and #oxide.items.find("no such thing") == 0
+items.list|local all, beta = oxide.items.list(), oxide.items.list("") return #all > 200 and #beta > 200 and #beta <= #all and all[1].id == 1 and beta[1].mod == nil and #oxide.items.list("nobody") == 0
+liquids.add|oxide.liquids.add(150, { name = "Oil", still = 300, flowing = 301, rate = 20, reach = 4, infinite = false }) oxide.liquids.add(150, nil) return not pcall(oxide.liquids.add, 255, { still = 1 }) and not pcall(oxide.liquids.add, 150, {}) and not pcall(oxide.liquids.add, 150, { still = 1, like = "honey" })
 dimensions.add|oxide.dimensions.add(5, { name = "the Sky", land = { stone = 1, top = 2, filler = 3 }, features = { { kind = "vein", block = 16, size = 8, count = 4 }, { kind = "trees", kinds = { { log = 17, leaves = { 18, 1 } } } }, { kind = "cloud", block = 35, chance = 5 } }, sky = 0xC0C0FF, time = 6000, clouds = false, below = { dimension = 0, y = 127 } }) oxide.dimensions.add(6, nil) return true
 assets.item_tile|local tile = oxide.assets.item_tile("dot.png") return tile >= 144 and tile == oxide.assets.item_tile("dot.png")
 world.set_block|return oxide.world.set_block(8, 65, 8, 1) == false
+world.container|return oxide.world.container(8, 64, 8) == nil
+world.set_slot|return oxide.world.set_slot(8, 64, 8, 0, 4) == false
+world.powered|return select("#", oxide.world.powered(8, 64, 8)) == 0
+world.set_power|return oxide.world.set_power(8, 64, 8, true) == false
+world.harvest|return oxide.world.harvest(8, 64, 8) == nil
+world.items|return #oxide.world.items(0, 60, 0, 16, 70, 16) == 0
+world.take|return oxide.world.take(1) == nil
+tiles.look|return oxide.tiles.look(8, 65, 8, { { 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, tile = 1, tiles = { top = false } } }) == false
+tiles.set|return oxide.tiles.set(8, 65, 8, { a = 1, b = { "x" } }) == false
 world.fill|return oxide.world.fill(0, 65, 0, 3, 66, 3, 1) == false
 world.drop|return oxide.world.drop(8, 66, 8, { 280, 2 }) == false
 world.grow_tree|return oxide.world.grow_tree(8, 65, 8, { log = 17, leaves = 18, soil = { 2, 3 } }) == false

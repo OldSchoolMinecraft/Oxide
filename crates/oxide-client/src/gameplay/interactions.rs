@@ -420,17 +420,18 @@ pub struct InteractionInput {
     pub pat: bool,
 }
 
+/// A mod's liquid made of water counts, as Material.water does.
 pub fn eyes_in_water(terrain: &Terrain, eye: DVec3) -> bool {
-    eyes_in(terrain, eye, [8, 9])
+    eyes_in(terrain, eye, crate::block_update::water)
 }
 pub fn eyes_in_lava(terrain: &Terrain, eye: DVec3) -> bool {
-    eyes_in(terrain, eye, [10, 11])
+    eyes_in(terrain, eye, crate::block_update::lava)
 }
 /// Entity.isInsideOfMaterial.
-fn eyes_in(terrain: &Terrain, eye: DVec3, liquid: [u8; 2]) -> bool {
+fn eyes_in(terrain: &Terrain, eye: DVec3, liquid: fn(u8) -> bool) -> bool {
     let p = eye.floor().as_ivec3();
     let (id, meta) = terrain.block_state(p);
-    if !liquid.contains(&id) {
+    if !liquid(id) {
         return false;
     }
     let level = if meta >= 8 { 0 } else { meta };

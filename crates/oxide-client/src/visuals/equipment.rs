@@ -53,7 +53,7 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
     let brightness = crate::mesh::own_light(stack.id, brightness);
     if stack.id == 0
         || (stack.id < 256 && crate::registry::block(stack.id as u8).is_none())
-        || (stack.id >= 256 && crate::hud::item_tile(stack).is_none())
+        || (stack.id >= 256 && crate::hud::item_picture(stack).is_none())
     {
         return;
     }
@@ -92,14 +92,8 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
         }
         return;
     }
-    let tile = if stack.id < 256 {
-        u32::from(
-            crate::mesh::material(stack.id as u8, stack.damage as u8, &crate::mesh::FACES[5]).0,
-        )
-    } else {
-        crate::hud::item_tile(stack).unwrap_or(0)
-    };
-    let mode = if stack.id < 256 { 16. } else { 17. };
+    let (tile, on_terrain) = crate::hud::item_picture(stack).unwrap_or((0, stack.id < 256));
+    let mode = if on_terrain { 16. } else { 17. };
     frame = frame
         * Mat4::from_translation(Vec3::new(0., -0.3, 0.))
         * Mat4::from_scale(Vec3::splat(1.5))
@@ -116,7 +110,13 @@ pub(crate) fn append_sprite(mesh: &mut Mesh, tile: u32, mode: f32, frame: Mat4, 
     // The sprite's quads are the same for every item and every frame; only where they stand,
     // their light and their tile differ. A crowd of skeletons draws one for each bow.
     let flipped = frame.determinant() < 0.;
-    let corner = [(tile % 16) as f32 / 16., (tile / 16) as f32 / 16.];
+    // Mode 16 draws from the terrain atlas, which has `ATLAS_ROWS` rows; 17 from the items.
+    let rows = if mode == 16. {
+        crate::assets::ATLAS_ROWS as f32
+    } else {
+        16.
+    };
+    let corner = [(tile % 16) as f32 / 16., (tile / 16) as f32 / rows];
     let pixels = sprite_pixels(mode == 16.);
     let quads = sprite_quads(pixels, strips_seen(pixels, frame));
     mesh.vertices.reserve(quads.len() * 4);
@@ -126,7 +126,7 @@ pub(crate) fn append_sprite(mesh: &mut Mesh, tile: u32, mode: f32, frame: Mat4, 
         // The whole tile, where ItemRenderer stops 15.99 pixels across its 16: that leaves
         // the picture's pixels out of step with their sides, by a hundredth of a pixel at
         // the far edge and by a good part of one in an HD pack.
-        let mut uv = uv.map(|[u, v]| [corner[0] + u / 16., corner[1] + v / 16.]);
+        let mut uv = uv.map(|[u, v]| [corner[0] + u / 16., corner[1] + v / rows]);
         if flipped {
             points.reverse();
             uv.reverse();

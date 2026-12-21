@@ -15,6 +15,9 @@ use glam::{IVec3, Vec3};
 use super::{ColumnClimate, FACES, Mesh, Vertex, face_uv, material};
 use crate::{block, terrain::Terrain};
 
+/// A face of a box that is not drawn, in place of a tile.
+pub const NO_FACE: u16 = u16::MAX;
+
 /// One box of a block's shape, in the block's own space: 0 to 1 along each axis, and up to
 /// a block past it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,8 +25,8 @@ pub struct ShapeBox {
     pub low: [f32; 3],
     pub high: [f32; 3],
     /// The atlas tile of each face, in the order +X, -X, +Y, -Y, +Z, -Z; `None` keeps the
-    /// block's own.
-    pub tiles: [Option<u8>; 6],
+    /// block's own, and `NO_FACE` draws none.
+    pub tiles: [Option<u16>; 6],
 }
 
 /// The boxes a block is drawn as: by its metadata where that has its own, else the same
@@ -153,9 +156,24 @@ impl Mesh {
         (id, state): (u8, u8),
         shape: &BlockShape,
     ) {
-        for part in shape.of(state) {
+        self.shaped_boxes(terrain, climate, pos, (id, state), shape.of(state));
+    }
+
+    /// A block drawn as boxes: a shape's, or the look a mod gave it where it stands.
+    pub(super) fn shaped_boxes(
+        &mut self,
+        terrain: &Terrain,
+        climate: &mut ColumnClimate,
+        pos: IVec3,
+        (id, state): (u8, u8),
+        boxes: &[ShapeBox],
+    ) {
+        for part in boxes {
             let (low, high) = (Vec3::from_array(part.low), Vec3::from_array(part.high));
             for (side, face) in FACES.iter().enumerate() {
+                if part.tiles[side] == Some(NO_FACE) {
+                    continue;
+                }
                 let axis = side / 2;
                 let edge = if side % 2 == 0 {
                     (high[axis] - 1.).abs() < 1e-5

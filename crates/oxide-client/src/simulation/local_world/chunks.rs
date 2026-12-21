@@ -107,6 +107,33 @@ impl LocalWorld {
                 if !tiles.is_empty() {
                     let mut kept = Vec::new();
                     for tag in tiles {
+                        if tag.string("id") == crate::content::MOD_TILE_ID {
+                            let p = IVec3::new(tag.int("x"), tag.int("y"), tag.int("z"));
+                            match serde_json::from_str(tag.string("data")) {
+                                Ok(data) if chunk_of(p) == key => {
+                                    let tile = crate::content::ModTile {
+                                        owner: tag.string("mod").to_owned(),
+                                        data: Arc::new(data),
+                                    };
+                                    self.mod_events
+                                        .push(crate::content::WorldEvent::TileLoaded {
+                                            at: p.to_array(),
+                                            owner: tile.owner.clone(),
+                                            block: self.terrain.block_state(p),
+                                            data: tile.data.clone(),
+                                        });
+                                    self.mod_tiles.insert(tile_key(p), tile);
+                                    let look = serde_json::from_str(tag.string("look"))
+                                        .ok()
+                                        .and_then(|look| crate::chunk::PlaceLook::from_json(&look));
+                                    if let Some(look) = look {
+                                        self.set_chunk_look(p, Some(Arc::new(look)));
+                                    }
+                                }
+                                _ => kept.push(tag),
+                            }
+                            continue;
+                        }
                         match Tile::from_nbt(&tag) {
                             // Chunk.setChunkBlockTileEntity drops one off a container.
                             Some((p, _)) if !container(self.terrain.block(p)) => {}
@@ -223,6 +250,24 @@ impl LocalWorld {
                 .map(|(&(x, y, z), tile)| (IVec3::new(x, y, z), tile))
                 .filter(|(p, _)| chunk_of(*p) == key)
                 .map(|(p, tile)| tile.to_nbt(p)),
+        );
+        tiles.extend(
+            (self.mod_tiles.iter())
+                .filter(|&(&(x, _, z), _)| chunk_of(IVec3::new(x, 0, z)) == key)
+                .map(|(&(x, y, z), tile)| {
+                    let mut tag = vec![
+                        ("id".into(), Tag::String(crate::content::MOD_TILE_ID.into())),
+                        ("x".into(), Tag::Int(x)),
+                        ("y".into(), Tag::Int(y)),
+                        ("z".into(), Tag::Int(z)),
+                        ("mod".into(), Tag::String(tile.owner.clone())),
+                        ("data".into(), Tag::String(tile.data.to_string())),
+                    ];
+                    if let Some(look) = self.terrain.look(IVec3::new(x, y, z)) {
+                        tag.push(("look".into(), Tag::String(look.to_json().to_string())));
+                    }
+                    Tag::Compound(tag)
+                }),
         );
         extra.set("TileEntities", Tag::List(10, tiles));
         Some(saving::ChunkSnapshot {
@@ -439,6 +484,21 @@ impl LocalWorld {
                 .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
             self.serials
                 .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
+            self.mod_power
+                .retain(|&(x, _, z)| chunk_of(IVec3::new(x, 0, z)) != key);
+            let leaving: Vec<_> = (self.mod_tiles.keys())
+                .filter(|&&(x, _, z)| chunk_of(IVec3::new(x, 0, z)) == key)
+                .copied()
+                .collect();
+            for at in leaving {
+                if let Some(tile) = self.mod_tiles.remove(&at) {
+                    self.mod_events
+                        .push(crate::content::WorldEvent::TileUnloaded {
+                            at: [at.0, at.1, at.2],
+                            owner: tile.owner,
+                        });
+                }
+            }
             self.terrain
                 .pistons
                 .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);

@@ -26,6 +26,7 @@ fn alpha_recipes() -> &'static [Value] {
 }
 
 /// One of CraftingManager's recipes, for showing it rather than matching a grid.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
     pub shaped: bool,
     /// ShapedRecipes.recipeWidth; 0 for a shapeless recipe.
@@ -62,6 +63,22 @@ pub fn recipes() -> &'static [Recipe] {
                 },
             })
             .collect()
+    })
+}
+
+/// Beta's recipes, then the mods' in the order they were added: what HowManyItems shows.
+pub fn shown_recipes() -> &'static [Recipe] {
+    static LIST: crate::content::Table<Vec<Recipe>> = crate::content::Table::new();
+    LIST.get(|| {
+        let own = crate::content::current().into_iter().flat_map(|content| {
+            content.recipes.iter().map(|recipe| Recipe {
+                shaped: recipe.width > 0,
+                width: recipe.width,
+                ingredients: recipe.ingredients.clone(),
+                output: recipe.output,
+            })
+        });
+        recipes().iter().cloned().chain(own).collect()
     })
 }
 

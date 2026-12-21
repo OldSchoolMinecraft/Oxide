@@ -1829,10 +1829,10 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
         .take_weather()
         .expect("the weather changed")
         .expect("the mod set one");
-    assert_eq!(weather.cloud_tile, FREE_TILES[0]);
+    assert_eq!(u16::from(weather.cloud_tile), FREE_TILES[0]);
     assert_eq!(
         weather.circle_tiles,
-        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame]))
+        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame] as u8))
     );
     assert_eq!(*weather, {
         let mut expected = crate::modding::mod_weather::tests::better_weather();
@@ -2031,6 +2031,56 @@ fn a_model_may_wear_one_of_the_games_pictures() {
     host.set_game_pictures("two", picture([0, 200, 0, 255], [0, 0, 200, 255]));
     let (uploads, _) = host.take_textures();
     assert!(uploads.len() == 1 && uploads[0].rgba[..4] == [0, 200, 0, 255]);
+    drop(host);
+    cleanup(&root);
+}
+
+/// One mod's items are another's to find, by name or by the mod, and HowManyItems lists
+/// them with Beta's.
+#[test]
+fn a_mod_finds_the_items_another_adds() {
+    let root = mods_folder(
+        "host-items",
+        &[
+            (
+                "gears",
+                r#","uses":["content"]"#,
+                r#"oxide.items.add(4000, { name = "Copper Gear", tile = 1, names = { [1] = "Tin Gear" }, subtypes = true })"#,
+            ),
+            (
+                "user",
+                r#","uses":["content"],"depends":{"gears":"*"}"#,
+                r#"
+                oxide.events.on("tick", function()
+                    local tin = oxide.items.find("tin gear")[1]
+                    local theirs = oxide.items.list("gears")
+                    if tin then
+                        print("found", tin.id, tin.damage, tin.mod, #theirs, oxide.items.info(4000).name)
+                    end
+                end)
+                "#,
+            ),
+        ],
+    );
+    let mut host = host(&root);
+    let content = host
+        .take_content()
+        .unwrap_or_else(|| panic!("the gears mod added no item: {:#?}", host.log(20)));
+    assert_eq!(content.owners.get(&4000).map(String::as_str), Some("gears"));
+    let _installed = crate::content::Installing::new(content);
+    assert!(
+        crate::item_browser::all_items().contains(&crate::inventory::ItemStack {
+            id: 4000,
+            count: 1,
+            damage: 1,
+        })
+    );
+    step(&mut host, &in_world(), 0.05);
+    assert!(
+        logged(&host, "found 4000 1 gears 2 Copper Gear"),
+        "{:#?}",
+        host.log(20)
+    );
     drop(host);
     cleanup(&root);
 }

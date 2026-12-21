@@ -208,10 +208,16 @@ mod tests {
         let now = Instant::now();
         let at = DVec3::new(0., 64., 0.);
         p.swing(at, Some(44), now);
-        assert_eq!(p.block(IVec3::new(1, 63, 0), (44, 2), (43, 2), now), Some(44));
+        assert_eq!(
+            p.block(IVec3::new(1, 63, 0), (44, 2), (43, 2), now),
+            Some(44)
+        );
         p.swing(at, Some(338), now);
         assert_eq!(p.block(IVec3::new(1, 64, 0), AIR, (83, 0), now), Some(338));
         p.swing(at, Some(20), now);
-        assert_eq!(p.block(IVec3::new(1, 64, 0), (78, 0), (20, 0), now), Some(20));
+        assert_eq!(
+            p.block(IVec3::new(1, 64, 0), (78, 0), (20, 0), now),
+            Some(20)
+        );
     }
 }

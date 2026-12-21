@@ -3640,7 +3640,7 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
             hardness: 0.,
             stands_on: vec![TURF, SOIL],
             ticks: true,
-            usable: true,
+            usable: u16::MAX,
             ..BlockKind::default()
         },
     );
@@ -4035,5 +4035,969 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
         "a world in a dimension no mod adds must not open"
     );
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_mods_data_is_kept_with_its_block_saved_and_told() -> Result<()> {
+    use crate::content::{BlockKind, Content, Installing, ModTile, WorldEvent, WorldOrder};
+    const PIPE: u8 = 210;
+    let mut content = Content::default();
+    content.blocks.insert(
+        PIPE,
+        BlockKind {
+            name: "Pipe".into(),
+            ..BlockKind::default()
+        },
+    );
+    let _installed = Installing::new(content);
+    let dir = std::env::temp_dir().join(format!("oxide-mod-tiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut inventory = Inventory::default();
+    let at = world.player.feet.floor().as_ivec3() + IVec3::new(2, 3, 0);
+    let data = serde_json::json!({ "items": [[4, 12, 0]], "speed": 0.25 });
+    let set = |data: Option<serde_json::Value>| WorldOrder::SetTile {
+        at: at.to_array(),
+        owner: "buildcraft".into(),
+        data,
+    };
+
+    // Only a mod's block keeps data.
+    world.order(set(Some(data.clone())), &mut inventory);
+    assert!(world.mod_tiles.is_empty());
+    world.set_block(at, PIPE, 0);
+    world.order(set(Some(data.clone())), &mut inventory);
+    assert_eq!(
+        world.mod_tiles.get(&tile_key(at)),
+        Some(&ModTile {
+            owner: "buildcraft".into(),
+            data: Arc::new(data.clone()),
+        })
+    );
+    // Another mod cannot change it.
+    world.order(
+        WorldOrder::SetTile {
+            at: at.to_array(),
+            owner: "other".into(),
+            data: None,
+        },
+        &mut inventory,
+    );
+    assert_eq!(world.mod_tiles.len(), 1);
+    // A change of metadata keeps it.
+    world.set_block(at, PIPE, 3);
+    assert_eq!(world.mod_tiles.len(), 1);
+
+    // It is saved with the chunk and told again when the world is opened.
+    world.save(true)?;
+    drop(world);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let told: Vec<_> = std::mem::take(&mut world.mod_events);
+    assert!(
+        told.contains(&WorldEvent::TileLoaded {
+            at: at.to_array(),
+            owner: "buildcraft".into(),
+            block: (PIPE, 3),
+            data: Arc::new(data.clone()),
+        }),
+        "{told:?}"
+    );
+    // Told again to a mod that starts now.
+    world.order(
+        WorldOrder::ReplayTiles {
+            owner: "buildcraft".into(),
+        },
+        &mut inventory,
+    );
+    assert_eq!(world.mod_events.len(), 1);
+    world.mod_events.clear();
+
+    // The world tells its ticks only while a mod listens.
+    world.tick()?;
+    assert!(
+        !world
+            .mod_events
+            .iter()
+            .any(|e| matches!(e, WorldEvent::WorldTick { .. }))
+    );
+    world.mod_ticks = true;
+    world.tick()?;
+    assert!(
+        world
+            .mod_events
+            .contains(&WorldEvent::WorldTick { time: world.time })
+    );
+    world.mod_events.clear();
+
+    // Another block in its place takes the data away, and the mod is told what was there.
+    world.set_block(at, block::STONE, 0);
+    assert!(world.mod_tiles.is_empty());
+    assert_eq!(
+        world.mod_events,
+        [WorldEvent::TileRemoved {
+            at: at.to_array(),
+            owner: "buildcraft".into(),
+            block: (PIPE, 3),
+            data: Arc::new(data),
+        }]
+    );
+    world.save(true)?;
+    drop(world);
+    let world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    assert!(world.mod_tiles.is_empty());
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// What a mod does with the world lent to it (`mod_live`) is done at once: containers,
+/// harvesting, loose items and a mod block's redstone power.
+#[test]
+fn a_lent_world_is_changed_at_once() -> Result<()> {
+    use crate::content::{BlockKind, Content, Installing};
+    use crate::modding::mod_live;
+    const ENGINE: u8 = 211;
+    let mut content = Content::default();
+    content.blocks.insert(
+        ENGINE,
+        BlockKind {
+            name: "Engine".into(),
+            redstone: true,
+            ..BlockKind::default()
+        },
+    );
+    let _installed = Installing::new(content);
+    let dir = std::env::temp_dir().join(format!("oxide-mod-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut inventory = Inventory::default();
+    let at = world.player.feet.floor().as_ivec3() + IVec3::new(3, 2, 0);
+    let mut live = Live {
+        world: &mut world,
+        inventory: &mut inventory,
+    };
+    let _lent = mod_live::lend(&mut live);
+    let cobble = ItemStack {
+        id: 4,
+        count: 12,
+        damage: 0,
+    };
+    mod_live::with(|w| -> Result<()> {
+        // A chest takes a stack and gives it back.
+        w.order(crate::content::WorldOrder::SetBlock {
+            at: at.to_array(),
+            block: (block::CHEST, 0),
+        });
+        assert_eq!(w.block(at), Some((block::CHEST, 0)));
+        assert!(w.set_slot(at, 5, Some(cobble)));
+        assert!(!w.set_slot(at, 27, Some(cobble)));
+        let chest = w.container(at).expect("a chest");
+        assert_eq!((chest.kind, chest.slots.len()), ("chest", 27));
+        assert_eq!(chest.slots[5], Some(cobble));
+        assert!(w.container(at + IVec3::Y).is_none());
+
+        // Stone breaks into cobblestone, given back rather than dropped; bedrock does not.
+        let stone = at + IVec3::new(0, 0, 2);
+        w.order(crate::content::WorldOrder::SetBlock {
+            at: stone.to_array(),
+            block: (block::STONE, 0),
+        });
+        let drops = w.harvest(stone, false).expect("broken");
+        assert_eq!(
+            drops.iter().map(|d| (d.id, d.count)).collect::<Vec<_>>(),
+            [(4, 1)]
+        );
+        assert_eq!(w.block(stone), Some((block::AIR, 0)));
+        assert!(
+            w.loose_items(stone.as_dvec3() - 2., stone.as_dvec3() + 3.)
+                .is_empty()
+        );
+        w.order(crate::content::WorldOrder::SetBlock {
+            at: stone.to_array(),
+            block: (block::BEDROCK, 0),
+        });
+        assert!(w.harvest(stone, false).is_none());
+        assert!(w.harvest(stone + IVec3::Y, false).is_none());
+
+        // A dropped item is found and taken.
+        let place = (at + IVec3::new(0, 1, -2)).as_dvec3() + 0.5;
+        w.order(crate::content::WorldOrder::Drop {
+            at: place.to_array(),
+            stack: cobble,
+            motion: None,
+            delay: 10,
+        });
+        let found = w.loose_items(place - 1., place + 1.);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].stack, cobble);
+        assert_eq!(w.take(found[0].id), Some(cobble));
+        assert_eq!(w.take(found[0].id), None);
+        assert!(w.loose_items(place - 1., place + 1.).is_empty());
+        // Thrown at a speed, it keeps it and the delay it was given.
+        w.order(crate::content::WorldOrder::Drop {
+            at: place.to_array(),
+            stack: cobble,
+            motion: Some([0.25, 0.1, -0.125]),
+            delay: 3,
+        });
+        let thrown = w.loose_items(place - 1., place + 1.);
+        assert_eq!(thrown.len(), 1);
+        assert_eq!(thrown[0].motion, [0.25, 0.1, -0.125]);
+        assert_eq!(thrown[0].delay, 3);
+        assert_eq!(w.take(thrown[0].id), Some(cobble));
+
+        // A mod's redstone block powers the wire beside it, and stops.
+        let engine = at + IVec3::new(2, 0, 0);
+        let wire = engine + IVec3::X;
+        let floor = wire - IVec3::Y;
+        for (p, b) in [(floor, block::STONE), (engine - IVec3::Y, block::STONE)] {
+            w.order(crate::content::WorldOrder::SetBlock {
+                at: p.to_array(),
+                block: (b, 0),
+            });
+        }
+        w.order(crate::content::WorldOrder::SetBlock {
+            at: engine.to_array(),
+            block: (ENGINE, 0),
+        });
+        w.order(crate::content::WorldOrder::SetBlock {
+            at: wire.to_array(),
+            block: (block::REDSTONE, 0),
+        });
+        assert_eq!(w.block(wire), Some((block::REDSTONE, 0)));
+        assert!(!w.set_power(at, true), "a chest gives no power");
+        assert!(w.set_power(engine, true));
+        assert_eq!(w.block(wire), Some((block::REDSTONE, 15)));
+        assert_eq!(w.powered(wire + IVec3::Y), Some((false, false)));
+        assert!(w.set_power(engine, false));
+        assert_eq!(w.block(wire), Some((block::REDSTONE, 0)));
+        Ok(())
+    })
+    .expect("lent")?;
+    drop(_lent);
+    assert!(!mod_live::lent());
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A look a mod gives its block where it stands is drawn, bumped into and pointed at, saved
+/// with the block's tile, and goes when the block does.
+#[test]
+fn a_mods_look_where_a_block_stands_is_kept_with_it() -> Result<()> {
+    use crate::chunk::PlaceLook;
+    use crate::content::{BlockKind, Content, Installing, Shape, WorldOrder};
+    use crate::mesh::{NO_FACE, ShapeBox};
+    const PIPE: u8 = 212;
+    let mut content = Content::default();
+    content.blocks.insert(
+        PIPE,
+        BlockKind {
+            name: "Pipe".into(),
+            shape: Shape::Cutout,
+            ..BlockKind::default()
+        },
+    );
+    let _installed = Installing::new(content);
+    let dir = std::env::temp_dir().join(format!("oxide-mod-looks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut inventory = Inventory::default();
+    let at = world.player.feet.floor().as_ivec3() + IVec3::new(2, 4, 0);
+    let centre = ShapeBox {
+        low: [0.25; 3],
+        high: [0.75; 3],
+        tiles: [Some(300), None, Some(NO_FACE), None, None, None],
+    };
+    let arm = ShapeBox {
+        low: [0.75, 0.25, 0.25],
+        high: [1., 0.75, 0.75],
+        tiles: [None; 6],
+    };
+    let look = Arc::new(PlaceLook {
+        boxes: vec![centre, arm],
+        solid: true,
+    });
+    let set = |look: Option<Arc<PlaceLook>>, owner: &str| WorldOrder::SetLook {
+        at: at.to_array(),
+        owner: owner.into(),
+        look,
+    };
+    // Only a mod's block has one.
+    world.order(set(Some(look.clone()), "buildcraft"), &mut inventory);
+    assert!(world.terrain.look(at).is_none());
+    world.set_block(at, PIPE, 0);
+    world.order(set(Some(look.clone()), "buildcraft"), &mut inventory);
+    assert_eq!(world.terrain.look(at), Some(&look));
+    // Its tile was made for it, with no data; another mod cannot change it.
+    assert_eq!(world.mod_tiles[&tile_key(at)].owner, "buildcraft");
+    world.order(set(None, "other"), &mut inventory);
+    assert!(world.terrain.look(at).is_some());
+
+    // What bumps into it, and what the player points at: the box the ray meets first.
+    let boxes: Vec<_> = world.terrain.collision(at).collect();
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[0].min, at.as_dvec3() + 0.25);
+    let from = at.as_dvec3() + DVec3::new(3., 0.5, 0.5);
+    let hit = crate::targeting::trace(&world.terrain, from, from - DVec3::X * 4., false)
+        .expect("the arm");
+    assert_eq!((hit.pos, hit.bounds.max.x), (at, f64::from(at.x) + 1.));
+    // Past the arm, through the gap beside the centre.
+    let beside = at.as_dvec3() + DVec3::new(3., 0.1, 0.5);
+    assert!(
+        crate::targeting::trace(&world.terrain, beside, beside - DVec3::X * 3.5, false)
+            .is_none_or(|hit| hit.pos != at)
+    );
+    // The mesh draws its boxes, the top of the centre left out: 5 + 6 faces.
+    let key = (at.x.div_euclid(16), at.z.div_euclid(16));
+    let mesh = crate::mesh::Mesh::build_chunk(&world.terrain, key);
+    let drawn = mesh
+        .vertices
+        .iter()
+        .filter(|v| {
+            let place = DVec3::from_array(v.position.map(f64::from))
+                + DVec3::from_array(v.position_low.map(f64::from));
+            (place - at.as_dvec3()).cmpge(DVec3::ZERO).all()
+                && (place - at.as_dvec3()).cmple(DVec3::ONE).all()
+                && v.position == at.as_vec3().to_array()
+        })
+        .count();
+    assert_eq!(drawn, 4 * 11);
+    assert!(mesh.vertices.iter().any(|v| v.atlas_tile() == 300));
+
+    // Saved with the tile, and there from the chunk's first mesh when it is opened again.
+    world.save(true)?;
+    drop(world);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    assert_eq!(world.terrain.look(at), Some(&look));
+    // Another block in its place has no look; nor does the tile.
+    world.set_block(at, block::STONE, 0);
+    assert!(world.terrain.look(at).is_none());
+    assert!(!world.mod_tiles.contains_key(&tile_key(at)));
+    world.set_block(at, PIPE, 0);
+    assert!(world.terrain.look(at).is_none());
+    // Putting one down tells the mods, with the item and where the player looked.
+    world.mod_events.clear();
+    let base = at + IVec3::new(0, 3, 0);
+    world.set_block(base, block::STONE, 0);
+    (world.player.yaw, world.player.pitch) = (90., 30.);
+    inventory.slots[36] = Some(ItemStack {
+        id: u16::from(PIPE),
+        count: 2,
+        damage: 0,
+    });
+    let hit = BlockHit {
+        pos: base,
+        face: 1,
+        state: world.terrain.block_state(base),
+        bounds: Default::default(),
+        distance: 0.,
+    };
+    world.place(hit, &mut inventory);
+    assert_eq!(
+        world.mod_events,
+        [crate::content::WorldEvent::Placed {
+            at: (base + IVec3::Y).to_array(),
+            block: (PIPE, 0),
+            face: 1,
+            item: ItemStack {
+                id: u16::from(PIPE),
+                count: 2,
+                damage: 0
+            },
+            yaw: 90.,
+            pitch: 30.,
+        }]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn a_new_chunk_is_told_once_its_decorations_are_on() -> Result<()> {
+    use crate::{block_update::Level, content::WorldEvent};
+    let dir = std::env::temp_dir().join(format!(
+        "oxide-generated-{}-{}",
+        std::process::id(),
+        clock()
+    ));
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open_seeded(&dir, "Generated", "173", 2, &cancel, 173)?;
+    let told: Vec<((i32, i32), i8, u32)> = (world.mod_events.iter())
+        .filter_map(|event| match *event {
+            WorldEvent::ChunkGenerated {
+                chunk,
+                dimension,
+                seed,
+            } => Some((chunk, dimension, seed)),
+            _ => None,
+        })
+        .collect();
+    assert!(!told.is_empty());
+    for &(chunk, dimension, seed) in &told {
+        assert_eq!(dimension, 0);
+        assert!(world.populated(chunk));
+        // Its neighbours east, south and south-east are loaded with it.
+        for (dx, dz) in [(1, 0), (0, 1), (1, 1)] {
+            assert!(
+                world
+                    .terrain
+                    .chunks
+                    .contains_key(&(chunk.0 + dx, chunk.1 + dz))
+            );
+        }
+        assert_eq!(seed, level::chunk_seed(173, chunk));
+    }
+    // Each once, and a seed of its own.
+    let mut chunks: Vec<_> = told.iter().map(|t| t.0).collect();
+    chunks.sort_unstable();
+    chunks.dedup();
+    assert_eq!(chunks.len(), told.len());
+    assert_ne!(
+        level::chunk_seed(173, (0, 0)),
+        level::chunk_seed(173, (1, 0))
+    );
+    assert_ne!(
+        level::chunk_seed(173, (0, 0)),
+        level::chunk_seed(174, (0, 0))
+    );
+    // Opened again, nothing is new.
+    world.save(true)?;
+    drop(world);
+    let world = LocalWorld::open(&dir, "Generated", "173", 2, &cancel)?;
+    assert!(
+        !world
+            .mod_events
+            .iter()
+            .any(|event| matches!(event, WorldEvent::ChunkGenerated { .. }))
+    );
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// A mod's liquid goes into its own bucket, and that bucket pours it; one without a bucket
+/// stays where it is.
+#[test]
+fn a_mods_liquid_goes_in_its_own_bucket() -> Result<()> {
+    use crate::content::{BlockKind, Content, Installing, LiquidKind, Shape};
+    const OIL: u8 = 150;
+    const MUD: u8 = 152;
+    const OIL_BUCKET: u16 = 4002;
+    let mut content = Content::default();
+    let block = BlockKind {
+        shape: Shape::Liquid,
+        solid: false,
+        opacity: 3,
+        ..BlockKind::default()
+    };
+    for id in OIL..=MUD + 1 {
+        content.blocks.insert(id, block.clone());
+    }
+    let liquid = LiquidKind {
+        lava: false,
+        still: 300,
+        flowing: 301,
+        rate: 20,
+        step: 2,
+        bucket: Some(OIL_BUCKET),
+        infinite: false,
+    };
+    content.liquids.insert(OIL, liquid.clone());
+    content.liquids.insert(
+        MUD,
+        LiquidKind {
+            bucket: None,
+            ..liquid
+        },
+    );
+    content.items.insert(
+        OIL_BUCKET,
+        crate::content::ItemKind {
+            max_stack: 1,
+            ..Default::default()
+        },
+    );
+    let _installed = Installing::new(content);
+    let dir = std::env::temp_dir().join(format!("oxide-mod-bucket-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut inventory = Inventory::default();
+    let at = world.player.feet.floor().as_ivec3();
+    let w = IVec3::new(at.x, 100, at.z);
+    world.set_block(w - IVec3::Y, block::STONE, 0);
+    world.set_block(w, OIL + 1, 0);
+    world.player.feet = w.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+    world.player.pitch = 90.;
+    let bucket = |id| {
+        Some(ItemStack {
+            id,
+            count: 1,
+            damage: 0,
+        })
+    };
+    inventory.slots[36] = bucket(325);
+    world.use_item(&mut inventory);
+    assert_eq!(inventory.slots[36].map(|s| s.id), Some(OIL_BUCKET));
+    assert_eq!(world.terrain.block(w), block::AIR);
+    world.use_item(&mut inventory);
+    assert_eq!(inventory.slots[36].map(|s| s.id), Some(325));
+    assert_eq!(world.terrain.block_state(w), (OIL, 0));
+    // Mud has no bucket: the empty one takes none of it.
+    world.set_block(w, MUD + 1, 0);
+    world.use_item(&mut inventory);
+    assert_eq!(inventory.slots[36].map(|s| s.id), Some(325));
+    assert_eq!(world.terrain.block(w), MUD + 1);
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// The BuildCraft port in `mods/buildcraft`, run by the real mod host against a world, as the
+/// game runs it: a steam engine burning coal drives a mining well that digs into a chest,
+/// another drives a pump that draws a pool of oil into a tank, and a third drives a refinery
+/// whose fuel goes into a tank beside it.
+#[test]
+fn buildcraft_machines_work_in_a_world() -> Result<()> {
+    use crate::content::{Installing, WorldEvent};
+    use crate::modding::{mod_events::HostView, mod_host::ModHost};
+    const ENGINE: u8 = 231;
+    const OIL: u8 = 232;
+    const TANK: u8 = 236;
+    const PUMP: u8 = 237;
+    const MINING_WELL: u8 = 238;
+    const PLAIN_PIPE: u8 = 239;
+    const REFINERY: u8 = 240;
+    const BUCKET_OIL: u16 = 19107 + 256;
+    const COAL: u16 = 263;
+    const ITEM_PIPE: u8 = 230;
+    const FLUID_PIPE: u8 = 241;
+    const POWER_PIPE: u8 = 242;
+    const QUARRY: u8 = 243;
+    const FRAME: u8 = 244;
+    const HOPPER: u8 = 246;
+    const FLOOD_GATE: u8 = 247;
+    const GATE: u16 = 19111 + 256;
+    const RED_WIRE: u16 = 19113 + 256;
+    const WATER_BUCKET: u16 = 326;
+    const AUTO_WORKBENCH: u8 = 245;
+    const LASER: u8 = 248;
+    const ASSEMBLY_TABLE: u8 = 249;
+
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    let root = std::env::temp_dir().join(format!("oxide-buildcraft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/buildcraft"),
+        &root.join("mods/local/buildcraft"),
+    )?;
+    let mut host = ModHost::new(root.join("mods"), None, Vec::new());
+    let content = host
+        .take_content()
+        .unwrap_or_else(|| panic!("BuildCraft added nothing: {:#?}", host.log(40)));
+    assert!(content.liquids.contains_key(&OIL), "{:#?}", host.log(40));
+    let _installed = Installing::new(content);
+    assert_eq!(crate::content::liquid(OIL + 1).map(|(f, _)| f), Some(OIL));
+    assert_eq!(crate::content::bucket_liquid(BUCKET_OIL), Some(OIL));
+
+    let cancel = AtomicBool::new(false);
+    let mut world = LocalWorld::open(&root.join("world"), "Test", "173", 2, &cancel)?;
+    world.mod_ticks = true;
+    let mut inventory = Inventory::default();
+    let view = HostView {
+        in_world: true,
+        singleplayer: true,
+        ..HostView::default()
+    };
+    // A floor of stone four deep with air over it, by the player, and room for the
+    // quarry's box beyond it.
+    let base = world.player.feet.floor().as_ivec3() + IVec3::new(0, 8, 0);
+    for x in -6..=6 {
+        for z in -6..=19 {
+            for y in -4..=6 {
+                let id = if y < 0 { block::STONE } else { 0 };
+                world.set_block(base + IVec3::new(x, y, z), id, 0);
+            }
+        }
+    }
+    // The chunks made as the world opened go to the oil wells' generator; the rest is news
+    // of the floor.
+    let generated = world
+        .mod_events
+        .iter()
+        .filter(|event| matches!(event, WorldEvent::ChunkGenerated { .. }))
+        .count();
+    assert!(generated > 0);
+    world
+        .mod_events
+        .retain(|event| matches!(event, WorldEvent::ChunkGenerated { .. }));
+
+    // The game's turn: the world's news to the mods, their turn with the world lent, and
+    // what they ask of it.
+    let turn = |world: &mut LocalWorld, host: &mut ModHost, inventory: &mut Inventory| {
+        host.world_events(std::mem::take(&mut world.mod_events));
+        {
+            let mut live = Live {
+                world: &mut *world,
+                inventory: &mut *inventory,
+            };
+            let _lent = crate::modding::mod_live::lend(&mut live);
+            host.advance(view.clone(), false, Vec::new(), &[], 0.05);
+        }
+        for order in host.take_world_orders() {
+            world.order(order, inventory);
+        }
+    };
+    let place = |world: &mut LocalWorld, at: IVec3, id: u8, meta: u8| {
+        world.set_block(at, id, meta);
+        world.mod_events.push(WorldEvent::Placed {
+            at: at.to_array(),
+            block: (id, meta),
+            face: 1,
+            item: ItemStack {
+                id: u16::from(id),
+                count: 1,
+                damage: u16::from(meta),
+            },
+            yaw: 0.,
+            pitch: 0.,
+        });
+    };
+    let used = |world: &mut LocalWorld, at: IVec3, item: ItemStack| {
+        let block = world.terrain.block_state(at);
+        world.mod_events.push(WorldEvent::Used {
+            at: at.to_array(),
+            face: 1,
+            block,
+            item: Some(item),
+        });
+    };
+    // A machine's data as though it had been saved so: its grid, its slots, what it holds.
+    let seed = |world: &mut LocalWorld, at: IVec3, data: serde_json::Value| {
+        let block = world.terrain.block_state(at);
+        world
+            .mod_events
+            .push(crate::content::WorldEvent::TileLoaded {
+                at: at.to_array(),
+                owner: "buildcraft".into(),
+                block,
+                data: std::sync::Arc::new(data),
+            });
+    };
+    let items_in = |world: &mut LocalWorld, at: IVec3, id: u16| -> u32 {
+        world.tile(at).map_or(0, |tile| {
+            (tile.items().iter().flatten())
+                .filter(|s| s.id == id)
+                .map(|s| u32::from(s.count))
+                .sum()
+        })
+    };
+    // A steam engine at a place, burning coal while a redstone torch under it powers it.
+    let steam_engine =
+        |world: &mut LocalWorld, host: &mut ModHost, inventory: &mut Inventory, at: IVec3| {
+            world.set_block(at - IVec3::Y, block::REDSTONE_TORCH_LIT, 5);
+            place(world, at, ENGINE, 1);
+            turn(world, host, inventory);
+            let coal = ItemStack {
+                id: COAL,
+                count: 16,
+                damage: 0,
+            };
+            inventory.slots[36] = Some(coal);
+            used(world, at, coal);
+            turn(world, host, inventory);
+            assert_eq!(inventory.slots[36], None, "{:#?}", host.log(40));
+        };
+
+    // The mining well, its chest, and the engine to the west of it.
+    let well = base + IVec3::new(-3, 1, -3);
+    place(&mut world, well, MINING_WELL, 0);
+    world.set_block(well + IVec3::Z, block::CHEST, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    steam_engine(&mut world, &mut host, &mut inventory, well - IVec3::X);
+
+    // The pool of oil, the pump over it, its tank and its engine.
+    let pump = base + IVec3::new(3, 1, 3);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            let at = pump + IVec3::new(x, -3, z);
+            world.set_block(at - IVec3::Y, block::STONE, 0);
+            world.set_block(at, OIL + 1, 0);
+        }
+    }
+    for y in -2..0 {
+        world.set_block(pump + IVec3::new(0, y, 0), 0, 0);
+    }
+    place(&mut world, pump, PUMP, 0);
+    place(&mut world, pump + IVec3::Z, TANK, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    steam_engine(&mut world, &mut host, &mut inventory, pump + IVec3::X);
+
+    // The refinery, a bucket of oil poured in, and its engine; a wooden waterproof pipe
+    // with an engine of its own draws the fuel off into a tank.
+    let refinery = base + IVec3::new(3, 1, -3);
+    place(&mut world, refinery, REFINERY, 0);
+    place(&mut world, refinery + IVec3::Z, FLUID_PIPE, 0);
+    place(&mut world, refinery + IVec3::Z * 2, TANK, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    steam_engine(
+        &mut world,
+        &mut host,
+        &mut inventory,
+        refinery + IVec3::Z + IVec3::X,
+    );
+    let oil = ItemStack {
+        id: BUCKET_OIL,
+        count: 1,
+        damage: 0,
+    };
+    inventory.slots[36] = Some(oil);
+    used(&mut world, refinery, oil);
+    turn(&mut world, &mut host, &mut inventory);
+    assert_eq!(
+        inventory.slots[36].map(|s| s.id),
+        Some(325),
+        "{:#?}",
+        host.log(40)
+    );
+    steam_engine(&mut world, &mut host, &mut inventory, refinery - IVec3::X);
+
+    // A second well, powered through kinesis pipes, giving into a hopper over a chest.
+    let well2 = base + IVec3::new(-3, 1, 3);
+    place(&mut world, well2, MINING_WELL, 0);
+    world.set_block(well2 + IVec3::Z - IVec3::Y, block::CHEST, 0);
+    place(&mut world, well2 + IVec3::Z, HOPPER, 0);
+    place(&mut world, well2 - IVec3::X, POWER_PIPE, 1);
+    place(&mut world, well2 - IVec3::X * 2, POWER_PIPE, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    // One steam engine's trickle no more than keeps up with the well's loss: two.
+    steam_engine(&mut world, &mut host, &mut inventory, well2 - IVec3::X * 3);
+    steam_engine(
+        &mut world,
+        &mut host,
+        &mut inventory,
+        well2 - IVec3::X * 2 + IVec3::Z,
+    );
+
+    // A gate and a red wire put on an item pipe.
+    let gated = base + IVec3::new(0, 1, 0);
+    place(&mut world, gated, ITEM_PIPE, 1);
+    turn(&mut world, &mut host, &mut inventory);
+    for id in [GATE, RED_WIRE] {
+        let stack = ItemStack {
+            id,
+            count: 1,
+            damage: 0,
+        };
+        inventory.slots[36] = Some(stack);
+        used(&mut world, gated, stack);
+        turn(&mut world, &mut host, &mut inventory);
+        assert_eq!(inventory.slots[36], None, "{:#?}", host.log(40));
+    }
+
+    // A flood gate over a hole, a bucket of water poured in.
+    let flood = base + IVec3::new(6, 0, 6);
+    world.set_block(flood - IVec3::Y, 0, 0);
+    place(&mut world, flood, FLOOD_GATE, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    let water = ItemStack {
+        id: WATER_BUCKET,
+        count: 1,
+        damage: 0,
+    };
+    inventory.slots[36] = Some(water);
+    used(&mut world, flood, water);
+    turn(&mut world, &mut host, &mut inventory);
+    assert_eq!(
+        inventory.slots[36].map(|s| s.id),
+        Some(325),
+        "{:#?}",
+        host.log(40)
+    );
+
+    // An auto workbench with four planks in each square of a two by two grid.
+    let bench = base + IVec3::new(-6, 1, -6);
+    place(&mut world, bench, AUTO_WORKBENCH, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    let planks = serde_json::json!([5, 4, 0]);
+    seed(
+        &mut world,
+        bench,
+        serde_json::json!({ "slots": [planks, planks, false, planks, planks, false, false, false, false] }),
+    );
+    turn(&mut world, &mut host, &mut inventory);
+
+    // A laser facing up, an engine beside it, and over it an assembly table holding a red
+    // wire's makings with that recipe (the twentieth) planned, a chest beside the table.
+    let laser = base + IVec3::new(6, 1, -6);
+    let table = laser + IVec3::Y * 2;
+    place(&mut world, laser, LASER, 0);
+    place(&mut world, table, ASSEMBLY_TABLE, 0);
+    world.set_block(table - IVec3::X, block::CHEST, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    seed(
+        &mut world,
+        table,
+        serde_json::json!({
+            "slots": [[351, 1, 1], [331, 1, 0], [265, 1, 0]],
+            "planned": [20],
+            "current": 20,
+            "energy": 0,
+        }),
+    );
+    turn(&mut world, &mut host, &mut inventory);
+    steam_engine(&mut world, &mut host, &mut inventory, laser - IVec3::X);
+
+    // The quarry, facing north, its box to the south; two engines beside it, a chest in
+    // front, and as much power in it as it holds, so that it frames its box and digs.
+    let quarry = base + IVec3::new(0, 0, 7);
+    place(&mut world, quarry, QUARRY, 0);
+    world.set_block(quarry - IVec3::Z, block::CHEST, 0);
+    turn(&mut world, &mut host, &mut inventory);
+    seed(&mut world, quarry, serde_json::json!({ "stored": 15000 }));
+    turn(&mut world, &mut host, &mut inventory);
+    steam_engine(&mut world, &mut host, &mut inventory, quarry - IVec3::X);
+    steam_engine(&mut world, &mut host, &mut inventory, quarry + IVec3::X);
+
+    for _ in 0..1600 {
+        world.tick()?;
+        turn(&mut world, &mut host, &mut inventory);
+    }
+    let errors: Vec<_> = host
+        .log(200)
+        .into_iter()
+        .filter(|line| line.contains("rror"))
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let tank_of = |world: &LocalWorld, at: IVec3| -> (String, f64) {
+        let tile = world
+            .mod_tiles
+            .get(&tile_key(at))
+            .unwrap_or_else(|| panic!("no tank at {at}"));
+        let tank = &tile.data["tank"];
+        (
+            tank[0].as_str().unwrap_or("").to_owned(),
+            tank[1].as_f64().unwrap_or(0.),
+        )
+    };
+
+    // The well dug down through the stone and put it in the chest.
+    assert_eq!(
+        world.terrain.block(well - IVec3::Y),
+        PLAIN_PIPE,
+        "{:#?}",
+        host.log(40)
+    );
+    let chest = world
+        .tile(well + IVec3::Z)
+        .expect("the chest")
+        .items()
+        .to_vec();
+    let dug: u32 = chest
+        .iter()
+        .flatten()
+        .filter(|s| s.id == u16::from(block::COBBLESTONE))
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert!(dug >= 2, "the well dug {dug}: {:#?}", host.log(40));
+    // The pump drew oil into its tank.
+    let (liquid, pumped) = tank_of(&world, pump + IVec3::Z);
+    assert!(
+        liquid == "oil" && pumped >= 1000.,
+        "{liquid} {pumped}: {:#?}",
+        host.log(40)
+    );
+    // The refinery made fuel of its oil, drawn through the pipe into the tank.
+    let (liquid, refined) = tank_of(&world, refinery + IVec3::Z * 2);
+    assert!(
+        liquid == "fuel" && refined > 0.,
+        "{liquid} {refined}: {:#?}",
+        host.log(40)
+    );
+    // The second well dug, and the hopper let what it dug down into the chest.
+    assert_eq!(
+        world.terrain.block(well2 - IVec3::Y),
+        PLAIN_PIPE,
+        "{:#?}",
+        host.log(40)
+    );
+    let hopped: u32 = world
+        .tile(well2 + IVec3::Z - IVec3::Y)
+        .expect("the hopper's chest")
+        .items()
+        .iter()
+        .flatten()
+        .filter(|s| s.id == u16::from(block::COBBLESTONE))
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert!(hopped >= 1, "the hopper gave {hopped}: {:#?}", host.log(40));
+    // The pipe keeps its gate and its wire.
+    let pipe = &world
+        .mod_tiles
+        .get(&tile_key(gated))
+        .expect("the gated pipe")
+        .data;
+    assert_eq!(pipe["gate"]["kind"].as_f64(), Some(1.), "{pipe}");
+    assert_eq!(pipe["wires"][0].as_bool(), Some(true), "{pipe}");
+    // The flood gate let its water into the hole.
+    let below = world.terrain.block(flood - IVec3::Y);
+    assert!(below == 8 || below == 9, "under the flood gate: {below}");
+    // The quarry has begun its frame.
+    let mut frames = 0;
+    for x in -6..=6 {
+        for y in 0..=4 {
+            for z in 7..=19 {
+                if world.terrain.block(base + IVec3::new(x, y, z)) == FRAME {
+                    frames += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(frames, 92, "{:#?}", host.log(40));
+    // It has dug: what it dug is in the chest, and its data says it framed its box.
+    let quarried = items_in(&mut world, quarry - IVec3::Z, u16::from(block::COBBLESTONE));
+    assert!(
+        quarried >= 1,
+        "the quarry dug {quarried}: {:#?}",
+        host.log(40)
+    );
+    let saved = &world
+        .mod_tiles
+        .get(&tile_key(quarry))
+        .expect("the quarry")
+        .data;
+    assert_eq!(saved["built"].as_bool(), Some(true), "{saved}");
+    // The workbench made a crafting table of a plank from each stack, and waits for a pipe
+    // to take it before it makes the next.
+    let saved = &world
+        .mod_tiles
+        .get(&tile_key(bench))
+        .expect("the workbench")
+        .data;
+    assert_eq!(saved["result"][0], serde_json::json!([58, 1, 0]), "{saved}");
+    assert_eq!(saved["slots"][0], serde_json::json!([5, 3, 0]), "{saved}");
+    // The laser's power made eight red wires, into the chest.
+    let wires = items_in(&mut world, table - IVec3::X, RED_WIRE);
+    assert_eq!(wires, 8, "{:#?}", host.log(40));
+    println!(
+        "dug {dug}, pumped {pumped}, refined {refined}, hopped {hopped}, frames {frames}, quarried {quarried}"
+    );
+    drop(host);
+    drop(world);
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

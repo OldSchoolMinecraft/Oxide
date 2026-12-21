@@ -150,9 +150,7 @@ pub fn explosion_resistance(id: u8) -> f32 {
     block(id).map_or(0., |b| b.resistance / 5.)
 }
 pub fn harvest(tool: u16, id: u8) -> bool {
-    block(id).is_some_and(|b| {
-        b.harvest_by_hand || tool_on(tool, id).is_some_and(|t| t.1)
-    })
+    block(id).is_some_and(|b| b.harvest_by_hand || tool_on(tool, id).is_some_and(|t| t.1))
 }
 pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
     let Some(b) = block(id) else {

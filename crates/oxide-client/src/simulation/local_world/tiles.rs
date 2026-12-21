@@ -647,4 +647,118 @@ impl LocalWorld {
             }
         }
     }
+
+    /// `oxide.tiles.set`: a mod's data kept with the block at `at`, which must be a mod's
+    /// block in a loaded chunk; `None` forgets it, untold.
+    pub(super) fn set_mod_tile(
+        &mut self,
+        at: [i32; 3],
+        owner: String,
+        data: Option<serde_json::Value>,
+    ) {
+        let p = IVec3::from_array(at);
+        if !(0..128).contains(&p.y) || !self.terrain.chunks.contains_key(&chunk_of(p)) {
+            return;
+        }
+        let key = tile_key(p);
+        // Another mod's data is not this one's to change.
+        if self
+            .mod_tiles
+            .get(&key)
+            .is_some_and(|tile| tile.owner != owner)
+        {
+            return;
+        }
+        match data {
+            None => {
+                if self.mod_tiles.remove(&key).is_some() {
+                    self.modified.insert(chunk_of(p));
+                    self.set_chunk_look(p, None);
+                }
+            }
+            Some(data) => {
+                if crate::content::kind(self.terrain.block(p)).is_none() {
+                    return;
+                }
+                self.mod_tiles.insert(
+                    key,
+                    crate::content::ModTile {
+                        owner,
+                        data: std::sync::Arc::new(data),
+                    },
+                );
+                self.modified.insert(chunk_of(p));
+            }
+        }
+    }
+
+    /// `oxide.tiles.look`: how a mod's block at `at` is drawn there, kept with its tile,
+    /// which is made with no data if it has none. Only the mod whose tile it is may change it.
+    pub(super) fn set_mod_look(
+        &mut self,
+        at: [i32; 3],
+        owner: String,
+        look: Option<std::sync::Arc<crate::chunk::PlaceLook>>,
+    ) {
+        let p = IVec3::from_array(at);
+        if !(0..128).contains(&p.y)
+            || !self.terrain.chunks.contains_key(&chunk_of(p))
+            || crate::content::kind(self.terrain.block(p)).is_none()
+        {
+            return;
+        }
+        let key = tile_key(p);
+        match self.mod_tiles.get(&key) {
+            Some(tile) if tile.owner != owner => return,
+            Some(_) => {}
+            None if look.is_none() => return,
+            None => {
+                self.mod_tiles.insert(
+                    key,
+                    crate::content::ModTile {
+                        owner,
+                        data: std::sync::Arc::new(serde_json::Value::Null),
+                    },
+                );
+            }
+        }
+        if self.set_chunk_look(p, look) {
+            self.modified.insert(chunk_of(p));
+        }
+    }
+
+    /// Gives the chunk's block at a place a look or takes it, to be meshed again. Whether
+    /// anything changed.
+    pub(super) fn set_chunk_look(
+        &mut self,
+        p: IVec3,
+        look: Option<std::sync::Arc<crate::chunk::PlaceLook>>,
+    ) -> bool {
+        let Some(chunk) = self.terrain.chunks.get_mut(&chunk_of(p)) else {
+            return false;
+        };
+        if chunk.look(p).is_none() && look.is_none() {
+            return false;
+        }
+        let changed = std::sync::Arc::make_mut(chunk).set_look(p, look);
+        if changed {
+            crate::terrain::dirty_block(&mut self.edited, p);
+        }
+        changed
+    }
+
+    /// The mod's data kept with a block whose block went, told to the mod.
+    pub(super) fn drop_mod_tile(&mut self, p: IVec3, block: (u8, u8)) {
+        if let Some(tile) = self.mod_tiles.remove(&tile_key(p)) {
+            self.modified.insert(chunk_of(p));
+            self.set_chunk_look(p, None);
+            self.mod_events
+                .push(crate::content::WorldEvent::TileRemoved {
+                    at: p.to_array(),
+                    owner: tile.owner,
+                    block,
+                    data: tile.data,
+                });
+        }
+    }
 }

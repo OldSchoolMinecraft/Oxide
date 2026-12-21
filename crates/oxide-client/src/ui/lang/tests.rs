@@ -83,6 +83,8 @@ fn language_file_is_keys_and_values() {
 
 #[test]
 fn every_indexed_string_names_a_key() {
+    // Beta's alone: no mod's content while it looks.
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let index = index();
     assert!(index.len() > 400, "{} strings", index.len());
     for (text, key) in index {

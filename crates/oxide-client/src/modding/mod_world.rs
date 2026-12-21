@@ -219,6 +219,98 @@ impl WorldList {
         center + (self.right * x + self.up * y).as_dvec3()
     }
 
+    /// An item as it lies in the world, its middle at `center`, `size` blocks across: a
+    /// block that is a whole cube as a little cube of it, anything else as its flat icon
+    /// facing the camera, as Beta's EntityItem draws them.
+    pub fn item(
+        &mut self,
+        stack: crate::inventory::ItemStack,
+        center: DVec3,
+        size: f32,
+        look: Look,
+    ) {
+        if stack.id == 0 || !size.is_finite() {
+            return;
+        }
+        let shaded = |tint: [f32; 3], shade: f32| {
+            let channel = |shift: u32, c: f32| {
+                ((look.rgb >> shift & 255) as f32 * (c * shade).clamp(0., 1.)).round() as u32
+            };
+            Look {
+                rgb: channel(16, tint[0]) << 16 | channel(8, tint[1]) << 8 | channel(0, tint[2]),
+                ..look
+            }
+        };
+        let block = u8::try_from(stack.id).ok();
+        if let Some(id) = block.filter(|&id| {
+            crate::registry::block(id).is_some()
+                && crate::special_blocks::item_in_3d(id)
+                && crate::mesh::plant(id, stack.damage as u8).is_none()
+        }) {
+            let uvs = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
+            for face in &crate::mesh::FACES {
+                let (tile, tint, _) = crate::mesh::material(id, stack.damage as u8, face);
+                let corners: [Corner; 4] = std::array::from_fn(|at| {
+                    let c = face.corners[at];
+                    let place = center
+                        + (DVec3::new(f64::from(c[0]), f64::from(c[1]), f64::from(c[2]))
+                            - DVec3::splat(0.5))
+                            * f64::from(size);
+                    let [u, v] = uvs[at];
+                    (place, crate::assets::atlas_uv(u32::from(tile), u, v))
+                });
+                self.quad(
+                    Source::Texture(super::mod_ui::TERRAIN_SHEET),
+                    false,
+                    corners,
+                    shaded(tint, face.shade),
+                );
+            }
+            return;
+        }
+        let tinted = block.and_then(|id| crate::mesh::plant(id, stack.damage as u8));
+        let picture = match tinted {
+            Some((tile, tint)) => Some((tile, true, tint)),
+            None => crate::hud::item_picture(stack).map(|(tile, on_terrain)| {
+                let tint = match (block, on_terrain) {
+                    (Some(id), true) => {
+                        crate::mesh::material(id, stack.damage as u8, &crate::mesh::FACES[5]).1
+                    }
+                    _ => [1.; 3],
+                };
+                (tile, on_terrain, tint)
+            }),
+        };
+        let Some((tile, on_terrain, tint)) = picture else {
+            return;
+        };
+        let (texture, [u0, v0], [u1, v1]) = if on_terrain {
+            (
+                super::mod_ui::TERRAIN_SHEET,
+                crate::assets::atlas_uv(tile, 0., 0.),
+                crate::assets::atlas_uv(tile, 1., 1.),
+            )
+        } else {
+            let corner = |d: f32| {
+                [
+                    ((tile % 16) as f32 + d) / 16.,
+                    ((tile / 16) as f32 + d) / 16.,
+                ]
+            };
+            (super::mod_ui::GAME_SHEET + 2, corner(0.), corner(1.))
+        };
+        self.billboard(
+            Image {
+                texture,
+                linear: false,
+            },
+            center,
+            [size, size],
+            [u0, v0, u1, v1],
+            shaded(tint, 1.),
+        );
+    }
+
     /// A picture that faces the camera, its middle at `center`; `part` is left, top, right
     /// and bottom on the image.
     pub fn billboard(

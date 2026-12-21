@@ -88,7 +88,8 @@ fn models() -> &'static Models {
                             prism: Default::default(),
                             position_low: [0.; 3],
                             position: [x, y, z],
-                            uv: [u, v],
+                            // Captured from Beta's atlas of 16 rows, into Oxide's taller one.
+                            uv: [u, v * 16. / crate::assets::ATLAS_ROWS as f32],
                             tint: std::array::from_fn(|i| f32::from(color[i]) / 255.),
                             shade: 1.,
                             mode: 16.,
@@ -112,10 +113,13 @@ const SIDES: [IVec3; 4] = [IVec3::NEG_X, IVec3::X, IVec3::NEG_Z, IVec3::Z];
 fn normal_cube(terrain: &Terrain, pos: IVec3) -> bool {
     let id = terrain.block(pos);
     crate::registry::block(id).is_some_and(|b| normal_render(id) && b.solid)
+        && !crate::content::kind(id).is_some_and(|kind| kind.redstone)
 }
 fn wire_connects(terrain: &Terrain, pos: IVec3, side: i32) -> bool {
     let (id, meta) = terrain.block_state(pos);
-    if models().properties[usize::from(id)].power {
+    if models().properties[usize::from(id)].power
+        || crate::content::kind(id).is_some_and(|kind| kind.redstone)
+    {
         return true;
     }
     match id {
@@ -291,6 +295,9 @@ pub fn inventory_bounds(id: u8) -> Option<&'static [[f32; 6]]> {
     }
 }
 
+/// The tile Beta's torch is drawn from.
+const TORCH_TILE: u32 = 80;
+
 pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) -> bool {
     let meta = if id == 51 {
         (((pos.x + pos.y + pos.z) & 1) | (((pos.x / 2 + pos.y / 2 + pos.z / 2) & 1) << 1)) as u8
@@ -312,8 +319,8 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
     let own_id = id;
     let (id, across) = match own {
         Some((90, _)) => {
-            let joined = terrain.block(pos + IVec3::X) == own_id
-                || terrain.block(pos - IVec3::X) == own_id;
+            let joined =
+                terrain.block(pos + IVec3::X) == own_id || terrain.block(pos - IVec3::X) == own_id;
             (90, usize::from(joined))
         }
         Some((as_block, _)) => (as_block, 0),
@@ -377,6 +384,16 @@ pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) 
             v.position = (pos.as_vec3() + Vec3::from_array(v.position)).to_array();
             if let Some(tile) = own_tile {
                 v.tile = tile;
+                if v.mode == 16. {
+                    // Beta's torch addresses its own tile in the whole atlas: the same place
+                    // on the mod's.
+                    let rows = crate::assets::ATLAS_ROWS as f32;
+                    let (dx, dy) = (
+                        tile as f32 % 16. - TORCH_TILE as f32 % 16.,
+                        (tile / 16) as f32 - (TORCH_TILE / 16) as f32,
+                    );
+                    v.uv = [v.uv[0] + dx / 16., v.uv[1] + dy / rows];
+                }
             }
             (v.shade, v.tile) = crate::mesh::Vertex::gpu_lit(1., samples, v.tile);
             if pane {

@@ -20,6 +20,7 @@ mod core;
 mod fog;
 mod input;
 mod inventory;
+mod live;
 mod lod;
 mod models;
 mod mods;
@@ -28,6 +29,7 @@ pub mod registry;
 mod render;
 mod sky;
 mod storage;
+mod tiles;
 mod ui;
 mod weather;
 mod world;
@@ -361,6 +363,8 @@ impl Vm {
         inventory::install(&lua, &oxide, &context)?;
         anim::install(&lua, &oxide, &context)?;
         content::install(&lua, &oxide, &context)?;
+        tiles::install(&lua, &oxide, &context)?;
+        live::install(&lua, &oxide, &context)?;
         {
             let state = context.state.borrow();
             let clock = mods::Clock {
@@ -499,6 +503,11 @@ impl Vm {
         }
     }
 
+    /// The id of the mod the VM runs.
+    pub fn mod_id(&self) -> String {
+        self.context.state.borrow().id.clone()
+    }
+
     /// Whether anything of the mod's listens for this event.
     pub fn listens(&self, event: &str) -> bool {
         self.context
@@ -569,7 +578,7 @@ impl Vm {
                     let held = |item: Option<crate::inventory::ItemStack>| {
                         item.and_then(|item| inventory::stack(&self.lua, item).ok())
                     };
-                    match *event {
+                    match event.clone() {
                         WorldEvent::Ticked { at, block } => {
                             let [x, y, z] = at;
                             self.call(&handler, (x, y, z, block.0, block.1), budget, errors);
@@ -592,6 +601,32 @@ impl Vm {
                                 errors,
                             );
                         }
+                        WorldEvent::Placed {
+                            at,
+                            block,
+                            face,
+                            item,
+                            yaw,
+                            pitch,
+                        } => {
+                            let [x, y, z] = at;
+                            self.call(
+                                &handler,
+                                (
+                                    x,
+                                    y,
+                                    z,
+                                    block.0,
+                                    block.1,
+                                    face,
+                                    held(Some(item)),
+                                    yaw,
+                                    pitch,
+                                ),
+                                budget,
+                                errors,
+                            );
+                        }
                         WorldEvent::ItemUsed { item, on } => {
                             let place = on.map(|(at, face)| (at[0], at[1], at[2], face));
                             let (x, y, z, face) = match place {
@@ -602,6 +637,41 @@ impl Vm {
                         }
                         WorldEvent::Arrived { dimension, at } => {
                             self.call(&handler, (dimension, at[0], at[1], at[2]), budget, errors);
+                        }
+                        WorldEvent::WorldTick { time } => {
+                            self.call(&handler, time, budget, errors);
+                        }
+                        WorldEvent::ChunkGenerated {
+                            chunk,
+                            dimension,
+                            seed,
+                        } => {
+                            self.call(
+                                &handler,
+                                (chunk.0, chunk.1, dimension, seed),
+                                budget,
+                                errors,
+                            );
+                        }
+                        WorldEvent::TileLoaded {
+                            at, block, data, ..
+                        }
+                        | WorldEvent::TileRemoved {
+                            at, block, data, ..
+                        } => {
+                            let [x, y, z] = at;
+                            if let Ok(data) = convert::from_json(&self.lua, &data) {
+                                self.call(
+                                    &handler,
+                                    (x, y, z, data, block.0, block.1),
+                                    budget,
+                                    errors,
+                                );
+                            }
+                        }
+                        WorldEvent::TileUnloaded { at, .. } => {
+                            let [x, y, z] = at;
+                            self.call(&handler, (x, y, z), budget, errors);
                         }
                     }
                 }

@@ -23,8 +23,8 @@ use crate::{
 const FACE_NAMES: [&str; 6] = ["east", "west", "top", "bottom", "south", "north"];
 
 /// The boxes of a shape: each six numbers, the least x, y and z and then the greatest, with
-/// `tile` for all its faces or `tiles` by their names.
-fn boxes(list: &Table) -> mlua::Result<Vec<ShapeBox>> {
+/// `tile` for all its faces or `tiles` by their names, false for a face not drawn.
+pub(super) fn boxes(list: &Table) -> mlua::Result<Vec<ShapeBox>> {
     let count = list.raw_len();
     if count > MAX_SHAPE_BOXES {
         return Err(mlua::Error::runtime(format!(
@@ -56,8 +56,16 @@ fn boxes(list: &Table) -> mlua::Result<Vec<ShapeBox>> {
         let mut tiles = [every; 6];
         if let Some(named) = part.get::<Option<Table>>("tiles")? {
             for (slot, name) in tiles.iter_mut().zip(FACE_NAMES) {
-                if let Some(given) = named.get::<Option<f64>>(name)? {
-                    *slot = Some(tile(given)?);
+                match named.get::<Value>(name)? {
+                    Value::Nil => {}
+                    Value::Boolean(false) => *slot = Some(crate::mesh::NO_FACE),
+                    Value::Integer(given) => *slot = Some(tile(given as f64)?),
+                    Value::Number(given) => *slot = Some(tile(given)?),
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "a face's tile is a number, or false for none",
+                        ));
+                    }
                 }
             }
         }
@@ -141,6 +149,37 @@ fn halo(table: &Table) -> mlua::Result<Halo> {
 }
 
 /// A block's id from a script's number: a block Beta has, not air.
+/// What the game knows of a block of Beta's or of a mod's: nil for an id no block has.
+fn block_info(lua: &Lua, id: u8, metadata: u16) -> mlua::Result<Option<Table>> {
+    let Some(found) = crate::registry::block(id) else {
+        return Ok(None);
+    };
+    let row = lua.create_table_with_capacity(0, 10)?;
+    let stack = crate::inventory::ItemStack {
+        id: u16::from(id),
+        count: 1,
+        damage: metadata,
+    };
+    if let Some(name) = crate::item_names::name(stack) {
+        row.raw_set("name", name)?;
+    }
+    row.raw_set("hardness", found.hardness)?;
+    row.raw_set("resistance", found.resistance)?;
+    // Material.isSolid: what stops a liquid and what is walked on.
+    row.raw_set("solid", found.solid)?;
+    row.raw_set("opaque", crate::block::material::is_opaque_cube(id))?;
+    let liquid = crate::block_update::liquid_of(id);
+    if let Some(liquid) = liquid {
+        row.raw_set("liquid", liquid)?;
+    }
+    let light = crate::lighting::properties(id);
+    row.raw_set("light", light.emission)?;
+    row.raw_set("opacity", light.opacity)?;
+    row.raw_set("by_hand", found.harvest_by_hand)?;
+    row.raw_set("mod", crate::content::kind(id).is_some())?;
+    Ok(Some(row))
+}
+
 fn block_id(value: f64) -> mlua::Result<u8> {
     if value.fract() != 0. || !(1. ..=255.).contains(&value) {
         return Err(mlua::Error::runtime("a block's id is from 1 to 255"));
@@ -153,18 +192,19 @@ fn block_id(value: f64) -> mlua::Result<u8> {
 }
 
 /// A tile of the terrain atlas from a script's number.
-fn tile(value: f64) -> mlua::Result<u8> {
-    if value.fract() != 0. || !(0. ..=255.).contains(&value) {
-        return Err(mlua::Error::runtime(
-            "a tile is a number from 0 to 255: one of the terrain atlas's, or one from oxide.assets.tile",
-        ));
+fn tile(value: f64) -> mlua::Result<u16> {
+    let most = f64::from(crate::assets::ATLAS_TILES - 1);
+    if value.fract() != 0. || !(0. ..=most).contains(&value) {
+        return Err(mlua::Error::runtime(format!(
+            "a tile is a number from 0 to {most}: one of the terrain atlas's, or one from oxide.assets.tile"
+        )));
     }
-    Ok(value as u8)
+    Ok(value as u16)
 }
 
 /// The tiles a model or its cross names, by the block's metadata: `tile` for all of them,
 /// `tiles` for some over it, and `usual` where neither names one.
-fn model_tiles(table: &Table, usual: [Option<u8>; 16]) -> mlua::Result<[Option<u8>; 16]> {
+fn model_tiles(table: &Table, usual: [Option<u16>; 16]) -> mlua::Result<[Option<u16>; 16]> {
     let mut tiles = usual;
     if let Some(all) = table.get::<Option<f64>>("tile")? {
         tiles = [Some(tile(all)?); 16];
@@ -292,7 +332,7 @@ fn particle(table: &Table) -> mlua::Result<ModParticle> {
 }
 
 /// Where a particle starts, how it moves and how long it lasts.
-fn motion(table: &Table, tile: u8) -> mlua::Result<ModParticle> {
+fn motion(table: &Table, tile: u16) -> mlua::Result<ModParticle> {
     let number = |key: &str| -> mlua::Result<Option<f64>> {
         Ok(table
             .get::<Option<f64>>(key)?
@@ -518,6 +558,20 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
             callbacks.display.push((ids, handler));
             Ok(())
+        })?,
+    )?;
+    blocks.raw_set(
+        "info",
+        lua.create_function(|lua, (id, metadata): (f64, Option<f64>)| {
+            if id.fract() != 0. || !(0. ..=255.).contains(&id) {
+                return Err(mlua::Error::runtime("a block's id is from 0 to 255"));
+            }
+            let metadata = match metadata {
+                Some(m) if m.fract() == 0. && (0. ..=15.).contains(&m) => m as u16,
+                Some(_) => return Err(mlua::Error::runtime("metadata is from 0 to 15")),
+                None => 0,
+            };
+            block_info(lua, id as u8, metadata)
         })?,
     )?;
     oxide.raw_set("blocks", blocks)?;

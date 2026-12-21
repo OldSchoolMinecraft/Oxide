@@ -406,9 +406,9 @@ pub const API: &[Entry] = &[
     ),
     entry(
         "assets.tile",
-        "(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string? }?) -> number",
+        "(path: string, part: { x: number?, y: number?, width: number?, height: number?, pack: string?, frames: { time: number?, order: { number }? }? }?) -> number",
         "world.draw",
-        "Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, which grows to the picture's, up to 64 pixels a side, where the player's textures are coarser; the picture itself is 256 pixels a side at most. A mod fills at most 64 tiles and all the mods together 70; the tiles are free again when the mod stops.",
+        "Puts a picture from the mod's pack into one of the terrain atlas's unused tiles and returns the tile's number, for a block's model or a particle. `part` chooses a rectangle of the image in pixels; the whole image if left out. `pack` names a PNG by its path in a texture pack: while the player's pack has that file, the same part of it is shown in place of the mod's own, so a pack can restyle a mod. The picture is fitted to the atlas's tile size, which grows to the picture's, up to 64 pixels a side, where the player's textures are coarser; the picture itself is 256 pixels a side at most. The atlas has 16 rows of tiles below Beta's for the mods, and Beta's own unused tiles; those come first, and only they show in the far land. A mod fills at most 256 tiles and all the mods together 326; they are free again when the mod stops. With `frames` the picture moves, as a texture's `.mcmeta` animation does: the part is square frames one under another (256 at most), each shown for `time` ticks (1 if left out), in the `order` given by their numbers from 0, or each in turn; while a pack's picture stands in, it stands still.",
     ),
     entry(
         "world.block",
@@ -714,13 +714,13 @@ pub const API: &[Entry] = &[
         "blocks.add",
         "(id: number, block: { [string]: any }?) -> ()",
         "content",
-        "Adds a block to the game's own, by a number from 97 to 255 that Beta does not use: the game digs, drops, places, lights and draws it as it does Beta's, in singleplayer and wherever a world holds one. nil takes it away. `name` is what players read, with `names` by the item's damage; `subtypes` has the item keep the block's metadata. `shape` is `cube` (the default), `cutout` (a cube with holes in its picture, as leaves), `clear` (a cube seen through, as ice), `cross` (a plant), `torch` or `pane` (a thin sheet, as a portal); `solid` says whether it stops what walks into it. `tile` is its picture for every face, from the terrain atlas or `oxide.assets.tile`, and `tiles` names faces (`top`, `bottom`, `side`, `north`, `south`, `west`, `east`) or, by metadata, a tile or such a table; `color` and `colors` by metadata tint it. `hardness`, `resistance`, `slipperiness` and `sound` (`stone`, `wood`, `gravel`, `grass`, `cloth`, `sand`, `glass`) are Beta's. `light` is what it gives, 0 to 15, and `opacity` what it stops, 0 to 255. `tool` (`pickaxe`, `shovel`, `axe`, `sword`, `hoe`) digs it faster, `level` is the least that harvests it (0 wood, 1 stone, 2 iron, 3 diamond) and `needs_tool` leaves nothing without one. `drops` is what it leaves, `{ item, count, damage, metadata }` or a list of them with the first that fits its metadata taken, `count` a number or `{ least, most }`; false for nothing, itself if left out. `on` lists the blocks it must stand on, `placed` is metadata set on one a player puts down, `fuel` the ticks its item burns, `ticks` has its random ticks told as `block_ticked` and `usable` its use as `block_used`. A mod adds at most 96.",
+        "Adds a block to the game's own, by a number from 97 to 255 that Beta does not use: the game digs, drops, places, lights and draws it as it does Beta's, in singleplayer and wherever a world holds one. nil takes it away. `name` is what players read, with `names` by the item's damage; `subtypes` has the item keep the block's metadata. `shape` is `cube` (the default), `cutout` (a cube with holes in its picture, as leaves), `clear` (a cube seen through, as ice), `cross` (a plant), `torch` or `pane` (a thin sheet, as a portal); `solid` says whether it stops what walks into it. `tile` is its picture for every face, from the terrain atlas or `oxide.assets.tile`, and `tiles` names faces (`top`, `bottom`, `side`, `north`, `south`, `west`, `east`) or, by metadata, a tile or such a table; `color` and `colors` by metadata tint it. `hardness`, `resistance`, `slipperiness` and `sound` (`stone`, `wood`, `gravel`, `grass`, `cloth`, `sand`, `glass`) are Beta's. `light` is what it gives, 0 to 15, and `opacity` what it stops, 0 to 255. `tool` (`pickaxe`, `shovel`, `axe`, `sword`, `hoe`) digs it faster, `level` is the least that harvests it (0 wood, 1 stone, 2 iron, 3 diamond) and `needs_tool` leaves nothing without one. `drops` is what it leaves, `{ item, count, damage, metadata }` or a list of them with the first that fits its metadata taken, `count` a number or `{ least, most }`; false for nothing, itself if left out. `on` lists the blocks it must stand on, `placed` is metadata set on one a player puts down, `fuel` the ticks its item burns, `ticks` has its random ticks told as `block_ticked` and `usable` its use as `block_used`: true, or a list of the metadata at which it is (an item that puts the block itself down is still placed against it, and with `lets_place` any item that puts a block down is). `redstone` has it able to give redstone power (`world.set_power`), and wire join it; such a block is not a full cube to redstone, so torches and wire do not stand on it and power does not go through it, as from Minecraft 1.5 on. A mod adds at most 96.",
     ),
     entry(
         "items.add",
         "(id: number, item: { [string]: any }?) -> ()",
         "content",
-        "Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. A mod adds at most 512.",
+        "Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage; or `tile`, with `tiles` by damage, draws it from the terrain atlas (Beta's tiles or `oxide.assets.tile`) as a sapling's item is drawn, which leaves the sheet of items for others. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. A mod adds at most 512.",
     ),
     entry(
         "items.claim",
@@ -735,6 +735,54 @@ pub const API: &[Entry] = &[
         "Adds a recipe to the crafting grid or the furnace. `output` is what is made: an item's id, or `{ id, count, damage }`. A shaped recipe has `shape`, one to three rows of letters with a space for an empty cell, and `key`, what each letter is: an id, or `{ id, damage }` (any damage if left out). A shapeless one has `ingredients`, a list of the same. `smelt` is the id of what a furnace smelts into `output`. Beta's own recipes come first where both fit. A mod adds at most 1024, which go when it stops.",
     ),
     entry(
+        "recipes.craft",
+        "(grid: { [any]: any }) -> { [string]: any }?",
+        "content",
+        "What a crafting grid makes, as an auto-crafting table works it out: the grid's cells 1 to 9 row by row (1 to `size` squared with `size`, 3 if left out), each an id, `{ id, count, damage }`, or nil or false for an empty cell. Beta's recipes are tried first, then the mod's own, then those of the other mods the game has. Gives the stack made, as `inventory.slots` gives one, or nil. Nothing is used up.",
+    ),
+    entry(
+        "recipes.smelt",
+        "(item: number | { number }) -> { [string]: any }?",
+        "content",
+        "What a furnace makes of an item, Beta's or a mod's, as `inventory.slots` gives a stack; nil for what does not smelt.",
+    ),
+    entry(
+        "items.burn_time",
+        "(item: number | { number }) -> number",
+        "content",
+        "The ticks an item burns in a furnace (TileEntityFurnace.getItemBurnTime), with the mods' `fuel`; 0 for what does not burn.",
+    ),
+    entry(
+        "blocks.info",
+        "(id: number, metadata: number?) -> { [string]: any }?",
+        "content",
+        "What the game knows of a block, Beta's or a mod's, by its id: `name`, `hardness` (-1 for what cannot be broken), `resistance`, `solid` (Material.isSolid: what liquids stop at), `opaque` (a whole cube that hides the faces beside it), `liquid` (`water`, `lava` or a mod's liquid's name), `light` it gives, `opacity` to light, `by_hand` (a hand harvests it) and `mod` (a mod added it). nil for an id no block has.",
+    ),
+    entry(
+        "items.info",
+        "(item: number | { number }) -> { [string]: any }?",
+        "content",
+        "What the game knows of an item, Beta's or any mod's, by its id and damage: `id`, `damage`, `name`, `mod` (the id of the mod that added it; nil for Beta's), `block` (it is a block's item), `subtypes` (its damage makes it another thing), `stack` and `durability` (0 for what does not wear). nil for a number no item has. With it a mod can use another's items as its own: in recipes, in what it lets through, in what it draws.",
+    ),
+    entry(
+        "items.find",
+        "(name: string) -> { { [string]: any } }",
+        "content",
+        "Every item, Beta's and the mods', named so (in English, case and spaces at the ends ignored), as `items.info` gives each: how a mod finds another mod's item without knowing its number. Empty if none is.",
+    ),
+    entry(
+        "items.list",
+        "(mod: string?) -> { { [string]: any } }",
+        "content",
+        "Every item there is, in the order HowManyItems lists them, as `items.info` gives each: Beta's, then the mods', each kind of an item with subtypes. `mod` keeps only those a mod added, by its id; \"\" only Beta's.",
+    ),
+    entry(
+        "liquids.add",
+        "(id: number, liquid: { [string]: any }?) -> ()",
+        "content",
+        "Adds a liquid that flows, as two blocks: flowing at `id` and still at `id + 1`, as Beta's water is 8 and 9 (so `id` is from 97 to 254 and both are free). nil takes it away. It spreads, settles and is drawn as water does, and it is water to everything that asks what a block is made of (swimming in it, its current, the view under it, putting out fire, an empty bucket), or lava with `like = \"lava\"`; it spreads into its own kind alone, so it and water keep out of each other's way, and hardens nothing. `name` is what players read. `still` is the tile of its resting surface and bottom and `flowing` of its sides and running surface (the still one if left out), from the terrain atlas or `oxide.assets.tile`. `rate` is the ticks between its steps (water's 5, lava's 30), `reach` how many blocks it runs from a source (water's 7, lava's 3), `infinite` whether two sources make a third as water's do (water's way if left out), `light` what it gives and `opacity` what it stops. `bucket` is an item of the mod's, added with `items.add`: an empty bucket takes a source of it into that item, and that item pours one. Its blocks leave nothing and are not listed in HowManyItems or the creative inventory.",
+    ),
+    entry(
         "dimensions.add",
         "(id: number, dimension: { [string]: any }?) -> ()",
         "content",
@@ -747,10 +795,64 @@ pub const API: &[Entry] = &[
         "Puts a picture from the mod's pack on the sheet of items, in one of the tiles Beta leaves unused, and returns the tile's number for an item's `icon`. The picture is fitted to the sheet's tiles and is 256 pixels a side at most. All the mods together fill at most 102; the tiles are free again when the mod stops.",
     ),
     entry(
+        "tiles.set",
+        "(x: number, y: number, z: number, data: any) -> boolean",
+        "world.write",
+        "Keeps data of the mod's own with one of the blocks a mod added, in a singleplayer world, as a chest keeps its items: plain data as `storage.set` takes, 256 KiB at most written out. The game saves it with the block's chunk and gives it back when the chunk is loaded (`tile_loaded`), and it goes when the block does (`tile_removed`), but not when only its metadata changes. nil forgets it. It is done after the script returns, and only where the block is a mod's in a loaded chunk; another mod's data is not changed. False as `world.set_block` is.",
+    ),
+    entry(
+        "tiles.look",
+        "(x: number, y: number, z: number, boxes: { { any } }?, solid: boolean?) -> boolean",
+        "world.write",
+        "Draws one of the blocks a mod added, where it stands in a singleplayer world, as boxes of its own, in place of how its kind is drawn: the boxes are as `blocks.shape` takes them, with a face's tile false for a face not drawn. Unless `solid` is false they are also what bumps into the block, and in any case what a player points at, the box the ray meets first: a pipe's centre and its arms. The look is kept with the mod's tile there (`tiles.set`), which is made with nil data if there is none, saved with it, and drawn from the first time its chunk is; it goes with the block, or with nil. Give the block a shape of its kind that is not a whole cube, such as `cutout`, so the blocks beside it show their faces. False as `tiles.set` is.",
+    ),
+    entry(
+        "world.container",
+        "(x: number, y: number, z: number) -> { kind: string, size: number, slots: { [number]: { [string]: any } } }?",
+        "world.read",
+        "The chest, furnace or dispenser at a place in a singleplayer world, read while the game runs the mod (its events, `tick` and timers): `kind` is `chest`, `furnace` or `dispenser`, and `slots` holds each stack as `inventory.slots` does, by its slot from 0 (a furnace's are what it burns, its fuel and what it made). One half of a double chest is the chest at that place alone. nil elsewhere, and outside the game's turn.",
+    ),
+    entry(
+        "world.set_slot",
+        "(x: number, y: number, z: number, slot: number, item: (number | { number })?) -> boolean",
+        "world.write",
+        "Puts a stack in a slot of the chest, furnace or dispenser at a place, or empties it with nil, at once, in a singleplayer world while the game runs the mod. False where there is no such container or slot, outside the game's turn, or when the mod has asked too much at once.",
+    ),
+    entry(
+        "world.powered",
+        "(x: number, y: number, z: number) -> (boolean?, boolean?)",
+        "world.read",
+        "Whether redstone powers a block, in a singleplayer world while the game runs the mod: first through the blocks beside it as a door or a dispenser is (`isBlockIndirectlyGettingPowered`), then straight from a wire, torch or lever as a block of iron would carry it on (`isBlockGettingPowered`). Nothing outside the game's turn.",
+    ),
+    entry(
+        "world.set_power",
+        "(x: number, y: number, z: number, on: boolean) -> boolean",
+        "world.write",
+        "Has a block a mod added with `redstone = true` give redstone power to all six sides, or stop, at once, in a singleplayer world while the game runs the mod; the wires and blocks beside it are told. The power is forgotten when the block goes or its chunk is unloaded. False for any other block, outside the game's turn, or when the mod has asked too much at once.",
+    ),
+    entry(
+        "world.harvest",
+        "(x: number, y: number, z: number, effects: boolean?) -> { { [string]: any } }?",
+        "world.write",
+        "Breaks a block at once in a singleplayer world while the game runs the mod, and gives back the stacks it would have dropped, as a player's hand would break it, rather than dropping them: the mod does with them what it will. `effects`, true if left out, has the block's sound and pieces shown. nil for air, bedrock, liquids, a place no chunk holds, outside the game's turn, or when the mod has asked too much at once.",
+    ),
+    entry(
+        "world.items",
+        "(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> { { [string]: any } }",
+        "world.read",
+        "The items lying in a box of a singleplayer world, 64 blocks a side at most, while the game runs the mod; with the arrows players shot that stick in the ground. Each has its entity's `id`, `x`, `y`, `z`, its speed `vx`, `vy`, `vz`, `item` as `inventory.slots` gives a stack, `delay` (ticks until a player can pick it up) and `age` (ticks it has lain), and `arrow` for an arrow. Empty outside the game's turn.",
+    ),
+    entry(
+        "world.take",
+        "(entity: number) -> { [string]: any }?",
+        "world.write",
+        "Takes an item or a stuck arrow that `world.items` found out of a singleplayer world, at once, and gives back its stack. nil when it is gone, outside the game's turn, or when the mod has asked too much at once.",
+    ),
+    entry(
         "world.set_block",
         "(x: number, y: number, z: number, id: number, metadata: number?) -> boolean",
         "world.write",
-        "Has a block of a singleplayer world be another, the blocks beside it told as when a player places one; 0 is air. It is done after the script returns. False on a server, whose world is its own, outside a world, or when the mod has asked too much at once.",
+        "Has a block of a singleplayer world be another, the blocks beside it told as when a player places one; 0 is air. While the game runs the mod (its events, `tick` and timers) it is done at once, and `world.block` reads it back; otherwise after the script returns. False on a server, whose world is its own, outside a world, or when the mod has asked too much at once.",
     ),
     entry(
         "world.fill",
@@ -760,9 +862,9 @@ pub const API: &[Entry] = &[
     ),
     entry(
         "world.drop",
-        "(x: number, y: number, z: number, item: number | { number }) -> boolean",
+        "(x: number, y: number, z: number, item: number | { number }, speed: { number }?, delay: number?) -> boolean",
         "world.write",
-        "Drops an item in a singleplayer world: an id, or `{ id, count, damage }`. False as `world.set_block` is.",
+        "Drops an item in a singleplayer world: an id, or `{ id, count, damage }`. `speed`, `{ vx, vy, vz }` in blocks a tick (10 at most each way), throws it as a dispenser or a pipe does; left out, it is tossed a little as Beta tosses what a block drops. `delay` is the ticks before a player can pick it up, 10 if left out. False as `world.set_block` is.",
     ),
     entry(
         "world.grow_tree",
@@ -798,7 +900,7 @@ pub const API: &[Entry] = &[
 
 /// What the events give their handlers, in the order of `EVENTS`.
 #[cfg(test)]
-pub const EVENT_DOCS: [(&str, &str, &str); 20] = [
+pub const EVENT_DOCS: [(&str, &str, &str); 26] = [
     (
         "tick",
         "()",
@@ -878,6 +980,11 @@ pub const EVENT_DOCS: [(&str, &str, &str); 20] = [
         "The player used a block a mod added with `usable`, in singleplayer: on `face` of it (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east), with `item` in hand.",
     ),
     (
+        "block_placed",
+        "(x: number, y: number, z: number, id: number, metadata: number, face: number, item: Item, yaw: number, pitch: number)",
+        "The player put down a block a mod added, in singleplayer: against `face` of the block they clicked (0 bottom to 5 east, as `block_used` has them), from `item`, an item of the block's own or one that `places` it, while looking at `yaw` and `pitch` degrees as `player.look` gives them. What a block of Minecraft's turns to face the player by (onBlockPlacedBy) is the mod's to do here.",
+    ),
+    (
         "item_used",
         "(item: Item, x: number?, y: number?, z: number?, face: number?)",
         "The player used an item a mod added with `usable`, or one a mod took the use of (`items.claim`), in singleplayer: on a face of the block at `x`, `y`, `z`, or on nothing.",
@@ -887,11 +994,36 @@ pub const EVENT_DOCS: [(&str, &str, &str); 20] = [
         "(dimension: number, x: number, y: number, z: number)",
         "The player came out in a dimension, in singleplayer, the land about them built: through a portal, by `player.travel`, or back from the dead.",
     ),
+    (
+        "world_tick",
+        "(time: number)",
+        "The singleplayer world ticked, and its time is now `time`. Told once for every tick the world runs, as many as it ran since the mods' last turn and none while it is paused or loading, so a machine that works by the world's ticks keeps its pace whatever the frame rate. The mods' own `tick` keeps time by the clock instead.",
+    ),
+    (
+        "chunk_generated",
+        "(x: number, z: number, dimension: number, seed: number)",
+        "A chunk of a singleplayer world was made for the first time, at chunk `x`, `z` (blocks `x * 16` to `x * 16 + 15`), and Beta's decorations (ores, trees, lakes) were put on it. As Beta decorates, the chunks east, south and south-east of it are loaded too, so what a mod puts in the 16 by 16 blocks from `x * 16 + 8`, `z * 16 + 8` fits however it straddles them: oil wells, springs. `seed` is the chunk's own, the same each time the same world is made, for a mod's own random numbers. Told in the game's turn, so `world.set_block` is done at once.",
+    ),
+    (
+        "tile_loaded",
+        "(x: number, y: number, z: number, data: any, id: number, metadata: number)",
+        "A block holding data of the mod's own (`tiles.set`) came into the singleplayer world with its chunk, with the data as it was saved and the block it is kept with. A mod that starts while a world is open is told of each of its tiles there. Only the mod whose data it is hears of it.",
+    ),
+    (
+        "tile_unloaded",
+        "(x: number, y: number, z: number)",
+        "That block's chunk left the world, saved with the data it held, or the player went to another dimension.",
+    ),
+    (
+        "tile_removed",
+        "(x: number, y: number, z: number, data: any, id: number, metadata: number)",
+        "That block is gone, broken or replaced by another, and its data with it: `data` is the last it held and `id` and `metadata` the block that was there. A change of the block's metadata alone keeps the data.",
+    ),
 ];
 
 /// The canvas a HUD layer or a screen draws with.
 #[cfg(test)]
-pub const CANVAS: [(&str, &str, &str); 16] = [
+pub const CANVAS: [(&str, &str, &str); 17] = [
     (
         "text",
         "(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number?, font: Font? }?) -> ()",
@@ -901,6 +1033,11 @@ pub const CANVAS: [(&str, &str, &str); 16] = [
         "rect",
         "(self: Canvas, x: number, y: number, width: number, height: number, color: number?, alpha: number?) -> ()",
         "Fills a rectangle; `alpha` from 0 to 1.",
+    ),
+    (
+        "item",
+        "(self: Canvas, item: number | { [any]: any }, x: number, y: number, options: { size: number?, alpha: number? }?) -> ()",
+        "An item's icon over a square from `x`, `y`, `size` units a side (16, a slot's, if left out), as the game's slots show one: a block that is a whole cube turned to show its top and sides, anything else flat, and the count in the corner when there are more than one. `item` is an id, `{ id, count, damage }` or a stack as `inventory.slots` gives one.",
     ),
     (
         "image",
@@ -964,7 +1101,7 @@ pub const CANVAS: [(&str, &str, &str); 16] = [
 
 /// The canvas a layer in the world draws with (`oxide.render.world`).
 #[cfg(test)]
-pub const WORLD_CANVAS: [(&str, &str, &str); 6] = [
+pub const WORLD_CANVAS: [(&str, &str, &str); 7] = [
     (
         "line",
         "(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()",
@@ -989,6 +1126,11 @@ pub const WORLD_CANVAS: [(&str, &str, &str); 6] = [
         "text",
         "(self: WorldCanvas, x: number, y: number, z: number, text: string, look: Look?) -> ()",
         "A line of text that always faces the camera, its middle at a place, as large as a player's name times `scale`.",
+    ),
+    (
+        "item",
+        "(self: WorldCanvas, item: number | { [any]: any }, x: number, y: number, z: number, look: Look?) -> ()",
+        "An item, its middle at a place, as one lying on the ground is drawn: a block that is a whole cube as a little cube of it, anything else as its icon facing the camera; `scale` is how many blocks across, a quarter if left out. `item` is an id, `{ id, count, damage }` or a stack as `inventory.slots` gives one: the items in a pipe.",
     ),
     (
         "model",

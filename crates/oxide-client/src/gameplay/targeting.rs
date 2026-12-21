@@ -248,10 +248,28 @@ fn trace_by(
     // the enclosing volume also hits tangential neighbors at shared edges.
     for step in 0..=200 {
         let state = terrain.block_state(cell);
-        let bounds = shape(cell, state);
-        if let Some(bounds) = bounds {
-            let remaining = end - cursor;
-            let length = remaining.length();
+        let remaining = end - cursor;
+        let length = remaining.length();
+        // A mod's block with a look is pointed at by the box of it the ray meets first, as
+        // BlockGenericPipe.collisionRayTrace has a pipe's parts.
+        if let Some(parts) = terrain.look_boxes(cell) {
+            let nearest = (parts.into_iter())
+                .filter_map(|bounds| {
+                    let (distance, face) = (length > 0.)
+                        .then(|| ray_box(cursor, remaining / length, bounds, length))??;
+                    Some((distance, face, bounds))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((distance, face, bounds)) = nearest {
+                return Some(BlockHit {
+                    pos: cell,
+                    state,
+                    bounds,
+                    face,
+                    distance: origin.distance(cursor + remaining / length * distance),
+                });
+            }
+        } else if let Some(bounds) = shape(cell, state) {
             if length > 0.
                 && let Some((distance, face)) = ray_box(cursor, remaining / length, bounds, length)
             {

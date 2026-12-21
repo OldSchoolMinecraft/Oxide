@@ -167,8 +167,9 @@ pub struct Palette([Option<[f32; 3]>; 256]);
 
 impl Palette {
     pub fn from_atlas(atlas: &image::RgbaImage) -> Self {
+        // Square tiles, a 16th of the width (`assets::ATLAS_ROWS`): Beta's 256 are the first.
         let tile_width = atlas.width() / 16;
-        let tile_height = atlas.height() / 16;
+        let tile_height = tile_width;
         Self(std::array::from_fn(|tile| {
             let mut sum = [0.; 3];
             let mut weight = 0.;

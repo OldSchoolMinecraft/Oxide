@@ -35,6 +35,32 @@ pub enum Shape {
     /// A thin upright sheet seen through, as the Nether's portal is: it joins its own kind
     /// to the east and west, or else to the north and south. Nothing bumps into it.
     Pane,
+    /// One of the two blocks of a liquid of a mod's own (`Content::liquids`): drawn, spread
+    /// and swum in as Beta's water or lava is.
+    Liquid,
+}
+
+/// A liquid of a mod's own: two blocks, flowing at its id and still at the next, as Beta's
+/// water (8, 9) and lava (10, 11) are. It is water or lava to everything that asks what a
+/// block is made of (swimming, currents, putting out fire, a bucket), as BuildCraft's oil is
+/// `Material.water`; it spreads only into its own kind, at its own pace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiquidKind {
+    /// Lava's material rather than water's.
+    pub lava: bool,
+    /// The tile of its still surface and bottom, and of its sides and running surface.
+    pub still: u16,
+    pub flowing: u16,
+    /// Ticks between its spreading steps: water's 5, lava's 30.
+    pub rate: u8,
+    /// Levels it loses each block it runs: 1 as water, 2 as lava out of the Nether; its
+    /// reach is 7 divided by this.
+    pub step: u8,
+    /// The full bucket of it: an empty bucket takes a source into it, and it pours one.
+    pub bucket: Option<u16>,
+    /// Two sources beside a cell over solid ground or its own kind make it a source, as
+    /// Beta's water does.
+    pub infinite: bool,
 }
 
 /// The tools that dig a block faster, by Beta's own kinds.
@@ -105,7 +131,7 @@ pub struct BlockKind {
     pub sound: String,
     /// Its tiles by metadata and then by face, in Beta's order: bottom, top, north, south,
     /// west, east.
-    pub tiles: [[u8; 6]; 16],
+    pub tiles: [[u16; 6]; 16],
     /// The colour its picture is drawn in, by metadata: white for the picture as it is.
     pub colors: [[f32; 3]; 16],
     /// How much light it stops, from 0 to 255, and how much it gives, from 0 to 15.
@@ -130,8 +156,15 @@ pub struct BlockKind {
     pub fuel: u16,
     /// The game tells the mods of the random ticks it is given.
     pub ticks: bool,
-    /// The game tells the mods when the player uses it, and the click does nothing else.
-    pub usable: bool,
+    /// The metadata (a bit each) at which the game tells the mods when the player uses it,
+    /// and the click does nothing else.
+    pub usable: u16,
+    /// A held item that puts a block down is placed against it rather than using it
+    /// (BlockGenericPipe: a pipe gives the click back to what places blocks).
+    pub lets_place: bool,
+    /// It can give redstone power (Block.canProvidePower), as the mod says
+    /// (`oxide.world.set_power`): wire joins it.
+    pub redstone: bool,
 }
 
 impl Default for BlockKind {
@@ -157,7 +190,9 @@ impl Default for BlockKind {
             placed: 0,
             fuel: 0,
             ticks: false,
-            usable: false,
+            usable: 0,
+            lets_place: false,
+            redstone: false,
         }
     }
 }
@@ -165,7 +200,10 @@ impl Default for BlockKind {
 impl BlockKind {
     /// The block as the game's own table of blocks has Beta's.
     fn registered(&self) -> registry::Block {
-        let whole = !matches!(self.shape, Shape::Cross | Shape::Torch | Shape::Pane);
+        let whole = !matches!(
+            self.shape,
+            Shape::Cross | Shape::Torch | Shape::Pane | Shape::Liquid
+        );
         let bounds = if whole {
             BoundingBox::CUBE
         } else {
@@ -178,13 +216,14 @@ impl BlockKind {
             harvest_by_hand: !self.needs_tool,
             opaque: self.shape == Shape::Cube,
             solid: self.solid && whole,
-            bounds: [if self.shape == Shape::Pane {
+            bounds: [if matches!(self.shape, Shape::Pane | Shape::Liquid) {
                 BoundingBox::CUBE
             } else {
                 bounds
             }; 16],
-            pickable: [true; 16],
-            textures: self.tiles.map(|faces| faces.map(i16::from)),
+            // A liquid is passed through, as Beta's are, but by an empty bucket.
+            pickable: [self.shape != Shape::Liquid; 16],
+            textures: self.tiles.map(|faces| faces.map(|tile| tile as i16)),
             sound: self.sound.clone(),
             volume: 1.,
             pitch: 1.,
@@ -243,6 +282,9 @@ pub struct ItemKind {
     /// Its picture on the sheet of items: a tile of the mods' own page of it.
     pub icon: u16,
     pub icons: Vec<(u16, u16)>,
+    /// Its icons are tiles of the terrain atlas, as a plant's item is drawn, not of the
+    /// sheet of items.
+    pub atlas: bool,
     pub max_stack: u8,
     /// How much use it takes; 0 for what does not wear.
     pub max_damage: u16,
@@ -269,6 +311,7 @@ impl Default for ItemKind {
             subtypes: false,
             icon: 0,
             icons: Vec::new(),
+            atlas: false,
             max_stack: 64,
             max_damage: 0,
             tool: None,
@@ -354,7 +397,7 @@ impl Recipe {
 
 /// Something that happened in a singleplayer world to a block or an item of a mod's own,
 /// for the mods to be told of.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum WorldEvent {
     /// A block that asked to hear of its random ticks was given one.
     Ticked { at: [i32; 3], block: (u8, u8) },
@@ -371,6 +414,16 @@ pub enum WorldEvent {
         block: (u8, u8),
         item: Option<ItemStack>,
     },
+    /// The player put a mod's block down, with this item, against this face of the block
+    /// clicked, looking this way (BlockPistonBase.determineOrientation reads the same).
+    Placed {
+        at: [i32; 3],
+        block: (u8, u8),
+        face: u8,
+        item: ItemStack,
+        yaw: f32,
+        pitch: f32,
+    },
     /// The player used an item: on the face of a block, or on nothing.
     ItemUsed {
         item: ItemStack,
@@ -378,11 +431,61 @@ pub enum WorldEvent {
     },
     /// The player arrived in a dimension, at these feet.
     Arrived { dimension: i8, at: [f64; 3] },
+    /// The world ticked: its time after the tick.
+    WorldTick { time: i64 },
+    /// A chunk new to the world was generated and decorated (populated), its +X, +Z and +XZ
+    /// neighbours loaded: a seed of its own for what a mod puts there.
+    ChunkGenerated {
+        chunk: (i32, i32),
+        dimension: i8,
+        seed: u32,
+    },
+    /// A mod's data kept with a block came into the world with its chunk, or is told again to
+    /// a mod that started while the world was open.
+    TileLoaded {
+        at: [i32; 3],
+        owner: String,
+        block: (u8, u8),
+        data: std::sync::Arc<serde_json::Value>,
+    },
+    /// Its chunk left the world, saved with it.
+    TileUnloaded { at: [i32; 3], owner: String },
+    /// The block it was kept with is gone (`block` was there), and the data with it.
+    TileRemoved {
+        at: [i32; 3],
+        owner: String,
+        block: (u8, u8),
+        data: std::sync::Arc<serde_json::Value>,
+    },
 }
+
+impl WorldEvent {
+    /// The mod the event is for alone, where it is one mod's own data.
+    pub fn owner(&self) -> Option<&str> {
+        match self {
+            Self::TileLoaded { owner, .. }
+            | Self::TileUnloaded { owner, .. }
+            | Self::TileRemoved { owner, .. } => Some(owner),
+            _ => None,
+        }
+    }
+}
+
+/// A mod's data kept with a block in a singleplayer world (`oxide.tiles`), saved in the
+/// chunk as a tile entity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModTile {
+    /// The id of the mod whose data it is.
+    pub owner: String,
+    pub data: std::sync::Arc<serde_json::Value>,
+}
+
+/// The id a mod's tile entity is saved under.
+pub const MOD_TILE_ID: &str = "OxideMod";
 
 /// Something a mod asks of a singleplayer world. A server's world is the server's own: these
 /// do nothing there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum WorldOrder {
     /// A block is to be another, the blocks beside it told as when a player places one.
     SetBlock { at: [i32; 3], block: (u8, u8) },
@@ -400,8 +503,14 @@ pub enum WorldOrder {
         y: Option<f64>,
         z: Option<f64>,
     },
-    /// An item is to be dropped in the world.
-    Drop { at: [f64; 3], stack: ItemStack },
+    /// An item is to be dropped in the world: thrown at `motion` blocks a tick, or with
+    /// Beta's small random toss (`None`), and picked up after `delay` ticks.
+    Drop {
+        at: [f64; 3],
+        stack: ItemStack,
+        motion: Option<[f64; 3]>,
+        delay: i32,
+    },
     /// The player is to be given an item; what does not fit is dropped at their feet.
     Give(ItemStack),
     /// One of the player's slots, by Beta's numbers from 9 to 44, is to hold this.
@@ -415,6 +524,33 @@ pub enum WorldOrder {
     /// The player is to move at this speed, in blocks a tick, and the fall so far is
     /// forgotten: a block that throws them up, or lets them down gently.
     Launch([f64; 3]),
+    /// A mod's data is to be kept with the block at a place, or none (`None`). `owner` is
+    /// filled in by the host with the id of the mod that asked.
+    SetTile {
+        at: [i32; 3],
+        owner: String,
+        data: Option<serde_json::Value>,
+    },
+    /// Every tile of the mod's loaded now is to be told to it again (`TileLoaded`): it
+    /// started while the world was open.
+    ReplayTiles { owner: String },
+    /// A mod's block at a place is to be drawn as boxes of its own there, or as its kind is
+    /// (`None`). It is kept with the mod's tile there, made with no data if there is none.
+    SetLook {
+        at: [i32; 3],
+        owner: String,
+        look: Option<std::sync::Arc<crate::chunk::PlaceLook>>,
+    },
+}
+
+impl WorldOrder {
+    /// The mod an order of a mod's own things names, which the host fills in.
+    pub fn owner_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::SetTile { owner, .. } | Self::SetLook { owner, .. } => Some(owner),
+            _ => None,
+        }
+    }
 }
 
 /// The most blocks one `Fill` changes.
@@ -432,6 +568,11 @@ pub struct Content {
     /// The uses of items the mods take for their own: an item, and the block it is used on
     /// or any use of it at all.
     pub claims: Vec<(u16, Option<u8>)>,
+    /// The id of the mod that added each block and item, by its item id: what mods read of
+    /// each other's (`oxide.items.info`).
+    pub owners: BTreeMap<u16, String>,
+    /// The mods' liquids by the id of their flowing block; the still one is the next.
+    pub liquids: BTreeMap<u8, LiquidKind>,
 }
 
 impl Content {
@@ -442,6 +583,7 @@ impl Content {
             && self.smelting.is_empty()
             && self.dimensions.is_empty()
             && self.claims.is_empty()
+            && self.liquids.is_empty()
     }
 }
 
@@ -606,6 +748,30 @@ pub fn claimed_use(item: u16, on: Option<u8>) -> bool {
     content.items.get(&item).is_some_and(|item| item.usable)
         || (content.claims.iter())
             .any(|&(claimed, block)| claimed == item && (block.is_none() || block == on))
+}
+
+/// A mod's liquid, by the id of either of its blocks: its flowing block's id and the kind.
+pub fn liquid(id: u8) -> Option<(u8, &'static LiquidKind)> {
+    let liquids = &current()?.liquids;
+    if liquids.is_empty() {
+        return None;
+    }
+    (liquids.get(&id).map(|kind| (id, kind))).or_else(|| {
+        id.checked_sub(1)
+            .and_then(|f| liquids.get(&f).map(|kind| (f, kind)))
+    })
+}
+
+/// The liquid a mod's full bucket pours: its flowing block's id.
+pub fn bucket_liquid(item: u16) -> Option<u8> {
+    (current()?.liquids.iter())
+        .find(|(_, kind)| kind.bucket == Some(item))
+        .map(|(&id, _)| id)
+}
+
+/// The id of the mod that added a block or an item; `None` for Beta's.
+pub fn owner(id: u16) -> Option<&'static str> {
+    current()?.owners.get(&id).map(String::as_str)
 }
 
 pub fn dimension(id: i8) -> Option<&'static crate::dimension::Dimension> {

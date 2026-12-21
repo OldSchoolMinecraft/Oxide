@@ -177,11 +177,36 @@ pub fn item_tile(stack: ItemStack) -> Option<u32> {
         256..=359 => Some(u32::from(ITEM_TILES[usize::from(stack.id - 256)])),
         2256..=2257 => Some(u32::from(stack.id - 2256 + 240)),
         // An item a mod added, by the tile of the sheet its picture was put in.
-        id if id >= 256 => {
-            crate::content::item(id).map(|item| u32::from(item.icon(stack.damage)))
-        }
+        id if id >= 256 => crate::content::item(id)
+            .filter(|item| !item.atlas)
+            .map(|item| u32::from(item.icon(stack.damage))),
         _ => None,
     }
+}
+
+/// The terrain atlas's tile an item a mod added is drawn with, where its icon is one.
+pub fn terrain_item_tile(stack: ItemStack) -> Option<u32> {
+    if stack.id < 256 {
+        return None;
+    }
+    crate::content::item(stack.id)
+        .filter(|item| item.atlas)
+        .map(|item| u32::from(item.icon(stack.damage)))
+}
+
+/// A flat item's picture: its tile, and whether that is of the terrain atlas (a block's
+/// item, or a mod's item drawn from it) rather than of the sheet of items.
+pub fn item_picture(stack: ItemStack) -> Option<(u32, bool)> {
+    if stack.id < 256 {
+        let id = stack.id as u8;
+        crate::registry::block(id)?;
+        let tile = mesh::material(id, stack.damage as u8, &mesh::FACES[5]).0;
+        return Some((u32::from(tile), true));
+    }
+    if let Some(tile) = terrain_item_tile(stack) {
+        return Some((tile, true));
+    }
+    item_tile(stack).map(|tile| (tile, false))
 }
 
 #[derive(Default)]
@@ -1199,6 +1224,14 @@ impl Builder<'_> {
                 [x, y, 16., 16.],
                 [(tile % 16 * 16) as f32, (tile / 16 * 16) as f32, 16., 16.],
                 6.,
+            );
+        } else if let Some(tile) = terrain_item_tile(stack) {
+            self.quad(
+                [x, y, 16., 16.],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                0.,
+                tile,
+                [1.; 3],
             );
         } else if (1..256).contains(&stack.id) {
             let id = stack.id as u8;

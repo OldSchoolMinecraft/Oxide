@@ -372,6 +372,14 @@ pub enum Event {
 }
 
 impl Event {
+    /// The one mod the event is for, where it is that mod's own data.
+    pub fn owner(&self) -> Option<&str> {
+        match self {
+            Self::World(event) => event.owner(),
+            _ => None,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Self::Tick => "tick",
@@ -393,8 +401,14 @@ impl Event {
                 crate::content::WorldEvent::Ticked { .. } => "block_ticked",
                 crate::content::WorldEvent::Broken { .. } => "block_broken",
                 crate::content::WorldEvent::Used { .. } => "block_used",
+                crate::content::WorldEvent::Placed { .. } => "block_placed",
                 crate::content::WorldEvent::ItemUsed { .. } => "item_used",
                 crate::content::WorldEvent::Arrived { .. } => "arrived",
+                crate::content::WorldEvent::WorldTick { .. } => "world_tick",
+                crate::content::WorldEvent::ChunkGenerated { .. } => "chunk_generated",
+                crate::content::WorldEvent::TileLoaded { .. } => "tile_loaded",
+                crate::content::WorldEvent::TileUnloaded { .. } => "tile_unloaded",
+                crate::content::WorldEvent::TileRemoved { .. } => "tile_removed",
             },
             Self::Message { name, .. } => name,
         }
@@ -402,7 +416,7 @@ impl Event {
 }
 
 /// The names `oxide.events.on` accepts.
-pub const EVENTS: [&str; 20] = [
+pub const EVENTS: [&str; 26] = [
     "tick",
     "frame",
     "join",
@@ -421,8 +435,14 @@ pub const EVENTS: [&str; 20] = [
     "block_ticked",
     "block_broken",
     "block_used",
+    "block_placed",
     "item_used",
     "arrived",
+    "world_tick",
+    "chunk_generated",
+    "tile_loaded",
+    "tile_unloaded",
+    "tile_removed",
 ];
 
 /// A change a mod asked for. The game applies them in one place, after the callbacks return.
@@ -462,12 +482,27 @@ pub struct SoundRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileSlot {
     /// The number the mod knows it by: the atlas tile, once the host has chosen one.
-    pub tile: u8,
+    pub tile: u16,
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<Vec<u8>>,
     /// The picture the texture pack in use may give in its place.
     pub pack: Option<PackPicture>,
+    /// Its frames, where it moves: `rgba` is the first of them.
+    pub frames: Option<Arc<TileFrames>>,
+}
+
+/// A mod's tile that moves, as a texture's `.mcmeta` animation does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileFrames {
+    /// Every frame, `side` pixels square, one under another.
+    pub rgba: Vec<u8>,
+    pub side: u32,
+    pub count: u32,
+    /// The frames in the order they show; each in turn if empty.
+    pub order: Vec<u32>,
+    /// Ticks each shows.
+    pub time: u32,
 }
 
 /// A picture in a texture pack that stands in for one of a mod's own, as ModLoader read a
@@ -490,11 +525,11 @@ thread_local! {
 
 /// The atlas tiles a mod holds. They are free again when this is dropped, with the mod.
 #[derive(Debug, Default)]
-pub struct TileClaims(Vec<u8>);
+pub struct TileClaims(Vec<u16>);
 
 impl TileClaims {
     /// One more tile, or `None` when every free tile of the atlas is taken.
-    pub fn claim(&mut self) -> Option<u8> {
+    pub fn claim(&mut self) -> Option<u16> {
         let tile = TILES_TAKEN.with_borrow_mut(|taken| {
             let index = taken.iter().position(|taken| !taken)?;
             taken[index] = true;
@@ -571,14 +606,30 @@ pub const FREE_ITEM_TILES: [u8; 102] = {
     tiles
 };
 
-/// The atlas tiles nothing of Beta's is drawn from, in the order mods are given them. The
-/// rows of the first half of the atlas are left alone: texture packs paint there.
-pub const FREE_TILES: [u8; 70] = [
+/// The atlas tiles of Beta's 16 rows nothing of Beta's is drawn from. The rows of the first
+/// half of the atlas are left alone: texture packs paint there.
+const BETA_FREE_TILES: [u16; 70] = [
     136, 137, 138, 139, 141, 142, 143, 148, 153, 154, 155, 156, 157, 158, 159, 166, 167, 168, 169,
     170, 171, 172, 173, 174, 175, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 196, 197, 198,
     199, 200, 201, 202, 203, 204, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 226, 227,
     228, 229, 230, 231, 232, 233, 234, 235, 236, 250, 251, 252, 253,
 ];
+
+/// The atlas tiles mods are given, in order: those of Beta's rows nothing is drawn from, which
+/// even the far land can show, then every tile of the 16 rows below them (`assets::ATLAS_ROWS`).
+pub const FREE_TILES: [u16; 70 + 256] = {
+    let mut tiles = [0; 70 + 256];
+    let mut at = 0;
+    while at < 70 {
+        tiles[at] = BETA_FREE_TILES[at];
+        at += 1;
+    }
+    while at < 70 + 256 {
+        tiles[at] = 256 + (at - 70) as u16;
+        at += 1;
+    }
+    tiles
+};
 
 /// A picture of the terrain from above, one texel a block, as Rei's Minimap draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -675,7 +726,7 @@ pub const MAX_TEXTURE_SIDE: u32 = 1024;
 pub const MAX_MAPS: usize = 4;
 /// Atlas tiles a mod may fill, the side of the picture it fills one with, and the blocks
 /// it may draw its own way.
-pub const MAX_TILES: usize = 64;
+pub const MAX_TILES: usize = 256;
 /// Tiles of the sheet of items a mod may fill.
 pub const MAX_ITEM_TILES: usize = 102;
 /// Blocks, items, recipes and dimensions a mod may add.
@@ -738,6 +789,8 @@ impl Rate {
 #[derive(Debug, Default)]
 pub struct ModState {
     pub id: String,
+    /// What the mod asked of the world since the game's last turn (`MAX_WORLD_ORDERS`).
+    pub world_asked: usize,
     pub name: String,
     pub version: String,
     pub commands: Vec<ModCommand>,

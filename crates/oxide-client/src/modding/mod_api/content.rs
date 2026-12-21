@@ -7,7 +7,7 @@ use mlua::{Lua, Table, Value};
 
 use super::Context;
 use crate::{
-    content::{BlockKind, Drop, ItemKind, Recipe, Shape, Tool, ToolKind, WorldOrder},
+    content::{BlockKind, Drop, ItemKind, LiquidKind, Recipe, Shape, Tool, ToolKind, WorldOrder},
     dimension::{Dimension, Feature, Land, Placed, Tree},
     inventory::ItemStack,
     modding::mod_events::{
@@ -17,7 +17,37 @@ use crate::{
 };
 
 /// What a mod asks of the world between two of the game's turns, at most.
-const MAX_WORLD_ORDERS: usize = 8192;
+pub(super) const MAX_WORLD_ORDERS: usize = 8192;
+
+/// Asks something of a singleplayer world, for after the script returns. False on a server,
+/// outside a world, or when the mod has asked too much since the game's last turn.
+pub(super) fn order(context: &Context, mut order: WorldOrder) -> bool {
+    let singleplayer = {
+        let view = context.view.borrow();
+        view.in_world && view.singleplayer
+    };
+    if !singleplayer {
+        return false;
+    }
+    let mut state = context.state.borrow_mut();
+    if let Some(owner) = order.owner_mut() {
+        owner.clone_from(&state.id);
+    }
+    // In the game's turn the world is at hand, and it is done at once; counted all the same.
+    if state.world_asked >= MAX_WORLD_ORDERS {
+        return false;
+    }
+    state.world_asked += 1;
+    if crate::modding::mod_live::lent() {
+        drop(state);
+        return crate::modding::mod_live::with(|world| world.order(order)).is_some();
+    }
+    if state.commands.len() < MAX_WORLD_ORDERS {
+        state.commands.push(ModCommand::World(order));
+        return true;
+    }
+    false
+}
 
 /// A script's number, whichever way Luau holds it.
 fn num(value: &Value) -> Option<f64> {
@@ -53,6 +83,18 @@ fn count(table: &Table, key: &str, least: f64, most: f64) -> mlua::Result<Option
     match table.get::<Option<f64>>(key)? {
         None => Ok(None),
         Some(value) => whole(value, least, most, key).map(Some),
+    }
+}
+
+/// A block's `usable`: true for every metadata, or a list of those that are, as a mask.
+fn usable_metadata(spec: &Table) -> mlua::Result<u16> {
+    match spec.get::<Value>("usable")? {
+        Value::Nil | Value::Boolean(false) => Ok(0),
+        Value::Boolean(true) => Ok(u16::MAX),
+        Value::Table(list) => list.sequence_values::<f64>().try_fold(0, |mask, value| {
+            Ok(mask | 1 << whole(value?, 0., 15., "usable metadata")? as u16)
+        }),
+        _ => fail("usable is true or a list of metadata"),
     }
 }
 
@@ -109,8 +151,21 @@ fn ingredient(value: Value) -> mlua::Result<(u16, i32)> {
     }
 }
 
-/// A stack, from a number or `{ id, count, damage }`.
-fn stack(value: Value) -> mlua::Result<ItemStack> {
+/// A stack, from a number, `{ id, count, damage }`, or a stack as `inventory.slots` gives
+/// one (`{ id = .., count = .., damage = .. }`).
+pub(super) fn stack(value: Value) -> mlua::Result<ItemStack> {
+    if let Value::Table(parts) = &value
+        && parts.raw_get::<Value>(1)?.is_nil()
+        && let Some(id) = parts.raw_get::<Option<f64>>("id")?
+    {
+        let count = parts.raw_get::<Option<f64>>("count")?.unwrap_or(1.);
+        let damage = parts.raw_get::<Option<f64>>("damage")?.unwrap_or(0.);
+        return Ok(ItemStack {
+            id: whole(id, 1., 31999., "an item's id")? as u16,
+            count: whole(count, 1., 64., "how many")? as u8,
+            damage: whole(damage, 0., 32767., "an item's damage")? as u16,
+        });
+    }
     match value {
         Value::Number(_) | Value::Integer(_) => {
             let id = num(&value).unwrap_or(-1.);
@@ -146,12 +201,13 @@ const FACES: [(&str, &[usize]); 7] = [
     ("east", &[5]),
 ];
 
-fn tile(value: f64) -> mlua::Result<u8> {
-    Ok(whole(value, 0., 255., "a tile")? as u8)
+fn tile(value: f64) -> mlua::Result<u16> {
+    let most = f64::from(crate::assets::ATLAS_TILES - 1);
+    Ok(whole(value, 0., most, "a tile")? as u16)
 }
 
 /// Lays the faces a table names over `faces`.
-fn faces(named: &Table, faces: &mut [u8; 6]) -> mlua::Result<()> {
+fn faces(named: &Table, faces: &mut [u16; 6]) -> mlua::Result<()> {
     for (name, places) in FACES {
         if let Some(given) = named.get::<Option<f64>>(name)? {
             let given = tile(given)?;
@@ -163,7 +219,7 @@ fn faces(named: &Table, faces: &mut [u8; 6]) -> mlua::Result<()> {
     Ok(())
 }
 
-fn tiles(spec: &Table) -> mlua::Result<[[u8; 6]; 16]> {
+fn tiles(spec: &Table) -> mlua::Result<[[u16; 6]; 16]> {
     let every = spec.get::<Option<f64>>("tile")?.map(tile).transpose()?;
     let mut all = [[every.unwrap_or(1); 6]; 16];
     let Some(named) = spec.get::<Option<Table>>("tiles")? else {
@@ -349,7 +405,9 @@ fn block(spec: &Table) -> mlua::Result<BlockKind> {
         placed: count(spec, "placed", 0., 15.)?.map_or(0, |v| v as u8),
         fuel: count(spec, "fuel", 0., 32000.)?.map_or(0, |v| v as u16),
         ticks: spec.get::<Option<bool>>("ticks")?.unwrap_or(false),
-        usable: spec.get::<Option<bool>>("usable")?.unwrap_or(false),
+        usable: usable_metadata(spec)?,
+        lets_place: spec.get::<Option<bool>>("lets_place")?.unwrap_or(false),
+        redstone: spec.get::<Option<bool>>("redstone")?.unwrap_or(false),
     })
 }
 
@@ -375,8 +433,27 @@ fn item(spec: &Table) -> mlua::Result<ItemKind> {
         Value::Nil => None,
         value => Some(placed(value, "the block an item places")?),
     };
+    // Its picture is a tile of the sheet of items (`icon`) or of the terrain atlas (`tile`).
+    let sheet = spec.get::<Option<f64>>("icon")?;
+    let terrain = spec.get::<Option<f64>>("tile")?;
+    let (icon, atlas, by_damage) = match (sheet, terrain) {
+        (Some(_), Some(_)) => return fail("an item has an icon or a tile, not both"),
+        (Some(icon), None) => (icon, false, "icons"),
+        (None, Some(tile)) => (tile, true, "tiles"),
+        (None, None) => {
+            return fail(
+                "an item has an icon, a tile from oxide.assets.item_tile, or a tile of the terrain atlas",
+            );
+        }
+    };
+    let other = if atlas { "icons" } else { "tiles" };
+    if spec.get::<Option<Table>>(other)?.is_some() {
+        return fail(format!(
+            "an item with `{by_damage}` by damage has no `{other}`"
+        ));
+    }
     let mut icons = Vec::new();
-    if let Some(by_damage) = spec.get::<Option<Table>>("icons")? {
+    if let Some(by_damage) = spec.get::<Option<Table>>(by_damage)? {
         for pair in by_damage.pairs::<f64, f64>() {
             let (damage, icon) = pair?;
             icons.push((
@@ -385,15 +462,13 @@ fn item(spec: &Table) -> mlua::Result<ItemKind> {
             ));
         }
     }
-    let Some(icon) = spec.get::<Option<f64>>("icon")? else {
-        return fail("an item has an icon: a tile from oxide.assets.item_tile");
-    };
     Ok(ItemKind {
         name: spec.get::<Option<String>>("name")?.unwrap_or_default(),
         names: names(spec, 32767., |damage| damage as u16)?,
         subtypes: spec.get::<Option<bool>>("subtypes")?.unwrap_or(false),
         icon: tile(icon)?.into(),
         icons,
+        atlas,
         max_stack: count(spec, "stack", 1., 64.)?.map_or(usual.max_stack, |v| v as u8),
         max_damage: count(spec, "durability", 0., 32000.)?.map_or(0, |v| v as u16),
         tool,
@@ -655,6 +730,52 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             Ok(())
         })?,
     )?;
+    items.raw_set(
+        "burn_time",
+        lua.create_function(move |_, item: Value| {
+            let burning = stack(item)?;
+            Ok(crate::world_tiles::burn_time(Some(burning)))
+        })?,
+    )?;
+    items.raw_set(
+        "info",
+        lua.create_function(|lua, item: Value| {
+            let of = stack(item)?;
+            item_info(lua, of.id, of.damage)
+        })?,
+    )?;
+    items.raw_set(
+        "find",
+        lua.create_function(|lua, name: String| {
+            let wanted = name.trim().to_lowercase();
+            let found = lua.create_table()?;
+            for &item in crate::item_browser::all_items() {
+                let named = crate::item_names::name(item).unwrap_or("");
+                if !wanted.is_empty() && named.trim().to_lowercase() == wanted {
+                    found.raw_push(item_info(lua, item.id, item.damage)?)?;
+                }
+            }
+            Ok(found)
+        })?,
+    )?;
+    items.raw_set(
+        "list",
+        lua.create_function(|lua, of: Option<String>| {
+            let listed = lua.create_table()?;
+            for &item in crate::item_browser::all_items() {
+                let owner = crate::content::owner(item.id);
+                let shown = match of.as_deref() {
+                    None => true,
+                    Some("") => owner.is_none(),
+                    Some(id) => owner == Some(id),
+                };
+                if shown {
+                    listed.raw_push(item_info(lua, item.id, item.damage)?)?;
+                }
+            }
+            Ok(listed)
+        })?,
+    )?;
     oxide.raw_set("items", items)?;
 
     let recipes = lua.create_table()?;
@@ -675,6 +796,53 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
             state.content_changed = true;
             Ok(())
+        })?,
+    )?;
+    let crafting = context.clone();
+    recipes.raw_set(
+        "craft",
+        lua.create_function(move |lua, grid: Table| {
+            let cells = grid.raw_get::<Option<f64>>("size")?;
+            let size = match cells {
+                Some(size) => whole(size, 1., 3., "a grid's size")? as usize,
+                None => 3,
+            };
+            let mut stacks = vec![None; size * size];
+            for (cell, slot) in stacks.iter_mut().enumerate() {
+                *slot = match grid.raw_get::<Value>(cell + 1)? {
+                    Value::Nil | Value::Boolean(false) => None,
+                    value => Some(stack(value)?),
+                };
+            }
+            for pair in grid.pairs::<Value, Value>() {
+                let (key, _) = pair?;
+                if let Some(at) = num(&key)
+                    && (at < 1. || at > stacks.len() as f64)
+                {
+                    return fail(format!(
+                        "a {size} by {size} grid has cells 1 to {}",
+                        size * size
+                    ));
+                }
+            }
+            // Beta's recipes first, then the mod's own, then those of the mods the game has.
+            let made = crate::crafting::result(&stacks, size).or_else(|| {
+                let state = crafting.state.borrow();
+                (state.content.recipes.iter())
+                    .find(|recipe| recipe.matches(&stacks, size))
+                    .map(|recipe| recipe.output)
+            });
+            made.map(|made| super::inventory::stack(lua, made))
+                .transpose()
+        })?,
+    )?;
+    recipes.raw_set(
+        "smelt",
+        lua.create_function(move |lua, item: Value| {
+            let input = stack(item)?;
+            crate::registry::smelted(input.id)
+                .map(|made| super::inventory::stack(lua, made))
+                .transpose()
         })?,
     )?;
     oxide.raw_set("recipes", recipes)?;
@@ -706,6 +874,47 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     )?;
     oxide.raw_set("dimensions", dimensions)?;
 
+    let liquids = lua.create_table()?;
+    let adding = context.clone();
+    liquids.raw_set(
+        "add",
+        lua.create_function(move |_, (id, spec): (f64, Option<Table>)| {
+            let id = new_block(id)?;
+            if id == u8::MAX {
+                return fail("a liquid takes two blocks, its id and the next: 254 at most");
+            }
+            let mut state = adding.state.borrow_mut();
+            match spec {
+                None => {
+                    let gone = state.content.liquids.remove(&id).is_some();
+                    if gone {
+                        state.content.blocks.remove(&id);
+                        state.content.blocks.remove(&(id + 1));
+                    }
+                    state.content_changed |= gone;
+                }
+                Some(spec) => {
+                    let (made, block) = liquid(&spec)?;
+                    let new = [id, id + 1]
+                        .iter()
+                        .filter(|b| !state.content.blocks.contains_key(b))
+                        .count();
+                    if state.content.blocks.len() + new > MAX_BLOCKS {
+                        return fail(format!("a mod adds at most {MAX_BLOCKS} blocks"));
+                    }
+                    for each in [id, id + 1] {
+                        crate::content::claim(each);
+                        state.content.blocks.insert(each, block.clone());
+                    }
+                    state.content.liquids.insert(id, made);
+                    state.content_changed = true;
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    oxide.raw_set("liquids", liquids)?;
+
     let claiming = context.clone();
     let items: Table = oxide.raw_get("items")?;
     items.raw_set(
@@ -725,21 +934,6 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         })?,
     )?;
 
-    // What a mod asks of a singleplayer world.
-    let order = |context: &Context, order: WorldOrder| -> bool {
-        let singleplayer = {
-            let view = context.view.borrow();
-            view.in_world && view.singleplayer
-        };
-        if singleplayer {
-            let mut state = context.state.borrow_mut();
-            if state.commands.len() < MAX_WORLD_ORDERS {
-                state.commands.push(ModCommand::World(order));
-                return true;
-            }
-        }
-        false
-    };
     let place = |x: f64, y: f64, z: f64| -> mlua::Result<[i32; 3]> {
         if ![x, y, z]
             .iter()
@@ -837,22 +1031,54 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     let dropping = context.clone();
     world.raw_set(
         "drop",
-        lua.create_function(move |_, (x, y, z, item): (f64, f64, f64, Value)| {
-            if ![x, y, z]
-                .iter()
-                .all(|value| value.is_finite() && value.abs() < 3.0e7)
-            {
-                return fail("a place is three numbers within the world");
-            }
-            let stack = stack(item)?;
-            Ok(order(
-                &dropping,
-                WorldOrder::Drop {
-                    at: [x, y, z],
-                    stack,
-                },
-            ))
-        })?,
+        lua.create_function(
+            move |_,
+                  (x, y, z, item, motion, delay): (
+                f64,
+                f64,
+                f64,
+                Value,
+                Option<Table>,
+                Option<f64>,
+            )| {
+                if ![x, y, z]
+                    .iter()
+                    .all(|value| value.is_finite() && value.abs() < 3.0e7)
+                {
+                    return fail("a place is three numbers within the world");
+                }
+                let stack = stack(item)?;
+                let motion = match motion {
+                    Some(speed) => {
+                        let mut out = [0.; 3];
+                        for (n, axis) in out.iter_mut().enumerate() {
+                            let value: f64 = speed.raw_get(n + 1)?;
+                            if !value.is_finite() || value.abs() > 10. {
+                                return fail(
+                                    "a speed is three numbers of at most 10 blocks a tick",
+                                );
+                            }
+                            *axis = value;
+                        }
+                        Some(out)
+                    }
+                    None => None,
+                };
+                let delay = match delay {
+                    Some(ticks) => whole(ticks, 0., 32767., "a pickup delay in ticks")? as i32,
+                    None => 10,
+                };
+                Ok(order(
+                    &dropping,
+                    WorldOrder::Drop {
+                        at: [x, y, z],
+                        stack,
+                        motion,
+                        delay,
+                    },
+                ))
+            },
+        )?,
     )?;
     let player: Table = oxide.raw_get("player")?;
     let travelling = context.clone();
@@ -948,7 +1174,8 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 );
             };
             state.item_tiles.push(TileSlot {
-                tile,
+                frames: None,
+                tile: tile.into(),
                 width: image.width(),
                 height: image.height(),
                 rgba: std::sync::Arc::new(image.into_raw()),
@@ -960,4 +1187,96 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         })?,
     )?;
     Ok(())
+}
+
+/// What `items.info`, `items.find` and `items.list` say of one item: nil for a number no
+/// item has.
+fn item_info(lua: &Lua, id: u16, damage: u16) -> mlua::Result<Value> {
+    let item = ItemStack {
+        id,
+        count: 1,
+        damage,
+    };
+    let block = u8::try_from(id)
+        .ok()
+        .filter(|&b| crate::registry::block(b).is_some());
+    let Some(name) = crate::item_names::name(item).or(block.map(|_| "")) else {
+        return Ok(Value::Nil);
+    };
+    let row = lua.create_table()?;
+    row.raw_set("id", id)?;
+    row.raw_set("damage", damage)?;
+    row.raw_set("name", name)?;
+    row.raw_set("mod", crate::content::owner(id))?;
+    row.raw_set("block", block.is_some())?;
+    row.raw_set("subtypes", crate::item_names::has_subtypes(id))?;
+    row.raw_set("stack", crate::registry::max_stack(id))?;
+    row.raw_set("durability", crate::registry::max_damage(id))?;
+    Ok(Value::Table(row))
+}
+
+/// A liquid of a mod's own and the block both of its blocks are.
+fn liquid(spec: &Table) -> mlua::Result<(LiquidKind, BlockKind)> {
+    let like_lava = match spec.get::<Option<String>>("like")?.as_deref() {
+        None | Some("water") => false,
+        Some("lava") => true,
+        Some(other) => {
+            return fail(format!(
+                "\"{other}\" is no liquid to be like: water or lava"
+            ));
+        }
+    };
+    let Some(still) = spec.get::<Option<f64>>("still")?.map(tile).transpose()? else {
+        return fail("a liquid has a `still` tile");
+    };
+    let flowing = spec
+        .get::<Option<f64>>("flowing")?
+        .map(tile)
+        .transpose()?
+        .unwrap_or(still);
+    let rate = count(spec, "rate", 1., 255.)?.map_or(if like_lava { 30 } else { 5 }, |r| r as u8);
+    let reach = count(spec, "reach", 1., 7.)?.map_or(if like_lava { 3 } else { 7 }, |r| r as u8);
+    let bucket = spec
+        .get::<Option<f64>>("bucket")?
+        .map(new_item)
+        .transpose()?;
+    let infinite = spec.get::<Option<bool>>("infinite")?.unwrap_or(!like_lava);
+    let light = count(spec, "light", 0., 15.)?.map_or(if like_lava { 15 } else { 0 }, |l| l as u8);
+    let opacity =
+        count(spec, "opacity", 0., 255.)?.map_or(if like_lava { 255 } else { 3 }, |o| o as u8);
+    let name = spec
+        .get::<Option<String>>("name")?
+        .unwrap_or_else(|| "Liquid".into());
+    if name.chars().count() > 64 {
+        return fail("a liquid's name is 64 letters at most");
+    }
+    let kind = LiquidKind {
+        lava: like_lava,
+        still,
+        flowing,
+        rate,
+        // Seven levels of spreading: so many blocks it reaches, as lava's 2 a block gives 3.
+        step: 7_u8.div_ceil(reach),
+        bucket,
+        infinite,
+    };
+    let block = BlockKind {
+        name,
+        shape: Shape::Liquid,
+        solid: false,
+        // Beta's water and lava: setHardness(100), and a resistance of five times that.
+        hardness: 100.,
+        resistance: 500.,
+        tiles: [[still; 6]; 16],
+        opacity,
+        emission: light,
+        drops: vec![Drop {
+            metadata: None,
+            item: 0,
+            count: (0, 0),
+            damage: None,
+        }],
+        ..BlockKind::default()
+    };
+    Ok((kind, block))
 }

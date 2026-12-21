@@ -55,6 +55,13 @@ impl block_update::Level for LocalWorld {
             .or_insert_with(|| Tag::Compound(Vec::new()));
         extra.set("TerrainPopulated", Tag::Byte(1));
         self.modified.insert(key);
+        // Told after Beta's decorations, which are done in the same breath.
+        self.mod_events
+            .push(crate::content::WorldEvent::ChunkGenerated {
+                chunk: key,
+                dimension: self.player.dimension,
+                seed: chunk_seed(self.seed(), key),
+            });
     }
     fn add_tile_entity(&mut self, key: ChunkKey, tag: Tag) {
         if let Some((p, tile)) = Tile::from_nbt(&tag) {
@@ -70,6 +77,13 @@ impl block_update::Level for LocalWorld {
         let mut tiles = extra.list("TileEntities").to_vec();
         tiles.push(tag);
         extra.set("TileEntities", Tag::List(10, tiles));
+    }
+    fn remove_mod_tile(&mut self, p: IVec3, old: (u8, u8)) {
+        self.mod_power.remove(&tile_key(p));
+        self.drop_mod_tile(p, old);
+    }
+    fn mod_power(&self, p: IVec3) -> bool {
+        self.mod_power.contains(&tile_key(p))
     }
     fn remove_tile_entity(&mut self, p: IVec3) {
         self.serials.remove(&tile_key(p));
@@ -126,6 +140,10 @@ impl block_update::Level for LocalWorld {
         Biome::of(&self.generator.climate, x, z)
     }
     fn spawn_item(&mut self, at: DVec3, stack: ItemStack, motion: Option<DVec3>, delay: i32) {
+        if let Some(captured) = &mut self.captured {
+            captured.push(stack);
+            return;
+        }
         self.new_item(at, stack, motion, delay);
     }
     fn take_record(&mut self, p: IVec3) -> i32 {
@@ -419,4 +437,16 @@ impl crate::world_mobs::Surroundings for LocalWorld {
             .get_mut(&id)
             .filter(|e| matches!(e.kind, Kind::Mob(_)))
     }
+}
+
+/// A seed for a mod's decoration of a chunk, from the world's and the chunk's place, as
+/// ChunkProviderGenerate.populate seeds its Random: the same chunk of the same world always
+/// gets the same.
+pub(crate) fn chunk_seed(world: i64, (x, z): ChunkKey) -> u32 {
+    let mut random = crate::biome::JavaRandom::new(world);
+    let a = random.long() / 2 * 2 + 1;
+    let b = random.long() / 2 * 2 + 1;
+    let mixed = (i64::from(x).wrapping_mul(a)).wrapping_add(i64::from(z).wrapping_mul(b)) ^ world;
+    let mut random = crate::biome::JavaRandom::new(mixed);
+    random.int(i32::MAX as u32) as u32
 }

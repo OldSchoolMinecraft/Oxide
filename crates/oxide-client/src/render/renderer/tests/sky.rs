@@ -170,7 +170,7 @@ fn transparent_surfaces_and_overlays() -> Result<()> {
         plane(&mut layers, 0., mode, 49);
         for vertex in &mut layers.vertices {
             if mode == 19. {
-                vertex.uv = [(1. + vertex.uv[0]) / 16., (3. + vertex.uv[1]) / 16.];
+                vertex.uv = crate::assets::atlas_uv(0, 1. + vertex.uv[0], 3. + vertex.uv[1]);
             }
             vertex.tile |= 0x0f0f0f00;
             vertex.shade = -61.; // Top-face factor with four level-15 sky samples.
@@ -843,7 +843,8 @@ fn cloud_volume_renders() -> Result<()> {
     .into_rgba8();
     let mut drawing = crate::app::mods::Drawing::default();
     drawing.set_tiles(vec![TileSlot {
-        tile: spec.cloud_tile,
+        frames: None,
+        tile: spec.cloud_tile.into(),
         width: cloud.width(),
         height: cloud.height(),
         rgba: Arc::new(cloud.into_raw()),
@@ -1009,7 +1010,7 @@ fn water_rings_follow_the_texture_pack() -> Result<()> {
     let tiles: Vec<_> = (0_u32..)
         .zip(spec.circle_tiles.context("the mod has rings")?)
         .map(|(frame, tile)| TileSlot {
-            tile,
+            tile: tile.into(),
             width: 16,
             height: 16,
             rgba: Arc::new(
@@ -1022,6 +1023,7 @@ fn water_rings_follow_the_texture_pack() -> Result<()> {
                 part: [0, frame * 16, 16, 16],
                 of: [16, 96],
             }),
+            frames: None,
         })
         .collect();
     let mut terrain = crate::weather::test_world();
@@ -1115,7 +1117,8 @@ fn cloud_volume_cost() -> Result<()> {
     .into_rgba8();
     let mut drawing = crate::app::mods::Drawing::default();
     drawing.set_tiles(vec![TileSlot {
-        tile: spec.cloud_tile,
+        frames: None,
+        tile: spec.cloud_tile.into(),
         width: cloud.width(),
         height: cloud.height(),
         rgba: Arc::new(cloud.into_raw()),

@@ -223,6 +223,22 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
     )?;
     let drawing = context.clone();
     canvas.raw_set(
+        "item",
+        lua.create_function(
+            move |_, (_, item, x, y, z, options): (Value, Value, f64, f64, f64, Option<Table>)| {
+                let held = super::content::stack(item)?;
+                let options = Options(options);
+                let look = options.look()?;
+                let size = options.number("scale", 0.25)?.clamp(0., 16.);
+                with_list(&drawing, |list| {
+                    list.item(held, DVec3::new(x, y, z), size, look);
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
         "model",
         lua.create_function(
             move |_,

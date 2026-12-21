@@ -49,6 +49,12 @@ pub trait Level {
     fn add_tile_entity(&mut self, key: ChunkKey, tag: Tag);
     /// World.removeBlockTileEntity.
     fn remove_tile_entity(&mut self, p: IVec3);
+    /// A mod's data kept with a block (`oxide.tiles`) goes with the block, which was `old`.
+    fn remove_mod_tile(&mut self, _p: IVec3, _old: (u8, u8)) {}
+    /// Whether a mod's block that gives power gives it now (`oxide.world.set_power`).
+    fn mod_power(&self, _p: IVec3) -> bool {
+        false
+    }
     /// World.lightingToUpdate.
     fn light_queue(&mut self) -> &mut light_queue::Queue;
     /// World.scheduledTickTreeSet.
@@ -237,7 +243,7 @@ fn tick_rate(id: u8) -> i64 {
         block::BUTTON | block::STONE_PRESSURE_PLATE | block::WOOD_PRESSURE_PLATE => 20,
         block::REDSTONE_TORCH | block::REDSTONE_TORCH_LIT => 2,
         block::DISPENSER => 4,
-        _ => 10,
+        _ => crate::content::liquid(id).map_or(10, |(_, kind)| i64::from(kind.rate)),
     }
 }
 
@@ -269,6 +275,9 @@ pub(crate) fn normal(id: u8) -> bool {
             | 91
             | 95
     ) || crate::content::shape(id) == Some(crate::content::Shape::Cube)
+        // A mod's block that gives redstone power is not one, as World.isBlockNormalCube has
+        // it from 1.5 on (`!canProvidePower()`), or no wire beside it could take its power.
+        && !crate::content::kind(id).is_some_and(|kind| kind.redstone)
 }
 
 pub(crate) fn key(p: IVec3) -> ChunkKey {
@@ -277,14 +286,47 @@ pub(crate) fn key(p: IVec3) -> ChunkKey {
 pub(crate) fn in_height(p: IVec3) -> bool {
     (0..128).contains(&p.y)
 }
-pub(crate) const fn water(id: u8) -> bool {
+/// Material.water: Beta's water, and the mods' liquids made of it.
+pub(crate) fn water(id: u8) -> bool {
     matches!(id, block::WATER_MOVING | block::WATER_STILL)
+        || id > block::LAVA_STILL && crate::content::liquid(id).is_some_and(|(_, kind)| !kind.lava)
 }
-pub(crate) const fn lava(id: u8) -> bool {
+/// Material.lava: Beta's lava, and the mods' liquids made of it.
+pub(crate) fn lava(id: u8) -> bool {
     matches!(id, block::LAVA_MOVING | block::LAVA_STILL)
+        || id > block::LAVA_STILL && crate::content::liquid(id).is_some_and(|(_, kind)| kind.lava)
 }
-pub(crate) const fn liquid(id: u8) -> bool {
-    water(id) || lava(id)
+pub(crate) fn liquid(id: u8) -> bool {
+    matches!(id, block::WATER_MOVING..=block::LAVA_STILL)
+        || id > block::LAVA_STILL && crate::content::liquid(id).is_some()
+}
+/// Which liquid a block is, by its flowing block's id: 8 for water, 10 for lava, or a mod's.
+/// A liquid spreads into its own kind alone.
+pub(crate) fn family(id: u8) -> Option<u8> {
+    match id {
+        block::WATER_MOVING | block::WATER_STILL => Some(block::WATER_MOVING),
+        block::LAVA_MOVING | block::LAVA_STILL => Some(block::LAVA_MOVING),
+        _ => crate::content::liquid(id).map(|(flowing, _)| flowing),
+    }
+}
+/// The flowing block of a mod's liquid.
+fn own_flowing(id: u8) -> bool {
+    id > block::LAVA_STILL && crate::content::liquid(id).is_some_and(|(flowing, _)| flowing == id)
+}
+/// The still block of a mod's liquid.
+fn own_still(id: u8) -> bool {
+    id > block::LAVA_STILL && crate::content::liquid(id).is_some_and(|(flowing, _)| flowing != id)
+}
+/// The liquid a block is, by name: `water`, `lava`, or a mod's liquid's.
+pub(crate) fn liquid_of(id: u8) -> Option<&'static str> {
+    match id {
+        block::WATER_MOVING | block::WATER_STILL => Some("water"),
+        block::LAVA_MOVING | block::LAVA_STILL => Some("lava"),
+        _ => {
+            let (flowing, _) = crate::content::liquid(id)?;
+            crate::content::kind(flowing).map(|kind| kind.name.as_str())
+        }
+    }
 }
 /// Material.isSolid.
 pub(crate) fn solid(id: u8) -> bool {
@@ -415,6 +457,10 @@ impl<L: Level> Blocks<'_, L> {
         let height = column_height(chunk, p);
         chunk.set_block(p, id, old_meta);
         if old != block::AIR {
+            // A mod's block keeps its data while only its metadata changes.
+            if old != id && crate::content::kind(old).is_some() {
+                self.level.remove_mod_tile(p, (old, old_meta));
+            }
             self.removed(p, old);
         }
         self.level
@@ -556,6 +602,7 @@ impl<L: Level> Blocks<'_, L> {
     pub(crate) fn tick(&mut self, p: IVec3, id: u8, world_random: bool) {
         match id {
             block::WATER_MOVING | block::LAVA_MOVING => self.flow(p, id, world_random),
+            id if own_flowing(id) => self.flow(p, id, world_random),
             block::SAND | block::GRAVEL => self.fall(p, id),
             block::FIRE => self.fire(p),
             // BlockButton.updateTick: the button pops back out.
@@ -648,6 +695,7 @@ impl<L: Level> Blocks<'_, L> {
                 }
             }
             block::WATER_STILL | block::LAVA_STILL => self.harden(p, id),
+            id if own_flowing(id) => self.schedule(p, id),
             block::SAND | block::GRAVEL => self.schedule(p, id),
             block::REDSTONE => self.wire_added(p),
             block::REDSTONE_TORCH_LIT => self.notify_torch_around(p, id),
@@ -761,15 +809,10 @@ impl<L: Level> Blocks<'_, L> {
             block::WATER_MOVING | block::LAVA_MOVING => self.harden(p, id),
             block::WATER_STILL | block::LAVA_STILL => {
                 self.harden(p, id);
-                if self.id(p) == id {
-                    // BlockStationary: turn back into flowing fluid and tick it.
-                    let meta = self.meta(p);
-                    self.editing = true;
-                    self.set_with_meta(p, id - 1, meta);
-                    self.schedule(p, id - 1);
-                    self.editing = false;
-                }
+                self.unsettle(p, id);
             }
+            // A mod's liquid stirs as Beta's does, and hardens nothing.
+            id if own_still(id) => self.unsettle(p, id),
             block::SAND | block::GRAVEL => self.schedule(p, id),
             block::PORTAL => self.portal_changed(p),
             block::WOOD_DOOR | block::IRON_DOOR => self.door_changed(p, id, from),
@@ -1059,7 +1102,7 @@ impl<L: Level> Blocks<'_, L> {
     }
     /// BlockFluid.checkForHarden: lava touching water becomes obsidian or cobblestone.
     pub(crate) fn harden(&mut self, p: IVec3, id: u8) {
-        if !lava(id) || self.id(p) != id {
+        if !matches!(id, block::LAVA_MOVING | block::LAVA_STILL) || self.id(p) != id {
             return;
         }
         let touches = [IVec3::NEG_Z, IVec3::Z, IVec3::NEG_X, IVec3::X, IVec3::Y]
@@ -1105,13 +1148,24 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
 
-    /// BlockFlowing.getFlowDecay: the fluid's level, or -1 for anything else.
-    pub(crate) fn decay(&mut self, p: IVec3, lava_fluid: bool) -> i32 {
+    /// BlockFlowing.getFlowDecay: the level of the liquid whose flowing block is `fluid`,
+    /// or -1 for anything else.
+    pub(crate) fn decay(&mut self, p: IVec3, fluid: u8) -> i32 {
         let id = self.id(p);
-        if liquid(id) && lava(id) == lava_fluid {
+        if family(id) == Some(fluid) {
             i32::from(self.meta(p))
         } else {
             -1
+        }
+    }
+    /// BlockStationary.onNeighborBlockChange: turn back into flowing fluid and tick it.
+    fn unsettle(&mut self, p: IVec3, id: u8) {
+        if self.id(p) == id {
+            let meta = self.meta(p);
+            self.editing = true;
+            self.set_with_meta(p, id - 1, meta);
+            self.schedule(p, id - 1);
+            self.editing = false;
         }
     }
     /// BlockFlowing.blockBlocksFlow.
@@ -1122,24 +1176,34 @@ impl<L: Level> Blocks<'_, L> {
             block::WOOD_DOOR | block::IRON_DOOR | block::SIGN | block::LADDER | block::SUGAR_CANES
         ) || solid(id)
     }
-    /// BlockFlowing.liquidCanDisplaceBlock.
-    pub(crate) fn displaceable(&mut self, p: IVec3, lava_fluid: bool) -> bool {
+    /// BlockFlowing.liquidCanDisplaceBlock: not its own material, nor lava. Material is
+    /// what counts: a mod's watery liquid and water keep out of each other's way.
+    pub(crate) fn displaceable(&mut self, p: IVec3, fluid: u8) -> bool {
         let id = self.id(p);
+        let lava_fluid = lava(fluid);
         !(liquid(id) && lava(id) == lava_fluid) && !lava(id) && !self.blocks_flow(p)
     }
     /// BlockFlowing.updateTick.
     pub(crate) fn flow(&mut self, p: IVec3, id: u8, world_random: bool) {
-        let is_lava = id == block::LAVA_MOVING;
+        let is_lava = lava(id);
         let f = usize::from(is_lava);
-        // Lava runs as far as water in the Nether.
-        let step = if is_lava && !self.level.hell() { 2 } else { 1 };
-        let mut decay = self.decay(p, is_lava);
+        let own = (id > block::LAVA_STILL)
+            .then(|| crate::content::liquid(id))
+            .flatten();
+        // Lava runs as far as water in the Nether; a mod's liquid as far as it says.
+        let step = match own {
+            Some((_, kind)) => i32::from(kind.step.max(1)),
+            None if is_lava && !self.level.hell() => 2,
+            None => 1,
+        };
+        let fluid = id;
+        let mut decay = self.decay(p, fluid);
         let mut still = true;
         if decay > 0 {
             self.sources[f] = 0;
             let mut smallest = -100;
             for side in SIDES {
-                let d = self.decay(p + side, is_lava);
+                let d = self.decay(p + side, fluid);
                 if d < 0 {
                     continue;
                 }
@@ -1155,17 +1219,19 @@ impl<L: Level> Blocks<'_, L> {
             if next >= 8 || smallest < 0 {
                 next = -1;
             }
-            let above = self.decay(p + IVec3::Y, is_lava);
+            let above = self.decay(p + IVec3::Y, fluid);
             if above >= 0 {
                 next = if above >= 8 { above } else { above + 8 };
             }
-            if self.sources[f] >= 2 && !is_lava {
+            let infinite = own.map_or(!is_lava, |(_, kind)| kind.infinite);
+            if self.sources[f] >= 2 && infinite {
                 let below = self.id(p - IVec3::Y);
-                if solid(below) || water(below) && self.meta(p) == 0 {
+                if solid(below) || family(below) == Some(fluid) && self.meta(p) == 0 {
                     next = 0;
                 }
             }
-            if is_lava
+            // Lava's hesitation is Beta's lava's alone.
+            if id == block::LAVA_MOVING
                 && decay < 8
                 && next < 8
                 && next > decay
@@ -1190,11 +1256,11 @@ impl<L: Level> Blocks<'_, L> {
             self.make_still(p, id);
         }
         let below = p - IVec3::Y;
-        if self.displaceable(below, is_lava) {
+        if self.displaceable(below, fluid) {
             let level = if decay >= 8 { decay } else { decay + 8 };
             self.set_with_meta_notify(below, id, level as u8);
         } else if decay >= 0 && (decay == 0 || self.blocks_flow(below)) {
-            self.optimal_directions(p, is_lava);
+            self.optimal_directions(p, fluid);
             let next = if decay >= 8 { 1 } else { decay + step };
             if next >= 8 {
                 return;
@@ -1210,9 +1276,9 @@ impl<L: Level> Blocks<'_, L> {
     /// BlockFlowing.flowIntoBlock: water washes away what was there as items; lava only
     /// fizzes.
     fn flow_into(&mut self, q: IVec3, id: u8, level: u8) {
-        if self.displaceable(q, id == block::LAVA_MOVING) {
+        if self.displaceable(q, id) {
             let (old, meta) = (self.id(q), self.meta(q));
-            if old != block::AIR && id == block::WATER_MOVING {
+            if old != block::AIR && !lava(id) {
                 self.drop_as_item(q, old, meta);
             } else if old != block::AIR {
                 self.lava_mix(q);
@@ -1226,43 +1292,43 @@ impl<L: Level> Blocks<'_, L> {
         self.set_with_meta(p, id + 1, meta);
     }
     /// The side can take fluid and is not a source of the same fluid.
-    pub(crate) fn open(&mut self, p: IVec3, is_lava: bool) -> bool {
-        !self.blocks_flow(p) && !(self.decay(p, is_lava) == 0)
+    pub(crate) fn open(&mut self, p: IVec3, fluid: u8) -> bool {
+        !self.blocks_flow(p) && !(self.decay(p, fluid) == 0)
     }
     /// BlockFlowing.calculateFlowCost.
-    pub(crate) fn flow_cost(&mut self, p: IVec3, depth: i32, from: usize, is_lava: bool) -> i32 {
+    pub(crate) fn flow_cost(&mut self, p: IVec3, depth: i32, from: usize, fluid: u8) -> i32 {
         let mut best = 1000;
         for (side, offset) in SIDES.into_iter().enumerate() {
             if side ^ 1 == from {
                 continue;
             }
             let q = p + offset;
-            if self.open(q, is_lava) {
+            if self.open(q, fluid) {
                 if !self.blocks_flow(q - IVec3::Y) {
                     return depth;
                 }
                 if depth < 4 {
-                    best = best.min(self.flow_cost(q, depth + 1, side, is_lava));
+                    best = best.min(self.flow_cost(q, depth + 1, side, fluid));
                 }
             }
         }
         best
     }
     /// BlockFlowing.getOptimalFlowDirections.
-    pub(crate) fn optimal_directions(&mut self, p: IVec3, is_lava: bool) {
+    pub(crate) fn optimal_directions(&mut self, p: IVec3, fluid: u8) {
         let mut cost = [1000; 4];
         for (side, offset) in SIDES.into_iter().enumerate() {
             let q = p + offset;
-            if self.open(q, is_lava) {
+            if self.open(q, fluid) {
                 cost[side] = if self.blocks_flow(q - IVec3::Y) {
-                    self.flow_cost(q, 1, side, is_lava)
+                    self.flow_cost(q, 1, side, fluid)
                 } else {
                     0
                 };
             }
         }
         let best = cost.into_iter().min().unwrap_or(1000);
-        self.directions[usize::from(is_lava)] = cost.map(|c| c == best);
+        self.directions[usize::from(lava(fluid))] = cost.map(|c| c == best);
     }
 }
 

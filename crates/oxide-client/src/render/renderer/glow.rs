@@ -80,7 +80,8 @@ fn tile_kinds(lamps: &[u8]) -> [u32; 256] {
 fn emission_mask(atlas: &image::RgbaImage, lamps: &[u8]) -> Vec<u8> {
     let (width, height) = atlas.dimensions();
     let mut mask = vec![0; (width * height) as usize];
-    let side = (width / 16, height / 16);
+    // Square tiles, a 16th of the width: the atlas is `assets::ATLAS_ROWS` tall.
+    let side = (width / 16, width / 16);
     let texel = |tile: u8, (x, y): (u32, u32)| {
         (
             u32::from(tile % 16) * side.0 + x,

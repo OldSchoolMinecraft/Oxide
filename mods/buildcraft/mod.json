@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "buildcraft",
+  "name": "BuildCraft",
+  "version": "0.2.0",
+  "authors": ["SpaceToad and the BuildCraft team", "Oxide (this port)"],
+  "description": "Pipes that carry items between chests, furnaces and machines; redstone, steam and combustion engines; oil wells, fuel, tanks, pumps, mining wells and the refinery. Singleplayer.",
+  "api": "0.11",
+  "entry": "scripts/main.luau",
+  "uses": ["content", "world.read", "world.write", "world.draw", "player.read", "inventory.read", "inventory.write", "ui", "audio", "client.read"]
+}

@@ -239,7 +239,37 @@ impl Terrain {
         self.block_state(pos).0
     }
 
+    /// The look a mod gave its block at a place (`oxide.tiles.look`).
+    pub fn look(&self, pos: IVec3) -> Option<&Arc<crate::chunk::PlaceLook>> {
+        self.chunks
+            .get(&(pos.x.div_euclid(16), pos.z.div_euclid(16)))?
+            .look(pos)
+    }
+
+    /// The boxes of a mod's block's look where it stands, in the world: what a player points
+    /// at, and when the look is solid what bumps into it. `None` where it has no look.
+    pub fn look_boxes(&self, pos: IVec3) -> Option<Vec<crate::geometry::BoundingBox>> {
+        let look = self.look(pos)?;
+        Some(
+            (look.boxes.iter())
+                .map(|part| {
+                    let [x0, y0, z0] = part.low.map(f64::from);
+                    let [x1, y1, z1] = part.high.map(f64::from);
+                    crate::geometry::BoundingBox::new(x0, y0, z0, x1, y1, z1).offset(pos.as_dvec3())
+                })
+                .collect(),
+        )
+    }
+
     pub fn collision(&self, pos: IVec3) -> impl Iterator<Item = crate::geometry::BoundingBox> {
+        let looked = self.look(pos).map(|look| {
+            if look.solid {
+                self.look_boxes(pos)
+            } else {
+                None
+            }
+            .unwrap_or_default()
+        });
         let (mut id, mut meta) = self.block_state(pos);
         let mut offset = glam::DVec3::ZERO;
         if id == block::PISTON_MOVING
@@ -257,7 +287,13 @@ impl Terrain {
             offset = -crate::targeting::delta(m.facing).as_dvec3() * amount;
             (id, meta) = (m.block, m.metadata);
         }
-        crate::shapes::collision(pos, id, meta).map(move |bounds| bounds.offset(offset))
+        let shaped = looked.is_none().then(|| {
+            crate::shapes::collision(pos, id, meta).map(move |bounds| bounds.offset(offset))
+        });
+        looked
+            .into_iter()
+            .flatten()
+            .chain(shaped.into_iter().flatten())
     }
 
     /// AO samples diagonally, so workers retain the full 3 by 3 neighborhood.

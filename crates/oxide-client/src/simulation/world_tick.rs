@@ -193,7 +193,7 @@ fn ticks_randomly(id: u8) -> bool {
             | block::REDSTONE_TORCH
             | block::REDSTONE_TORCH_LIT
             | block::DETECTOR_RAIL
-    )
+    ) || crate::content::liquid(id).is_some_and(|(flowing, _)| flowing == id)
 }
 
 /// The six neighbours in BlockFire's order.
@@ -406,6 +406,10 @@ impl<L: Level> Blocks<'_, L> {
         match id {
             block::WATER_MOVING | block::LAVA_MOVING => self.flow(p, id, true),
             block::LAVA_STILL => self.lava_fire(p),
+            // A mod's flowing liquid, as BlockFlowing.tickOnLoad has it.
+            id if crate::content::liquid(id).is_some_and(|(flowing, _)| flowing == id) => {
+                self.flow(p, id, true);
+            }
             block::GRASS => self.grass_tick(p),
             block::LEAVES => self.leaves(p),
             block::WHEAT => self.crops(p),

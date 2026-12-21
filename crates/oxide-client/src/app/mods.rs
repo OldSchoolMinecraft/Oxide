@@ -51,10 +51,10 @@ pub(crate) struct Drawing {
     world: Option<(Arc<mod_events::WorldView>, Instant, (i32, i32))>,
     /// The atlas tiles the mods have filled, and what the atlas held there before.
     tiles: Vec<mod_events::TileSlot>,
-    saved_tiles: Vec<(u8, image::RgbaImage)>,
+    saved_tiles: Vec<(u16, image::RgbaImage)>,
     /// The tiles of the sheet of items the mods have filled, and what it held there.
     item_tiles: Vec<mod_events::TileSlot>,
-    saved_item_tiles: Vec<(u8, image::RgbaImage)>,
+    saved_item_tiles: Vec<(u16, image::RgbaImage)>,
     /// The atlas and its animations as they were, while it is enlarged for the mods' tiles.
     native_atlas: Option<(
         image::RgbaImage,
@@ -122,6 +122,10 @@ impl Drawing {
         if atlas.pixels.width() < 16 || atlas.pixels.height() < 16 {
             return;
         }
+        // The mods' tiles go below Beta's 16 rows too.
+        if atlas.pixels.height() < atlas.pixels.width() / 16 * assets::ATLAS_ROWS {
+            atlas.pixels = assets::tall_atlas(std::mem::take(&mut atlas.pixels));
+        }
         let wanted: Vec<&str> = self
             .tiles
             .iter()
@@ -133,6 +137,7 @@ impl Drawing {
         };
         let mut from_pack = wanted.iter().zip(from_pack);
         let mut pictures = Vec::with_capacity(self.tiles.len());
+        let mut moving = Vec::new();
         for slot in &self.tiles {
             // The same part of the pack's file as of the mod's own, whatever its size.
             let replaced = slot.pack.as_ref().and_then(|pack| {
@@ -153,12 +158,17 @@ impl Drawing {
                 (left + wide <= image.width() && top + high <= image.height())
                     .then(|| image::imageops::crop_imm(&image, left, top, wide, high).to_image())
             });
+            // A pack's picture stands still; the mod's own may move.
+            let frames = slot.frames.clone().filter(|_| replaced.is_none());
             let Some(picture) = replaced.or_else(|| {
                 image::RgbaImage::from_raw(slot.width, slot.height, slot.rgba.to_vec())
             }) else {
                 continue;
             };
             pictures.push((slot.tile, picture));
+            if let Some(frames) = frames {
+                moving.push((slot.tile, frames));
+            }
         }
 
         let side = atlas.pixels.width() / 16;
@@ -189,7 +199,8 @@ impl Drawing {
             ));
         }
 
-        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
+        // Square tiles, a 16th of the atlas's width.
+        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.width() / 16);
         for (tile, picture) in pictures {
             let (x, y) = (u32::from(tile % 16) * width, u32::from(tile / 16) * height);
             if self.native_atlas.is_none()
@@ -205,6 +216,32 @@ impl Drawing {
                 image::imageops::FilterType::Nearest,
             );
             image::imageops::replace(&mut atlas.pixels, &fitted, i64::from(x), i64::from(y));
+        }
+        // The tiles that move, at the atlas's tile size, for the renderer to step through.
+        atlas.animations.retain(|animation| !animation.own);
+        for (tile, frames) in moving {
+            let Some(strip) = image::RgbaImage::from_raw(
+                frames.side,
+                frames.side * frames.count,
+                frames.rgba.clone(),
+            ) else {
+                continue;
+            };
+            let fitted = image::imageops::resize(
+                &strip,
+                width,
+                width * frames.count,
+                image::imageops::FilterType::Nearest,
+            );
+            atlas
+                .animations
+                .push(crate::texture_animation::PackAnimation::of_mod(
+                    u32::from(tile),
+                    fitted,
+                    width,
+                    frames.order.clone(),
+                    frames.time,
+                ));
         }
     }
 
@@ -268,7 +305,8 @@ impl Drawing {
             atlas.pixels = pixels;
             atlas.animations = animations;
         }
-        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.height() / 16);
+        atlas.animations.retain(|animation| !animation.own);
+        let (width, height) = (atlas.pixels.width() / 16, atlas.pixels.width() / 16);
         for (tile, under) in self.saved_tiles.drain(..) {
             image::imageops::replace(
                 &mut atlas.pixels,
@@ -879,7 +917,14 @@ impl App {
             .as_mut()
             .map(|session| std::mem::take(&mut session.mod_chat))
             .unwrap_or_default();
-        // With no mods installed the game does nothing more for them.
+        // With no mods installed the game does nothing more for them, and what the world
+        // would tell them is let go.
+        if let Some(session) = &mut self.remote {
+            session.set_local_mod_ticks(!self.mods.idle() && self.mods.wants_world_ticks());
+            if self.mods.idle() {
+                session.take_local_mod_events();
+            }
+        }
         if self.mods.idle() {
             self.ambient.watch_blocks(None);
             self.mod_draw.world = None;
@@ -901,7 +946,19 @@ impl App {
         if let Some(session) = &mut self.remote {
             self.mods.world_events(session.take_local_mod_events());
         }
-        self.mods.update(view, paused, chat, &taken);
+        // A singleplayer world is lent to them for their turn: what they ask of it is done at
+        // once (`mod_live`).
+        let mods = &mut self.mods;
+        let lent = self.remote.as_mut().and_then(|session| {
+            session.with_local(|world, inventory| {
+                let mut live = crate::local_world::Live { world, inventory };
+                let _lent = crate::modding::mod_live::lend(&mut live);
+                mods.update(view.clone(), paused, chat.clone(), &taken);
+            })
+        });
+        if lent.is_none() {
+            self.mods.update(view, paused, chat, &taken);
+        }
         // And what they ask of it in return.
         let orders = self.mods.take_world_orders();
         if let Some(session) = &mut self.remote {

@@ -290,18 +290,18 @@ fn opaque_pipeline_matches_alpha_test() -> Result<()> {
         (Vec3::new(4., 2.5, 0.), Vec3::new(4., 1.5, 4.)),
         (Vec3::new(0., 6., -6.), Vec3::new(8., 0., 10.)),
     ];
-    let mut capture = |opaque: [u64; 4]| -> Result<Vec<image::RgbaImage>> {
+    let mut capture = |opaque: [u64; 8]| -> Result<Vec<image::RgbaImage>> {
         crate::mesh::set_opaque_tiles(opaque);
         for &key in terrain.chunks.keys() {
             renderer.replace_chunk(key, &Mesh::build_chunk(&terrain, key));
         }
-        crate::mesh::set_opaque_tiles([0; 4]);
+        crate::mesh::set_opaque_tiles([0; 8]);
         let split = renderer
             .chunks
             .values()
             .filter(|gpu| gpu.cutout_start > 0 && gpu.cutout_start < gpu.count)
             .count();
-        assert_eq!(split > 0, opaque != [0; 4], "{split} split chunks");
+        assert_eq!(split > 0, opaque != [0; 8], "{split} split chunks");
         views
             .iter()
             .map(|&(eye, target)| {
@@ -315,7 +315,7 @@ fn opaque_pipeline_matches_alpha_test() -> Result<()> {
             })
             .collect()
     };
-    let tested = capture([0; 4])?;
+    let tested = capture([0; 8])?;
     let split = capture(atlas.opaque_tiles())?;
     for (view, (a, b)) in tested.iter().zip(&split).enumerate() {
         let differing = a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count();
@@ -368,7 +368,10 @@ fn flowing_water_sampling_matches_java() -> Result<()> {
     let actual = r.capture_image()?;
     for v in &mut mesh.vertices {
         v.mode = 19.;
-        v.uv = [(14. + v.uv[0]) / 16., (12. + v.uv[1]) / 16.];
+        v.uv = [
+            (14. + v.uv[0]) / 16.,
+            (12. + v.uv[1]) / crate::assets::ATLAS_ROWS as f32,
+        ];
     }
     r.replace_entities(&mesh);
     let expected = r.capture_image()?;

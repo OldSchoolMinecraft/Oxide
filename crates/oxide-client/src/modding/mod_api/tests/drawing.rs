@@ -141,6 +141,9 @@ fn layers_in_the_world_fill_the_world_list() {
             w:line(0, 64, 0, 5, 64, 0, { through = true, width = 0.1 })
             w:text(5, 66, 5, "hi", { color = 0x00FF00, light = 0.5 })
             w:image(oxide.assets.game("items"), 5, 65, 5, 1, 1, { u1 = 1 / 16, v1 = 1 / 16 })
+            w:item(1, 3, 65, 3)
+            w:item({ id = 263, count = 3 }, 3, 66, 3, { scale = 0.5 })
+            w:item({ 6 }, 4, 66, 3)
         end)
         oxide.render.world("gone", function() error("not called") end)
         oxide.render.remove("gone")
@@ -166,7 +169,10 @@ fn layers_in_the_world_fill_the_world_list() {
         .iter()
         .map(|batch| (batch.material.source, batch.pass, batch.indices.len()))
         .collect();
-    use crate::modding::{mod_ui::GAME_SHEET, mod_world::Pass};
+    use crate::modding::{
+        mod_ui::{GAME_SHEET, TERRAIN_SHEET},
+        mod_world::Pass,
+    };
     assert_eq!(
         batches,
         [
@@ -174,10 +180,76 @@ fn layers_in_the_world_fill_the_world_list() {
             (Source::White, Pass::Through, 6),
             (Source::Font(3), Pass::Solid, 12),
             (Source::Texture(GAME_SHEET + 2), Pass::Solid, 6),
+            // Stone as a little cube of the terrain's tiles, then coal flat from the
+            // sheet of items, then a sapling flat from the terrain's.
+            (Source::Texture(TERRAIN_SHEET), Pass::Solid, 36),
+            (Source::Texture(GAME_SHEET + 2), Pass::Solid, 6),
+            (Source::Texture(TERRAIN_SHEET), Pass::Solid, 6),
         ]
     );
     let letter = state.world_draw.vertices[(6 + 1) * 4];
     assert_eq!(letter.color, [0, 127, 0, 255]);
+    // The cube is a quarter of a block across, about its middle.
+    let cube = &state.world_draw.vertices[(6 + 1 + 2 + 1) * 4..][..24];
+    let eye = glam::Vec3::new(0., 65., 10.);
+    let xs = cube.iter().map(|v| v.position[0] + eye.x);
+    let (low, high) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    assert!(
+        (low - 2.875).abs() < 1e-4 && (high - 3.125).abs() < 1e-4,
+        "{low} {high}"
+    );
+}
+
+#[test]
+fn items_are_drawn_as_the_games_slots_draw_them() {
+    use crate::modding::mod_ui::{GAME_SHEET, TERRAIN_SHEET};
+    let (vm, state, _) = running(
+        r#"
+        oxide.ui.hud("slots", function(d)
+            d:item(1, 10, 20)
+            d:item({ 263, 12 }, 30, 20, { size = 32 })
+            d:item({ id = 6, count = 1 }, 0, 0)
+            print(pcall(d.item, d, "stone", 0, 0))
+        end)
+        "#,
+    );
+    let mut errors = Vec::new();
+    vm.draw_hud(&mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let state = state.borrow();
+    assert!(state.log[0].1.starts_with("false"));
+    let sources: Vec<_> = state
+        .draw
+        .batches
+        .iter()
+        .map(|batch| (batch.material.source, batch.indices.len()))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            // A cube's three faces.
+            (Source::Texture(TERRAIN_SHEET), 18),
+            // Coal, and its count in the game's font, shadow first.
+            (Source::Texture(GAME_SHEET + 2), 6),
+            (Source::Font(3), 24),
+            (Source::Texture(TERRAIN_SHEET), 6),
+        ]
+    );
+    // The cube's top is lit fully, its sides less.
+    let vertices = &state.draw.vertices;
+    assert_eq!(vertices[0].position, [18., 21.]);
+    assert!(vertices[4].color[0] < vertices[0].color[0]);
+    assert!(vertices[8].color[0] < vertices[4].color[0]);
+    // Coal's square is 32 units a side, its tile the sheet's eighth of the first row.
+    let coal = &vertices[12..16];
+    assert_eq!(
+        (coal[3].position, coal[1].position),
+        ([30., 20.], [62., 52.])
+    );
+    assert_eq!(
+        (coal[3].uv, coal[1].uv),
+        ([7. / 16., 0.], [8. / 16., 1. / 16.])
+    );
 }
 
 #[test]

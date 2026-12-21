@@ -232,6 +232,30 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
     )?;
     let drawing = context.clone();
     canvas.raw_set(
+        "item",
+        lua.create_function(
+            move |_, (_, item, x, y, options): (Value, Value, f32, f32, Option<Table>)| {
+                let held = super::content::stack(item)?;
+                let (mut size, mut alpha) = (16., 1.);
+                if let Some(options) = options {
+                    size = options.get::<Option<f32>>("size")?.unwrap_or(size);
+                    alpha = options.get::<Option<f32>>("alpha")?.unwrap_or(alpha);
+                }
+                let widths = drawing.view.borrow().glyph_widths;
+                with_list(&drawing, |list| {
+                    list.item(
+                        held,
+                        [x, y, size.clamp(0., 1024.)],
+                        alpha.clamp(0., 1.),
+                        &widths,
+                    );
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
         "image",
         lua.create_function(
             move |_,

@@ -1,6 +1,6 @@
 //! HowManyItems' overlay (GuiOverlay): every item beside an open container, to search and
 //! page through, to spawn in cheat mode, to look up recipes for, or to hide.
-use std::{path::Path, sync::OnceLock};
+use std::path::Path;
 use web_time::{Duration, Instant};
 
 use winit::keyboard::KeyCode;
@@ -376,14 +376,46 @@ fn variants(id: u16) -> u16 {
     }
 }
 
-/// Utils.itemList: every item in ID order, and each kind of the items with subtypes.
+/// Utils.itemList: every item in ID order, and each kind of the items with subtypes; then
+/// the mods' blocks and items, each named kind of them, worked out again when the mods'
+/// content changes.
 pub fn all_items() -> &'static [ItemStack] {
-    static LIST: OnceLock<Vec<ItemStack>> = OnceLock::new();
-    LIST.get_or_init(|| {
+    static LIST: crate::content::Table<Vec<ItemStack>> = crate::content::Table::new();
+    LIST.get(|| {
         item_names::ids()
-            .flat_map(|id| (0..variants(id)).map(move |damage| stack(id, damage)))
+            .flat_map(|id| {
+                own_variants(id).unwrap_or_else(|| (0..variants(id)).map(|d| (id, d)).collect())
+            })
+            .map(|(id, damage)| stack(id, damage))
             .collect()
     })
+}
+
+/// The damage values a mod's block or item is listed by: its own, then each it names
+/// differently when it has subtypes.
+fn own_variants(id: u16) -> Option<Vec<(u16, u16)>> {
+    let named: Vec<u16> = if let Some(kind) = u8::try_from(id).ok().and_then(crate::content::kind) {
+        // A liquid's blocks have no item, as water's have none in the list.
+        if kind.shape == crate::content::Shape::Liquid {
+            return Some(Vec::new());
+        }
+        if !kind.subtypes {
+            return Some(vec![(id, 0)]);
+        }
+        kind.names.iter().map(|(of, _)| u16::from(*of)).collect()
+    } else {
+        let item = crate::content::item(id)?;
+        if !item.subtypes {
+            return Some(vec![(id, 0)]);
+        }
+        (item.names.iter().map(|(of, _)| *of))
+            .chain(item.icons.iter().map(|(of, _)| *of))
+            .collect()
+    };
+    let mut damages: Vec<u16> = std::iter::once(0).chain(named).collect();
+    damages.sort_unstable();
+    damages.dedup();
+    Some(damages.into_iter().map(|damage| (id, damage)).collect())
 }
 
 /// StringTranslate.translateNamedKey of the item's name: empty for the few without one.
@@ -611,6 +643,8 @@ pub struct ItemBrowser {
     pub left_down: bool,
     /// The config changed and wants saving.
     pub dirty: bool,
+    /// The mods' content the list was made from (`content::epoch`): another remakes it.
+    epoch: u64,
 }
 
 impl ItemBrowser {
@@ -632,6 +666,7 @@ impl ItemBrowser {
             delete_all_wait: now,
             left_down: false,
             dirty: false,
+            epoch: 0,
         };
         browser.reset(config);
         browser
@@ -656,6 +691,7 @@ impl ItemBrowser {
 
     /// GuiOverlay.resetItems.
     pub fn reset(&mut self, config: &Config) {
+        self.epoch = crate::content::epoch();
         self.items = self.current_list(all_items(), config);
         self.previous.clear();
     }
@@ -1309,6 +1345,10 @@ impl ItemBrowser {
         b: &mut Builder<'_>,
     ) -> Option<(String, [i32; 2])> {
         self.sync(ctx);
+        // A mod added or took away blocks or items: the search starts again from them all.
+        if self.epoch != crate::content::epoch() {
+            self.reset(config);
+        }
         let mut tooltip = None;
         if let Some(viewer) = &self.viewer {
             let slots = ctx.window.map_or(ctx.player_slots, |w| w.2);

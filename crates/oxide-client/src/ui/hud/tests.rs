@@ -519,3 +519,39 @@ fn the_tab_list_is_as_wide_as_its_longest_name() {
     );
     assert!(letters > 40 && letters < 50, "{letters}");
 }
+
+#[test]
+fn a_mods_item_is_drawn_from_the_sheet_or_the_terrain_atlas() {
+    use crate::content::{Content, Installing, ItemKind};
+    let mut content = Content::default();
+    content.items.insert(
+        5000,
+        ItemKind {
+            icon: 12,
+            ..ItemKind::default()
+        },
+    );
+    content.items.insert(
+        5001,
+        ItemKind {
+            icon: 300,
+            icons: vec![(2, 301)],
+            atlas: true,
+            ..ItemKind::default()
+        },
+    );
+    let _installed = Installing::new(content);
+    let stack = |id, damage| ItemStack {
+        id,
+        count: 1,
+        damage,
+    };
+    assert_eq!(item_tile(stack(5000, 0)), Some(12));
+    assert_eq!(item_picture(stack(5000, 0)), Some((12, false)));
+    // An atlas item has no tile on the sheet of items, and is drawn from the terrain's.
+    assert_eq!(item_tile(stack(5001, 0)), None);
+    assert_eq!(terrain_item_tile(stack(5001, 2)), Some(301));
+    assert_eq!(item_picture(stack(5001, 0)), Some((300, true)));
+    assert_eq!(item_picture(stack(257, 0)), Some((98, false)));
+    assert_eq!(item_picture(stack(1, 0)), Some((1, true)));
+}

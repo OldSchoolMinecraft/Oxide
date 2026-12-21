@@ -39,6 +39,8 @@ fn block_scenes_match_java() {
         assert_eq!(mesh.vertices.len(), want.len(), "{}", scene["name"]);
         // Face order is stable in the original renderer and baked quads.
         for (i, (got, (x, y, z, u, v, color))) in mesh.vertices.iter().zip(want).enumerate() {
+            // Java's atlas has 16 rows, Oxide's `ATLAS_ROWS`.
+            let v = v * 16. / crate::assets::ATLAS_ROWS as f32;
             for (got, want) in got.position.into_iter().chain(got.uv).zip([x, y, z, u, v]) {
                 assert!(
                     (got - want).abs() < 8e-6,
@@ -157,5 +159,45 @@ fn fence_faces_are_lit_as_a_cube_is() {
             assert_eq!(east, [dark; 4]);
         }
         assert_eq!(lit(Vec3::NEG_X), [dark; 4]);
+    }
+}
+
+/// A mod's torch is Beta's torch drawn from the mod's tile, wherever in the atlas it is.
+#[test]
+fn a_mods_torch_is_drawn_from_its_own_tile() {
+    use crate::content::{BlockKind, Content, Installing, Shape};
+    const OWN: u8 = 182;
+    let tile = 300_u32;
+    let mut content = Content::default();
+    content.blocks.insert(
+        OWN,
+        BlockKind {
+            shape: Shape::Torch,
+            solid: false,
+            opacity: 0,
+            tiles: [[tile as u16; 6]; 16],
+            ..BlockKind::default()
+        },
+    );
+    let _installed = Installing::new(content);
+    let pos = IVec3::new(8, 64, 8);
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).set_block(pos, OWN, 5);
+    terrain.chunks.insert((0, 0), chunk);
+    let mut mesh = Mesh::default();
+    assert!(append(&mut mesh, &terrain, pos, OWN, 5));
+    let rows = crate::assets::ATLAS_ROWS as f32;
+    let (x, y) = ((tile % 16) as f32, (tile / 16) as f32);
+    assert!(!mesh.vertices.is_empty());
+    for vertex in &mesh.vertices {
+        assert_eq!(vertex.mode, 16.);
+        let [u, v] = vertex.uv;
+        let (u, v) = (u * 16., v * rows);
+        assert!(
+            (x - 1e-4..=x + 1. + 1e-4).contains(&u) && (y - 1e-4..=y + 1. + 1e-4).contains(&v),
+            "{u}, {v} is outside tile {tile}"
+        );
+        assert_eq!(vertex.atlas_tile(), tile);
     }
 }
