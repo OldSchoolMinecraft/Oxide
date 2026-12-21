@@ -194,27 +194,28 @@ pub fn allocations() -> Option<(u64, u64)> {
 
 #[cfg(feature = "alloc-stats")]
 mod counting {
+    use crate::alloc_report::Reporting;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     pub static ALLOCS: AtomicU64 = AtomicU64::new(0);
     pub static BYTES: AtomicU64 = AtomicU64::new(0);
     struct Counting;
-    // Forwards to the system allocator; the counters are relaxed atomics.
+    // Forwards to the allocator that reports a failure; the counters are relaxed atomics.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             ALLOCS.fetch_add(1, Relaxed);
             BYTES.fetch_add(layout.size() as u64, Relaxed);
-            unsafe { System.alloc(layout) }
+            unsafe { Reporting.alloc(layout) }
         }
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             ALLOCS.fetch_add(1, Relaxed);
             BYTES.fetch_add(layout.size() as u64, Relaxed);
-            unsafe { System.alloc_zeroed(layout) }
+            unsafe { Reporting.alloc_zeroed(layout) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
             ALLOCS.fetch_add(1, Relaxed);
             BYTES.fetch_add(size as u64, Relaxed);
-            unsafe { System.realloc(ptr, layout, size) }
+            unsafe { Reporting.realloc(ptr, layout, size) }
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             unsafe { System.dealloc(ptr, layout) }

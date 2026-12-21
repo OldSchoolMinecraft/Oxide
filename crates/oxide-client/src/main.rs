@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod alloc_report;
 mod app;
 mod assets;
 mod audio;
@@ -28,6 +30,12 @@ use {
 };
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
+
+// An allocation that fails says where it was asked for before the process aborts.
+// `alloc-stats` has an allocator of its own, which reports the same way.
+#[cfg(not(any(target_arch = "wasm32", feature = "alloc-stats")))]
+#[global_allocator]
+static ALLOCATOR: alloc_report::Reporting = alloc_report::Reporting;
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
