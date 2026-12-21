@@ -4873,6 +4873,44 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     steam_engine(&mut world, &mut host, &mut inventory, quarry - IVec3::X);
     steam_engine(&mut world, &mut host, &mut inventory, quarry + IVec3::X);
 
+    // Redstone engines powered each a way (TileEngine.checkRedstonePower takes any), each
+    // put down before the wooden pipe north of it: it turns to the pipe once there.
+    let row = base + IVec3::new(-6, 8, 0);
+    let mut redstone_engines = Vec::new();
+    for way in 0..4 {
+        let at = row + IVec3::new(0, 0, way * 3);
+        for x in -1..=4 {
+            for z in -1..=1 {
+                world.set_block(at + IVec3::new(x, -1, z), block::STONE, 0);
+            }
+        }
+        place(&mut world, at, ENGINE, 0);
+        turn(&mut world, &mut host, &mut inventory);
+        place(&mut world, at - IVec3::Z, ITEM_PIPE, 0);
+        match way {
+            // A lever on the floor beside it.
+            0 => {
+                world.set_block(at + IVec3::X, block::LEVER, 5 | 8);
+            }
+            // Wire leading in from a lever.
+            1 => {
+                world.set_block(at + IVec3::X, block::REDSTONE, 14);
+                world.set_block(at + IVec3::X * 2, block::REDSTONE, 15);
+                world.set_block(at + IVec3::X * 3, block::LEVER, 5 | 8);
+            }
+            // A torch standing beside it.
+            2 => {
+                world.set_block(at + IVec3::X, block::REDSTONE_TORCH_LIT, 5);
+            }
+            // A stone block beside it, a lever on its far side.
+            _ => {
+                world.set_block(at + IVec3::X, block::STONE, 0);
+                world.set_block(at + IVec3::X * 2, block::LEVER, 1 | 8);
+            }
+        }
+        redstone_engines.push(at);
+    }
+    turn(&mut world, &mut host, &mut inventory);
     for _ in 0..1600 {
         world.tick()?;
         turn(&mut world, &mut host, &mut inventory);
@@ -4928,6 +4966,16 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
         "{liquid} {refined}: {:#?}",
         host.log(40)
     );
+    // Each faces its pipe and strokes, giving away what it makes: one that never found the
+    // pipe fills to its 100 and stops.
+    for at in &redstone_engines {
+        let data = &world.mod_tiles[&tile_key(*at)].data;
+        let energy = data["energy"].as_f64().unwrap_or(0.);
+        assert!(
+            data["orientation"] == 2 && energy > 0. && energy < 100.,
+            "the engine at {at}: {data}"
+        );
+    }
     // The second well dug, and the hopper let what it dug down into the chest.
     assert_eq!(
         world.terrain.block(well2 - IVec3::Y),

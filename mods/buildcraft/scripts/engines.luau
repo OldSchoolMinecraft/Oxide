@@ -368,6 +368,12 @@ local function update(engine: Engine, time: number)
 	end
 	engine_update(engine, time)
 	local target = receiver(engine, engine.orientation)
+	-- TileEngine.checkOrienation, which later BuildCraft also raises when a block beside it
+	-- changes: an engine facing nothing that takes power turns to what came to stand beside
+	-- it since, a pipe first. Looked for every half second.
+	if not target and time % 10 == 0 and switch(engine, true) then
+		target = receiver(engine, engine.orientation)
+	end
 	if engine.part ~= 0 then
 		engine.progress += piston_speed(engine)
 		if engine.progress > 0.5 and engine.part == 1 then
