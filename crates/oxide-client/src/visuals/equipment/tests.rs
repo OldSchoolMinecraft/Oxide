@@ -12,6 +12,11 @@ fn sprite_quad_by_quad(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brigh
         crate::hud::item_tile(stack).unwrap_or(0)
     };
     let mode = if stack.id < 256 { 16. } else { 17. };
+    let rows = if mode == 16. {
+        crate::assets::ATLAS_ROWS as f32
+    } else {
+        16.
+    };
     frame = frame
         * Mat4::from_translation(Vec3::new(0., -0.3, 0.))
         * Mat4::from_scale(Vec3::splat(1.5))
@@ -23,7 +28,7 @@ fn sprite_quad_by_quad(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brigh
         let mut uv = uv.map(|[u, v]| {
             [
                 (tile % 16) as f32 / 16. + u / 16.,
-                (tile / 16) as f32 / 16. + v / 16.,
+                (tile / 16) as f32 / rows + v / rows,
             ]
         });
         if frame.determinant() < 0. {

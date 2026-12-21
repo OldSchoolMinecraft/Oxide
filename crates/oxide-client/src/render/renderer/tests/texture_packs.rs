@@ -234,7 +234,7 @@ fn purebdcraft_pack_round_trip() -> Result<()> {
     }
     let base = Atlas::load(None, false)?;
     let atlas = base.clone().with_pack(&path)?;
-    assert_eq!(atlas.pixels.dimensions(), (2048, 2048));
+    assert_eq!(atlas.pixels.dimensions(), (2048, 4096));
     assert_eq!(atlas.skins[33].dimensions(), (4096, 4096));
     assert_eq!(atlas.skins[34].dimensions(), (2048, 2048));
     assert_eq!(atlas.skins[0].width(), 1024);

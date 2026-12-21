@@ -148,6 +148,14 @@ pub struct LocalWorld {
     pub(crate) player_events: Vec<PlayerEvent>,
     /// World.loadedTileEntityList for the kinds Oxide runs; the rest stay in the chunk NBT.
     tiles: BTreeMap<(i32, i32, i32), Tile>,
+    /// Mods' data kept with blocks (`oxide.tiles`), saved as tile entities of their own.
+    pub(crate) mod_tiles: BTreeMap<(i32, i32, i32), crate::content::ModTile>,
+    /// Whether a mod hears of the world's ticks: only then is each one told.
+    pub(crate) mod_ticks: bool,
+    /// The mods' blocks that give power just now (`oxide.world.set_power`).
+    pub(crate) mod_power: std::collections::BTreeSet<(i32, i32, i32)>,
+    /// While a mod harvests a block, what it drops is kept here rather than thrown.
+    pub(crate) captured: Option<Vec<ItemStack>>,
     open: Option<Open>,
     window_id: u8,
     /// The Random of BlockChest, BlockFurnace and BlockDispenser, scattering contents.
@@ -358,7 +366,9 @@ pub(crate) struct Journey {
 /// A loading screen's title that is not one of Beta's own, kept for as long as the game runs.
 fn title(text: String) -> &'static str {
     static TITLES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut titles = TITLES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut titles = TITLES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(known) = titles.iter().find(|known| **known == text) {
         return known;
     }
@@ -627,6 +637,10 @@ impl LocalWorld {
             life: Life::default(),
             player_events: Vec::new(),
             tiles: BTreeMap::new(),
+            mod_tiles: BTreeMap::new(),
+            mod_ticks: false,
+            mod_power: std::collections::BTreeSet::new(),
+            captured: None,
             open: None,
             window_id: 0,
             block_random: JavaRandom::new(clock ^ 0x7F4A_7C15),
@@ -923,6 +937,10 @@ impl LocalWorld {
             eprintln!("Autosave failed: {error:#}");
         }
         self.time = time;
+        if self.mod_ticks {
+            self.mod_events
+                .push(crate::content::WorldEvent::WorldTick { time });
+        }
         self.blocks(|b| b.run_ticks());
         let (centre, mut lcg) = (self.centre, self.lcg);
         // EntityLightningBolt sets fire only at difficulty Normal or Hard.
@@ -1043,9 +1061,19 @@ impl LocalWorld {
             WorldOrder::Travel { to, x, y, z } => {
                 self.journey = Some(Journey { to, x, y, z });
             }
-            WorldOrder::Drop { at, stack } => {
+            WorldOrder::Drop {
+                at,
+                stack,
+                motion,
+                delay,
+            } => {
                 use block_update::Level;
-                self.spawn_item(DVec3::from_array(at), stack, None, 10);
+                self.spawn_item(
+                    DVec3::from_array(at),
+                    stack,
+                    motion.map(DVec3::from_array),
+                    delay,
+                );
             }
             WorldOrder::Give(mut stack) => {
                 let mut slots = inventory.slots;
@@ -1078,6 +1106,22 @@ impl LocalWorld {
                     slots[usize::from(slot)] = stack;
                     inventory.set_player_slots(slots);
                 }
+            }
+            WorldOrder::SetTile { at, owner, data } => self.set_mod_tile(at, owner, data),
+            WorldOrder::SetLook { at, owner, look } => self.set_mod_look(at, owner, look),
+            WorldOrder::ReplayTiles { owner } => {
+                let told = (self.mod_tiles.iter())
+                    .filter(|(_, tile)| tile.owner == owner)
+                    .map(
+                        |(&(x, y, z), tile)| crate::content::WorldEvent::TileLoaded {
+                            at: [x, y, z],
+                            owner: tile.owner.clone(),
+                            block: self.terrain.block_state(IVec3::new(x, y, z)),
+                            data: tile.data.clone(),
+                        },
+                    )
+                    .collect::<Vec<_>>();
+                self.mod_events.extend(told);
             }
         }
     }
@@ -1206,6 +1250,14 @@ impl LocalWorld {
         self.entities.clear();
         self.bolts.clear();
         self.tiles.clear();
+        self.mod_power.clear();
+        for (at, tile) in std::mem::take(&mut self.mod_tiles) {
+            self.mod_events
+                .push(crate::content::WorldEvent::TileUnloaded {
+                    at: [at.0, at.1, at.2],
+                    owner: tile.owner,
+                });
+        }
         self.serials.clear();
         self.extra.clear();
         self.modified.clear();
@@ -1343,11 +1395,13 @@ mod commands;
 pub(crate) use commands::{Cheats, Class, Npcs};
 mod entity_map;
 pub(crate) use entity_map::EntityMap;
+pub(crate) use live::Live;
 mod entity_ticks;
 mod fishing;
 mod generating;
 mod level;
 mod life;
+mod live;
 mod minecarts;
 mod projectiles;
 mod saving;

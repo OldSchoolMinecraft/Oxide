@@ -61,12 +61,12 @@ fn vs_glow_chunk(@location(0) local: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(6) origin: vec4<f32>) -> VertexOut {
     let baked = shade >= 0.0;
     let mode = round(tint_mode.a * 255.0);
-    let atlas_tile = select(tile & 255u, tile, baked);
+    let atlas_tile = lit_tile(shade, tile);
     var out = terrain_vertex(origin.xyz, uv, tint_mode.rgb, select(1.0, shade, baked), mode,
         atlas_tile, local);
     out.prism_light = glow_shades(shade, tile);
     // mesh::face_way: the axis the face looks along, and which way.
-    let way = select((u32(-shade) - 1u) >> 10u, 0u, baked);
+    let way = select(((u32(-shade) - 1u) >> 10u) & 7u, 0u, baked);
     var slot = GLOW_UNKNOWN;
     if origin.w > 0.5 && max(abs(out.fog_relative.x), abs(out.fog_relative.z)) < 1008.0 {
         let n = u32(origin.w) - 1u;
@@ -101,7 +101,7 @@ fn vs_glow_terrain(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(5) tile: u32, @location(6) position_low: vec3<f32>) -> VertexOut {
     let baked = shade >= 0.0;
     var out = terrain_vertex(position, uv, tint, select(1.0, shade, baked), packed_mode,
-        select(tile & 255u, tile, baked), position_low);
+        lit_tile(shade, tile), position_low);
     out.prism_light = glow_shades(shade, tile);
     out.prism_view_position = terrain_relative(position, position_low);
     return out;
@@ -277,7 +277,7 @@ fn glow_texel(kind: u32, tile: u32, uv: vec2<f32>, tint: vec3<f32>) -> f32 {
         let color = sample_tile(tile, uv).rgb;
         return smoothstep(0.3, 0.85, max(max(color.r, color.g), color.b));
     }
-    let tile_size = textureDimensions(glow_mask, 0) / 16u;
+    let tile_size = vec2(textureDimensions(glow_mask, 0).x / 16u);
     let origin = vec2<u32>(tile % 16u, tile / 16u) * tile_size;
     let pixel = clamp(vec2<i32>(floor(uv * vec2<f32>(tile_size))), vec2(0),
         vec2<i32>(tile_size) - vec2(1));
@@ -301,9 +301,12 @@ fn glow_emission(in: VertexOut) -> f32 {
             && glow.tiles[20].x != 0u);
     }
     if mode == 16.0 || mode == 19.0 {
-        let cell = floor(clamp(uv, vec2(0.0), vec2(0.9999)) * 16.0);
+        // The whole atlas: 16 square tiles across and `assets::ATLAS_ROWS` down.
+        let size = vec2<f32>(textureDimensions(atlas, 0));
+        let grid = vec2(16.0, 16.0 * size.y / size.x);
+        let cell = floor(clamp(uv, vec2(0.0), vec2(0.9999)) * grid);
         tile = u32(cell.y * 16.0 + cell.x);
-        uv = uv * 16.0 - cell;
+        uv = uv * grid - cell;
     } else if mode < 2.0 || (mode >= 36.0 && mode <= 38.0) || mode == 40.0 || mode == 11.0 {
         uv = select(uv, fract(uv), uv > vec2(1.0));
     } else {

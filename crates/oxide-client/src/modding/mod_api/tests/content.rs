@@ -25,12 +25,13 @@ fn what_a_script_adds_is_what_the_game_is_given() {
         oxide.blocks.add(171, { name = "Aercloud", shape = "clear", solid = false, tile = 150, opacity = 3 })
         oxide.blocks.add(197, { name = "Flower", shape = "cross", tile = 151, on = { 167, 166 }, drops = false })
         oxide.blocks.add(182, { name = "Torch", shape = "torch", tile = 152, light = 14 })
-        oxide.blocks.add(165, { name = "Portal", shape = "pane", tile = 153, hardness = -1 })
+        oxide.blocks.add(165, { name = "Portal", shape = "pane", tile = 153, hardness = -1, usable = { 1, 3 }, lets_place = true })
         oxide.items.add(400, {
             name = "Zanite Pickaxe", icon = 150, stack = 1, durability = 250,
             tool = { kind = "pickaxe", speed = 6, level = 2 }, attack = 4,
         })
         oxide.items.add(401, { name = "Seeds", icon = 151, places = { 197, 3 }, food = 2, usable = true })
+        oxide.items.add(402, { name = "Pipe", tile = 300, tiles = { [1] = 301 } })
         oxide.items.claim(326, 89)
         oxide.items.claim(326, 89)
         oxide.recipes.add({ output = 400, shape = { "ZZZ", " Y ", " Y " }, key = { Z = 169, Y = { 280, 0 } } })
@@ -103,7 +104,14 @@ fn what_a_script_adds_is_what_the_game_is_given() {
         (content.blocks[&182].shape, content.blocks[&182].emission),
         (Shape::Torch, 14)
     );
-    assert_eq!(content.blocks[&165].shape, Shape::Pane);
+    assert_eq!(
+        (
+            content.blocks[&165].shape,
+            content.blocks[&165].usable,
+            content.blocks[&165].lets_place
+        ),
+        (Shape::Pane, 0b1010, true)
+    );
     let pick = &content.items[&400];
     assert_eq!(
         (pick.max_stack, pick.max_damage, pick.attack),
@@ -120,6 +128,9 @@ fn what_a_script_adds_is_what_the_game_is_given() {
         (seeds.places, seeds.food, seeds.usable),
         (Some((197, 3)), Some(2), true)
     );
+    let pipe = &content.items[&402];
+    assert!(pipe.atlas && !seeds.atlas);
+    assert_eq!((pipe.icon(0), pipe.icon(1)), (300, 301));
     assert_eq!(content.claims, [(326, Some(89))]);
     assert_eq!(content.recipes.len(), 2);
     let shaped = &content.recipes[0];
@@ -188,7 +199,7 @@ fn what_a_script_gets_wrong_is_refused_with_the_reason() {
             "no tool",
         ),
         (
-            "oxide.blocks.add(200, { tile = 300 })",
+            "oxide.blocks.add(200, { tile = 512 })",
             "a tile is a whole number",
         ),
         (
@@ -204,6 +215,14 @@ fn what_a_script_gets_wrong_is_refused_with_the_reason() {
         (
             "oxide.items.add(400, { name = \"x\" })",
             "an item has an icon",
+        ),
+        (
+            "oxide.items.add(400, { icon = 1, tile = 2 })",
+            "an icon or a tile, not both",
+        ),
+        (
+            "oxide.items.add(400, { tile = 2, icons = { 3 } })",
+            "has no `icons`",
         ),
         ("oxide.recipes.add({ output = 1 })", "a shape and a key"),
         (
@@ -246,7 +265,7 @@ fn a_singleplayer_world_is_asked_and_a_server_is_not() {
             print(
                 oxide.world.set_block(1.5, 64, -2.5, 169, 2),
                 oxide.world.fill(3, 60, 3, 1, 62, 1, 4),
-                oxide.world.drop(0.5, 70, 0.5, { 280, 2 }),
+                oxide.world.drop(0.5, 70, 0.5, { 280, 2 }, { 0, 0.25, -0.5 }, 0),
                 oxide.world.grow_tree(4, 65, 4, { log = 17, leaves = { 18, 1 }, tall = true, soil = { 2, 3 } }),
                 oxide.player.travel(-1, 10, nil, 20),
                 oxide.player.travel(42),
@@ -292,7 +311,7 @@ fn a_singleplayer_world_is_asked_and_a_server_is_not() {
         .commands
         .iter()
         .map(|command| match command {
-            ModCommand::World(order) => *order,
+            ModCommand::World(order) => order.clone(),
             other => panic!("{other:?}"),
         })
         .collect();
@@ -321,6 +340,8 @@ fn a_singleplayer_world_is_asked_and_a_server_is_not() {
                 count: 2,
                 damage: 0
             },
+            motion: Some([0., 0.25, -0.5]),
+            delay: 0,
             ..
         }
     ));
@@ -404,4 +425,164 @@ fn a_singleplayer_world_is_asked_and_a_server_is_not() {
             "arrived 3 0.5 80 -0.5",
         ]
     );
+}
+
+/// A world the tests lend to a mod (`mod_live`): one chest at the origin, one item lying by
+/// it, and every place ground beneath air.
+#[derive(Default)]
+struct FakeWorld {
+    chest: Vec<Option<ItemStack>>,
+    item: Option<ItemStack>,
+    harvested: Vec<glam::IVec3>,
+    powered: Vec<(glam::IVec3, bool)>,
+    orders: Vec<WorldOrder>,
+}
+
+impl crate::modding::mod_live::LiveWorld for FakeWorld {
+    fn block(&self, at: glam::IVec3) -> Option<(u8, u8)> {
+        Some(match at.to_array() {
+            [0, 0, 0] => (54, 0),
+            [_, y, _] if y < 0 => (1, 0),
+            _ if self.orders.iter().any(
+                |o| matches!(o, WorldOrder::SetBlock { at: a, .. } if *a == at.to_array()),
+            ) =>
+            {
+                (4, 0)
+            }
+            _ => (0, 0),
+        })
+    }
+    fn container(&mut self, at: glam::IVec3) -> Option<crate::modding::mod_live::Container> {
+        (at == glam::IVec3::ZERO).then(|| crate::modding::mod_live::Container {
+            kind: "chest",
+            slots: self.chest.clone(),
+        })
+    }
+    fn set_slot(&mut self, at: glam::IVec3, slot: usize, stack: Option<ItemStack>) -> bool {
+        let fits = at == glam::IVec3::ZERO && slot < self.chest.len();
+        if fits {
+            self.chest[slot] = stack;
+        }
+        fits
+    }
+    fn powered(&mut self, at: glam::IVec3) -> Option<(bool, bool)> {
+        Some((at.x == 1, false))
+    }
+    fn set_power(&mut self, at: glam::IVec3, on: bool) -> bool {
+        self.powered.push((at, on));
+        true
+    }
+    fn harvest(&mut self, at: glam::IVec3, _effects: bool) -> Option<Vec<ItemStack>> {
+        (at.y < 0).then(|| {
+            self.harvested.push(at);
+            vec![ItemStack {
+                id: 4,
+                count: 1,
+                damage: 0,
+            }]
+        })
+    }
+    fn loose_items(
+        &mut self,
+        _min: glam::DVec3,
+        _max: glam::DVec3,
+    ) -> Vec<crate::modding::mod_live::LooseItem> {
+        self.item
+            .map(|stack| crate::modding::mod_live::LooseItem {
+                id: 77,
+                position: [0.5, 1.2, 0.5],
+                motion: [0., -0.04, 0.],
+                stack,
+                delay: 0,
+                age: 30,
+                arrow: false,
+            })
+            .into_iter()
+            .collect()
+    }
+    fn take(&mut self, entity: i32) -> Option<ItemStack> {
+        (entity == 77).then(|| self.item.take()).flatten()
+    }
+    fn order(&mut self, order: WorldOrder) {
+        self.orders.push(order);
+    }
+}
+
+#[test]
+fn a_lent_world_answers_a_script_at_once() {
+    let (vm, state, view) = running(
+        r#"
+        oxide.events.on("tick", function()
+            local chest = oxide.world.container(0, 0, 0)
+            print(chest and chest.kind, chest and chest.size, chest and chest.slots[1] and chest.slots[1].count)
+            print(oxide.world.set_slot(0, 0, 0, 2, { 4, 9 }), oxide.world.set_slot(0, 0, 0, 30, 4), oxide.world.set_slot(5, 0, 0, 0, 4))
+            if not chest then return end
+            print(oxide.world.container(0, 0, 0).slots[2].count, oxide.world.container(5, 0, 0))
+            print(oxide.world.powered(1, 0, 0))
+            print(oxide.world.set_power(3, 4, 5, true))
+            local drops = oxide.world.harvest(2, -1, 2)
+            print(#drops, drops[1].id, oxide.world.harvest(2, 5, 2))
+            local items = oxide.world.items(-2, -2, -2, 2, 2, 2)
+            print(#items, items[1].id, items[1].item.id, items[1].age, items[1].y)
+            print(oxide.world.take(77).count, oxide.world.take(77), #oxide.world.items(-2, -2, -2, 2, 2, 2))
+            print(oxide.world.block(9, 9, 9), oxide.world.set_block(9, 9, 9, 4), oxide.world.block(9, 9, 9))
+        end)
+        "#,
+    );
+    {
+        let mut view = view.borrow_mut();
+        (view.in_world, view.singleplayer) = (true, true);
+    }
+    let mut world = FakeWorld {
+        chest: vec![None; 27],
+        item: Some(ItemStack {
+            id: 264,
+            count: 3,
+            damage: 0,
+        }),
+        ..FakeWorld::default()
+    };
+    world.chest[1] = Some(ItemStack {
+        id: 1,
+        count: 5,
+        damage: 0,
+    });
+    let mut errors = Vec::new();
+    {
+        let _lent = crate::modding::mod_live::lend(&mut world);
+        vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    }
+    assert_eq!(errors, []);
+    assert_eq!(
+        log_of(&state),
+        [
+            "chest 27 5",
+            "true false false",
+            "9 nil",
+            "true false",
+            "true",
+            "1 4 nil",
+            "1 77 264 30 1.2",
+            "3 nil 0",
+            "0 true 4 0",
+        ]
+    );
+    assert_eq!(
+        world.chest[2],
+        Some(ItemStack {
+            id: 4,
+            count: 9,
+            damage: 0
+        })
+    );
+    assert_eq!(world.powered, [(glam::IVec3::new(3, 4, 5), true)]);
+    assert_eq!(world.harvested, [glam::IVec3::new(2, -1, 2)]);
+    // What it asked was done, not queued.
+    assert!(state.borrow().commands.is_empty());
+
+    // Outside the game's turn nothing is at hand.
+    state.borrow_mut().log.clear();
+    vm.emit(&Event::Tick, &mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    assert_eq!(log_of(&state), ["nil nil nil", "false false false"]);
 }

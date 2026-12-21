@@ -25,6 +25,8 @@ fn at_tab(tab: Tab) -> [i32; 2] {
 
 #[test]
 fn tabs_hold_only_beta_items_in_id_order() {
+    // Beta's alone: no mod's content while it looks.
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let ids = |tab| -> Vec<(u16, u16)> { items(tab).iter().map(|s| (s.id, s.damage)).collect() };
     let building = ids(Tab::Building);
     assert_eq!(&building[..5], &[(1, 0), (2, 0), (3, 0), (4, 0), (5, 0)]);

@@ -102,6 +102,8 @@ fn a_mods_block_is_dug_lit_and_named_as_betas_are_and_gone_with_the_mod() {
         assert_eq!((most.id, most.count, most.damage), (348, 4, 0));
         assert_eq!(lamp.dropped(201, 0, |_| 0).unwrap().count, 2);
     }
+    // Gone with the mod; held so that no other test installs its own meanwhile.
+    let _none = Installing::new(Content::default());
     assert!(registry::block(200).is_none());
     assert_eq!(lighting::properties(201).emission, 0);
     assert!(!registry::harvest(17015, block::DIAMOND_ORE));

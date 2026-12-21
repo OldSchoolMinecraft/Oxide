@@ -358,7 +358,9 @@ impl Renderer {
             pass.set_pipeline(&self.lightning_pipeline);
             draw_dynamic(&mut pass, &self.lightning_mesh);
         }
-        if self.atmosphere.enabled && self.atmosphere.clouds_shown() && self.atmosphere.volume.shows()
+        if self.atmosphere.enabled
+            && self.atmosphere.clouds_shown()
+            && self.atmosphere.volume.shows()
         {
             pass.set_bind_group(1, &self.atmosphere.bindings, &[]);
             // BetterWeather draws its chunks out to half as far again as the fog reaches.

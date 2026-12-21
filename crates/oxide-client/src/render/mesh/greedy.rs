@@ -85,7 +85,7 @@ impl std::ops::AddAssign for GreedyStats {
 /// bits, so merged faces keep exactly the colour each would have had.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct FaceKey {
-    tile: u8,
+    tile: u16,
     mode: u32,
     tint: [u32; 3],
     flip: bool,

@@ -15,7 +15,7 @@ pub struct ModParticle {
     pub position: DVec3,
     /// Blocks a tick.
     pub velocity: DVec3,
-    pub tile: u8,
+    pub tile: u16,
     /// EntityFX.particleScale: 1 is a fifth of a block across.
     pub size: f32,
     /// Ticks.
@@ -1377,17 +1377,14 @@ impl Ambient {
             let position = p.previous.lerp(spec.position, f64::from(partial));
             let light = terrain.brightness(spec.position.floor().as_ivec3(), 0);
             let start = mesh.vertices.len();
-            let (u, v) = (
-                f32::from(spec.tile % 16) / 16.,
-                f32::from(spec.tile / 16) / 16.,
-            );
+            let [u, v] = crate::assets::atlas_uv(u32::from(spec.tile), 0., 0.);
             crate::object_mesh::sprite(
                 &mut mesh,
                 (position - origin).as_vec3(),
                 forward,
                 0.2 * spec.size * scale,
                 -0.5,
-                [u, v, 0.999 / 16., 0.999 / 16.],
+                [u, v, 0.999 / 16., 0.999 / crate::assets::ATLAS_ROWS as f32],
                 19.,
                 0,
                 light,
@@ -1432,12 +1429,21 @@ impl Ambient {
                     forward,
                     0.2 * p.scale,
                     -0.5,
-                    [
-                        (p.sprite % 16) as f32 / 16. + p.jitter[0] / 64.,
-                        (p.sprite / 16) as f32 / 16. + p.jitter[1] / 64.,
-                        0.999 / 64.,
-                        0.999 / 64.,
-                    ],
+                    {
+                        // A quarter of a tile: of the item icons, or of the terrain atlas,
+                        // which has `ATLAS_ROWS` rows.
+                        let rows = if p.kind == Kind::Poof {
+                            16.
+                        } else {
+                            crate::assets::ATLAS_ROWS as f32
+                        };
+                        [
+                            (p.sprite % 16) as f32 / 16. + p.jitter[0] / 64.,
+                            ((p.sprite / 16) as f32 + p.jitter[1] / 4.) / rows,
+                            0.999 / 64.,
+                            0.999 / (4. * rows),
+                        ]
+                    },
                     // EntitySlimeFX draws from the item icons (getFXLayer 2).
                     if p.kind == Kind::Poof { 17. } else { 19. },
                     0,

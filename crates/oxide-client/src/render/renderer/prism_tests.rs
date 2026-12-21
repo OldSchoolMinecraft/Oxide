@@ -963,7 +963,8 @@ fn grass_side_is_drawn_as_side_then_overlay() {
     assert_eq!(vertices.len(), 8);
     assert_eq!(prepared.indices, [0, 1, 2, 4, 5, 6, 0, 2, 3, 4, 6, 7]);
     let in_tile = |vertex: &Vertex, tile: u32| {
-        let [u, v] = vertex.prism.atlas_uv.map(|c| c * 16.);
+        let [u, v] = vertex.prism.atlas_uv;
+        let (u, v) = (u * 16., v * crate::assets::ATLAS_ROWS as f32);
         let (x, y) = ((tile % 16) as f32, (tile / 16) as f32);
         (x..=x + 1.).contains(&u) && (y..=y + 1.).contains(&v)
     };

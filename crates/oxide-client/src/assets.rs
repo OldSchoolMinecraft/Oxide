@@ -593,16 +593,44 @@ pub fn jar_splashes() -> String {
 /// Terrain tiles rewritten at runtime: portal, fire, and the liquid sprites.
 const ANIMATED_TILES: [u32; 13] = [14, 31, 47, 205, 206, 207, 222, 223, 237, 238, 239, 254, 255];
 
+/// Rows of tiles in the terrain atlas: Beta's 16, and 16 more below them for the mods' own
+/// tiles. A pack's terrain.png is 16 by 16 tiles and is put on top of an atlas twice as tall;
+/// a tile is as tall as it is wide, a 16th of the atlas's width.
+pub const ATLAS_ROWS: u32 = 32;
+/// Tiles in the terrain atlas.
+pub const ATLAS_TILES: u32 = 16 * ATLAS_ROWS;
+
+/// Where in the terrain atlas, from 0 to 1 each way, a place on a tile is.
+pub fn atlas_uv(tile: u32, u: f32, v: f32) -> [f32; 2] {
+    [
+        ((tile % 16) as f32 + u) / 16.,
+        ((tile / 16) as f32 + v) / ATLAS_ROWS as f32,
+    ]
+}
+
+/// A pack's terrain.png on top of an atlas of `ATLAS_ROWS` rows, the rest clear.
+pub fn tall_atlas(pixels: RgbaImage) -> RgbaImage {
+    let side = pixels.width() / 16;
+    if pixels.height() == side * ATLAS_ROWS {
+        return pixels;
+    }
+    let mut tall = RgbaImage::new(pixels.width(), side * ATLAS_ROWS);
+    image::imageops::replace(&mut tall, &pixels, 0, 0);
+    tall
+}
+
 impl Atlas {
     /// Terrain tiles whose texels all pass the alpha test (alpha >= 0.1) and
-    /// that no animation rewrites, as a 256-bit set for `mesh::set_opaque_tiles`.
-    pub fn opaque_tiles(&self) -> [u64; 4] {
-        let (width, height) = (self.pixels.width() / 16, self.pixels.height() / 16);
-        let mut tiles = [0; 4];
-        if width == 0 || height == 0 {
+    /// that no animation rewrites, as a 512-bit set for `mesh::set_opaque_tiles`.
+    pub fn opaque_tiles(&self) -> [u64; 8] {
+        let side = self.pixels.width() / 16;
+        let (width, height) = (side, side);
+        let mut tiles = [0; 8];
+        if width == 0 {
             return tiles;
         }
-        for tile in 0..256_u32 {
+        let rows = (self.pixels.height() / side).min(ATLAS_ROWS);
+        for tile in 0..16 * rows {
             let animated = ANIMATED_TILES.contains(&tile)
                 || self
                     .animations
@@ -798,7 +826,7 @@ impl Atlas {
                 width == height && width >= 256 && width % 16 == 0 && width <= 4096,
                 "Expected a square 16 by 16 terrain atlas, 256 to 4096 pixels; got {width} by {height}"
             );
-            self.pixels = pixels;
+            self.pixels = tall_atlas(pixels);
             found = true;
             // The maps belong to one terrain atlas: another source's are
             // for other pixels.
@@ -807,7 +835,8 @@ impl Atlas {
                 self.material_maps[index] = read(name)
                     .ok()
                     .flatten()
-                    .filter(|map| map.dimensions() == (width, height));
+                    .filter(|map| map.dimensions() == (width, height))
+                    .map(tall_atlas);
             }
         }
         for (index, name) in SKIN_FILES.iter().enumerate() {
@@ -880,7 +909,7 @@ impl Atlas {
             ]);
         }
         Self {
-            pixels,
+            pixels: tall_atlas(pixels),
             animations: Vec::new(),
             missing_textures: false,
             #[cfg(debug_assertions)]

@@ -117,8 +117,7 @@ impl LocalWorld {
         };
         damage_item(&mut inventory.slots[index], amount);
         // The mods hear of a block of theirs dug out, and of any dug with a tool of theirs.
-        if removed && (crate::content::kind(id).is_some() || crate::content::item(tool).is_some())
-        {
+        if removed && (crate::content::kind(id).is_some() || crate::content::item(tool).is_some()) {
             self.mod_events.push(crate::content::WorldEvent::Broken {
                 at: pos.to_array(),
                 block: (id, meta),
@@ -173,7 +172,19 @@ impl LocalWorld {
         // A block of a mod's that is used, or an item a mod takes the use of on this block:
         // the mods are told, and the click does nothing else.
         let held = inventory.slots[36 + usize::from(inventory.selected)];
-        if crate::content::kind(state.0).is_some_and(|kind| kind.usable) {
+        // An item that puts down this very block goes on to (BlockGenericPipe lets a pipe
+        // be placed against a pipe that is used).
+        let places_it = held
+            .and_then(|stack| crate::content::item(stack.id))
+            .is_some_and(|item| item.places.is_some_and(|(id, _)| id == state.0));
+        let kind = crate::content::kind(state.0);
+        // A block that lets what places blocks be placed against it (`lets_place`).
+        let places_any = kind.as_ref().is_some_and(|kind| kind.lets_place)
+            && held.is_some_and(|stack| placement::block_item(stack.id).is_some());
+        if !places_it
+            && !places_any
+            && kind.is_some_and(|kind| kind.usable & (1 << (state.1 & 15)) != 0)
+        {
             self.mod_events.push(crate::content::WorldEvent::Used {
                 at: hit.pos.to_array(),
                 face: hit.face,
@@ -223,6 +234,16 @@ impl LocalWorld {
             };
             if self.set_block(p, id, first) {
                 self.blocks(|b| b.placed(p, id, meta));
+                if crate::content::kind(id).is_some() {
+                    self.mod_events.push(crate::content::WorldEvent::Placed {
+                        at: p.to_array(),
+                        block: self.terrain.block_state(p),
+                        face: hit.face,
+                        item: stack,
+                        yaw: self.player.yaw,
+                        pitch: self.player.pitch,
+                    });
+                }
             }
         }
         inventory.slots[index] = (stack.count > 1).then_some(ItemStack {
@@ -490,8 +511,10 @@ impl LocalWorld {
             return;
         };
         if crate::content::claimed_use(stack.id, None) {
-            self.mod_events
-                .push(crate::content::WorldEvent::ItemUsed { item: stack, on: None });
+            self.mod_events.push(crate::content::WorldEvent::ItemUsed {
+                item: stack,
+                on: None,
+            });
             return;
         }
         if stack.id == 261 {
@@ -543,7 +566,9 @@ impl LocalWorld {
                     ..stack
                 })
             }
-        } else if matches!(stack.id, 325..=327 | 335) {
+        } else if matches!(stack.id, 325..=327 | 335)
+            || crate::content::bucket_liquid(stack.id).is_some()
+        {
             match self.bucket(stack.id) {
                 Some(id) => bucket(id),
                 None => return,
@@ -622,8 +647,14 @@ impl LocalWorld {
         let (id, meta) = self.terrain.block_state(hit.pos);
         match item {
             325 if meta == 0 && block_update::liquid(id) => {
+                // A mod's liquid goes into its own bucket, and stays where it has none.
+                let full = match id {
+                    block::WATER_MOVING | block::WATER_STILL => 326,
+                    block::LAVA_MOVING | block::LAVA_STILL => 327,
+                    _ => crate::content::liquid(id).and_then(|(_, kind)| kind.bucket)?,
+                };
                 self.set_block(hit.pos, block::AIR, 0);
-                Some(if block_update::water(id) { 326 } else { 327 })
+                Some(full)
             }
             325 => None,
             335 => Some(325),
@@ -644,10 +675,10 @@ impl LocalWorld {
                     }
                     return Some(325);
                 }
-                let liquid = if item == 326 {
-                    block::WATER_MOVING
-                } else {
-                    block::LAVA_MOVING
+                let liquid = match item {
+                    326 => block::WATER_MOVING,
+                    327 => block::LAVA_MOVING,
+                    _ => crate::content::bucket_liquid(item)?,
                 };
                 self.set_block(q, liquid, 0);
                 Some(325)

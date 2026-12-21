@@ -54,7 +54,7 @@ impl<L: Level> Blocks<'_, L> {
             | block::STONE_PRESSURE_PLATE
             | block::WOOD_PRESSURE_PLATE
             | block::DETECTOR_RAIL => true,
-            _ => false,
+            _ => crate::content::kind(id).is_some_and(|kind| kind.redstone),
         }
     }
 
@@ -67,7 +67,7 @@ impl<L: Level> Blocks<'_, L> {
             block::REPEATER_LIT => repeater_back(meta).1 == side,
             block::LEVER | block::BUTTON | block::DETECTOR_RAIL => meta & 8 != 0,
             block::STONE_PRESSURE_PLATE | block::WOOD_PRESSURE_PLATE => meta > 0,
-            _ => false,
+            _ => self.level.mod_power(p),
         }
     }
 
@@ -82,7 +82,7 @@ impl<L: Level> Blocks<'_, L> {
             block::BUTTON => meta & 8 != 0 && into_support(meta & 7, side, false),
             block::STONE_PRESSURE_PLATE | block::WOOD_PRESSURE_PLATE => meta != 0 && side == 1,
             block::DETECTOR_RAIL => meta & 8 != 0 && side == 1,
-            _ => false,
+            _ => self.level.mod_power(p),
         }
     }
 

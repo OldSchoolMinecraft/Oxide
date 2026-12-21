@@ -191,6 +191,9 @@ pub struct ModHost {
     /// Creative flight a mod started or ended, for the game to see to.
     flight: Option<bool>,
     world_orders: Vec<crate::content::WorldOrder>,
+    /// What the singleplayer world told since the last turn, for the turn to tell the mods
+    /// after it has told them of a join.
+    world_told: Vec<Event>,
     emotes: Vec<EmoteRequest>,
     clips: Vec<ClipRequest>,
     pictures: Vec<crate::ambient_particles::PictureParticle>,
@@ -300,6 +303,7 @@ impl ModHost {
             sounds: Vec::new(),
             flight: None,
             world_orders: Vec::new(),
+            world_told: Vec::new(),
             emotes: Vec::new(),
             clips: Vec::new(),
             pictures: Vec::new(),
@@ -643,6 +647,12 @@ impl ModHost {
                 }
                 // What the script printed as it loaded comes before the line that says it did.
                 self.settle(index, Vec::new());
+                // A mod that starts in an open world hears of its tiles there.
+                if self.in_world {
+                    let owner = pack.manifest.id.clone();
+                    self.world_orders
+                        .push(crate::content::WorldOrder::ReplayTiles { owner });
+                }
                 let line = format!("loaded {} {}", pack.manifest.name, pack.manifest.version);
                 self.console.push(Level::Info, &pack.manifest.id, &line);
             }
@@ -797,7 +807,10 @@ impl ModHost {
                 }
                 ModCommand::RenderMap(request) => self.map_requests.push(request),
                 ModCommand::Fly(flying) => self.flight = Some(flying),
-                ModCommand::World(order) => {
+                ModCommand::World(mut order) => {
+                    if let Some(owner) = order.owner_mut() {
+                        owner.clone_from(&id);
+                    }
                     if self.world_orders.len() < WORLD_ORDERS {
                         self.world_orders.push(order);
                     }
@@ -1021,9 +1034,15 @@ impl ModHost {
 
     /// An event for the mods, when there is time for it: in the order they happened.
     fn tell(&mut self, event: Event) {
-        if self.events.len() < EVENTS_WAITING {
+        // A mod's own data is never left out: it is told once, and only so many are kept.
+        if self.events.len() < EVENTS_WAITING || event.owner().is_some() {
             self.events.push_back(event);
         }
+    }
+
+    /// Whether a mod hears of the singleplayer world's ticks.
+    pub fn wants_world_ticks(&self) -> bool {
+        self.listened("world_tick")
     }
 
     /// Works out from the view what happened since it was last looked at.
@@ -1169,6 +1188,10 @@ impl ModHost {
                 all.recipes.extend(own.recipes.iter().cloned());
                 all.smelting.extend(own.smelting.clone());
                 all.dimensions.extend(own.dimensions.clone());
+                all.liquids.extend(own.liquids.clone());
+                let ids =
+                    (own.blocks.keys().map(|&id| u16::from(id))).chain(own.items.keys().copied());
+                all.owners.extend(ids.map(|id| (id, state.id.clone())));
             }
             all
         })
@@ -1538,6 +1561,9 @@ impl ModHost {
             }
             *host.view.borrow_mut() = view;
             host.rotation = host.rotation.wrapping_add(1);
+            for slot in &host.slots {
+                slot.state.borrow_mut().world_asked = 0;
+            }
             host.reload_changed();
             let joined = in_world != host.in_world;
             if joined {
@@ -1558,6 +1584,9 @@ impl ModHost {
                     |vm, budget, errors| vm.emit(&event, budget, errors),
                 );
             }
+            for event in std::mem::take(&mut host.world_told) {
+                host.tell(event);
+            }
             let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
             let clock = host.clock;
             host.each(&mut budget, |vm, budget, errors| {
@@ -1569,8 +1598,9 @@ impl ModHost {
             while !budget.left.is_zero()
                 && let Some(event) = host.events.pop_front()
             {
+                let owner = event.owner();
                 host.each(&mut budget, |vm, budget, errors| {
-                    if vm.listens(event.name()) {
+                    if vm.listens(event.name()) && owner.is_none_or(|owner| vm.mod_id() == owner) {
                         vm.emit(&event, budget, errors);
                     }
                 });
@@ -1837,8 +1867,10 @@ impl ModHost {
     pub fn world_events(&mut self, events: Vec<crate::content::WorldEvent>) {
         for event in events {
             let event = Event::World(event);
-            if self.listened(event.name()) {
-                self.tell(event);
+            if self.listened(event.name())
+                && (self.world_told.len() < EVENTS_WAITING || event.owner().is_some())
+            {
+                self.world_told.push(event);
             }
         }
     }

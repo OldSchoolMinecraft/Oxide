@@ -691,7 +691,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true true false", "nil 0 10 0.10"]);
+    assert_eq!(log_of(&state), ["true true true false", "nil 0 11 0.11"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -1539,8 +1539,8 @@ fn bad_particles_sounds_and_models_are_refused() {
             "needs its x",
         ),
         (
-            r#"oxide.particles.spawn({ x = 1, y = 2, z = 3, tile = 256 })"#,
-            "from 0 to 255",
+            r#"oxide.particles.spawn({ x = 1, y = 2, z = 3, tile = 512 })"#,
+            "from 0 to 511",
         ),
         // A torch is not a whole cube; there is no block 200; air has no model.
         (

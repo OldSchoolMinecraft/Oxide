@@ -11,11 +11,14 @@ use std::{
 use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods};
 
 use super::{Context, models::ModelHandle};
+
+/// The most frames a moving tile has.
+const MAX_FRAMES: u32 = 256;
 use crate::modding::{
     mod_events::{
         HostView, MAX_COMMANDS, MAX_TEXTURE_BYTES, MAX_TEXTURE_SIDE, MAX_TEXTURES, MAX_TILE_SIDE,
         MAX_TILES, MapRequest, ModCommand, ModState, PackPicture, TextureSlot, TextureUpload,
-        TileSlot, next_texture,
+        TileFrames, TileSlot, next_texture,
     },
     mod_ui,
     mod_world::StillModel,
@@ -460,7 +463,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     )?;
     let tiling = context.clone();
     // The same part of the same file asked for again is the same tile.
-    let tiled: Rc<RefCell<BTreeMap<String, u8>>> = Rc::default();
+    let tiled: Rc<RefCell<BTreeMap<String, u16>>> = Rc::default();
     assets.raw_set(
         "tile",
         lua.create_function(move |_, (path, region): (String, Option<Table>)| {
@@ -498,7 +501,50 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                     image.height()
                 )));
             }
-            if width > MAX_TILE_SIDE || height > MAX_TILE_SIDE {
+            // A picture that moves: square frames, one under another, as a `.mcmeta`'s.
+            let moving = match &region {
+                Some(region) => region.get::<Option<Table>>("frames")?,
+                None => None,
+            };
+            let frames = match &moving {
+                None => None,
+                Some(spec) => {
+                    if height % width != 0 || height / width > MAX_FRAMES {
+                        return Err(mlua::Error::runtime(format!(
+                            "a moving tile's picture is square frames one under another, {MAX_FRAMES} at most: {width} wide, so a whole number of {width} high"
+                        )));
+                    }
+                    let count = height / width;
+                    let time = match spec.get::<Option<f64>>("time")? {
+                        None => 1,
+                        Some(t) if t.fract() == 0. && (1. ..=1200.).contains(&t) => t as u32,
+                        Some(_) => {
+                            return Err(mlua::Error::runtime(
+                                "a frame's time is a whole number of ticks from 1 to 1200",
+                            ));
+                        }
+                    };
+                    let mut order = Vec::new();
+                    if let Some(listed) = spec.get::<Option<Table>>("order")? {
+                        for each in listed.sequence_values::<f64>() {
+                            let each = each?;
+                            if each.fract() != 0. || each < 0. || each >= f64::from(count) {
+                                return Err(mlua::Error::runtime(format!(
+                                    "a frame is numbered from 0 to {}",
+                                    count - 1
+                                )));
+                            }
+                            order.push(each as u32);
+                        }
+                        if order.len() > 4 * MAX_FRAMES as usize {
+                            return Err(mlua::Error::runtime("a moving tile shows 1024 frames at most"));
+                        }
+                    }
+                    Some((count, time, order))
+                }
+            };
+            let shown_height = if frames.is_some() { width } else { height };
+            if width > MAX_TILE_SIDE || shown_height > MAX_TILE_SIDE {
                 return Err(mlua::Error::runtime(format!(
                     "a tile's picture is at most {MAX_TILE_SIDE} pixels a side"
                 )));
@@ -522,8 +568,9 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 }
             }
             let key = format!(
-                "{name}:{x}:{y}:{width}:{height}:{}",
-                pack.as_deref().unwrap_or_default()
+                "{name}:{x}:{y}:{width}:{height}:{}:{:?}",
+                pack.as_deref().unwrap_or_default(),
+                frames
             );
             if let Some(tile) = tiled.borrow().get(&key) {
                 return Ok(*tile);
@@ -539,13 +586,28 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                     "the terrain atlas has no free tile left: the mods running hold them all",
                 ));
             };
-            let rgba = image::imageops::crop_imm(&image, x, y, width, height)
+            let strip = image::imageops::crop_imm(&image, x, y, width, height)
                 .to_image()
                 .into_raw();
+            let frames = frames.map(|(count, time, order)| {
+                std::sync::Arc::new(TileFrames {
+                    rgba: strip.clone(),
+                    side: width,
+                    count,
+                    order,
+                    time,
+                })
+            });
+            let rgba = if frames.is_some() {
+                strip[..(width * width * 4) as usize].to_vec()
+            } else {
+                strip
+            };
             state.tiles.push(TileSlot {
                 tile,
                 width,
-                height,
+                height: shown_height,
+                frames,
                 rgba: std::sync::Arc::new(rgba),
                 pack: pack.map(|path| PackPicture {
                     path,

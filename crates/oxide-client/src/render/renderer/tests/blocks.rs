@@ -1503,12 +1503,12 @@ fn mod_dimension_renders() -> Result<()> {
     let mut pictures = Vec::new();
     for (name, eye, target) in [
         ("standing", stand, stand + Vec3::new(10., -1.5, 6.)),
-        ("across", stand + Vec3::new(0., 6., 0.), stand + Vec3::new(-20., -4., -12.)),
         (
-            "above",
-            Vec3::new(0., 150., 70.),
-            Vec3::new(0., 60., 0.),
+            "across",
+            stand + Vec3::new(0., 6., 0.),
+            stand + Vec3::new(-20., -4., -12.),
         ),
+        ("above", Vec3::new(0., 150., 70.), Vec3::new(0., 60., 0.)),
         ("below", Vec3::new(30., 6., 30.), Vec3::new(0., 60., 0.)),
     ] {
         camera.look_at(eye, target);
@@ -1531,7 +1531,10 @@ fn mod_dimension_renders() -> Result<()> {
     for (name, image) in &pictures {
         let first = image.get_pixel(0, 0);
         let other = image.pixels().filter(|pixel| *pixel != first).count();
-        anyhow::ensure!(other > 20_000, "{name} shows next to nothing: {other} pixels");
+        anyhow::ensure!(
+            other > 20_000,
+            "{name} shows next to nothing: {other} pixels"
+        );
     }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

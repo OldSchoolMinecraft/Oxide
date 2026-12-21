@@ -41,8 +41,8 @@ struct VertexOut {
 }
 
 // Terrain vertices store light before sky darkening, so a change in darkness
-// needs no remesh. A negative shade is -(1 + factor + 4 * sample 3), and the
-// tile's upper 24 bits hold samples 0-2 (each block << 4 | sky). The table holds
+// needs no remesh. A negative shade is -(1 + factor + 4 * sample 3 + 8192 * the
+// tile's ninth bit), and the tile's upper 24 bits hold samples 0-2 (each block << 4 | sky). The table holds
 // the CPU-computed factor * average brightness for every combination of levels.
 struct TerrainLight {
     shade: f32,
@@ -60,7 +60,13 @@ fn terrain_light(shade: f32, tile: u32) -> TerrainLight {
         index |= max(sample >> 4u, sky - min(sky, darkness)) << (4u * i);
     }
     let lit = textureLoad(light_table, vec2<i32>(i32(index & 511u), i32(index >> 9u)), 0).r;
-    return TerrainLight(lit, tile & 255u);
+    return TerrainLight(lit, lit_tile(shade, tile));
+}
+
+// mesh::Vertex::atlas_tile: a GPU-lit vertex keeps its tile's ninth bit in the shade code.
+fn lit_tile(shade: f32, tile: u32) -> u32 {
+    if shade >= 0.0 {return tile;}
+    return (tile & 255u) | (((u32(-shade) - 1u) >> 13u) & 1u) << 8u;
 }
 
 fn terrain_relative(position: vec3<f32>, position_low: vec3<f32>) -> vec3<f32> {
@@ -80,7 +86,7 @@ fn vs_water_depth(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(3) shade: f32, @location(4) mode: f32, @location(5) packed_tile: u32,
     @location(6) position_low: vec3<f32>) -> WaterDepthVertex {
     // Packed light samples share the atlas selector. Depth needs only the tile.
-    let tile = select(packed_tile & 255u, packed_tile, shade >= 0.0);
+    let tile = lit_tile(shade, packed_tile);
     let clip = camera.relative_view_projection * vec4(terrain_relative(position, position_low), 1.0);
     return WaterDepthVertex(clip, uv, mode, tile);
 }
@@ -390,7 +396,7 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
         return vec4(color.rgb,color.a*in.shade);
     } else if in.mode>36.5 && in.mode<37.5 {
         var uv=in.uv;
-        if in.tile==238u {uv=fract(uv);}
+        uv=select(uv,fract(uv),uv>vec2(1.0));
         color=sample_tile(in.tile,uv);
         return vec4(color.rgb*in.shade,1.0);
     } else if in.mode>37.5 && in.mode<38.5 {
@@ -586,7 +592,8 @@ fn sample_skin(packed: u32, uv: vec2<f32>) -> vec4<f32> {
 }
 
 fn sample_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
-    let tile_size = textureDimensions(atlas,0)/16u;
+    // Tiles are square, a 16th of the atlas's width; it has `assets::ATLAS_ROWS` rows.
+    let tile_size = vec2(textureDimensions(atlas,0).x/16u);
     let origin = vec2<u32>(tile%16u,tile/16u)*tile_size;
     let pixel = clamp(vec2<i32>(floor(uv*vec2<f32>(tile_size))),
         vec2<i32>(0),vec2<i32>(tile_size)-vec2<i32>(1));
@@ -596,7 +603,8 @@ fn sample_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
 fn sample_water_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
     // RenderEngine repeats the flowing sprite in a 2x2 atlas area.
     var tile_uv = uv;
-    if tile == 206u { tile_uv = fract(uv); }
+    // So does a mod's liquid's: its running surface reaches past one tile.
+    tile_uv = select(uv, fract(uv), uv > vec2(1.0));
     return sample_tile(tile, tile_uv);
 }
 
@@ -899,7 +907,7 @@ fn vs_cloud_volume(@location(0) corner: vec3<f32>, @location(1) uv: vec2<f32>,
 }
 @fragment
 fn fs_cloud_volume(in: VolumeVertex) -> @location(0) vec4<f32> {
-    let side = vec2<f32>(textureDimensions(atlas)) / 16.0;
+    let side = vec2(f32(textureDimensions(atlas).x) / 16.0);
     let at = (atmosphere.volume_tile.xy + clamp(in.uv, vec2(0.0), vec2(0.9999))) * side;
     let texel = textureLoad(atlas, vec2<i32>(at), 0);
     if texel.a < 0.1 {discard;}
@@ -932,7 +940,7 @@ fn vs_weather(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
 fn weather_texel(in: RainVertex) -> vec4<f32> {
     if in.layer<0 {
         let tile=u32(-1-in.layer);
-        let side=vec2<f32>(textureDimensions(atlas))/16.0;
+        let side=vec2(f32(textureDimensions(atlas).x)/16.0);
         let at=(vec2(f32(tile%16u),f32(tile/16u))+clamp(in.uv,vec2(0.0),vec2(0.9999)))*side;
         return textureLoad(atlas,vec2<i32>(at),0);
     }

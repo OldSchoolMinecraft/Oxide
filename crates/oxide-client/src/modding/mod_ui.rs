@@ -541,6 +541,117 @@ impl DrawList {
         );
     }
 
+    /// An item's icon over a `size` square from `x`, `y`, as a slot shows it: a block that is
+    /// a whole cube turned to show its top and two sides, anything else flat; with its count
+    /// in the corner when there are more than one.
+    pub fn item(
+        &mut self,
+        stack: crate::inventory::ItemStack,
+        [x, y, size]: [f32; 3],
+        alpha: f32,
+        glyph_widths: &[u8; 256],
+    ) {
+        if ![x, y, size].iter().all(|v| v.is_finite()) || stack.id == 0 {
+            return;
+        }
+        let terrain = Image {
+            texture: TERRAIN_SHEET,
+            linear: false,
+        };
+        let pack = |tint: [f32; 3], shade: f32| {
+            let channel = |c: f32| ((c * shade).clamp(0., 1.) * 255.).round() as u32;
+            channel(tint[0]) << 16 | channel(tint[1]) << 8 | channel(tint[2])
+        };
+        let s = size / 16.;
+        let block = u8::try_from(stack.id).ok();
+        if let Some(id) = block.filter(|&id| {
+            crate::registry::block(id).is_some()
+                && crate::special_blocks::item_in_3d(id)
+                && crate::mesh::plant(id, stack.damage as u8).is_none()
+        }) {
+            // RenderItem.drawItemIntoGui's cube, seen from above at the corner: its top, its
+            // south face on the left and its east face on the right, darker.
+            let p = |px: f32, py: f32| [x + px * s, y + py * s];
+            let faces: [(usize, [[f32; 2]; 4], f32); 3] = [
+                (2, [p(8., 1.), p(15., 4.5), p(8., 8.), p(1., 4.5)], 1.),
+                (5, [p(1., 4.5), p(8., 8.), p(8., 15.5), p(1., 12.)], 0.8),
+                (0, [p(8., 8.), p(15., 4.5), p(15., 12.), p(8., 15.5)], 0.6),
+            ];
+            for (face, corners, shade) in faces {
+                let (tile, tint, _) =
+                    crate::mesh::material(id, stack.damage as u8, &crate::mesh::FACES[face]);
+                let uv = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]]
+                    .map(|[u, v]| crate::assets::atlas_uv(u32::from(tile), u, v));
+                self.quad(
+                    Some(terrain),
+                    std::array::from_fn(|at| {
+                        [corners[at][0], corners[at][1], uv[at][0], uv[at][1]]
+                    }),
+                    pack(tint, shade),
+                    alpha,
+                );
+            }
+        } else {
+            let tinted = block.and_then(|id| crate::mesh::plant(id, stack.damage as u8));
+            let picture = match tinted {
+                Some((tile, tint)) => Some((tile, true, tint)),
+                None => crate::hud::item_picture(stack).map(|(tile, on_terrain)| {
+                    let tint = match (block, on_terrain) {
+                        (Some(id), true) => {
+                            crate::mesh::material(id, stack.damage as u8, &crate::mesh::FACES[5]).1
+                        }
+                        _ => [1.; 3],
+                    };
+                    (tile, on_terrain, tint)
+                }),
+            };
+            let Some((tile, on_terrain, tint)) = picture else {
+                return;
+            };
+            let (image, [u0, v0], [u1, v1]) = if on_terrain {
+                (
+                    terrain,
+                    crate::assets::atlas_uv(tile, 0., 0.),
+                    crate::assets::atlas_uv(tile, 1., 1.),
+                )
+            } else {
+                let corner = |d: f32| {
+                    [
+                        ((tile % 16) as f32 + d) / 16.,
+                        ((tile / 16) as f32 + d) / 16.,
+                    ]
+                };
+                (
+                    Image {
+                        texture: GAME_SHEET + 2,
+                        linear: false,
+                    },
+                    corner(0.),
+                    corner(1.),
+                )
+            };
+            self.image(
+                image,
+                [x, y, size, size],
+                [u0, v0, u1, v1],
+                pack(tint, 1.),
+                alpha,
+            );
+        }
+        if stack.count > 1 {
+            let count = stack.count.to_string();
+            let width = measure(&count, glyph_widths);
+            self.text(
+                &count,
+                [x + 17. * s - width, y + 9. * s],
+                0xFFFFFF,
+                alpha,
+                true,
+                glyph_widths,
+            );
+        }
+    }
+
     /// Four corners, each a place and a place in the image, in order round the shape. With
     /// no image the shape is filled with the colour.
     pub fn quad(&mut self, image: Option<Image>, corners: [[f32; 4]; 4], rgb: u32, alpha: f32) {

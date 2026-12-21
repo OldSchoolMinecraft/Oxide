@@ -601,19 +601,14 @@ pub fn append_entity(
                 seed = (seed.wrapping_mul(0x5DEECE66D).wrapping_add(11)) & ((1_u64 << 48) - 1);
                 (seed >> 24) as f32 / (1_u32 << 24) as f32
             };
+            // Its flat picture: a tile of the terrain atlas or of the sheet of items.
+            let (tile, on_terrain) = crate::hud::item_picture(crate::inventory::ItemStack {
+                id: *id as u16,
+                damage: *damage as u16,
+                count,
+            })
+            .unwrap_or((0, *id < 256));
             if thick {
-                let tile = if *id < 256 {
-                    u32::from(
-                        crate::mesh::material(block_id, *damage as u8, &crate::mesh::FACES[5]).0,
-                    )
-                } else {
-                    crate::hud::item_tile(crate::inventory::ItemStack {
-                        id: *id as u16,
-                        damage: *damage as u16,
-                        count,
-                    })
-                    .unwrap_or(0)
-                };
                 // The model is half a block across, standing on the entity's feet: Beta's
                 // EntityItem is drawn from the middle of its quarter-block box, an eighth up.
                 // Its copies are 0.09375 apart at that scale, the pile centred on the item.
@@ -634,7 +629,7 @@ pub fn append_entity(
                     crate::equipment::append_sprite(
                         mesh,
                         tile,
-                        if *id < 256 { 16. } else { 17. },
+                        if on_terrain { 16. } else { 17. },
                         turned * Mat4::from_translation(offset) * model,
                         brightness,
                     );
@@ -682,19 +677,6 @@ pub fn append_entity(
                         block_cube(mesh, block_id, *damage as u8, frame, brightness);
                     }
                 } else {
-                    let stack = crate::inventory::ItemStack {
-                        id: *id as u16,
-                        damage: *damage as u16,
-                        count,
-                    };
-                    let tile = if *id < 256 {
-                        u32::from(
-                            crate::mesh::material(block_id, *damage as u8, &crate::mesh::FACES[5])
-                                .0,
-                        )
-                    } else {
-                        crate::hud::item_tile(stack).unwrap_or(0)
-                    };
                     let flat_view = Vec3::new(view.x, 0., view.z).normalize_or_zero();
                     sprite(
                         mesh,
@@ -702,13 +684,18 @@ pub fn append_entity(
                         flat_view,
                         0.5,
                         -0.25,
-                        [
-                            (tile % 16) as f32 / 16.,
-                            (tile / 16) as f32 / 16.,
-                            1. / 16.,
-                            1. / 16.,
-                        ],
-                        if *id < 256 { 16. } else { 17. },
+                        if on_terrain {
+                            let [u, v] = crate::assets::atlas_uv(tile, 0., 0.);
+                            [u, v, 1. / 16., 1. / crate::assets::ATLAS_ROWS as f32]
+                        } else {
+                            [
+                                (tile % 16) as f32 / 16.,
+                                (tile / 16) as f32 / 16.,
+                                1. / 16.,
+                                1. / 16.,
+                            ]
+                        },
+                        if on_terrain { 16. } else { 17. },
                         0,
                         brightness,
                     );

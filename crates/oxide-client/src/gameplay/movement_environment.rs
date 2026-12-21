@@ -14,12 +14,14 @@ pub fn blocks(bb: BoundingBox) -> impl Iterator<Item = IVec3> {
     })
 }
 
+/// Material.water: a mod's liquid made of it swims as water does.
 pub fn water(id: u8) -> bool {
-    matches!(id, block::WATER_MOVING | block::WATER_STILL)
+    crate::block_update::water(id)
 }
 
+/// Material.lava, a mod's lava-like liquid among it.
 pub fn lava(id: u8) -> bool {
-    matches!(id, block::LAVA_MOVING | block::LAVA_STILL)
+    crate::block_update::lava(id)
 }
 
 pub fn any_liquid(terrain: &Terrain, bb: BoundingBox) -> bool {

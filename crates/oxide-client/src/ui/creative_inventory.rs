@@ -182,6 +182,8 @@ fn own_tab(id: u16) -> Option<Tab> {
         return (kind.hardness >= 0.).then_some(match kind.shape {
             Shape::Cube | Shape::Cutout | Shape::Clear => Tab::Building,
             Shape::Cross | Shape::Torch | Shape::Pane => Tab::Decorations,
+            // Its bucket is listed, as Beta's water's is.
+            Shape::Liquid => return None,
         });
     }
     let item = crate::content::item(id)?;

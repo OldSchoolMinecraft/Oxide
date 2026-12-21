@@ -151,11 +151,41 @@ pub struct PackAnimation {
     pub items: bool,
     pixels: std::sync::Arc<image::RgbaImage>,
     size: u32,
+    /// The frames in the order they show, as a `.mcmeta`'s `frames`; each in turn if empty.
+    order: Vec<u32>,
+    /// Ticks each frame shows: a `.mcmeta`'s `frametime`.
+    time: u32,
+    /// A mod's tile's, taken away with the mods' pictures.
+    pub own: bool,
 }
 impl PackAnimation {
+    /// A mod's animated tile: `pixels` is its frames, each `size` square, one under another.
+    pub fn of_mod(
+        tile: u32,
+        pixels: image::RgbaImage,
+        size: u32,
+        order: Vec<u32>,
+        time: u32,
+    ) -> Self {
+        Self {
+            tiles: vec![tile],
+            items: false,
+            pixels: std::sync::Arc::new(pixels),
+            size,
+            order,
+            time: time.max(1),
+            own: true,
+        }
+    }
     pub fn frame(&self, tick: u64) -> &[u8] {
-        let count = self.pixels.height() / self.size;
-        let offset = (tick % u64::from(count)) as usize * (self.size * self.size * 4) as usize;
+        let count = (self.pixels.height() / self.size).max(1);
+        let step = tick / u64::from(self.time.max(1));
+        let index = if self.order.is_empty() {
+            step % u64::from(count)
+        } else {
+            u64::from(self.order[(step % self.order.len() as u64) as usize].min(count - 1))
+        };
+        let offset = index as usize * (self.size * self.size * 4) as usize;
         &self.pixels.as_raw()[offset..offset + (self.size * self.size * 4) as usize]
     }
     pub fn size(&self) -> u32 {
@@ -255,6 +285,9 @@ pub fn load_pack<R: std::io::Read + std::io::Seek>(
             items,
             pixels: std::sync::Arc::new(pixels),
             size,
+            order: Vec::new(),
+            time: 1,
+            own: false,
         });
     }
     Ok(animations)

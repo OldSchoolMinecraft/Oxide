@@ -259,3 +259,79 @@ fn block_queued_once_per_tick() {
     run(&mut area, 3);
     assert!(area.ticks().pending.is_empty());
 }
+
+/// A mod's liquid spreads as Beta's water does, as far and as fast as it says, into its own
+/// kind alone: it and water keep out of each other's way.
+#[test]
+fn a_mods_liquid_spreads_its_own_way() {
+    use crate::content::{BlockKind, Content, Installing, LiquidKind, Shape};
+    const OIL: u8 = 150;
+    let mut content = Content::default();
+    let block = BlockKind {
+        shape: Shape::Liquid,
+        solid: false,
+        opacity: 3,
+        ..BlockKind::default()
+    };
+    content.blocks.insert(OIL, block.clone());
+    content.blocks.insert(OIL + 1, block);
+    content.liquids.insert(
+        OIL,
+        LiquidKind {
+            lava: false,
+            still: 300,
+            flowing: 301,
+            rate: 20,
+            // Reaches four blocks.
+            step: 2,
+            bucket: None,
+            infinite: false,
+        },
+    );
+    let _installed = Installing::new(content);
+    assert!(water(OIL) && water(OIL + 1) && !lava(OIL) && liquid(OIL + 1));
+    assert_eq!(
+        (family(OIL + 1), family(block::WATER_STILL)),
+        (Some(OIL), Some(8))
+    );
+    with_stack(|| {
+        let generator = Generator::new(1);
+        let mut area = Area::new(&generator);
+        floor(&mut area);
+        let source = IVec3::new(8, 64, 8);
+        let mut w = Blocks::new(&mut area, JavaRandom::new(0), JavaRandom::new(0));
+        w.set_notify(source, OIL);
+        // Twenty ticks a step: nothing has moved after nineteen.
+        run(&mut area, 19);
+        assert_eq!(area.block(source + IVec3::X).0, block::AIR);
+        run(&mut area, 400);
+        for d in 1..=5 {
+            let (id, meta) = area.block(source + IVec3::X * d);
+            if d < 4 {
+                assert!(
+                    family(id) == Some(OIL) && meta == 2 * d as u8,
+                    "{d} along: {id} {meta}"
+                );
+            } else {
+                assert_eq!(id, block::AIR, "{d} along");
+            }
+        }
+        assert_eq!(area.block(source), (OIL + 1, 0), "it came to rest");
+        assert!(area.ticks().due.is_empty(), "it settled");
+        // Water poured beside it runs up to it and no further, and takes none of it.
+        let oil_before: Vec<_> = (1..4).map(|d| area.block(source - IVec3::X * d)).collect();
+        let mut w = Blocks::new(&mut area, JavaRandom::new(0), JavaRandom::new(0));
+        w.set_notify(source - IVec3::X * 7, block::WATER_MOVING);
+        run(&mut area, 400);
+        let oil_after: Vec<_> = (1..4).map(|d| area.block(source - IVec3::X * d)).collect();
+        assert_eq!(oil_before, oil_after);
+        assert_eq!(family(area.block(source - IVec3::X * 4).0), Some(8));
+        // Two sources of it beside a cell make no third: it is not infinite.
+        let mut w = Blocks::new(&mut area, JavaRandom::new(0), JavaRandom::new(0));
+        let pool = IVec3::new(-8, 64, -8);
+        w.set_notify(pool, OIL);
+        w.set_notify(pool + IVec3::X * 2, OIL);
+        run(&mut area, 400);
+        assert_ne!(area.block(pool + IVec3::X), (OIL + 1, 0));
+    });
+}

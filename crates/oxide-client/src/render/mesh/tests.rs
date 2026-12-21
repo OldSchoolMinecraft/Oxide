@@ -461,7 +461,8 @@ fn pack_uvs_stay_in_the_block_tile() {
             .collect();
         assert!(own.len() >= 16, "block {id}: {} vertices", own.len());
         for vertex in own {
-            let [u, v] = vertex.prism.atlas_uv.map(|c| c * 16.);
+            let [u, v] = vertex.prism.atlas_uv;
+            let (u, v) = (u * 16., v * crate::assets::ATLAS_ROWS as f32);
             assert!(
                 tiles.iter().any(|tile| {
                     let (x, y) = ((tile % 16) as f32, (tile / 16) as f32);
@@ -706,7 +707,7 @@ fn enclosed_liquid_is_skipped_without_changing_the_mesh() {
 }
 
 /// Better Leaves' bush through `oxide.blocks.model`, its faces and its cross on one tile.
-fn bushy(tile: u8) -> BlockModel {
+fn bushy(tile: u16) -> BlockModel {
     BlockModel {
         tiles: [Some(tile); 16],
         cube: true,
@@ -1501,4 +1502,95 @@ fn a_mods_model_or_light_may_show_what_the_game_does_not() {
     let leaf = [((leaves, Some(9)), red)];
     assert!(!rule(&leaf, plain, flagged));
     assert!(rule(&leaf, (leaves, 2), (leaves, 10)));
+}
+
+/// A tile of the atlas's lower rows, where the mods' are, keeps its ninth bit through the
+/// light packed with it and through a chunk's packing, which adds the way its face looks.
+#[test]
+fn a_tile_below_betas_rows_survives_packing() {
+    let factor = crate::lighting::FACE_FACTORS[2];
+    for tile in [0, 255, 256, 300, ATLAS_TILES - 1] {
+        let (shade, packed) = Vertex::gpu_lit(factor, [0xF0, 0x0F, 0x37, 0xFF], tile);
+        let vertex = Vertex {
+            position: [0.; 3],
+            uv: [0.; 2],
+            tint: [1.; 3],
+            shade,
+            mode: 0.,
+            tile: packed,
+            position_low: [0.; 3],
+            #[cfg(debug_assertions)]
+            prism: Default::default(),
+        };
+        assert_eq!(vertex.atlas_tile(), tile);
+        assert_eq!(vertex.gpu_light(), Some((2, [0xF0, 0x0F, 0x37, 0xFF])));
+        let mesh = Mesh {
+            vertices: vec![
+                vertex,
+                Vertex {
+                    position: [1., 0., 0.],
+                    ..vertex
+                },
+                Vertex {
+                    position: [1., 1., 0.],
+                    ..vertex
+                },
+            ],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let chunk = PackedChunk::with_opaque_tiles(&mesh, &[0; 8]);
+        for packed in &chunk.vertices {
+            let code = (-packed.shade) as u32 - 1;
+            assert_eq!(code & 3, 2);
+            assert_eq!(code >> 2 & 255, 0xFF);
+            // A face looking to +Z, its way added once.
+            assert_eq!(code >> 10 & 7, 5, "tile {tile}");
+            assert_eq!(packed.tile & 255 | (code >> TILE_BIT & 1) << 8, tile);
+        }
+    }
+    // The pieces of a picture lie where `atlas_uv` says, in 32 rows.
+    assert_eq!(atlas_uv(300, 0.5, 0.5), [12.5 / 16., 18.5 / 32.]);
+}
+
+/// A mod's liquid is drawn as water is, from its own tiles: still on top while it rests,
+/// its flowing tile on the sides.
+#[test]
+fn a_mods_liquid_is_drawn_from_its_tiles() {
+    use crate::content::{BlockKind, Content, Installing, LiquidKind, Shape};
+    const OIL: u8 = 150;
+    let mut content = Content::default();
+    let block = BlockKind {
+        shape: Shape::Liquid,
+        solid: false,
+        opacity: 3,
+        ..BlockKind::default()
+    };
+    content.blocks.insert(OIL, block.clone());
+    content.blocks.insert(OIL + 1, block);
+    content.liquids.insert(
+        OIL,
+        LiquidKind {
+            lava: false,
+            still: 300,
+            flowing: 301,
+            rate: 20,
+            step: 2,
+            bucket: None,
+            infinite: false,
+        },
+    );
+    let _installed = Installing::new(content);
+    let mut terrain = fixture(&[(IVec3::ZERO, block::STONE), (IVec3::Y, OIL + 1)]);
+    terrain.lighting.greedy = false;
+    let mesh = Mesh::build(&terrain);
+    let liquid: Vec<_> = mesh
+        .vertices
+        .iter()
+        .filter(|v| v.position[1] > 1.)
+        .collect();
+    assert!(!liquid.is_empty());
+    assert!(liquid.iter().all(|v| v.mode == 11.));
+    let tiles: std::collections::BTreeSet<u32> = liquid.iter().map(|v| v.atlas_tile()).collect();
+    assert_eq!(tiles, [300, 301].into());
 }

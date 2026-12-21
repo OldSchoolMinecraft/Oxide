@@ -30,6 +30,8 @@ fn one(id: u16, damage: u16, count: u8) -> ItemStack {
 
 #[test]
 fn list_is_release_ones_holding_only_what_beta_has() {
+    // Beta's alone: no mod's content while it looks.
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let list: Vec<(u16, u16)> = items().iter().map(|s| (s.id, s.damage)).collect();
     // ContainerCreative's order: cobblestone, stone, then the ores.
     assert_eq!(

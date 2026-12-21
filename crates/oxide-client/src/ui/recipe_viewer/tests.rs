@@ -21,6 +21,8 @@ fn planks_recipes_and_uses() {
 
 #[test]
 fn crafting_table_uses_every_recipe() {
+    // No mod's recipes among them while it counts.
+    let _none = crate::content::Installing::new(crate::content::Content::default());
     let table = stack(58, 0);
     let viewer = RecipeViewer::open(Some(table), true, None, &config()).unwrap();
     assert_eq!(viewer.tabs[0].size, crate::crafting::recipes().len());
@@ -157,7 +159,8 @@ fn setup_fills_grid_not_armour() {
 #[test]
 fn recipe_backgrounds_sit_on_dark_backdrop() {
     // Packs such as Legacypack leave their slots transparent: the panel's light grey must not
-    // show through them.
+    // show through them. No mod's recipes among them while it counts.
+    let _none = crate::content::Installing::new(crate::content::Content::default());
     let widths = [6; 256];
     let mut b = Builder {
         mesh: crate::mesh::Mesh::default(),
@@ -181,4 +184,56 @@ fn recipe_backgrounds_sit_on_dark_backdrop() {
         }
     }
     assert_eq!(backgrounds, viewer.per_page());
+}
+
+#[test]
+fn a_mods_items_and_recipes_are_listed_with_betas() {
+    use crate::content::{Content, Installing, ItemKind, Recipe};
+    let gear = ItemKind {
+        name: "Gear".into(),
+        names: vec![(1, "Stone Gear".into()), (2, "Iron Gear".into())],
+        subtypes: true,
+        ..ItemKind::default()
+    };
+    let wrench = ItemKind {
+        name: "Wrench".into(),
+        ..ItemKind::default()
+    };
+    let mut content = Content::default();
+    content.items.insert(3000, gear);
+    content.items.insert(3001, wrench);
+    content.recipes.push(Recipe {
+        width: 2,
+        height: 1,
+        ingredients: vec![Some((3000, 2)), Some((265, -1))],
+        output: ItemStack {
+            id: 3001,
+            count: 1,
+            damage: 0,
+        },
+    });
+    content.smelting.insert(3001, stack(265, 0));
+    let _installed = Installing::new(content);
+    let items = item_browser::all_items();
+    let listed: Vec<_> = items.iter().filter(|i| i.id >= 3000).copied().collect();
+    assert_eq!(
+        listed,
+        [
+            stack(3000, 0),
+            stack(3000, 1),
+            stack(3000, 2),
+            stack(3001, 0)
+        ]
+    );
+    let made = RecipeViewer::open(Some(stack(3001, 0)), false, None, &config()).unwrap();
+    assert_eq!(made.tabs[0].size, 1);
+    assert_eq!(made.page[0][0], Some(stack(3001, 0)));
+    assert_eq!(made.page[0][1], Some(stack(3000, 2)));
+    let uses = RecipeViewer::open(Some(stack(3000, 2)), true, None, &config()).unwrap();
+    assert_eq!(uses.tabs[0].size, 1);
+    // Its furnace recipe is with Beta's.
+    let smelted = RecipeViewer::open(Some(stack(3001, 0)), true, None, &config()).unwrap();
+    assert_eq!(smelted.tabs[1].size, 1);
+    drop(_installed);
+    assert!(!item_browser::all_items().iter().any(|i| i.id >= 3000));
 }

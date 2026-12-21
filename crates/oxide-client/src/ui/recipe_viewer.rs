@@ -90,8 +90,26 @@ impl TabKind {
 /// than signs, doors and the locked chest, one of them drawn at random under each recipe.
 const FUELS: [u16; 15] = [280, 263, 327, 6, 5, 17, 25, 47, 53, 54, 58, 72, 84, 85, 96];
 
+/// Beta's furnace recipes, then the mods'.
+fn smelting_list() -> &'static [(u16, ItemStack)] {
+    static LIST: crate::content::Table<Vec<(u16, ItemStack)>> = crate::content::Table::new();
+    LIST.get(|| {
+        let own = crate::content::current().into_iter().flat_map(|content| {
+            content
+                .smelting
+                .iter()
+                .map(|(&input, &output)| (input, output))
+        });
+        crate::registry::smelting_list()
+            .iter()
+            .copied()
+            .chain(own)
+            .collect()
+    })
+}
+
 enum Entry {
-    /// An index into crafting::recipes.
+    /// An index into crafting::shown_recipes.
     Crafting(usize),
     /// A furnace result and its input, which takes the filter's damage as TabSmelting's does.
     Smelting(ItemStack, ItemStack),
@@ -131,7 +149,7 @@ impl Tab {
     fn select(&mut self, filter: Option<ItemStack>, uses: bool) {
         let subtypes = item_names::has_subtypes;
         self.recipes = match self.kind {
-            TabKind::Crafting => crate::crafting::recipes()
+            TabKind::Crafting => crate::crafting::shown_recipes()
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| {
@@ -156,7 +174,7 @@ impl Tab {
             TabKind::Smelting => {
                 self.last_index = 0;
                 let damage = filter.map_or(0, |f| f.damage);
-                crate::registry::smelting_list()
+                smelting_list()
                     .iter()
                     .filter_map(|&(input, output)| {
                         let input = stack(input, damage);
@@ -198,7 +216,7 @@ impl Tab {
             .take(per_page)
             .map(|entry| match *entry {
                 Entry::Crafting(i) => {
-                    let recipe = &crate::crafting::recipes()[i];
+                    let recipe = &crate::crafting::shown_recipes()[i];
                     let mut cells = vec![None; 10];
                     cells[0] = Some(recipe.output);
                     for (k, ingredient) in recipe.ingredients.iter().enumerate() {

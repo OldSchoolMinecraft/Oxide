@@ -162,6 +162,8 @@ impl FirstPerson {
                 let (tile, mode, tint) = if let Some(tile) = item_tile(stack) {
                     let cast = self.cast && stack.id == 346;
                     (tile + if cast { 16 } else { 0 }, 6., [1.; 3])
+                } else if let Some(tile) = crate::hud::terrain_item_tile(stack) {
+                    (tile, 0., [1.; 3])
                 } else if let Some((tile, tint)) = mesh::plant(stack.id as u8, stack.damage as u8) {
                     (tile, 0., tint)
                 } else {

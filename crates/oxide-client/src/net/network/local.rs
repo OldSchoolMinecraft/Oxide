@@ -346,6 +346,19 @@ impl Session {
             }
         });
     }
+    /// Runs `f` on the singleplayer world, with the player's inventory; `None` on a server.
+    pub fn with_local<R>(
+        &mut self,
+        f: impl FnOnce(&mut LocalWorld, &mut crate::inventory::Inventory) -> R,
+    ) -> Option<R> {
+        self.with_world(|session, world| f(world, &mut session.inventory))
+    }
+    /// Whether the singleplayer world tells the mods of each of its ticks.
+    pub fn set_local_mod_ticks(&mut self, wanted: bool) {
+        if let Some(world) = &mut self.local {
+            world.mod_ticks = wanted;
+        }
+    }
     /// What happened to the mods' blocks and items in the singleplayer world since this
     /// was last asked.
     pub fn take_local_mod_events(&mut self) -> Vec<crate::content::WorldEvent> {

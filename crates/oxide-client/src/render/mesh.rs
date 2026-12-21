@@ -12,9 +12,13 @@ pub use greedy::GreedyStats;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no mods
 mod looks;
 #[cfg(not(target_arch = "wasm32"))]
-pub use looks::{BlockShape, Looks, ShapeBox, set_looks};
+pub use looks::{BlockShape, Looks, NO_FACE, ShapeBox, set_looks};
 // What an item is drawn in: the browser has it too, without mods to colour any light.
 pub use looks::own_light;
+
+/// Where in a GPU-lit vertex's shade code the ninth bit of its tile is (`Vertex::gpu_lit`).
+pub(crate) const TILE_BIT: u32 = 13;
+pub use crate::assets::{ATLAS_TILES, atlas_uv};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -34,23 +38,24 @@ pub struct Vertex {
 
 impl Vertex {
     /// Terrain light resolved on the GPU, so sky darkening needs no remesh.
-    /// Atlas tiles fit in 8 bits, so the upper `tile` bits hold light samples
-    /// 0-2. A negative `shade` is -(1 + factor index + 4 * sample 3), to which a chunk's
-    /// packing adds 1024 times the way the face looks (`face_way`): bits the game's own
-    /// shaders shift out.
+    /// The low 8 bits of an atlas tile stay in `tile`, whose upper bits hold light samples
+    /// 0-2. A negative `shade` is -(1 + factor index + 4 * sample 3 + 8192 * the tile's ninth
+    /// bit), to which a chunk's packing adds 1024 times the way the face looks (`face_way`,
+    /// 0 to 6): bits the game's own shaders shift out.
     /// Returns `(shade, tile)`; samples are block << 4 | sky.
     pub(crate) fn gpu_lit(factor: f32, samples: [u8; 4], tile: u32) -> (f32, u32) {
         let index = crate::lighting::FACE_FACTORS
             .iter()
             .position(|&f| f == factor)
             .expect("terrain face factor");
-        assert!(tile < 256, "GPU-lit terrain tile {tile}");
+        assert!(tile < ATLAS_TILES, "GPU-lit terrain tile {tile}");
         let [a, b, c, d] = samples.map(u32::from);
         (
-            -((1 + index as u32 + 4 * d) as f32),
-            tile | (a | b << 8 | c << 16) << 8,
+            -((1 + index as u32 + 4 * d + (tile >> 8 << TILE_BIT)) as f32),
+            tile & 255 | (a | b << 8 | c << 16) << 8,
         )
     }
+    #[cfg(test)]
     fn gpu_light(&self) -> Option<(usize, [u8; 4])> {
         (self.shade < 0.).then(|| {
             let code = (-self.shade) as u32 - 1;
@@ -60,8 +65,9 @@ impl Vertex {
     }
     /// The atlas tile, without GPU light samples.
     pub fn atlas_tile(&self) -> u32 {
-        if self.gpu_light().is_some() {
-            self.tile & 255
+        if self.shade < 0. {
+            let code = (-self.shade) as u32 - 1;
+            self.tile & 255 | (code >> TILE_BIT & 1) << 8
         } else {
             self.tile
         }
@@ -139,10 +145,10 @@ impl ChunkIndices {
 /// Atlas tiles whose texels all pass the alpha test and that nothing animates,
 /// as a 256-bit set. Empty until the client loads an atlas, which keeps every
 /// face on the alpha-tested path.
-static OPAQUE_TILES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static OPAQUE_TILES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// Sets the tiles that may skip the alpha test. Callers remesh afterwards.
-pub fn set_opaque_tiles(tiles: [u64; 4]) {
+pub fn set_opaque_tiles(tiles: [u64; 8]) {
     for (slot, bits) in OPAQUE_TILES.iter().zip(tiles) {
         slot.store(bits, Ordering::Relaxed);
     }
@@ -154,7 +160,7 @@ pub fn set_opaque_tiles(tiles: [u64; 4]) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockModel {
     /// The tile of every face by the block's metadata; `None` keeps the block's own.
-    pub tiles: [Option<u8>; 16],
+    pub tiles: [Option<u16>; 16],
     /// The six faces are drawn. Without them only the cross is.
     pub cube: bool,
     /// Each block's faces are turned by a number of quarter turns its position chooses.
@@ -168,7 +174,7 @@ pub struct BlockModel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cross {
     /// The planes' tile by the block's metadata; `None` is the block's own.
-    pub tiles: [Option<u8>; 16],
+    pub tiles: [Option<u16>; 16],
     /// How far the planes reach from their centre along each axis; 0.5 is the block's side.
     pub size: f32,
     /// How far the centre may be moved from the block's, in all, along each axis: the
@@ -376,13 +382,13 @@ pub(crate) fn item_grass_tint() -> [f32; 3] {
 }
 
 /// Plain atlas faces (modes 0-2) on opaque tiles never discard a fragment.
-fn skips_alpha_test(vertex: &Vertex, opaque: &[u64; 4]) -> bool {
+fn skips_alpha_test(vertex: &Vertex, opaque: &[u64; 8]) -> bool {
     if vertex.mode == 2. {
         return true;
     }
     let tile = vertex.atlas_tile();
     (vertex.mode == 0. || vertex.mode == 1.)
-        && tile < 256
+        && tile < ATLAS_TILES
         && opaque[tile as usize / 64] >> (tile % 64) & 1 != 0
 }
 
@@ -416,7 +422,7 @@ impl PackedChunk {
             &OPAQUE_TILES.each_ref().map(|t| t.load(Ordering::Relaxed)),
         )
     }
-    pub fn with_opaque_tiles(mesh: &Mesh, opaque: &[u64; 4]) -> Self {
+    pub fn with_opaque_tiles(mesh: &Mesh, opaque: &[u64; 8]) -> Self {
         let origin = mesh
             .vertices
             .iter()
@@ -446,7 +452,7 @@ impl PackedChunk {
             for &i in triangle {
                 let shade = &mut vertices[i as usize].shade;
                 // Once for each vertex: the second triangle of a quad shares two.
-                if *shade < 0. && *shade > -1024.5 {
+                if *shade < 0. && ((-*shade) as u32 - 1) >> 10 & 7 == 0 {
                     *shade -= way;
                 }
             }
@@ -647,6 +653,24 @@ fn is_lava(id: u8) -> bool {
     matches!(id, block::LAVA_MOVING | block::LAVA_STILL)
 }
 
+/// Which liquid a block is (`block_update::family`): Beta's water or lava, or a mod's.
+fn fluid(id: u8) -> Option<u8> {
+    crate::block_update::family(id)
+}
+
+/// A liquid's tiles, still and flowing, and the mode it is drawn in: water's sheer one, or
+/// lava's solid one.
+fn liquid_look(fluid: u8) -> (u32, u32, f32) {
+    match fluid {
+        block::WATER_MOVING => (205, 206, 11.),
+        block::LAVA_MOVING => (237, 238, 37.),
+        own => crate::content::liquid(own).map_or((205, 206, 11.), |(_, kind)| {
+            let mode = if kind.lava { 37. } else { 11. };
+            (u32::from(kind.still), u32::from(kind.flowing), mode)
+        }),
+    }
+}
+
 /// What the mesher reads of a block's id and metadata where no mod draws it its own way.
 /// BlockFluid draws by its material and metadata, whichever of its two blocks is there, and
 /// leaves by the kind of tree in their metadata's two low bits.
@@ -655,6 +679,11 @@ fn plain_look((id, metadata): (u8, u8)) -> (u8, u8) {
         block::WATER_MOVING | block::WATER_STILL => (block::WATER_STILL, metadata),
         block::LAVA_MOVING | block::LAVA_STILL => (block::LAVA_STILL, metadata),
         block::LEAVES => (id, metadata & 3),
+        // A mod's liquid, by its still block, as Beta's.
+        _ if id > block::LAVA_STILL => match crate::content::liquid(id) {
+            Some((flowing, _)) => (flowing + 1, metadata),
+            None => (id, metadata),
+        },
         _ => (id, metadata),
     }
 }
@@ -733,7 +762,7 @@ fn same_look_with(
 fn face_visible(id: u8, neighbor: u8) -> bool {
     if neighbor == block::AIR {
         true
-    } else if is_water(id) || is_lava(id) {
+    } else if fluid(id).is_some() {
         false
     } else {
         !block::material::is_opaque_cube(neighbor)
@@ -758,7 +787,7 @@ fn is_common_terrain_cube(id: u8) -> bool {
     )
 }
 
-pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u8, [f32; 3], f32) {
+pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u16, [f32; 3], f32) {
     let white = [1.; 3];
     match id {
         // GrassBlockRenderFix's item: a tinted top, dirt below, and sides with the
@@ -864,7 +893,7 @@ pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u8, [f32; 3], f32) {
             let tile = crate::registry::block(id).map_or(1, |b| {
                 b.textures[usize::from(state & 15)][side]
                     .unsigned_abs()
-                    .min(255) as u8
+                    .min(ATLAS_TILES as u16 - 1)
             });
             // A mod's block has the colour the mod gave it, and one that is seen through
             // is drawn as ice is.
@@ -888,7 +917,7 @@ fn face_material(
     id: u8,
     state: u8,
     face: &Face,
-) -> Option<(u8, [f32; 3], f32)> {
+) -> Option<(u16, [f32; 3], f32)> {
     let (mut tile, mut tint, mut mode) = material(id, state, face);
     if id == block::CHEST {
         tile = chest_texture(terrain, pos, face.normal);
@@ -1084,8 +1113,8 @@ impl Mesh {
             }
         }
         static OPAQUE: crate::content::Table<[bool; 256]> = crate::content::Table::new();
-        let opaque = OPAQUE
-            .get(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)));
+        let opaque =
+            OPAQUE.get(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)));
         const X_STRIDE: usize = 16 * CHUNK_HEIGHT;
         let mesh = self;
         for x in 0..16 {
@@ -1122,13 +1151,8 @@ impl Mesh {
                     }
                     // Liquid inside a body of it shows no face: the Far Lands flood
                     // thousands of such cells a chunk. `liquid_block` has the rule.
-                    if interior
-                        && (1..CHUNK_HEIGHT - 1).contains(&y)
-                        && (is_water(id) || is_lava(id))
-                    {
-                        let joined = |n: u8| {
-                            n == block::ICE || if is_lava(id) { is_lava(n) } else { is_water(n) }
-                        };
+                    if interior && (1..CHUNK_HEIGHT - 1).contains(&y) && fluid(id).is_some() {
+                        let joined = |n: u8| n == block::ICE || fluid(n) == fluid(id);
                         if joined(chunk.block[index + 1])
                             && [
                                 index - 1,
@@ -1150,7 +1174,15 @@ impl Mesh {
                     let state = chunk.metadata.get(index);
                     #[cfg(debug_assertions)]
                     let start = (mesh.vertices.len(), mesh.indices.len());
-                    if let Some(shape) = shaped(id) {
+                    // A mod's block it gave a look where it stands is drawn so, and nothing else.
+                    let look = (!chunk.looks.is_empty())
+                        .then(|| chunk.looks.get(&(index as u16)))
+                        .flatten();
+                    if let Some(look) = look {
+                        mesh.shaped_boxes(terrain, climate, pos, (id, state), &look.boxes);
+                    } else if id > block::LAVA_STILL && crate::content::liquid(id).is_some() {
+                        mesh.liquid_block(terrain, pos);
+                    } else if let Some(shape) = shaped(id) {
                         mesh.shaped_block(terrain, climate, pos, (id, state), shape);
                     } else if let Some(model) = modelled(id) {
                         mesh.modelled_block(terrain, climate, pos, id, state, model);
@@ -1317,10 +1349,7 @@ impl Mesh {
                 } else if vertex.mode == 16. || vertex.mode == 19. {
                     [u, v]
                 } else {
-                    [
-                        (vertex.atlas_tile() as f32 % 16. + u.min(0.9999)) / 16.,
-                        ((vertex.atlas_tile() / 16) as f32 + v.min(0.9999)) / 16.,
-                    ]
+                    atlas_uv(vertex.atlas_tile(), u.min(0.9999), v.min(0.9999))
                 };
                 vertex.prism = PrismVertex {
                     atlas_uv,
@@ -1347,14 +1376,9 @@ impl Mesh {
         self.liquid_block(terrain, pos);
     }
     fn liquid_block(&mut self, terrain: &Terrain, pos: IVec3) {
-        let fluid = terrain.block(pos);
-        let same = |id| {
-            if is_lava(fluid) {
-                is_lava(id)
-            } else {
-                is_water(id)
-            }
-        };
+        let kind = fluid(terrain.block(pos));
+        let same = |id| fluid(id) == kind;
+        let (still_tile, flowing_tile, mode) = liquid_look(kind.unwrap_or(block::WATER_MOVING));
         // BlockFluid.shouldSideBeRendered: never against its own kind or ice, and the
         // top even under a solid block.
         let neighbors = FACES
@@ -1368,7 +1392,6 @@ impl Mesh {
         if FACES.iter().zip(neighbors).all(|(face, n)| hidden(face, n)) {
             return;
         }
-        let still_tile = if is_lava(fluid) { 237 } else { 205 };
         let height = |x: i32, z: i32| -> f32 {
             let (mut sum, mut weight) = (0_f32, 0_f32);
             for dx in [0, -1] {
@@ -1418,7 +1441,7 @@ impl Mesh {
             let tile = if face.normal.y < 0 || (face.normal.y > 0 && !moving) {
                 still_tile
             } else {
-                still_tile + 1
+                flowing_tile
             };
             let (shade, tile) = Vertex::gpu_lit(face.shade, [light; 4], tile);
             let base = self.vertices.len() as u32;
@@ -1461,7 +1484,7 @@ impl Mesh {
                     uv,
                     tint: [1.; 3],
                     shade,
-                    mode: if is_lava(fluid) { 37. } else { 11. },
+                    mode,
                     tile,
                 });
             }
@@ -1492,7 +1515,7 @@ impl Mesh {
         id: u8,
         state: u8,
         bb: BoundingBox,
-        tile_override: Option<u8>,
+        tile_override: Option<u16>,
         turns: u8,
     ) {
         for face in &FACES {
@@ -1794,7 +1817,7 @@ pub(crate) fn plant(id: u8, state: u8) -> Option<(u32, [f32; 3])> {
 }
 
 // BlockChest.getBlockTexture: Beta chests use terrain atlas halves, not tile entities.
-fn chest_texture(t: &Terrain, p: IVec3, normal: IVec3) -> u8 {
+fn chest_texture(t: &Terrain, p: IVec3, normal: IVec3) -> u16 {
     if normal.y != 0 {
         return 25;
     }
@@ -1818,7 +1841,7 @@ fn chest_texture(t: &Terrain, p: IVec3, normal: IVec3) -> u8 {
         if normal == IVec3::NEG_X {
             half = -1 - half;
         }
-        ((if normal == front { 42 } else { 58 }) + half) as u8
+        ((if normal == front { 42 } else { 58 }) + half) as u16
     } else if chest(west) || chest(east) {
         if normal.x != 0 {
             return 26;
@@ -1835,7 +1858,7 @@ fn chest_texture(t: &Terrain, p: IVec3, normal: IVec3) -> u8 {
         if normal == IVec3::Z {
             half = -1 - half;
         }
-        ((if normal == front { 42 } else { 58 }) + half) as u8
+        ((if normal == front { 42 } else { 58 }) + half) as u16
     } else {
         let mut front = IVec3::Z;
         if opaque(south) && !opaque(north) {

@@ -296,7 +296,8 @@ fn default_textures_are_complete() -> Result<()> {
     }
     let atlas = Atlas::default_pack()?;
     assert!(!atlas.missing_textures);
-    assert_eq!(atlas.pixels.dimensions(), (256, 256));
+    // Beta's 16 rows of tiles over 16 for the mods.
+    assert_eq!(atlas.pixels.dimensions(), (256, 512));
     assert!(atlas.source.starts_with("default"));
     assert!(atlas.colors.grass.is_some() && atlas.colors.foliage.is_some());
     assert_ne!(atlas.pixels, Atlas::preview().pixels);
@@ -410,6 +411,7 @@ fn the_atlas_grows_for_a_mods_finer_picture_and_shrinks_back() -> Result<()> {
     let strip = RgbaImage::from_fn(16, 32, |x, y| Rgba([x as u8, y as u8, 7, 255]));
     synthetic_zip(&pack, &[("custom_terrain_3.png", png(&strip)?)])?;
     let checks = |side: u32| TileSlot {
+        frames: None,
         tile: 136,
         width: side,
         height: side,
@@ -428,7 +430,7 @@ fn the_atlas_grows_for_a_mods_finer_picture_and_shrinks_back() -> Result<()> {
         let mut drawing = crate::app::mods::Drawing::default();
         drawing.set_tiles(vec![checks(picture)]);
         drawing.paint(&mut atlas, None);
-        assert_eq!(atlas.pixels.dimensions(), (side * 16, side * 16));
+        assert_eq!(atlas.pixels.dimensions(), (side * 16, side * 32));
         let scale = side / 16;
         for (x, y, pixel) in atlas.pixels.enumerate_pixels() {
             if (x / side, y / side) == (136 % 16, 136 / 16) {
@@ -480,7 +482,8 @@ fn mods_tiles_are_painted_from_the_pack_where_it_has_them() -> Result<()> {
         ],
     )?;
     let red = std::sync::Arc::new([255, 0, 0, 255].repeat(8 * 8));
-    let slot = |tile: u8, path: &str, part: [u32; 4], of: [u32; 2]| TileSlot {
+    let slot = |tile: u16, path: &str, part: [u32; 4], of: [u32; 2]| TileSlot {
+        frames: None,
         tile,
         width: 8,
         height: 8,
@@ -542,4 +545,45 @@ fn mods_tiles_are_painted_from_the_pack_where_it_has_them() -> Result<()> {
     }
     let _ = fs::remove_dir_all(root);
     Ok(())
+}
+
+/// A mod's moving tile steps through its frames on the atlas, in its own order and time, and
+/// goes when the mods' pictures do.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_mods_moving_tile_is_animated_on_the_atlas() {
+    use crate::modding::mod_events::{TileFrames, TileSlot};
+    // Three 2-pixel frames, each one colour: 0, 1, 2.
+    let strip: Vec<u8> = (0..2 * 6)
+        .flat_map(|i| [(i / 4) as u8, 0, 0, 255])
+        .collect();
+    let slot = TileSlot {
+        tile: 300,
+        width: 2,
+        height: 2,
+        rgba: std::sync::Arc::new(strip[..16].to_vec()),
+        pack: None,
+        frames: Some(std::sync::Arc::new(TileFrames {
+            rgba: strip,
+            side: 2,
+            count: 3,
+            order: vec![0, 1, 2, 1],
+            time: 2,
+        })),
+    };
+    let mut atlas = Atlas::preview();
+    let before = atlas.animations.len();
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(vec![slot]);
+    drawing.paint(&mut atlas, None);
+    assert_eq!(atlas.animations.len(), before + 1);
+    let moving = atlas.animations.last().unwrap();
+    assert!(moving.own && moving.tiles == [300]);
+    let side = atlas.pixels.width() / 16;
+    assert_eq!(moving.size(), side);
+    // Two ticks a frame, in the order 0, 1, 2, 1.
+    let shown: Vec<u8> = (0..10).map(|tick| moving.frame(tick)[0]).collect();
+    assert_eq!(shown, [0, 0, 1, 1, 2, 2, 1, 1, 0, 0]);
+    drawing.unpaint(&mut atlas);
+    assert_eq!(atlas.animations.len(), before);
 }
