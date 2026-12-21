@@ -5,11 +5,11 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::{
-    EAST, EAST_WEST, IS_CURTAIN, IS_PLANT, IS_SKIRT, NORTH, NORTH_SOUTH, SHADED, TIERED, TOP,
+    EAST, EAST_WEST, IS_CURTAIN, IS_PLANT, IS_SKIRT, NORTH_SOUTH, SHADED, TIERED, TOP,
     UNDERSIDE, WEST, byte, corner, drowned,
 };
 #[cfg(test)]
-use super::{LodVertex, SOUTH};
+use super::{LodVertex, NORTH, SOUTH};
 
 /// What a face is, beside which way it looks.
 const PLAIN: u32 = 0;

@@ -21,6 +21,8 @@ pub use face::{LodFace, shades};
 /// and which cell it belongs to, and for water how many blocks deep it is: `tint`'s first
 /// byte is then the tile of its bed. The last byte of a tile's skirts, of plants and of
 /// curtains is `IS_SKIRT`, `IS_PLANT` and `IS_CURTAIN`.
+/// Only the tests unpack faces into corners now: the GPU has them from `LodFace`.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LodVertex {
     pub position: [u8; 4],
@@ -28,9 +30,9 @@ pub struct LodVertex {
     pub info: [u8; 4],
 }
 
+#[cfg(test)]
 impl LodVertex {
     /// Its height, in blocks.
-    #[cfg(test)]
     pub fn height(self) -> f32 {
         f32::from(u16::from_le_bytes([self.position[2], self.position[3]])) / STEPS as f32
     }
