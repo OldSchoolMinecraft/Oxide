@@ -408,6 +408,10 @@ fn block(spec: &Table) -> mlua::Result<BlockKind> {
         usable: usable_metadata(spec)?,
         lets_place: spec.get::<Option<bool>>("lets_place")?.unwrap_or(false),
         redstone: spec.get::<Option<bool>>("redstone")?.unwrap_or(false),
+        item_shape: match spec.get::<Option<Table>>("item")? {
+            Some(table) => super::blocks::item_shape(&table)?,
+            None => crate::mesh::BlockShape::default(),
+        },
     })
 }
 

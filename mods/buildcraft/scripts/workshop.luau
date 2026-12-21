@@ -70,6 +70,7 @@ function workshop.add()
 	oxide.blocks.add(B.HOPPER, {
 		name = "Hopper",
 		shape = "cutout",
+		item = { boxes = workshop.hopper_boxes },
 		tiles = { top = top, bottom = bottom, side = side },
 		hardness = 5,
 		resistance = 10,

@@ -89,6 +89,12 @@ fn shape(id: u8, table: &Table) -> mlua::Result<BlockShape> {
     if crate::movement_environment::water(id) || crate::movement_environment::lava(id) {
         return Err(mlua::Error::runtime("a liquid has the shape it flows in"));
     }
+    item_shape(table)
+}
+
+/// The look of a block's item (`item` in `oxide.blocks.add`): boxes as a shape's, by
+/// metadata where it has `states`.
+pub(super) fn item_shape(table: &Table) -> mlua::Result<BlockShape> {
     let mut shape = BlockShape {
         boxes: match table.get::<Option<Table>>("boxes")? {
             Some(list) => boxes(&list)?,

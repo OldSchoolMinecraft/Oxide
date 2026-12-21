@@ -26,6 +26,13 @@ fn what_a_script_adds_is_what_the_game_is_given() {
         oxide.blocks.add(197, { name = "Flower", shape = "cross", tile = 151, on = { 167, 166 }, drops = false })
         oxide.blocks.add(182, { name = "Torch", shape = "torch", tile = 152, light = 14 })
         oxide.blocks.add(165, { name = "Portal", shape = "pane", tile = 153, hardness = -1, usable = { 1, 3 }, lets_place = true })
+        oxide.blocks.add(198, {
+            name = "Engine", shape = "cutout", tile = 154,
+            item = {
+                boxes = { { 0, 0, 0, 1, 0.25, 1, tile = 155 }, { 0.25, 0.25, 0.25, 0.75, 1, 0.75 } },
+                states = { [2] = { { 0, 0, 0, 1, 1, 1, tiles = { top = 156 } } } },
+            },
+        })
         oxide.items.add(400, {
             name = "Zanite Pickaxe", icon = 150, stack = 1, durability = 250,
             tool = { kind = "pickaxe", speed = 6, level = 2 }, attack = 4,
@@ -112,6 +119,17 @@ fn what_a_script_adds_is_what_the_game_is_given() {
         ),
         (Shape::Pane, 0b1010, true)
     );
+    // The engine's item is drawn as its boxes, the third kind of it as one of its own.
+    let engine = &content.blocks[&198].item_shape;
+    assert_eq!(engine.boxes.len(), 2);
+    assert_eq!(
+        (engine.boxes[0].high, engine.boxes[0].tiles[2]),
+        ([1., 0.25, 1.], Some(155))
+    );
+    assert_eq!(engine.boxes[1].tiles, [None; 6]);
+    assert_eq!(engine.of(2).len(), 1);
+    assert_eq!(engine.of(2)[0].tiles[2], Some(156));
+    assert!(content.blocks[&169].item_shape.boxes.is_empty());
     let pick = &content.items[&400];
     assert_eq!(
         (pick.max_stack, pick.max_damage, pick.attack),

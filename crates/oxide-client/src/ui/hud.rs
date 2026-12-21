@@ -1282,17 +1282,45 @@ impl Builder<'_> {
                     ],
                     _ => &[[0., 0., 0., 1., 1., 1.]],
                 });
+            // A mod's block with boxes for its item is drawn as them, each face's tile the
+            // box's where it has one.
+            let parts: Vec<([f32; 6], [Option<u16>; 6])> =
+                match crate::special_blocks::mod_item_boxes(id, stack.damage as u8) {
+                    Some(boxes) => boxes
+                        .iter()
+                        .map(|part| {
+                            let [a, b, c] = part.low;
+                            let [d, e, f] = part.high;
+                            ([a, b, c, d, e, f], part.tiles)
+                        })
+                        .collect(),
+                    None => cuboids.iter().map(|bounds| (*bounds, [None; 6])).collect(),
+                };
+            let boxed = crate::special_blocks::mod_item_boxes(id, stack.damage as u8).is_some();
             let mut icon = Mesh::default();
-            for bounds in cuboids {
+            // Each face's box, by its place in `parts`, and how far that box's middle is.
+            let mut face_box: Vec<f32> = Vec::new();
+            for (bounds, tiles) in &parts {
+                let middle = transform.transform_point3(
+                    (glam::Vec3::from_slice(&bounds[..3]) + glam::Vec3::from_slice(&bounds[3..]))
+                        / 2.,
+                );
                 let min = glam::Vec3::from_slice(&bounds[..3]);
                 let max = glam::Vec3::from_slice(&bounds[3..]);
-                for face in [&mesh::FACES[0], &mesh::FACES[2], &mesh::FACES[4]] {
+                for side in [0, 2, 4] {
+                    let face = &mesh::FACES[side];
+                    if tiles[side] == Some(mesh::NO_FACE) {
+                        continue;
+                    }
                     let damage = if matches!(id, 29 | 33) {
                         1
                     } else {
                         stack.damage as u8
                     };
                     let (mut tile, tint, mode) = mesh::material(id, damage, face);
+                    if let Some(own) = tiles[side] {
+                        tile = own;
+                    }
                     if matches!(id, 29 | 33) && face.normal == glam::IVec3::Y {
                         // Reset full piston bounds before choosing the cap. The
                         // registry's world capture may retain extended bounds.
@@ -1354,18 +1382,29 @@ impl Builder<'_> {
                     }
                     icon.indices
                         .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                    face_box.push(middle.z);
                 }
             }
-            // The GUI pass has no depth attachment. Paint cuboid faces far to near.
-            let mut faces: Vec<_> = icon.indices.as_chunks::<6>().0.to_vec();
-            faces.sort_by(|a, b| {
+            // The GUI pass has no depth attachment. Paint cuboid faces far to near; a mod's
+            // boxes a box at a time, as a big face of one may reach nearer than a small box
+            // standing on it.
+            let mut faces: Vec<_> = (icon.indices.as_chunks::<6>().0.iter().copied())
+                .zip(face_box)
+                .collect();
+            faces.sort_by(|(a, a_box), (b, b_box)| {
                 let depth = |f: &[u32; 6]| {
                     f.iter()
                         .map(|&i| icon.vertices[i as usize].position[2])
                         .sum::<f32>()
                 };
-                depth(b).total_cmp(&depth(a))
+                let by_box = if boxed {
+                    a_box.total_cmp(b_box)
+                } else {
+                    std::cmp::Ordering::Equal
+                };
+                by_box.then_with(|| depth(b).total_cmp(&depth(a)))
             });
+            let faces: Vec<_> = faces.into_iter().map(|(face, _)| face).collect();
             icon.indices = faces.into_iter().flatten().collect();
             self.mesh.append(icon);
         } else {

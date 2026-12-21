@@ -3063,3 +3063,84 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
         .save(dir.join("oxide-settings.png"))?;
     Ok(())
 }
+
+/// BuildCraft's blocks that stand as models of their own, as items in slots: the pipes as
+/// tubes, the engines as their models at rest, the hopper, tank, frame, laser and assembly
+/// table as their boxes. It installs the mod's content: run it by itself.
+#[test]
+#[ignore = "GPU: captures a mod's modelled blocks as items in slots; run it by itself"]
+fn a_mods_modelled_blocks_as_items() -> Result<()> {
+    fn copy(source: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            let to = target.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to)?;
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+    let mut atlas = vanilla_test_atlas()?;
+    let root = std::env::temp_dir().join(format!("oxide-gpu-bc-items-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/buildcraft"),
+        &root.join("mods/local/buildcraft"),
+    )?;
+    let mut host = crate::modding::mod_host::ModHost::new(root.join("mods"), None, Vec::new());
+    let content = host
+        .take_content()
+        .with_context(|| format!("the mod added nothing: {:#?}", host.log(20)))?;
+    let mut drawing = crate::app::mods::Drawing::default();
+    drawing.set_tiles(host.take_tiles().unwrap_or_default());
+    drawing.paint(&mut atlas, None);
+    drawing.set_item_tiles(host.take_item_tiles().unwrap_or_default());
+    drawing.paint_items(&mut atlas);
+    let _installed = crate::content::Installing::new(content);
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/mod-items");
+    std::fs::create_dir_all(&dir)?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 240)))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let mut builder = crate::hud::Builder {
+        mesh: Mesh::default(),
+        scale: 3.,
+        glyph_widths: &atlas.ui.glyph_widths,
+    };
+    builder.solid([0., 0., 214., 80.], [0.55; 3]);
+    let shown: [(u16, u16); 12] = [
+        (230, 0),
+        (241, 4),
+        (242, 0),
+        (244, 0),
+        (231, 0),
+        (231, 1),
+        (231, 2),
+        (236, 0),
+        (246, 0),
+        (248, 0),
+        (249, 0),
+        (243, 0),
+    ];
+    for (i, (id, damage)) in shown.into_iter().enumerate() {
+        builder.item(
+            crate::inventory::ItemStack {
+                id,
+                count: 1,
+                damage,
+            },
+            4. + (i % 6) as f32 * 34.,
+            8. + (i / 6) as f32 * 34.,
+        );
+    }
+    renderer.replace_ui(&builder.mesh, true);
+    renderer
+        .capture_image()?
+        .save(dir.join("buildcraft-items.png"))?;
+    drop(host);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

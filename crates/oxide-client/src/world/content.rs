@@ -165,6 +165,9 @@ pub struct BlockKind {
     /// It can give redstone power (Block.canProvidePower), as the mod says
     /// (`oxide.world.set_power`): wire joins it.
     pub redstone: bool,
+    /// The boxes its item is drawn as, in the hand, in a slot, dropped and worn, where it
+    /// stands as a model of its own (`oxide.tiles.look`); a cube of its tiles where empty.
+    pub item_shape: crate::mesh::BlockShape,
 }
 
 impl Default for BlockKind {
@@ -193,6 +196,7 @@ impl Default for BlockKind {
             usable: 0,
             lets_place: false,
             redstone: false,
+            item_shape: crate::mesh::BlockShape::default(),
         }
     }
 }

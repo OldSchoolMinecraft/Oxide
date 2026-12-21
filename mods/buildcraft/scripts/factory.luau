@@ -98,6 +98,7 @@ function factory.add()
 	oxide.blocks.add(B.TANK, {
 		name = "Tank",
 		shape = "clear",
+		item = { boxes = { { 0.125, 0, 0.125, 0.875, 1, 0.875, tiles = tank_faces } } },
 		tiles = { top = top, bottom = top, side = side },
 		hardness = 0.5,
 		sound = "glass",

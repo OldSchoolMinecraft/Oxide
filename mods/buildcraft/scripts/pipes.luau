@@ -264,6 +264,8 @@ local function add_block(block: number, transport: string)
 		usable = true,
 		lets_place = true,
 		redstone = true,
+		-- PipeItemRenderer: its item is a tube, end to end.
+		item = { boxes = { { 0.25, 0, 0.25, 0.75, 1, 0.75 } } },
 	})
 	-- The wrench turns wooden and iron pipes, paints lapis ones and sets the iron kinesis
 	-- pipe's limit; nothing else is done with the click.

@@ -38,7 +38,7 @@ pub struct BlockShape {
 }
 
 impl BlockShape {
-    fn of(&self, state: u8) -> &[ShapeBox] {
+    pub fn of(&self, state: u8) -> &[ShapeBox] {
         self.states.get(&(state & 15)).unwrap_or(&self.boxes)
     }
 }

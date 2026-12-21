@@ -24,7 +24,11 @@ struct Properties {
     flammable: bool,
 }
 pub fn item_in_3d(id: u8) -> bool {
-    // A mod's block is held as a block if it is a whole cube, and flat if it is not.
+    // A mod's block is held as a block if it is a whole cube or has boxes for its item, and
+    // flat if it is not.
+    if (0..16).any(|meta| mod_item_boxes(id, meta).is_some()) {
+        return true;
+    }
     if let Some(shape) = crate::content::shape(id) {
         use crate::content::Shape;
         return matches!(shape, Shape::Cube | Shape::Cutout | Shape::Clear);
@@ -190,7 +194,61 @@ pub(crate) fn shape(id: u8, meta: u8, variant: usize) -> Option<&'static Mesh> {
         models.lookup[usize::from(id)].get(usize::from(meta & 15) * variants(id) + variant)?;
     Some(&models.shapes[*index])
 }
+/// The boxes a mod's block's item is drawn as (`item` in `oxide.blocks.add`), where it
+/// has them for this metadata.
+pub fn mod_item_boxes(id: u8, meta: u8) -> Option<&'static [crate::mesh::ShapeBox]> {
+    let boxes = crate::content::kind(id)?.item_shape.of(meta);
+    (!boxes.is_empty()).then_some(boxes)
+}
+
+/// A mod's block's item as a mesh of its boxes, in the block's own space, faces lit as an
+/// item's are; each face's tile the box's or the block's own.
+fn mod_item_mesh(id: u8, meta: u8, boxes: &[crate::mesh::ShapeBox]) -> Mesh {
+    let mut mesh = Mesh::default();
+    for part in boxes {
+        let (low, high) = (Vec3::from_array(part.low), Vec3::from_array(part.high));
+        for (side, face) in crate::mesh::FACES.iter().enumerate() {
+            if part.tiles[side] == Some(crate::mesh::NO_FACE) {
+                continue;
+            }
+            let (own, tint, mode) = crate::mesh::material(id, meta, face);
+            let tile = part.tiles[side].unwrap_or(own);
+            let base = mesh.vertices.len() as u32;
+            for corner in face.corners {
+                let p = low + Vec3::from_array(corner) * (high - low);
+                mesh.vertices.push(Vertex {
+                    #[cfg(debug_assertions)]
+                    prism: Default::default(),
+                    position_low: [0.; 3],
+                    position: p.to_array(),
+                    uv: crate::mesh::face_uv(face.normal, p).map(|v| v.clamp(0., 1.)),
+                    tint,
+                    shade: face.shade,
+                    mode,
+                    tile: u32::from(tile),
+                });
+            }
+            mesh.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    mesh
+}
+
 pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
+    if mod_item_boxes(id, meta).is_some() {
+        // Made again whenever the mods' content changes.
+        static ITEMS: crate::content::Table<Vec<Option<Mesh>>> = crate::content::Table::new();
+        let items = ITEMS.get(|| {
+            (0..4096_usize)
+                .map(|n| {
+                    let (id, meta) = ((n / 16) as u8, (n % 16) as u8);
+                    mod_item_boxes(id, meta).map(|boxes| mod_item_mesh(id, meta, boxes))
+                })
+                .collect()
+        });
+        return items[usize::from(id) * 16 + usize::from(meta & 15)].as_ref();
+    }
     if inventory_bounds(id).is_some() {
         // One for each damage value, which picks a slab's texture.
         static ITEMS: OnceLock<Vec<Mesh>> = OnceLock::new();

@@ -88,6 +88,7 @@ function quarry.add()
 		sound = "stone",
 		opacity = 0,
 		drops = false,
+		item = { boxes = { { 0.25, 0, 0.25, 0.75, 1, 0.75 } } },
 	})
 	oxide.recipes.add({
 		output = B.QUARRY,

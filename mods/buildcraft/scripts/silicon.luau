@@ -132,8 +132,25 @@ function silicon.add()
 		end
 		by_meta[meta] = faces
 	end
+	local SIDE_TILES = { north = side, south = side, west = side, east = side }
+	local function faces(up: number, down: number): { [string]: number }
+		local named = table.clone(SIDE_TILES)
+		named.top, named.bottom = up, down
+		return named
+	end
 	oxide.blocks.add(B.LASER, {
 		name = "Laser",
+		-- SiliconRenderBlock: a plate against the block it was put on and the emitter out
+		-- of it, drawn as its looks (`LASER_LOOKS`); its item is the one facing down's plate
+		-- under the one facing up's emitter, as renderInventoryBlock has it.
+		shape = "cutout",
+		opacity = 0,
+		item = {
+			boxes = {
+				{ 0, 0, 0, 1, 0.25, 1, tiles = faces(bottom, top) },
+				{ 0.3125, 0.25, 0.3125, 0.6875, 0.8125, 0.6875, tiles = faces(top, bottom) },
+			},
+		},
 		tiles = by_meta,
 		hardness = 10,
 		resistance = 10,
@@ -147,6 +164,7 @@ function silicon.add()
 	oxide.blocks.add(B.ASSEMBLY_TABLE, {
 		name = "Assembly Table",
 		shape = "cutout",
+		item = { boxes = silicon.table_look },
 		tiles = { top = t_top, bottom = t_bottom, side = t_side },
 		hardness = 10,
 		resistance = 10,
@@ -397,6 +415,17 @@ end
 
 ---------------------------------------------------------------------------------------
 
+-- SiliconRenderBlock.renderWorldBlock: by which way the laser faces, its plate and its
+-- emitter.
+local LASER_LOOKS: { [number]: { { number } } } = {
+	[0] = { { 0, 0.75, 0, 1, 1, 1 }, { 0.3125, 0.1875, 0.3125, 0.6875, 0.75, 0.6875 } },
+	[1] = { { 0, 0, 0, 1, 0.25, 1 }, { 0.3125, 0.25, 0.3125, 0.6875, 0.8125, 0.6875 } },
+	[2] = { { 0, 0, 0.75, 1, 1, 1 }, { 0.3125, 0.3125, 0.1875, 0.6875, 0.6875, 0.75 } },
+	[3] = { { 0, 0, 0, 1, 1, 0.25 }, { 0.3125, 0.3125, 0.25, 0.6875, 0.6875, 0.8125 } },
+	[4] = { { 0.75, 0, 0, 1, 1, 1 }, { 0.1875, 0.3125, 0.3125, 0.75, 0.6875, 0.6875 } },
+	[5] = { { 0, 0, 0, 0.25, 1, 1 }, { 0.25, 0.3125, 0.3125, 0.8125, 0.6875, 0.6875 } },
+}
+
 local function make_laser(x: number, y: number, z: number, meta: number, data: any): Laser
 	local laser: Laser = {
 		x = x,
@@ -416,6 +445,7 @@ local function make_laser(x: number, y: number, z: number, meta: number, data: a
 		laser.handler.stored = tonumber(data.stored) or 0
 		laser.mode = if type(data.mode) == "string" then data.mode else ""
 	end
+	oxide.tiles.look(x, y, z, LASER_LOOKS[meta] or LASER_LOOKS[1])
 	return laser
 end
 

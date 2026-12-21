@@ -201,3 +201,66 @@ fn a_mods_torch_is_drawn_from_its_own_tile() {
         assert_eq!(vertex.atlas_tile(), tile);
     }
 }
+
+/// A mod's block that stands as a model of its own is held, dropped and shown in a slot as
+/// the boxes it gave its item, not as a cube of its tiles.
+#[test]
+fn a_mods_block_item_is_drawn_as_its_boxes() {
+    use crate::content::{BlockKind, Content, Installing, Shape};
+    use crate::mesh::{BlockShape, ShapeBox};
+    let mut engine = BlockKind {
+        name: "Engine".into(),
+        shape: Shape::Cutout,
+        tiles: [[154; 6]; 16],
+        ..BlockKind::default()
+    };
+    engine.item_shape = BlockShape {
+        boxes: vec![
+            ShapeBox {
+                low: [0., 0., 0.],
+                high: [1., 0.25, 1.],
+                tiles: [None, None, Some(155), None, None, None],
+            },
+            ShapeBox {
+                low: [0.25, 0.25, 0.25],
+                high: [0.75, 1., 0.75],
+                tiles: [None, None, None, Some(crate::mesh::NO_FACE), None, None],
+            },
+        ],
+        ..BlockShape::default()
+    };
+    let mut content = Content::default();
+    content.blocks.insert(198, engine);
+    let _installed = Installing::new(content);
+    assert!(item_in_3d(198));
+    // Six faces of the base, five of the trunk.
+    let mesh = inventory_shape(198, 0).expect("its boxes");
+    assert_eq!(mesh.vertices.len(), (6 + 5) * 4);
+    let top = |low: f32| {
+        mesh.vertices
+            .iter()
+            .filter(|v| (v.position[1] - low).abs() < 1e-5)
+            .map(|v| v.tile)
+            .collect::<Vec<_>>()
+    };
+    assert!(top(0.25).contains(&155));
+    assert!(top(1.).iter().all(|&tile| tile == 154));
+    // In a slot: the three faces seen of each box.
+    let widths = [6; 256];
+    let mut b = crate::hud::Builder {
+        mesh: crate::mesh::Mesh::default(),
+        scale: 1.,
+        glyph_widths: &widths,
+    };
+    b.item(
+        crate::inventory::ItemStack {
+            id: 198,
+            count: 1,
+            damage: 0,
+        },
+        0.,
+        0.,
+    );
+    assert_eq!(b.mesh.vertices.len(), 6 * 4);
+    assert!(b.mesh.vertices.iter().any(|v| v.tile == 155));
+}

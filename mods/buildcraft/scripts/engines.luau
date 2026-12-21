@@ -89,8 +89,40 @@ function engines.add()
 	for kind, prefix in { [0] = "engineWood", [1] = "engineStone", [2] = "engineIron" } do
 		looks[kind] = { top = tile(`{prefix}Top`), bottom = tile(`{prefix}Bottom`), side = tile(`{prefix}Side`) }
 	end
+	-- RenderEngine.renderInventoryBlock: its item is the model at rest, facing up: the base,
+	-- the plate on it and the blue trunk. A box's face shows the part of its tile where the
+	-- face lies, so each tile is cut from the model's sheet so that the face's own picture
+	-- falls there (sides read down from the tile's top).
+	local function sheet(path: string, x: number, y: number, width: number?, height: number?): number
+		return oxide.assets.tile(path, { x = x, y = y, width = width or 16, height = height or 16 })
+	end
+	local TRUNK = "models/trunk_blue.png"
+	-- The trunk's side, 8 by 12 at (9, 9), over the middle half of the tile's top three
+	-- quarters; its top, 8 by 8 at (17, 1), the whole tile (its middle shows).
+	local trunk_side, trunk_top = sheet(TRUNK, 5, 9), sheet(TRUNK, 17, 1, 8, 8)
+	local trunk = {
+		0.25, 0.25, 0.25, 0.75, 1, 0.75,
+		tiles = { top = trunk_top, bottom = trunk_top, north = trunk_side, south = trunk_side, west = trunk_side, east = trunk_side },
+	}
+	local states = {}
+	for kind, base in { [0] = "models/base_wood.png", [1] = "models/base_stone.png", [2] = "models/base_iron.png" } do
+		-- The sides, 16 by 4 at (16, 17): the base's in the tile's bottom quarter, the
+		-- plate's in the one over it. The plate's top, 16 square at (32, 1); the base's
+		-- bottom at (16, 1).
+		local base_side, plate_side = sheet(base, 16, 5), sheet(base, 16, 9)
+		local plate_top, base_bottom = sheet(base, 32, 1), sheet(base, 16, 1)
+		local function sides(t: number, up: number?, down: number?): { [string]: number? }
+			return { north = t, south = t, west = t, east = t, top = up, bottom = down }
+		end
+		states[kind] = {
+			{ 0, 0, 0, 1, 0.25, 1, tiles = sides(base_side, plate_top, base_bottom) },
+			{ 0, 0.25, 0, 1, 0.5, 1, tiles = sides(plate_side, plate_top, base_bottom) },
+			trunk,
+		}
+	end
 	oxide.blocks.add(B.ENGINE, {
 		name = "Redstone Engine",
+		item = { states = states },
 		names = { [0] = KINDS[0].name, [1] = KINDS[1].name, [2] = KINDS[2].name },
 		subtypes = true,
 		-- BlockEngine is no opaque cube: the faces beside it show. Its own look is drawn
