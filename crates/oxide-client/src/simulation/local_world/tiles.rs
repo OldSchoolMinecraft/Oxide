@@ -58,7 +58,7 @@ impl LocalWorld {
         let key = tile_key(p);
         let centre = p.as_dvec3() + DVec3::splat(0.5);
         // World.getClosestPlayer measures from posY, the eyes.
-        let near = self.eyes().distance_squared(centre) < 256.;
+        let near = self.anybody_within(centre, 16.);
         let Some(Tile::Spawner(s)) = self.tiles.get_mut(&key) else {
             return;
         };
@@ -362,24 +362,31 @@ impl LocalWorld {
         if open.kind == 1 || w.id != self.window_id || w.pending.is_some() {
             return;
         }
+        // What is gone by now shows nothing: its contents lie on the ground, not here.
+        let top = w.top_slots.min(w.slots.len());
+        let shown = &mut w.slots[..top];
         if let Some(cart) = open.cart {
-            if let Some(Kind::Minecart(m)) = self.entities.get(&cart).map(|e| &e.kind) {
-                for (slot, &stack) in w.slots.iter_mut().zip(&m.cargo) {
+            shown.fill(None);
+            if let Some(Kind::Minecart(m)) = (self.entities.get(&cart))
+                .filter(|e| !e.dead)
+                .map(|e| &e.kind)
+            {
+                for (slot, &stack) in shown.iter_mut().zip(&m.cargo) {
                     *slot = stack;
                 }
             }
             return;
         }
-        let mut index = 0;
-        for (p, &serial) in open.at.iter().zip(&open.serials) {
+        // Each keeps its own part of the window, whatever became of the one before it.
+        let part = (top / open.at.len().max(1)).max(1);
+        let parts = shown.chunks_mut(part);
+        for ((p, &serial), slots) in open.at.iter().zip(&open.serials).zip(parts) {
+            slots.fill(None);
             if let Some(tile) = self.tiles.get(&tile_key(*p))
                 && self.serial(*p) == serial
             {
-                for &stack in tile.items() {
-                    if let Some(slot) = w.slots.get_mut(index) {
-                        *slot = stack;
-                    }
-                    index += 1;
+                for (slot, &stack) in slots.iter_mut().zip(tile.items()) {
+                    *slot = stack;
                 }
             }
         }
@@ -398,7 +405,10 @@ impl LocalWorld {
             return;
         }
         if let Some(cart) = open.cart {
-            if let Some(Kind::Minecart(m)) = self.entities.get_mut(&cart).map(|e| &mut e.kind) {
+            if let Some(Kind::Minecart(m)) = (self.entities.get_mut(&cart))
+                .filter(|e| !e.dead)
+                .map(|e| &mut e.kind)
+            {
                 for (stack, &slot) in m.cargo.iter_mut().zip(&w.slots) {
                     *stack = slot;
                 }
@@ -406,15 +416,16 @@ impl LocalWorld {
             return;
         }
         // Only into the tile entities it opened on, never one that replaced them.
-        let mut index = 0;
-        for (p, &serial) in open.at.iter().zip(&open.serials) {
+        let top = w.top_slots.min(w.slots.len());
+        let part = (top / open.at.len().max(1)).max(1);
+        let parts = w.slots[..top].chunks(part);
+        for ((p, &serial), slots) in open.at.iter().zip(&open.serials).zip(parts) {
             let own = self.serials.get(&tile_key(*p)) == Some(&serial);
             if let Some(tile) = self.tiles.get_mut(&tile_key(*p))
                 && own
             {
-                for slot in tile.items_mut() {
-                    *slot = w.slots[index];
-                    index += 1;
+                for (stack, &slot) in tile.items_mut().iter_mut().zip(slots) {
+                    *stack = slot;
                 }
                 self.modified.insert(chunk_of(*p));
             }
@@ -425,9 +436,17 @@ impl LocalWorld {
         self.serials.get(&tile_key(p)).copied().unwrap_or(u64::MAX)
     }
 
-    /// Closing the GUI: what it shows is the tile entities' own.
+    /// Closing the GUI: what it shows is the tile entities' own. With others here it may be
+    /// out of date, and every click is stored as it is made, so only one of the host's still
+    /// waiting is stored now.
     pub(crate) fn close_window(&mut self, inventory: &Inventory) {
-        self.store_window(inventory);
+        let waiting = inventory
+            .window
+            .as_ref()
+            .is_some_and(|w| w.pending.is_some());
+        if self.alone() || self.acting == HOST && waiting {
+            self.store_window(inventory);
+        }
         self.open = None;
         self.must_close = false;
     }
@@ -462,14 +481,19 @@ impl LocalWorld {
     pub(super) fn tick_tiles(&mut self) {
         // BlockContainer.onBlockAdded: a spawner a player placed has its tile entity, a pig's.
         // Only one a player is near does anything, so those are the ones made here.
-        for p in crate::spawners::nearby(&self.terrain, self.eyes()) {
-            self.tile(p);
+        let mut last = i32::MIN;
+        while let Some(player) = self.next_present(last, |_| true) {
+            last = player;
+            let eyes = self.someone(player).map(|p| p.eyes());
+            for p in eyes.map_or_else(Vec::new, |e| crate::spawners::nearby(&self.terrain, e)) {
+                self.tile(p);
+            }
         }
         let mut order: Vec<_> = self
             .tiles
             .iter()
             .filter(|(_, t)| matches!(t, Tile::Furnace(_) | Tile::Piston(_) | Tile::Spawner(_)))
-            .filter(|&(&(x, _, z), _)| simulated(self.centre, (x >> 4, z >> 4)))
+            .filter(|&(&(x, _, z), _)| self.simulated((x >> 4, z >> 4)))
             .filter_map(|(k, _)| self.serials.get(k).map(|&s| (s, *k)))
             .collect();
         order.sort_unstable();
@@ -546,7 +570,7 @@ impl LocalWorld {
 
     /// TileEntityPiston.func_31010_a: whatever is inside the block's box `progress` along is
     /// moved `distance` with it (Entity.moveEntity: mobs and the player step up half a block).
-    fn push_entities_with_piston(
+    pub(super) fn push_entities_with_piston(
         &mut self,
         p: IVec3,
         moving: &Piston,
@@ -599,25 +623,32 @@ impl LocalWorld {
             }
             self.entities.insert(id, entity);
         }
-        let body = self.player_box();
-        if body.intersects(bb) {
-            let boxes = crate::world_mobs::colliders(&self.terrain, body.expand(shift));
-            let (_, mut moved) = crate::player::clip(body, shift, &boxes);
-            // A step up, as the player's own move takes, once the last has settled.
-            if self.on_ground && self.y_size < 0.05 && (moved.x != shift.x || moved.z != shift.z) {
-                let up = DVec3::new(shift.x, 0.5, shift.z);
-                let boxes = crate::world_mobs::colliders(&self.terrain, body.expand(up));
-                let (raised, step) = crate::player::clip(body, up, &boxes);
-                let down = boxes
-                    .iter()
-                    .fold(-0.5, |down, b| b.calc_y_delta(raised, down));
-                if moved.x * moved.x + moved.z * moved.z < step.x * step.x + step.z * step.z {
-                    moved = DVec3::new(step.x, step.y + down, step.z);
-                }
-            }
-            self.player.feet += moved;
-            self.shove += moved;
+        let mut last = i32::MIN;
+        while let Some(player) = self.next_present(last, |p| p.bounds().intersects(bb)) {
+            last = player;
+            self.as_player(player, |w| w.shove_player(shift));
         }
+    }
+
+    /// Entity.moveEntity by a piston for the player acting.
+    fn shove_player(&mut self, shift: DVec3) {
+        let body = self.player_box();
+        let boxes = crate::world_mobs::colliders(&self.terrain, body.expand(shift));
+        let (_, mut moved) = crate::player::clip(body, shift, &boxes);
+        // A step up, as the player's own move takes, once the last has settled.
+        if self.on_ground && self.y_size < 0.05 && (moved.x != shift.x || moved.z != shift.z) {
+            let up = DVec3::new(shift.x, 0.5, shift.z);
+            let boxes = crate::world_mobs::colliders(&self.terrain, body.expand(up));
+            let (raised, step) = crate::player::clip(body, up, &boxes);
+            let down = boxes
+                .iter()
+                .fold(-0.5, |down, b| b.calc_y_delta(raised, down));
+            if moved.x * moved.x + moved.z * moved.z < step.x * step.x + step.z * step.z {
+                moved = DVec3::new(step.x, step.y + down, step.z);
+            }
+        }
+        self.player.feet += moved;
+        self.shove += moved;
     }
 
     /// BlockChest, BlockFurnace and BlockDispenser.onBlockRemoval: each stack splits into

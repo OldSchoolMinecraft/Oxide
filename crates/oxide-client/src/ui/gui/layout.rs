@@ -99,6 +99,11 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
         Screen::VoiceChat => voice_menu::voice_buttons(gui, &mut add, w, h),
         Screen::VoicePlayers => voice_menu::voice_players_buttons(gui, &mut add, w, h),
+        Screen::P2pWarning
+        | Screen::HostGame
+        | Screen::JoinFriend
+        | Screen::JoinProgress
+        | Screen::ModConsent => friends::friends_buttons(gui, &mut add, w, h),
         Screen::AddWaypoint => add_waypoint_buttons(gui, &mut add, w, h),
         Screen::LogoText => {
             add([x, h - 52., 98., 20.], "Save", true, Action::SaveLogoText);
@@ -278,6 +283,15 @@ fn server_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             );
         }
     }
+    // Beside the title, for both rows under the list are full; the browser cannot join one.
+    if !cfg!(target_arch = "wasm32") {
+        add(
+            [w / 2. + 64., 6., 90., 20.],
+            "Join a Friend",
+            true,
+            Action::Friends(FriendsAction::OpenJoin),
+        );
+    }
     // GuiMultiplayer.initGuiControls: Join, Direct Connect and Add in a row 52 from the foot,
     // then Edit, Delete, Refresh and Cancel 28 from it.
     add(
@@ -432,6 +446,14 @@ fn direct_connect_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::ServerBack,
     );
+    if !cfg!(target_arch = "wasm32") {
+        add(
+            [x, top + 156., 200., 20.],
+            "Join a Friend",
+            true,
+            Action::Friends(FriendsAction::OpenJoin),
+        );
+    }
 }
 
 fn death_buttons(add: &mut Add<'_>, w: f32, h: f32) {
@@ -492,6 +514,15 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::Disconnect,
     );
+    // Only a world of this client's own can be opened, and not from the browser.
+    if gui.own_world && !cfg!(target_arch = "wasm32") {
+        add(
+            [x, y + 144., 200., 20.],
+            &friends::pause_label(gui),
+            true,
+            Action::Friends(FriendsAction::OpenHost),
+        );
+    }
 }
 
 /// GuiScreenOptionsSounds.initGui (release 1.8.9): the master volume across both columns, the

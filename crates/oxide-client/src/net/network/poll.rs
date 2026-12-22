@@ -25,9 +25,7 @@ impl Session {
                 Some(Err(mpsc::TryRecvError::Disconnected)) => {
                     // A saturated queue can prevent a writer's best-effort
                     // Disconnect event. Draining it must still expose shutdown.
-                    self.disconnected
-                        .get_or_insert_with(|| "Network workers stopped".into());
-                    self.connection = None;
+                    self.ended("Network workers stopped".into());
                     break;
                 }
                 _ => break,
@@ -39,7 +37,7 @@ impl Session {
     }
 
     /// Applies one packet from the server.
-    fn apply(&mut self, packet: Packet) -> Result<()> {
+    pub(super) fn apply(&mut self, packet: Packet) -> Result<()> {
         match packet {
             Packet::SpawnPoint(pos) => self.spawn_point = pos,
             Packet::Explosion {
@@ -410,8 +408,7 @@ impl Session {
             Packet::Disconnect(reason) => {
                 self.own_disguise = None;
                 eprintln!("Disconnected: {reason}");
-                self.disconnected = Some(reason);
-                self.connection.take();
+                self.ended(reason);
             }
             _ => {}
         }

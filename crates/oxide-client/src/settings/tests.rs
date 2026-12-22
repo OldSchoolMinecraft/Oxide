@@ -1137,3 +1137,27 @@ fn fixed_keys_bind_and_migrate() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+#[test]
+fn playing_with_friends_is_kept() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-p2p-options-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    assert!(options.p2p_relay.is_empty() && options.p2p_direct && !options.p2p_warned);
+    options.p2p_relay = "relay.example:25571".into();
+    options.p2p_direct = false;
+    options.p2p_warned = true;
+    options.save(&path)?;
+    let saved = Settings::load(&path);
+    assert_eq!(saved.p2p_relay, "relay.example:25571");
+    assert!(!saved.p2p_direct && saved.p2p_warned);
+    // An edited file gives no more than an address could be.
+    let long = "r".repeat(300);
+    std::fs::write(
+        &path,
+        format!("p2p_relay:\" a b{long}\"\np2p_direct:maybe\n"),
+    )?;
+    let edited = Settings::load(&path);
+    assert!(edited.p2p_relay.starts_with("abrr") && edited.p2p_relay.len() == RELAY_LENGTH);
+    assert!(edited.p2p_direct && !edited.p2p_warned);
+    std::fs::remove_file(path)?;
+    Ok(())
+}

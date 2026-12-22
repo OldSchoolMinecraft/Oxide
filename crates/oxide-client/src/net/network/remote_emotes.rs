@@ -27,9 +27,7 @@ impl Session {
     pub fn hydra_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.connection
-                .as_ref()
-                .is_some_and(|connection| connection.hydra().is_open())
+            self.hydra_channel().is_some_and(|hydra| hydra.is_open())
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -42,11 +40,11 @@ impl Session {
     pub fn share_emote(&self, clip: &emote::Clip) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(connection) = &self.connection else {
+            let Some(hydra) = self.hydra_channel() else {
                 return false;
             };
             match crate::hydra::channel::emote_play(&clip.id, &clip.source) {
-                Ok(frame) => connection.hydra().send(frame),
+                Ok(frame) => hydra.send(frame),
                 Err(error) => {
                     eprintln!("Emote {} is not shared: {error:#}", clip.id);
                     false
@@ -64,9 +62,8 @@ impl Session {
     pub fn share_emote_stop(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.connection.as_ref().is_some_and(|connection| {
-                connection.hydra().send(crate::hydra::channel::emote_stop())
-            })
+            self.hydra_channel()
+                .is_some_and(|hydra| hydra.send(crate::hydra::channel::emote_stop()))
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -86,9 +83,8 @@ impl Session {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let events = self
-                .connection
-                .as_ref()
-                .map(|connection| connection.hydra().take_events())
+                .hydra_channel()
+                .map(|hydra| hydra.take_events())
                 .unwrap_or_default();
             for event in events {
                 match event {
@@ -184,7 +180,7 @@ impl Session {
 
     /// The emote another player is playing, by entity id.
     #[cfg(test)]
-    pub(super) fn remote_emote(&self, entity: i32) -> Option<&emote::Playing> {
+    pub(crate) fn remote_emote(&self, entity: i32) -> Option<&emote::Playing> {
         self.remote_emotes.playing.get(&entity)
     }
 }

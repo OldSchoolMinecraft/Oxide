@@ -32,6 +32,7 @@ fn setting(main: &str) -> Loaded {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let ogg = std::fs::read(root.join("mods/better-weather/assets/sounds/rain.ogg")).unwrap();
     let pack = Pack {
+        source: Default::default(),
         manifest,
         scripts: [
             ("main", main),
@@ -399,6 +400,7 @@ fn a_mods_name_opens_nothing() {
         let manifest =
             format!(r#"{{"format":1,"id":"{id}","name":"{id}","version":"1.0.0","api":"0.1"}}"#);
         let pack = Pack {
+            source: Default::default(),
             manifest: Manifest::parse(manifest.as_bytes()).unwrap(),
             scripts: [("main".to_owned(), String::new())].into(),
             images: Default::default(),

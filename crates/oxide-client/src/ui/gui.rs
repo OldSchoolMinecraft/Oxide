@@ -100,6 +100,14 @@ pub enum Screen {
     /// Oxide Settings > Voice Chat..., and its players (`voice_menu`).
     VoiceChat,
     VoicePlayers,
+    /// Playing with friends without a server (`friends`): what it shows of the player, said
+    /// once before the first of the others; this player's world opened to friends; an invite
+    /// typed or pasted; its joining under way; and the mods the friend's world would run here.
+    P2pWarning,
+    HostGame,
+    JoinFriend,
+    JoinProgress,
+    ModConsent,
 }
 impl Screen {
     fn is_shaders(self) -> bool {
@@ -140,6 +148,8 @@ impl Screen {
                 | Self::Pets
                 | Self::AddWaypoint
                 | Self::Username
+                | Self::HostGame
+                | Self::JoinFriend
         )
     }
 }
@@ -321,6 +331,8 @@ pub enum Action {
     ItemsTabToggle(usize),
     ItemsViewerSize,
     ItemsDone,
+    /// The screens for playing with friends (`friends`).
+    Friends(FriendsAction),
 }
 pub struct SignEdit {
     pub pos: glam::IVec3,
@@ -374,6 +386,8 @@ pub struct Gui {
     pub waypoint_rows: Vec<String>,
     /// What the voice screens show (`voice_menu`).
     pub voice: VoicePanel,
+    /// What the screens for playing with friends show (`friends`).
+    pub friends: Friends,
     pub waypoint_page: usize,
     pub pack_parent: Screen,
     /// The screen the Mods screen goes back to: the title screen or the pause menu.
@@ -480,7 +494,9 @@ impl Gui {
             | Screen::Death
             | Screen::Respawning
             | Screen::EmoteEditor
+            | Screen::HostGame
             | Screen::Mod => true,
+            Screen::P2pWarning => self.friends.returns == Some(Screen::Pause),
             screen if screen.minimap_settings().is_some() => {
                 self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
             }
@@ -680,6 +696,7 @@ impl Gui {
             waypoint_location: None,
             waypoint_rows: Vec::new(),
             voice: VoicePanel::default(),
+            friends: Friends::default(),
             waypoint_page: 0,
             pack_parent: Screen::Main,
             mods_parent: Screen::Main,
@@ -1638,6 +1655,9 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
             "Adjust the frame limit, chunk loading, particles and more. Hover over \
              each option to see how it affects performance.",
         ),
+        (Screen::HostGame, Action::Friends(FriendsAction::NewInvite)) => {
+            Some("Make a new invite. The old ones stop working; guests who are here stay.")
+        }
         _ => None,
     }
 }
@@ -1658,6 +1678,7 @@ fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Op
             | Screen::VideoSettings
             | Screen::RaytracedAudio
             | Screen::OxideSettings
+            | Screen::HostGame
     ) || gui.active_slider.is_some()
     {
         return None;
@@ -1713,6 +1734,10 @@ pub(crate) fn beta_character(c: char) -> bool {
 }
 
 mod draw;
+pub mod friends;
+#[cfg(test)]
+use friends::{Field, GuestRow, Hosting, Joining};
+pub use friends::{Friends, FriendsAction};
 mod input;
 mod layout;
 mod server_list;

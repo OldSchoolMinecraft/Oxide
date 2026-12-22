@@ -106,6 +106,28 @@ impl Saving {
         self.wait(move |files| files.set_dimension(dimension))
     }
 
+    pub fn load_guest(&self, key: String) -> Result<Option<PlayerData>> {
+        self.wait(move |files| files.load_guest(&key))
+    }
+
+    pub fn save_guest(&self, key: String, player: &PlayerData) -> Result<()> {
+        let tag = player.to_nbt();
+        self.wait(move |files| files.save_guest(&key, &tag))
+    }
+
+    /// Writes a guest's file when the worker gets to it, which prints a failure. False when
+    /// it has too much waiting already.
+    pub fn queue_guest(&self, key: String, player: &PlayerData) -> Result<bool> {
+        let tag = player.to_nbt();
+        let work = move |files: &mut SaveFiles| {
+            if let Err(error) = files.save_guest(&key, &tag) {
+                eprintln!("A guest could not be saved: {error:#}");
+            }
+            Ok(())
+        };
+        Ok(self.submit(work, false)?.is_some())
+    }
+
     pub fn write_chunk(&self, chunk: Arc<ChunkSnapshot>) -> Result<Option<Receiver<Result<()>>>> {
         self.submit(move |files| chunk.write(files), false)
     }

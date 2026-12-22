@@ -193,14 +193,14 @@ impl Species {
     }
 }
 
-/// Who a mob is after, or who hit it: the player or another entity.
+/// Who a mob is after, or who hit it: a player, by their entity ID, or another entity.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Target {
-    Player,
+    Player(i32),
     Entity(i32),
 }
 
-/// Where a target is as Java keeps it: posX, posY (the eyes, for the player) and posZ,
+/// Where a target is as Java keeps it: posX, posY (the eyes, for a player) and posZ,
 /// getEyeHeight above that, its box, whether it's alive, and what it is.
 pub(crate) struct Body {
     pub(crate) position: DVec3,
@@ -225,13 +225,12 @@ pub(crate) trait Surroundings {
     fn brightness(&mut self, p: IVec3) -> f32;
     /// World.canBlockBeRainedOn.
     fn rained_on(&mut self, p: IVec3) -> bool;
-    /// The player in World.playerEntities: posX, posY (at the eyes), posZ.
-    fn player(&self) -> Option<DVec3>;
-    /// World.getClosestVulnerablePlayerToEntity, as release 1.6.4 has it: the player, unless
-    /// in Creative mode, where nothing hunts it.
-    fn prey(&self) -> Option<DVec3> {
-        self.player()
-    }
+    /// World.getClosestPlayer: the nearest in World.playerEntities to `from`, by entity ID,
+    /// and their posX, posY (at the eyes) and posZ.
+    fn nearest_player(&self, from: DVec3) -> Option<(i32, DVec3)>;
+    /// World.getClosestVulnerablePlayerToEntity, as release 1.6.4 has it: the nearest player,
+    /// unless in Creative mode, where nothing hunts them.
+    fn prey(&self, from: DVec3) -> Option<(i32, DVec3)>;
     fn sound(&mut self, sound: crate::sound_rules::Sound);
     /// World.spawnParticle.
     fn particle(&mut self, kind: crate::ambient_particles::Spawned, at: DVec3, velocity: DVec3);
@@ -245,9 +244,10 @@ pub(crate) trait Surroundings {
     fn hit(&mut self, target: Target, by: Option<Attacker>, amount: i32, monster: bool) -> bool;
     /// World.createExplosion by the mob, not flaming.
     fn explode(&mut self, at: DVec3, size: f32, by: Attacker);
-    /// The player's name, and the item they hold.
-    fn username(&self) -> &str;
-    fn held(&self) -> Option<ItemStack>;
+    /// The player of a name, a player's name, and the item they hold.
+    fn named(&self, name: &str) -> Option<i32>;
+    fn name_of(&self, player: i32) -> &str;
+    fn held(&self, player: i32) -> Option<ItemStack>;
     /// World.rand.nextInt.
     fn world_rand(&mut self, bound: u32) -> u32;
     /// World.getEntitiesWithinAABB for one kind of mob, and a mob by its ID.
@@ -285,8 +285,8 @@ pub(crate) struct Living {
     turning: f32,
     jumping: bool,
     talk: i32,
-    /// currentTarget (always the player for animals) and numTicksToChaseTarget.
-    watching: bool,
+    /// currentTarget (always a player, by ID, for animals) and numTicksToChaseTarget.
+    watching: Option<i32>,
     chase: i32,
     path: Option<Path>,
     /// renderYawOffset, the body's facing.
@@ -363,9 +363,9 @@ impl Living {
     pub(crate) fn hearts_reset(&mut self) {
         self.hearts = 0;
     }
-    /// EntityPigZombie.becomeAngryAt the player.
-    fn anger_at_player(&mut self) {
-        self.target = Some(Target::Player);
+    /// EntityPigZombie.becomeAngryAt a player.
+    fn anger_at_player(&mut self, player: i32) {
+        self.target = Some(Target::Player(player));
         self.anger = 400 + self.rand.int(400) as i32;
         self.angry_sound = self.rand.int(40) as i32;
     }
@@ -433,7 +433,7 @@ fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity {
         turning: 0.,
         jumping: false,
         talk: 0,
-        watching: false,
+        watching: None,
         chase: 0,
         path: None,
         body_yaw: 0.,
@@ -952,11 +952,11 @@ impl Entity {
     /// EntitySlime.updatePlayerActionState: it faces the player within 16 blocks and hops at
     /// it every 10 to 29 ticks, three times as often when someone is near.
     fn hop(&mut self, world: &mut impl Surroundings) {
-        self.despawn(world.player());
+        self.despawn(world);
         let near = world
-            .prey()
-            .filter(|p| (*p - self.position).length_squared() < 256.)
-            .and_then(|_| world.body(Target::Player));
+            .prey(self.position)
+            .filter(|(_, p)| (*p - self.position).length_squared() < 256.)
+            .and_then(|(id, _)| world.body(Target::Player(id)));
         if let Some(body) = &near {
             self.face(body, 10., 20.);
         }
@@ -1002,15 +1002,16 @@ impl Entity {
             let up = -0.1 + l.rand.float() * 0.2;
             l.squid.heading = [java_cos(angle) * 0.2, up, java_sin(angle) * 0.2];
         }
-        self.despawn(world.player());
+        self.despawn(world);
     }
 
     /// EntitySlime.onCollideWithPlayer: one bigger than 1 hurts a player it sees within 0.6
     /// of a block per size.
-    pub(crate) fn touch_player(&mut self, world: &mut impl Surroundings) {
+    pub(crate) fn touch_player(&mut self, player: i32, world: &mut impl Surroundings) {
         let l = self.living().expect("a mob");
         let (size, id) = (l.flags, l.id);
-        let Some(body) = world.body(Target::Player) else {
+        let player = Target::Player(player);
+        let Some(body) = world.body(player) else {
             return;
         };
         if l.species != Species::Slime
@@ -1024,16 +1025,17 @@ impl Entity {
             at: self.position,
             who: Some(Target::Entity(id)),
         };
-        if world.hit(Target::Player, Some(by), size.into(), false) {
+        if world.hit(player, Some(by), size.into(), false) {
             let l = self.living_mut();
             let pitch = (l.rand.float() - l.rand.float()) * 0.2 + 1.;
             say(world, "mob.slimeattack", 1., pitch, self.position);
         }
     }
 
-    /// EntityLiving.func_27021_X: far from the player it's gone, and old ones go now and then.
-    fn despawn(&mut self, player: Option<DVec3>) {
-        let Some(p) = player else {
+    /// EntityLiving.func_27021_X: far from every player it's gone, and old ones go now and
+    /// then.
+    fn despawn(&mut self, world: &impl Surroundings) {
+        let Some((_, p)) = world.nearest_player(self.position) else {
             return;
         };
         // EntityWolf.canDespawn: not once tamed.

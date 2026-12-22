@@ -468,6 +468,12 @@ struct FakeWorld {
 }
 
 impl crate::modding::mod_live::LiveWorld for FakeWorld {
+    fn act_as(&mut self, _: Option<i32>) -> Option<crate::modding::mod_live::Actor> {
+        None
+    }
+
+    fn tell(&mut self, _: String) {}
+
     fn block(&self, at: glam::IVec3) -> Option<(u8, u8)> {
         Some(match at.to_array() {
             [0, 0, 0] => (54, 0),

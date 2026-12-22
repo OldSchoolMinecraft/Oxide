@@ -384,6 +384,8 @@ pub struct Files {
 #[derive(Clone, Debug)]
 pub struct Pack {
     pub manifest: Manifest,
+    /// `mod.json` as it was read, which `archive` hands on unchanged.
+    pub source: Arc<Vec<u8>>,
     /// The Luau sources by module name (`main`, `shop/window`), and the data under
     /// `assets/` by their path from there after an `@`.
     pub scripts: BTreeMap<String, String>,
@@ -397,17 +399,26 @@ pub struct Pack {
 impl Pack {
     /// Reads the pack at `path`: a folder holding `mod.json`, or an `.oxmod` zip of one.
     pub fn open(path: &Path) -> Result<Self> {
-        let Files {
-            manifest,
-            scripts,
-            images,
-            sounds,
-        } = if path.is_dir() {
+        Self::checked(if path.is_dir() {
             read_folder(path)?
         } else {
             read_zip(path)?
-        };
-        let manifest = Manifest::parse(&manifest)?;
+        })
+    }
+
+    /// Reads an `.oxmod` held in memory, as another player's game sent it.
+    pub fn from_archive(bytes: &[u8]) -> Result<Self> {
+        Self::checked(read_archive(std::io::Cursor::new(bytes))?)
+    }
+
+    fn checked(files: Files) -> Result<Self> {
+        let Files {
+            manifest: source,
+            scripts,
+            images,
+            sounds,
+        } = files;
+        let manifest = Manifest::parse(&source)?;
         ensure!(
             scripts.contains_key(&manifest.entry),
             "the entry script scripts/{}.luau is not in the pack",
@@ -415,10 +426,45 @@ impl Pack {
         );
         Ok(Self {
             manifest,
+            source: Arc::new(source),
             scripts,
             images,
             sounds,
         })
+    }
+
+    /// How much there is of it: what it takes to hold.
+    pub fn unpacked(&self) -> u64 {
+        let scripts = self.scripts.values().map(String::len);
+        let files = self.images.values().chain(self.sounds.values());
+        scripts.chain(files.map(|file| file.len())).sum::<usize>() as u64
+    }
+
+    /// The pack as an `.oxmod` for another player's game: what a mod can use of it, in one
+    /// order and with one date, so that the same pack always makes the same bytes.
+    pub fn archive(&self) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
+        // Pictures and sounds are packed already.
+        let stored = options.compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("mod.json", options)?;
+        zip.write_all(&self.source)?;
+        for (name, text) in &self.scripts {
+            let file = match name.strip_prefix('@') {
+                Some(path) => format!("assets/{path}"),
+                None => format!("scripts/{name}.luau"),
+            };
+            zip.start_file(file, options)?;
+            zip.write_all(text.as_bytes())?;
+        }
+        for (name, bytes) in self.images.iter().chain(&self.sounds) {
+            zip.start_file(format!("assets/{name}"), stored)?;
+            zip.write_all(bytes)?;
+        }
+        Ok(zip.finish()?.into_inner())
     }
 }
 

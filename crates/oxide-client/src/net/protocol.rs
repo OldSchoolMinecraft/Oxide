@@ -1069,6 +1069,7 @@ pub fn update_sign(pos: IVec3, lines: &[String; 4]) -> Result<Vec<u8>> {
 
 pub mod alpha;
 pub mod beta11;
+pub mod server;
 
 #[cfg(test)]
 mod tests;

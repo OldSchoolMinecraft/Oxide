@@ -465,15 +465,37 @@ pub enum WorldEvent {
         block: (u8, u8),
         data: std::sync::Arc<serde_json::Value>,
     },
+    /// The same, done by a guest in the player's world, whom it says by their entity: what
+    /// the mods answer with is done to them.
+    ByGuest { guest: i32, event: Box<WorldEvent> },
 }
 
 impl WorldEvent {
+    /// The name mods listen for it by.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ticked { .. } => "block_ticked",
+            Self::Broken { .. } => "block_broken",
+            Self::Used { .. } => "block_used",
+            Self::Placed { .. } => "block_placed",
+            Self::ItemUsed { .. } => "item_used",
+            Self::Arrived { .. } => "arrived",
+            Self::WorldTick { .. } => "world_tick",
+            Self::ChunkGenerated { .. } => "chunk_generated",
+            Self::TileLoaded { .. } => "tile_loaded",
+            Self::TileUnloaded { .. } => "tile_unloaded",
+            Self::TileRemoved { .. } => "tile_removed",
+            Self::ByGuest { event, .. } => event.name(),
+        }
+    }
+
     /// The mod the event is for alone, where it is one mod's own data.
     pub fn owner(&self) -> Option<&str> {
         match self {
             Self::TileLoaded { owner, .. }
             | Self::TileUnloaded { owner, .. }
             | Self::TileRemoved { owner, .. } => Some(owner),
+            Self::ByGuest { event, .. } => event.owner(),
             _ => None,
         }
     }

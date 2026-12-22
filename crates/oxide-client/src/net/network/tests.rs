@@ -1070,7 +1070,9 @@ fn packet_session() -> Result<PacketSession> {
         events,
         outgoing,
         stop: Arc::new(AtomicBool::new(false)),
-        socket,
+        socket: Socket::Tcp(socket),
+        peer: None,
+        dismissed: Arc::default(),
         threads: Vec::new(),
         version: protocol::Version::Beta173,
         address: String::new(),
@@ -3831,7 +3833,7 @@ fn spawn_player(session: &mut Session, id: i32, name: &str, now: Instant) -> Res
     )
 }
 
-fn built_in_emote(id: &str) -> Arc<crate::emote::Clip> {
+pub(crate) fn built_in_emote(id: &str) -> Arc<crate::emote::Clip> {
     crate::emote::Library::built_in()
         .find(id)
         .expect("built-in emote")
@@ -4771,9 +4773,33 @@ fn unchanged_local_world_is_not_shown_again() -> Result<()> {
     mark(&mut session);
     let world = session.local.as_mut().unwrap();
     world.entities.remove(&902);
-    world.gone.push((902, false));
+    world.gone.push((902, None));
     session.show_entities();
     assert!(!marked(&session) && session.entities.tracked.len() == 2);
+    // What a guest picks up flies to them, with nothing for the player here to be proud of,
+    // and what the player here does to them.
+    for (id, picker) in [(903, 77), (904, crate::local_world::HOST)] {
+        let world = session.local.as_mut().unwrap();
+        let stack = crate::inventory::ItemStack {
+            id: 334,
+            count: 1,
+            damage: 0,
+        };
+        let mut math = crate::biome::JavaRandom::new(4);
+        let leather = Entity::item(at, stack, None, 10, &mut math, 4);
+        world.entities.insert(id, leather);
+        session.show_entities();
+        let world = session.local.as_mut().unwrap();
+        world.entities.remove(&id);
+        world.gone.push((id, Some(picker)));
+        session.show_entities();
+        let flying = session.entities.pickups.last().unwrap();
+        assert_eq!(flying.collector, picker);
+        assert_eq!(
+            session.collected_leather,
+            picker == crate::local_world::HOST
+        );
+    }
     // A real frame with no tick due leaves them be as well.
     session.next_tick = Instant::now() + Duration::from_secs(60);
     session.poll()?;
@@ -4819,4 +4845,110 @@ fn a_liquid_the_server_settles_is_not_meshed_again() -> Result<()> {
     )?;
     assert_ne!(s.dirty.sections(&(0, 0)), 0);
     Ok(())
+}
+
+/// What a guest does to the player here, or to a chest both look into, between two frames
+/// reaches the session's own copy of the slots, and is not undone by it.
+#[test]
+fn a_guests_doings_reach_the_hosts_inventory() -> Result<()> {
+    use super::*;
+    use crate::inventory::{Inventory, ItemStack};
+    use crate::local_world::HOST;
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("oxide-host-slots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Slots", "173", 2, &AtomicBool::new(false))?;
+    world.entities.clear();
+    let ann = world.add_player("Ann", None);
+    let mut session = Session::singleplayer(world);
+    session.next_tick = Instant::now() + Duration::from_secs(60);
+    let stack = |id, count| ItemStack {
+        id,
+        count,
+        damage: 0,
+    };
+    let chest = session
+        .with_world(|session, world| {
+            // Ann is in the world, and there is a chest by the host.
+            for _ in 0..200 {
+                if !world.someone(ann).unwrap().waiting {
+                    break;
+                }
+                world.stream(Duration::from_millis(50)).unwrap();
+                world.tick().unwrap();
+            }
+            assert!(!world.someone(ann).unwrap().waiting);
+            let p = world.player.feet.floor().as_ivec3() + IVec3::new(1, 0, 1);
+            for (at, id) in [(p, crate::block::CHEST), (p + IVec3::Y, crate::block::AIR)] {
+                let order = crate::content::WorldOrder::SetBlock {
+                    at: at.to_array(),
+                    block: (id, 0),
+                };
+                world.order(order, &mut session.inventory);
+            }
+            p
+        })
+        .unwrap();
+    let hit = crate::targeting::BlockHit {
+        pos: chest,
+        face: 1,
+        state: (crate::block::CHEST, 0),
+        bounds: crate::geometry::BoundingBox::CUBE.offset(chest.as_dvec3()),
+        distance: 1.,
+    };
+    // Both have the chest open; the host puts diamonds in it, and Ann takes them.
+    session.inventory.slots[9] = Some(stack(264, 10));
+    session.with_local(|world, inventory| world.place(hit, inventory));
+    for slot in [27, 0] {
+        assert!(session.inventory.click_now(slot, 0, false));
+        session.send_inventory_clicks()?;
+    }
+    let mut hers = Inventory::default();
+    session.with_local(|world, _| {
+        world.as_player(ann, |w| {
+            w.place(hit, &mut hers);
+            w.click_window(&mut hers, |i| {
+                i.click(0, 0, false);
+                let w = i.window.as_ref().unwrap();
+                i.transaction(w.id, w.pending.unwrap(), true);
+            });
+        })
+    });
+    assert_eq!(hers.cursor, Some(stack(264, 10)));
+    // Before the next frame the host clicks where they were.
+    assert!(session.inventory.click_now(0, 0, false));
+    session.send_inventory_clicks()?;
+    assert_eq!(session.inventory.cursor, None);
+    session.close_window()?;
+    // Ann kills the host: all that was carried is on the ground, and only there.
+    session.inventory.slots[36] = Some(stack(264, 3));
+    session.with_local(|world, _| {
+        world.player.health = 1;
+        world.as_player(ann, |w| w.attack_entity(HOST, &mut Inventory::default()))
+    });
+    let dropped = session.with_local(|world, _| {
+        assert!(world.player.health <= 0);
+        let diamonds = |e: &&crate::world_entities::Entity| matches!(&e.kind, crate::world_entities::Kind::Item { stack, .. } if stack.id == 264);
+        world.entities.values().filter(diamonds).count()
+    });
+    assert_eq!(dropped, Some(1));
+    session.poll()?;
+    assert!(session.inventory.slots.iter().all(Option::is_none));
+    drop(session);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// Alone in a world there is no screen to get up from: Escape opens the menu and the sleeper
+/// sleeps on.
+#[test]
+fn nobody_is_woken_in_a_world_of_their_own() {
+    let (world, _, dir) = crate::local_world::tests::sky_floor("own-bed", 4, 173).unwrap();
+    let mut session = Session::singleplayer(world);
+    session.with_world(|_, world| world.player.sleeping = true);
+    session.wake().unwrap();
+    let asleep = session.with_world(|_, world| world.player.sleeping);
+    assert_eq!(asleep, Some(true));
+    drop(session);
+    let _ = std::fs::remove_dir_all(dir);
 }

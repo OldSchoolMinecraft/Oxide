@@ -28,6 +28,9 @@ use super::{
 };
 use crate::{ambient_particles::ModParticle, mesh::BlockModel};
 
+mod session;
+pub use session::MAX_SESSION_PACKS;
+
 /// The game's tick, which the `tick` event follows.
 const TICK: f64 = 0.05;
 /// A callback's own time, and the time all the mods' callbacks share in one update or frame.
@@ -90,6 +93,8 @@ pub enum Source {
     Local,
     /// The folder given with `--mod-dev`, loaded again whenever a file in it changes.
     Dev,
+    /// Sent by the player whose world this one is visiting, for as long as the visit lasts.
+    Session,
 }
 
 struct Slot {
@@ -139,6 +144,10 @@ pub type GamePictures = std::collections::HashMap<String, image::RgbaImage>;
 pub struct ModHost {
     /// `mods` in the data folder.
     root: PathBuf,
+    /// The visit to another player's world, while there is one.
+    session: Option<session::Visit>,
+    /// Which mods run must not change now, as other players run the same ones; and why.
+    frozen: Option<&'static str>,
     active: bool,
     slots: Vec<Slot>,
     view: Rc<RefCell<HostView>>,
@@ -264,6 +273,8 @@ impl ModHost {
     pub fn inactive() -> Self {
         Self {
             root: PathBuf::new(),
+            session: None,
+            frozen: None,
             active: false,
             slots: Vec::new(),
             view: Rc::default(),
@@ -389,6 +400,9 @@ impl ModHost {
     /// stopped and forgotten, and a pack that could not be read is read again; the mods
     /// already running are left as they are. True if the list changed.
     pub fn rescan(&mut self) -> bool {
+        if self.fixed().is_some() {
+            return false;
+        }
         self.guard(false, |host| {
             let found = host.local_packs();
             let gone: Vec<usize> = (0..host.slots.len())
@@ -488,11 +502,15 @@ impl ModHost {
     }
 
     fn open(path: &Path, source: Source) -> Slot {
+        Self::slot(path, source, Pack::open(path))
+    }
+
+    fn slot(path: &Path, source: Source, pack: anyhow::Result<Pack>) -> Slot {
         let fallback = path
             .file_stem()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (pack, status) = match Pack::open(path) {
+        let (pack, status) = match pack {
             Ok(pack) => (Some(pack), Status::Enabled),
             Err(error) => (None, Status::Rejected(format!("{error:#}"))),
         };
@@ -594,10 +612,16 @@ impl ModHost {
         self.slots.extend(rejected);
     }
 
-    fn storage_path(&self, id: &str) -> PathBuf {
+    /// A mod another player sent keeps what it stores apart: it neither reads nor writes over
+    /// what the player's own mod of that id has.
+    fn storage_path(&self, id: &str, source: Source) -> PathBuf {
+        let scope = match (&self.session, source) {
+            (Some(visit), Source::Session) => visit.scope(),
+            _ => "local",
+        };
         self.root
             .join("data")
-            .join("local")
+            .join(scope)
             .join(id)
             .join("storage.json")
     }
@@ -617,7 +641,8 @@ impl ModHost {
             self.console.push(Level::Error, &pack.manifest.id, &line);
             return;
         }
-        if self.choices.disabled(&pack.manifest.id) {
+        let source = self.slots[index].source;
+        if source != Source::Session && self.choices.disabled(&pack.manifest.id) {
             self.slots[index].status = Status::Disabled;
             return;
         }
@@ -625,7 +650,7 @@ impl ModHost {
             id: pack.manifest.id.clone(),
             name: pack.manifest.name.clone(),
             version: pack.manifest.version.to_string(),
-            storage: Storage::open(self.storage_path(&pack.manifest.id)),
+            storage: Storage::open(self.storage_path(&pack.manifest.id, source)),
             peers: self.peers.clone(),
             ..ModState::default()
         }));
@@ -1660,7 +1685,7 @@ impl ModHost {
 
     /// Loads the mod being developed again when a file of it has changed.
     fn reload_changed(&mut self) {
-        if self.last_scan.elapsed() < Duration::from_secs(1) {
+        if self.last_scan.elapsed() < Duration::from_secs(1) || self.fixed().is_some() {
             return;
         }
         self.last_scan = Instant::now();
@@ -1992,6 +2017,9 @@ impl ModHost {
     /// Switches a mod on or off, and remembers it.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<String, String> {
         let index = self.find(id)?;
+        if let Some(why) = self.fixed() {
+            return Err(why.into());
+        }
         self.guard(Err("Mods are off.".into()), |host| {
             let name = host.slots[index].name.clone();
             if let Status::Rejected(reason) = &host.slots[index].status {
@@ -2152,6 +2180,9 @@ impl ModHost {
                 }
                 (Some("enable"), Some(id), ..) => reply(self.set_enabled(id, true)),
                 (Some("disable"), Some(id), ..) => reply(self.set_enabled(id, false)),
+                (Some("reload"), ..) if self.fixed().is_some() => {
+                    reply(Err(self.fixed().unwrap_or_default().into()))
+                }
                 (Some("reload"), id, ..) => {
                     let found = match id {
                         Some(id) => self.find(id).map(|index| vec![index]),

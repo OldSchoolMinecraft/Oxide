@@ -12,9 +12,9 @@ impl Entity {
         let l = self.living().expect("a mob");
         let tame = l.flags & 4 != 0;
         if !l.has_attacked && l.path.is_none() && tame {
-            let owner = (l.owner == world.username())
-                .then(|| world.body(Target::Player))
-                .flatten();
+            let owner = world
+                .named(&l.owner)
+                .and_then(|id| world.body(Target::Player(id)));
             if let Some(body) = owner {
                 let distance = self.distance_to(&body);
                 if distance > 5. {
@@ -79,10 +79,11 @@ impl Entity {
     /// (tame) held by the player it watches, and starts shaking once out of the water.
     pub(super) fn wolf_living(&mut self, world: &impl Surroundings) {
         let grounded = self.motion.grounded;
-        let held = world.held().map(|s| s.id);
+        let watched = self.living().expect("a mob").watching;
+        let held = watched.and_then(|id| world.held(id)).map(|s| s.id);
         let l = self.living_mut();
         l.interested = false;
-        if l.watching && l.path.is_none() && l.flags & 2 == 0 {
+        if l.watching.is_some() && l.path.is_none() && l.flags & 2 == 0 {
             l.interested = if l.flags & 4 == 0 {
                 held == Some(352)
             } else {
@@ -265,16 +266,16 @@ impl Entity {
         self.yaw += wrap(yaw - self.yaw).clamp(-turn, turn);
     }
 
-    /// EntityMob.findPlayerToAttack: the player within 16 blocks in sight; EntitySpider's in the
+    /// EntityMob.findPlayerToAttack: the nearest player, within 16 blocks in sight; EntitySpider's in the
     /// dark, seen or not. Animals look for nobody.
     fn find_target(&self, world: &mut impl Surroundings) -> Option<Target> {
         let species = self.living().expect("a mob").species;
         // EntityWolf.findPlayerToAttack: an angry wolf, the player within 16, seen or not.
         if species == Species::Wolf {
             let l = self.living().expect("a mob");
-            let player = world.player()?;
+            let (id, player) = world.nearest_player(self.position)?;
             let near = (player - self.position).length_squared() < 256.;
-            return (l.flags & 2 != 0 && near).then_some(Target::Player);
+            return (l.flags & 2 != 0 && near).then_some(Target::Player(id));
         }
         if !species.monster() {
             return None;
@@ -286,15 +287,15 @@ impl Entity {
         if species == Species::Spider && self.brightness(world) >= 0.5 {
             return None;
         }
-        let player = world.prey()?;
+        let (id, player) = world.prey(self.position)?;
         if (player - self.position).length_squared() >= 256. {
             return None;
         }
         if species == Species::Spider {
-            return Some(Target::Player);
+            return Some(Target::Player(id));
         }
-        let body = world.body(Target::Player)?;
-        self.sees(&body, world).then_some(Target::Player)
+        let body = world.body(Target::Player(id))?;
+        self.sees(&body, world).then_some(Target::Player(id))
     }
 
     /// World.getPathToEntity: toward the target's feet, up to 16 blocks.
@@ -489,8 +490,8 @@ impl Entity {
         if world.difficulty() == 0 {
             self.dead = true;
         }
-        self.despawn(world.player());
-        let player = world.prey();
+        self.despawn(world);
+        let player = world.prey(self.position);
         let position = self.position;
         let l = self.living_mut();
         let d = l.waypoint - position;
@@ -525,8 +526,8 @@ impl Entity {
         if refresh {
             // World.getClosestPlayerToEntity within 100.
             l.target = player
-                .filter(|p| (*p - position).length_squared() < 10_000.)
-                .map(|_| Target::Player);
+                .filter(|(_, p)| (*p - position).length_squared() < 10_000.)
+                .map(|(id, _)| Target::Player(id));
             if l.target.is_some() {
                 l.aggro_cooldown = 20;
             }
@@ -816,24 +817,25 @@ impl Entity {
     /// EntityLiving.updatePlayerActionState: ageing and despawning, now and then turning to
     /// watch the player within 8 blocks for a while, otherwise turning idly.
     fn idle(&mut self, world: &mut impl Surroundings, in_liquid: bool) {
-        let player = world.player();
         let eyes = self.position.y + f64::from(self.eye_height());
         self.living_mut().age += 1;
-        self.despawn(player);
+        self.despawn(world);
         let position = self.position;
+        let nearest = world.nearest_player(position);
         let l = self.living_mut();
         l.strafe = 0.;
         l.forward = 0.;
         if l.rand.float() < 0.02 {
-            let near = player.filter(|p| (*p - position).length_squared() < 64.);
-            if near.is_some() {
-                l.watching = true;
+            let near = nearest.filter(|(_, p)| (*p - position).length_squared() < 64.);
+            if let Some((id, _)) = near {
+                l.watching = Some(id);
                 l.chase = 10 + l.rand.int(20) as i32;
             } else {
                 l.turning = (l.rand.float() - 0.5) * 20.;
             }
         }
-        if self.living().expect("a mob").watching {
+        if let Some(watched) = self.living().expect("a mob").watching {
+            let player = world.body(Target::Player(watched)).map(|b| b.position);
             if let Some(p) = player {
                 // faceEntity, toward the player's eyes (getEyeHeight 0.12 above posY).
                 let (dx, dz) = (p.x - self.position.x, p.z - self.position.z);
@@ -856,7 +858,7 @@ impl Entity {
             l.chase -= 1;
             let far = player.is_none_or(|p| (p - self.position).length_squared() > 64.);
             if chase <= 0 || far {
-                self.living_mut().watching = false;
+                self.living_mut().watching = None;
             }
         } else {
             let l = self.living_mut();

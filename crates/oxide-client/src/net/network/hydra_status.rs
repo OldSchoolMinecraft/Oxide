@@ -92,9 +92,9 @@ impl Session {
         pet_name: &str,
     ) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(connection) = &self.connection {
+        if let Some(hydra) = self.hydra_channel() {
             let has_pet = pet != crate::pet::Pet::None;
-            connection.hydra().set_status(crate::hydra::ClientStatus {
+            hydra.set_status(crate::hydra::ClientStatus {
                 classic_walk,
                 pet: pet.number(),
                 // Without a pet there is nothing young, and nothing to name.
@@ -122,14 +122,12 @@ impl Session {
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(connection) = &self.connection else {
+            let Some(hydra) = self.hydra_channel().cloned() else {
                 return;
             };
             let sender = &mut self.hydra_status.pet_sender;
             if let Some(told) = sender.due(pet, pose, feet, now)
-                && connection
-                    .hydra()
-                    .send(crate::hydra::channel::pet_state(told))
+                && hydra.send(crate::hydra::channel::pet_state(told))
             {
                 sender.sent(told, pet, now);
             }

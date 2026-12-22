@@ -209,9 +209,14 @@ impl Gui {
         } else if naming && self.name_focus {
             // GuiTextField.setMaxStringLength(32) on a world's name.
             32
+        } else if matches!(self.screen, Screen::HostGame | Screen::JoinFriend) {
+            self.friends_limit()
         } else {
             255
         };
+        if self.replaces_invite(text) {
+            self.select_all();
+        }
         self.remove_selection();
         let beta_only =
             naming || matches!(self.screen, Screen::Chat | Screen::Sleep | Screen::Sign);
@@ -225,6 +230,10 @@ impl Gui {
                 continue;
             }
             if self.screen == Screen::Username && !(c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            // No invite or address has a space in it; a pasted one may have been wrapped.
+            if matches!(self.screen, Screen::HostGame | Screen::JoinFriend) && c.is_whitespace() {
                 continue;
             }
             if self.field().encode_utf16().count() + c.len_utf16() <= limit {
@@ -290,6 +299,8 @@ impl Gui {
                 | Screen::Username
         ) {
             &mut self.input
+        } else if matches!(self.screen, Screen::HostGame | Screen::JoinFriend) {
+            self.friends_field()
         } else if self.screen == Screen::CreateWorld {
             if self.name_focus {
                 &mut self.world_name
@@ -452,6 +463,11 @@ impl Gui {
                 return None;
             }
         }
+        if self.screen.is_friends()
+            && let Some(action) = self.friends_press(p, w, h)
+        {
+            return Some(action);
+        }
         if self.screen == Screen::DirectConnect {
             self.focus(false);
         }
@@ -550,6 +566,7 @@ impl Gui {
                 self.stats.lists[self.stats.tab].drag(&l, p[1]);
             }
             Screen::Achievements => self.map.drag(p, w, h),
+            Screen::HostGame | Screen::ModConsent => self.friends_drag(p, w, h),
             _ => {}
         }
     }
@@ -560,6 +577,7 @@ impl Gui {
             list.release();
         }
         self.map.release();
+        self.friends_release();
     }
     /// The wheel scrolls the world and statistics lists (Beta's only dragged).
     pub fn wheel(&mut self, notches: f32, size: (u32, u32)) {
@@ -589,6 +607,7 @@ impl Gui {
                 let l = self.stats.layout(w, h);
                 self.stats.lists[self.stats.tab].wheel(&l, notches);
             }
+            Screen::HostGame | Screen::ModConsent => self.friends_wheel(notches, h),
             // The list of breeds goes three lines to the notch, as chat does.
             Screen::Dogs if notches != 0. => {
                 let lines = (notches.abs() * 3.).ceil() as i32;

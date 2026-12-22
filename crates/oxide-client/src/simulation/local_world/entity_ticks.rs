@@ -5,7 +5,7 @@ use super::*;
 
 impl LocalWorld {
     /// World.entityJoinedWorld: an entity joins only in a loaded chunk.
-    pub(super) fn add_entity(&mut self, entity: Entity) -> Option<i32> {
+    pub(crate) fn add_entity(&mut self, entity: Entity) -> Option<i32> {
         let loaded = self
             .terrain
             .chunks
@@ -55,15 +55,25 @@ impl LocalWorld {
                 .collect(),
         );
         let mut cursor = i32::MIN;
-        let mut player = false;
+        // The players in the order they joined, each by its ID as well.
+        let mut updated = (i32::MIN, i32::MIN);
         loop {
             let next = self.entities.range(cursor..).next().map(|(&id, _)| id);
-            if !player && next.is_none_or(|id| id >= self.player_order) {
+            let player = self
+                .players()
+                .map(|p| (p.order, p.id))
+                .filter(|&turn| turn > updated)
+                .min();
+            if let Some(turn) = player
+                && next.is_none_or(|id| id >= turn.0)
+            {
                 // Its pickups may take the entity that was next.
-                player = true;
-                if !self.rides(Target::Player) {
-                    self.update_player();
-                }
+                updated = turn;
+                self.as_player(turn.1, |w| {
+                    if !w.rides(w.me()) {
+                        w.update_player();
+                    }
+                });
                 continue;
             }
             let Some(id) = next else {
@@ -81,7 +91,7 @@ impl LocalWorld {
     /// or carries something else, which leaves both on their own.
     fn rides(&mut self, who: Target) -> bool {
         let riding = match who {
-            Target::Player => self.vehicle,
+            Target::Player(id) => self.someone(id).and_then(|p| p.vehicle),
             Target::Entity(id) => self.entities[&id].riding,
         };
         let Some(v) = riding else {
@@ -100,7 +110,9 @@ impl LocalWorld {
     /// The rider's Entity.ridingEntity cleared.
     pub(super) fn unseat(&mut self, who: Target) {
         match who {
-            Target::Player => self.vehicle = None,
+            Target::Player(id) => {
+                self.as_player(id, |w| w.vehicle = None);
+            }
             Target::Entity(id) => {
                 if let Some(e) = self.entities.get_mut(&id) {
                     e.riding = None;
@@ -121,9 +133,10 @@ impl LocalWorld {
             at += DVec3::new(yaw.cos() * 0.4, 0., yaw.sin() * 0.4);
         }
         match who {
-            Target::Player => {
+            Target::Player(id) => {
                 let y_offset = f64::from(1.62_f32);
-                self.player.feet = at + DVec3::Y * (f64::from(1.62_f32 - 0.5) - y_offset);
+                let feet = at + DVec3::Y * (f64::from(1.62_f32 - 0.5) - y_offset);
+                self.as_player(id, |w| w.player.feet = feet);
             }
             Target::Entity(id) => {
                 if let Some(e) = self.entities.get_mut(&id) {
@@ -139,7 +152,9 @@ impl LocalWorld {
             return;
         };
         let on = match rider {
-            Target::Player => self.vehicle == Some(id) && self.life.death_time <= 20,
+            Target::Player(p) => self
+                .someone_present(p)
+                .is_some_and(|p| p.vehicle == Some(id) && !p.gone()),
             Target::Entity(r) => self
                 .entities
                 .get(&r)
@@ -151,7 +166,9 @@ impl LocalWorld {
             return;
         }
         match rider {
-            Target::Player => self.update_player(),
+            Target::Player(p) => {
+                self.as_player(p, Self::update_player);
+            }
             Target::Entity(r) => self.update_entity(r),
         }
     }
@@ -161,7 +178,7 @@ impl LocalWorld {
     fn loaded_around(&mut self, p: IVec3) -> bool {
         let around = IVec3::new(32, 0, 32);
         let area = (chunk_of(p - around), chunk_of(p + around));
-        if !simulated(self.centre, area.0) || !simulated(self.centre, area.1) {
+        if !self.simulated(area.0) || !self.simulated(area.1) {
             return false;
         }
         if self.loaded_areas.contains(&area) {
@@ -237,10 +254,11 @@ impl LocalWorld {
         }
         if dead {
             let gone = self.entities.remove(&id);
-            self.gone.push((id, false));
+            self.gone.push((id, None));
             // EntityPlayer.fishEntity keeps a hook that went by itself.
-            if self.hook == Some(id) {
-                self.hook_left = gone;
+            let angler = self.players().find(|p| p.hook == Some(id)).map(|p| p.id);
+            if let Some(angler) = angler {
+                self.as_player(angler, |w| w.hook_left = gone);
             }
         }
     }
@@ -361,20 +379,20 @@ impl LocalWorld {
             self.entities.get_mut(&id)?.dead = true;
         } else {
             self.entities.remove(&from);
-            self.gone.push((from, false));
+            self.gone.push((from, None));
         }
         Some(from)
     }
 
-    /// World.spawnParticle: RenderGlobal shows it within 16 blocks of the player's eyes.
+    /// World.spawnParticle: RenderGlobal shows it within 16 blocks of a player's eyes.
     pub(super) fn particle(
         &mut self,
         kind: crate::ambient_particles::Spawned,
         at: DVec3,
         velocity: DVec3,
     ) {
-        let eyes = self.eyes();
-        if at.distance_squared(eyes) <= 16. * 16. && self.particles.len() < 4000 {
+        let near = |p: Someone| at.distance_squared(p.eyes()) <= 16. * 16.;
+        if self.particles.len() < 4000 && self.present().any(near) {
             self.particles.push((kind, at, velocity));
         }
     }
@@ -508,13 +526,19 @@ impl LocalWorld {
             total += push;
         }
         self.touching = touching;
-        if self.life.death_time <= 20
-            && self.vehicle != Some(id)
-            && self.player_box().intersects(reach)
-        {
-            let push = collision_push(position, self.player.feet);
-            self.push -= push;
-            total += push;
+        let mut last = i32::MIN;
+        while let Some(player) = self.next_present(last, |p| {
+            !p.gone() && p.vehicle != Some(id) && p.bounds().intersects(reach)
+        }) {
+            last = player;
+            self.as_player(player, |w| {
+                let push = collision_push(position, w.player.feet);
+                // A guest's own client finds this push itself.
+                if player == HOST {
+                    w.push -= push;
+                }
+                total += push;
+            });
         }
         if let Some(mob) = self.entities.get_mut(&id) {
             mob.motion.velocity += total;
@@ -553,7 +577,7 @@ impl LocalWorld {
     /// Entity.onStruckByLightning for everything in a bolt's box: hurt by 5 as fire (not what
     /// fire can't hurt) and set burning, unless it was already. EntityPig: a zombie pigman in
     /// its place instead; EntityCreeper: powered as well.
-    fn strike_entities(&mut self, at: DVec3) {
+    pub(super) fn strike_entities(&mut self, at: DVec3) {
         use crate::world_mobs::{Species, new_mob};
         let bb = BoundingBox {
             min: at - DVec3::splat(3.),
@@ -601,19 +625,23 @@ impl LocalWorld {
             }
             self.entities.insert(id, entity);
         }
-        if self.player_box().intersects(bb) {
-            self.attack_by(None, 5, false);
-            self.player.fire += 1;
-            if self.player.fire == 0 {
-                self.player.fire = 300;
-            }
+        let mut last = i32::MIN;
+        while let Some(player) = self.next_present(last, |p| p.bounds().intersects(bb)) {
+            last = player;
+            self.as_player(player, |w| {
+                w.attack_by(None, 5, false);
+                w.player.fire += 1;
+                if w.player.fire == 0 {
+                    w.player.fire = 300;
+                }
+            });
         }
     }
 
     /// Entity.getLookVec of the player or an entity.
     pub(super) fn look_of(&self, who: Target) -> Option<DVec3> {
         let (yaw, pitch) = match who {
-            Target::Player => (self.player.yaw, self.player.pitch),
+            Target::Player(id) => self.someone(id).map(|p| (p.data.yaw, p.data.pitch))?,
             Target::Entity(id) => self.entities.get(&id).map(|e| (e.yaw, e.pitch))?,
         };
         Some(crate::world_mobs::look(yaw, pitch))
@@ -717,15 +745,16 @@ impl LocalWorld {
                 self.entities.insert(id, entity);
             }
         }
-        let body = self.player_box();
-        let eyes = self.eyes();
-        if self.life.death_time <= 20
-            && touches(body)
-            && let Some((damage, push)) = blast(&self.terrain, eyes, body)
-        {
-            // Only a creeper passes itself as the exploder: an EntityMob.
-            self.attack_by(by, damage, by.is_some());
-            self.push += push;
+        let mut last = i32::MIN;
+        while let Some(player) = self.next_present(last, |p| !p.gone() && touches(p.bounds())) {
+            last = player;
+            self.as_player(player, |w| {
+                if let Some((damage, push)) = blast(&w.terrain, w.eyes(), w.player_box()) {
+                    // Only a creeper passes itself as the exploder: an EntityMob.
+                    w.attack_by(by, damage, by.is_some());
+                    w.push += push;
+                }
+            });
         }
         let pitch = (1. + (self.random.float() - self.random.float()) * 0.2) * 0.7;
         self.sound(crate::sound_rules::Sound::new(

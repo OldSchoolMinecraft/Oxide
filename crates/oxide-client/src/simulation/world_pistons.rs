@@ -126,8 +126,10 @@ impl<L: Level> Blocks<'_, L> {
                 self.set_meta_notify(p, facing | 8);
                 let pitch = self.world_random.float() * 0.25 + 0.6;
                 self.piston_sound(p, "tile.piston.out", pitch);
+                self.level.piston_told(p, 0, facing);
             }
         } else {
+            self.level.piston_told(p, 1, facing);
             self.finish_piston(head);
             self.start_moving(p, Piston::new(id, facing, facing, false, true));
             let mut at = p;

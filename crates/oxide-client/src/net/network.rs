@@ -9,7 +9,7 @@ use std::{
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     io::{BufReader, Write},
-    net::{Shutdown, TcpStream, ToSocketAddrs},
+    net::{TcpStream, ToSocketAddrs},
     sync::Arc,
 };
 use web_time::{Duration, Instant};
@@ -25,6 +25,9 @@ use crate::{
     terrain::{Terrain, dirty_block, dirty_chunk},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::socket::Socket;
+
 #[cfg(target_arch = "wasm32")]
 mod websocket;
 
@@ -37,7 +40,13 @@ pub struct Connection {
     #[cfg(not(target_arch = "wasm32"))]
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
-    socket: TcpStream,
+    socket: Socket,
+    /// The connection to a friend's game, in place of a server's address.
+    #[cfg(not(target_arch = "wasm32"))]
+    peer: Option<oxide_p2p::Peer>,
+    /// The server ended the game with a word of its own (Packet255Kick).
+    #[cfg(not(target_arch = "wasm32"))]
+    dismissed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     threads: Vec<thread::JoinHandle<()>>,
     /// The Hydra Protocol side channel, once the server offers one.
@@ -64,16 +73,22 @@ fn send_until_stopped<T>(sender: &SyncSender<T>, mut value: T, stop: &AtomicBool
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn check_username(username: &str) -> Result<()> {
+    ensure!(
+        !username.is_empty()
+            && username.len() <= 16
+            && username
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+        "Use a Beta username of 1 to 16 ASCII letters, numbers, or underscores"
+    );
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Connection {
     fn connect(address: &str, username: &str, version: protocol::Version) -> Result<Self> {
-        ensure!(
-            !username.is_empty()
-                && username.len() <= 16
-                && username
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-            "Use a Beta username of 1 to 16 ASCII letters, numbers, or underscores"
-        );
+        check_username(username)?;
         let addresses = address
             .to_socket_addrs()
             .context("Use --server host:port")?;
@@ -93,10 +108,48 @@ impl Connection {
             None => format!("Cannot connect to {address}"),
         })?;
         socket.set_nodelay(true)?;
-        socket.set_read_timeout(Some(Duration::from_secs(30)))?;
         socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+        Self::start(Socket::Tcp(socket), address, username, version, None, 64)
+    }
+
+    /// The game's connection to a friend's world, on the streams its door opened: `game` for
+    /// Beta's protocol and `hydra` for the Hydra channel, which needs no offer here.
+    fn to_friend(
+        peer: oxide_p2p::Peer,
+        game: oxide_p2p::Stream,
+        hydra: oxide_p2p::Stream,
+        username: &str,
+    ) -> Result<Self> {
+        check_username(username)?;
+        // The peer notices a connection that is gone; a slow one may take its time.
+        game.set_write_timeout(Some(Duration::from_secs(30)))?;
+        let connection = Self::start(
+            Socket::Friend(game),
+            crate::p2p::LABEL,
+            username,
+            protocol::Version::Beta173,
+            Some(peer.clone()),
+            // The peer's own patience runs out long before this many wait, so a link that
+            // stalls for a moment never costs the player an action.
+            2048,
+        )?;
+        connection.hydra.open_on(hydra, peer)?;
+        Ok(connection)
+    }
+
+    fn start(
+        socket: Socket,
+        address: &str,
+        username: &str,
+        version: protocol::Version,
+        peer: Option<oxide_p2p::Peer>,
+        queue: usize,
+    ) -> Result<Self> {
+        socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let friend = peer.is_some();
         let stop = Arc::new(AtomicBool::new(false));
-        let (outgoing, commands) = mpsc::sync_channel::<Vec<u8>>(64);
+        let dismissed = Arc::new(AtomicBool::new(false));
+        let (outgoing, commands) = mpsc::sync_channel::<Vec<u8>>(queue);
         let (events_sender, events) = mpsc::sync_channel(128);
         let mut writer = socket.try_clone()?;
         let writer_stop = stop.clone();
@@ -110,6 +163,8 @@ impl Connection {
             username: username.to_owned(),
             stop: stop.clone(),
             socket,
+            peer,
+            dismissed: dismissed.clone(),
             threads: Vec::new(),
             hydra: crate::hydra::HydraChannel::default(),
         };
@@ -124,12 +179,17 @@ impl Connection {
                                 // Nothing to write: the connection is closing.
                                 Ok(bytes) if bytes.is_empty() => break,
                                 Ok(bytes) => {
-                                    if let Err(error) = writer.write_all(&bytes) {
+                                    let Err(error) = writer.write_all(&bytes) else {
+                                        continue;
+                                    };
+                                    // A friend's last word may still be on its way in, and
+                                    // the reader has it or the reason there is none.
+                                    if !friend {
                                         let _ = writer_events.try_send(Packet::Disconnect(
                                             format!("Network write failed: {error}"),
                                         ));
                                         writer_stop.store(true, Ordering::Relaxed);
-                                        let _ = writer.shutdown(Shutdown::Both);
+                                        writer.close();
                                         break;
                                     }
                                 }
@@ -153,7 +213,7 @@ impl Connection {
             let mut socket=BufReader::new(reader_socket);
             let result=(||->Result<()> {
                 let mut head=Vec::new();
-                if version==protocol::Version::Beta173 {
+                if version==protocol::Version::Beta173 && !friend {
                     // An Alpha server misreads Beta's handshake: it drops the connection, or
                     // answers with Alpha's strings.
                     let mut bytes=[0; 4];
@@ -164,7 +224,7 @@ impl Connection {
                         }
                         _ => {
                             reader_stop.store(true,Ordering::Relaxed);
-                            let _=socket.get_ref().shutdown(Shutdown::Both);
+                            socket.get_ref().close();
                             let _=events_sender.try_send(Packet::Retry(protocol::Version::Alpha126));
                             return Ok(());
                         }
@@ -201,7 +261,10 @@ impl Connection {
                         // A Hydra server answers our login's dimension marker, possibly before
                         // its own Packet1Login. A bad offer never costs the game connection.
                         Packet::EstablishChannel{host,port,protocol_version,token}=>{
-                            let offer=if login_sent {
+                            let offer=if friend {
+                                // A friend's game has no other address to send anybody to.
+                                Err(anyhow::anyhow!("a friend's world has its own channel"))
+                            } else if login_sent {
                                 reader_hydra.establish(&host,port,protocol_version,&token)
                             } else {
                                 Err(anyhow::anyhow!("offered before our login"))
@@ -217,7 +280,10 @@ impl Connection {
                             return Ok(());
                         },
                         // GuiConnectFailed shows the server's reason as it came.
-                        Packet::Disconnect(reason)=>bail!("{reason}"),
+                        Packet::Disconnect(reason)=>{
+                            dismissed.store(true,Ordering::Relaxed);
+                            bail!("{reason}")
+                        },
                         packet=>{
                             ensure!(logged_in,"World data arrived before login");
                             send_until_stopped(&events_sender, packet, &reader_stop)?;
@@ -230,7 +296,7 @@ impl Connection {
                 let _=send_until_stopped(&events_sender, Packet::Disconnect(format!("{error:#}")), &reader_stop);
             }
             reader_stop.store(true,Ordering::Relaxed);
-            let _=socket.get_ref().shutdown(Shutdown::Both);
+            socket.get_ref().close();
         })?);
         Ok(connection)
     }
@@ -259,7 +325,62 @@ impl Connection {
 impl Session {
     /// The server's Hydra channel, while there is a connection to have one.
     pub fn hydra_channel(&self) -> Option<&crate::hydra::HydraChannel> {
-        self.connection.as_ref().map(Connection::hydra)
+        self.connection
+            .as_ref()
+            .map(Connection::hydra)
+            .or_else(|| self.hosting.as_ref().map(|hosting| hosting.hydra()))
+    }
+
+    /// The connection to the friend whose world this is.
+    pub fn friend(&self) -> Option<&oxide_p2p::Peer> {
+        self.connection.as_ref()?.peer.as_ref()
+    }
+
+    /// A friend's world was lost on the way, with nobody having ended the game: it is worth
+    /// going back.
+    pub fn lost_friend(&self) -> bool {
+        self.friend_lost
+    }
+
+    /// The connection ended, by what it says itself because of `reason`. A friend's game may
+    /// have said why.
+    pub(super) fn ended(&mut self, reason: String) {
+        let connection = self.connection.take();
+        let friend = connection
+            .as_ref()
+            .and_then(|connection| Some((connection, connection.peer.as_ref()?)));
+        self.disconnected = Some(match friend {
+            Some((connection, peer)) if !connection.dismissed.load(Ordering::Relaxed) => {
+                let closed = peer.closed();
+                self.friend_lost = crate::p2p::lost(closed.as_deref());
+                closed.unwrap_or_else(|| "The connection was lost".into())
+            }
+            _ => reason,
+        });
+    }
+
+    /// Joins a friend's world on the streams its door opened, as `join_cancellable` does a
+    /// server.
+    pub fn join_friend(
+        peer: oxide_p2p::Peer,
+        game: oxide_p2p::Stream,
+        hydra: oxide_p2p::Stream,
+        username: &str,
+        cancel: &AtomicBool,
+        stage: &AtomicU8,
+    ) -> Result<Self> {
+        let connection = Connection::to_friend(peer, game, hydra, username)?;
+        let mut session = Self::from_connection(connection);
+        session.speak(protocol::Version::Beta173);
+        stage.store(1, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            ensure!(!cancel.load(Ordering::Relaxed), "Connection cancelled");
+            if session.joined(stage, deadline)? {
+                return Ok(session);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// What the server's voice chat is for this player: `None` until its channel says, and
@@ -297,7 +418,7 @@ impl Drop for Connection {
         }
         self.stop.store(true, Ordering::Relaxed);
         self.hydra.close();
-        let _ = self.socket.shutdown(Shutdown::Both);
+        self.socket.close();
         let _ = self.outgoing.try_send(Vec::new());
         for handle in self.threads.drain(..) {
             let _ = handle.join();
@@ -491,6 +612,9 @@ pub struct Session {
     look: (f32, f32),
     pub dirty: crate::terrain::Dirty,
     pub disconnected: Option<String>,
+    /// It was the connection to a friend's world, lost on the way (`lost_friend`).
+    #[cfg(not(target_arch = "wasm32"))]
+    friend_lost: bool,
     pub spawn: Option<Pose>,
     last_region: Instant,
     last_position: Instant,
@@ -501,6 +625,9 @@ pub struct Session {
     /// What the server's voice chat is for this player, once its channel said (VOICE_CONFIG).
     #[cfg(not(target_arch = "wasm32"))]
     hydra_voice: Option<crate::hydra::VoiceConfig>,
+    /// This player's own world is open to friends.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) hosting: Option<Box<crate::p2p::server::Server>>,
 }
 
 impl Session {
@@ -821,6 +948,10 @@ impl Session {
             hydra_status: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hydra_voice: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            hosting: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            friend_lost: false,
         }
     }
 
@@ -864,8 +995,23 @@ impl Session {
         self.version
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn ended(&mut self, reason: String) {
+        self.connection = None;
+        self.disconnected = Some(reason);
+    }
+
     /// A chat line or command, in the server's own string encoding.
-    pub fn say(&self, message: &str) -> Result<()> {
+    pub fn say(&mut self, message: &str) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(server) = &mut self.hosting {
+            // As much as a guest can say, and on one line as theirs is.
+            let line = crate::p2p::plain(message, 100);
+            if !line.is_empty() {
+                server.say(&line);
+            }
+            return Ok(());
+        }
         self.send(match self.version {
             protocol::Version::Beta173 => protocol::chat(message)?,
             _ => protocol::alpha::chat(message)?,
@@ -1094,6 +1240,17 @@ impl Session {
         Ok(())
     }
     pub fn wake(&mut self) -> Result<()> {
+        if self.local.is_some() {
+            // Alone nobody waits for the sleeper, and there is no screen to get up from.
+            if self.is_shared() {
+                self.with_world(|_, world| {
+                    if world.player.sleeping {
+                        world.wake(true, false);
+                    }
+                });
+            }
+            return Ok(());
+        }
         if self.sleeping.is_some()
             && let Some(id) = self.entities.own_id
         {
@@ -1309,7 +1466,11 @@ impl Session {
         Ok(())
     }
 
-    pub fn swing_arm(&self) -> Result<()> {
+    pub fn swing_arm(&mut self) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(server) = &mut self.hosting {
+            server.swing();
+        }
         if let (Some(connection), Some(entity)) = (&self.connection, self.entities.own_id) {
             connection
                 .outgoing
@@ -1347,6 +1508,8 @@ fn run_local_tick_batch(
 
 mod alpha;
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod hosting;
 mod hydra_status;
 pub use hydra_status::PlayerList;
 mod local;
@@ -1355,4 +1518,4 @@ mod remote_emotes;
 mod remote_placement;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

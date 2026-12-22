@@ -237,3 +237,49 @@ fn java_world_chunks_round_trip() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn guests_have_files_of_their_own() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-guests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    create(&dir, "Guests", 173)?;
+    let mut save = Save::open(&dir)?;
+    assert!(save.load_guest("ab12")?.is_none());
+    let mut player = Save::new_player(DVec3::new(10.5, 70., -3.25));
+    player.health = 13;
+    player.dimension = -1;
+    player.spawn_bed = Some(IVec3::new(4, 65, 9));
+    player.slots[6] = Some(ItemStack {
+        id: 311,
+        count: 1,
+        damage: 40,
+    });
+    save.save_guest("ab12", &player)?;
+    player.health = 9;
+    save.save_guest("ab12", &player)?;
+    let read = save.load_guest("ab12")?.expect("saved");
+    assert_eq!((read.health, read.dimension), (9, -1));
+    assert!((read.feet - player.feet).length() < 1e-9);
+    assert_eq!(
+        (read.spawn_bed, read.slots),
+        (player.spawn_bed, player.slots)
+    );
+    // Neither beside it nor in level.dat is anything left of it.
+    let names: Vec<_> = std::fs::read_dir(dir.join("players"))?
+        .map(|entry| Ok(entry?.file_name().into_string().unwrap_or_default()))
+        .collect::<Result<_>>()?;
+    assert_eq!(names, ["ab12.dat"]);
+    assert!(save.load_player()?.is_none());
+    for bad in ["", "..", "../level", "ab/12", "AG", "ab12.dat", "\u{e9}"] {
+        assert!(save.load_guest(bad).is_err() && save.save_guest(bad, &player).is_err());
+    }
+    // A damaged file is an error, not a new player to write over it.
+    std::fs::write(dir.join("players/cd.dat"), b"nothing")?;
+    assert!(save.load_guest("cd").is_err());
+    // The world opened elsewhere since: nothing is written over it.
+    std::fs::write(dir.join("session.lock"), [0; 8])?;
+    assert!(save.save_guest("ab12", &player).is_err());
+    drop(save);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

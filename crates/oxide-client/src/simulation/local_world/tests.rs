@@ -288,7 +288,7 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
     for _ in 0..12 {
         world.tick()?;
     }
-    assert!(world.gone.contains(&(item, true)));
+    assert!(world.gone.contains(&(item, Some(1))));
     let held = |w: &LocalWorld| {
         w.player
             .slots
@@ -952,7 +952,7 @@ fn monsters_fight_and_leave_in_peaceful() -> Result<()> {
     assert!(knocked);
     assert_eq!(
         world.entities[&zombie].living().unwrap().target,
-        Some(Target::Player)
+        Some(Target::Player(1))
     );
     // A skeleton shoots from a distance; its arrow flies and hurts or sticks.
     monsters(&mut world);
@@ -1727,7 +1727,7 @@ fn ghasts_spit_and_pigmen_anger() -> Result<()> {
         assert!((400..800).contains(&anger(&world, id)));
         assert_eq!(
             world.entities[&id].living().unwrap().target,
-            Some(Target::Player)
+            Some(Target::Player(1))
         );
     }
     assert_eq!(anger(&world, far), 0);
@@ -2183,7 +2183,7 @@ fn wolves_tame_and_turn_hostile() -> Result<()> {
     for wolf in [wild, other] {
         let l = world.entities[&wolf].living().unwrap();
         assert_eq!(l.flags & 2, 2);
-        assert_eq!(l.target, Some(Target::Player));
+        assert_eq!(l.target, Some(Target::Player(1)));
     }
     // The player's own wolf joins in (EntityPlayer.alertWolves).
     assert_eq!(
@@ -2365,7 +2365,7 @@ fn nearby_drops_merge() -> Result<()> {
     counts.sort();
     assert_eq!(counts, [(3, 2), (4, 8), (4, 60), (269, 1), (269, 1)]);
     // The merged ones went from the session's view as plain removals, not pickups.
-    assert!(world.gone.iter().all(|&(_, picked)| !picked));
+    assert!(world.gone.iter().all(|(_, picked)| picked.is_none()));
     drop(world);
     std::fs::remove_dir_all(dir)?;
     Ok(())
@@ -2771,11 +2771,11 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
         }
         world.update_entities();
     }
-    assert_eq!(hunted(&world), Some(Target::Player));
+    assert_eq!(hunted(&world), Some(Target::Player(1)));
     world.set_creative(true);
     // In Creative nothing hunts the player: the zombie forgets it and finds nobody.
-    assert!(Surroundings::player(&world).is_some());
-    assert!(Surroundings::prey(&world).is_none());
+    assert!(Surroundings::nearest_player(&world, beside).is_some());
+    assert!(Surroundings::prey(&world, beside).is_none());
     world.entities.get_mut(&zombie).unwrap().living_mut().target = None;
     let health = world.player.health;
     for _ in 0..60 {
@@ -3054,7 +3054,7 @@ fn chunks_wait_for_a_light_backlog() -> Result<()> {
 /// A new world with a lit stone floor up in the sky, `radius` blocks out from the player
 /// standing at its middle, and nothing else on it. `clock` seeds its randoms, so two worlds
 /// opened with the same one go the same way. Returns the floor's middle block and the folder.
-fn sky_floor(
+pub(crate) fn sky_floor(
     tag: &str,
     radius: i32,
     clock: i64,
@@ -3154,10 +3154,10 @@ fn stuck_arrows_wait_where_they_are() -> Result<()> {
     }
     world.tick()?;
     assert!(world.entities.contains_key(&id));
-    assert!(!world.gone.contains(&(id, false)));
+    assert!(!world.gone.contains(&(id, None)));
     world.tick()?;
     assert!(!world.entities.contains_key(&id));
-    assert!(world.gone.contains(&(id, false)));
+    assert!(world.gone.contains(&(id, None)));
     drop(world);
     std::fs::remove_dir_all(dir)?;
     Ok(())
@@ -4175,10 +4175,7 @@ fn a_lent_world_is_changed_at_once() -> Result<()> {
     let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3() + IVec3::new(3, 2, 0);
-    let mut live = Live {
-        world: &mut world,
-        inventory: &mut inventory,
-    };
+    let mut live = Live::new(&mut world, &mut inventory);
     let _lent = mod_live::lend(&mut live);
     let cobble = ItemStack {
         id: 4,
@@ -4651,10 +4648,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     let turn = |world: &mut LocalWorld, host: &mut ModHost, inventory: &mut Inventory| {
         host.world_events(std::mem::take(&mut world.mod_events));
         {
-            let mut live = Live {
-                world: &mut *world,
-                inventory: &mut *inventory,
-            };
+            let mut live = Live::new(world, inventory);
             let _lent = crate::modding::mod_live::lend(&mut live);
             host.advance(view.clone(), false, Vec::new(), &[], 0.05);
         }

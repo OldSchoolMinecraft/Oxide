@@ -610,6 +610,12 @@ pub struct Settings {
     pub voice_indicator: u8,
     /// Each other player's voice as this player has set it, by their name in lower case.
     pub voice_players: BTreeMap<String, VoicePlayer>,
+    /// Playing with friends without a server: the relay to host through, as host or
+    /// host:port (empty for none); whether the players' games may connect directly, which
+    /// shows them each other's IP address; and whether the warning about that has been read.
+    pub p2p_relay: String,
+    pub p2p_direct: bool,
+    pub p2p_warned: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The name last typed where the game asked for one, to offer it again; empty for none. A
@@ -819,6 +825,9 @@ impl Default for Settings {
             voice_quality: 1,
             voice_indicator: 1,
             voice_players: BTreeMap::new(),
+            p2p_relay: String::new(),
+            p2p_direct: true,
+            p2p_warned: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             username: String::new(),
@@ -1802,6 +1811,14 @@ impl Settings {
         if let Some(v) = values.get("voice_players") {
             s.voice_players = voice_players_from_json(v);
         }
+        if let Some(v) = values
+            .get("p2p_relay")
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+        {
+            s.p2p_relay = relay_text(&v);
+        }
+        boolean!(p2p_direct, "p2p_direct");
+        boolean!(p2p_warned, "p2p_warned");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -2067,7 +2084,9 @@ impl Settings {
             voice_volume,
             voice_mic_muted,
             voice_quality,
-            voice_indicator
+            voice_indicator,
+            p2p_direct,
+            p2p_warned
         );
         values.insert(
             "voice_input".into(),
@@ -2076,6 +2095,10 @@ impl Settings {
         values.insert(
             "voice_output".into(),
             serde_json::to_string(&self.voice_output)?,
+        );
+        values.insert(
+            "p2p_relay".into(),
+            serde_json::to_string(&relay_text(&self.p2p_relay))?,
         );
         values.insert(
             "voice_players".into(),
@@ -2158,6 +2181,15 @@ impl Settings {
         crate::fs::write(&tmp, text).context("Writing options")?;
         crate::fs::rename(tmp, path).context("Saving options")
     }
+}
+/// The longest relay address kept, in letters.
+pub const RELAY_LENGTH: usize = 120;
+/// A relay's address as it is kept: without what no address has in it, and not too long.
+pub fn relay_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .take(RELAY_LENGTH)
+        .collect()
 }
 /// The voice players as a JSON object on one line: `{"name":{"muted":true,"volume":80}}`.
 fn voice_players_to_json(players: &BTreeMap<String, VoicePlayer>) -> String {

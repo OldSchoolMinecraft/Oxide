@@ -270,7 +270,7 @@ impl LocalWorld {
         self.attack_unstoppably(
             Some(Attacker {
                 at,
-                who: Some(Target::Player),
+                who: Some(self.me()),
             }),
             amount,
         );

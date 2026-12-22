@@ -237,3 +237,37 @@ fn farmland_wets_and_dries() {
     assert_eq!(w.id(dry), block::DIRT);
     assert_eq!((w.id(wet), w.meta(wet)), (block::FARMLAND, 7));
 }
+
+#[test]
+fn chunks_near_two_players_tick_once() {
+    with_stack(|| {
+        let generator = Generator::new(1);
+        let run = |others: &[ChunkKey]| {
+            let mut area = Area::new(&generator);
+            // Near the first player, near both, and only near one 15 chunks away.
+            for key in [(0, 0), (7, 0), (15, 0)] {
+                area.load(key);
+            }
+            let mut w = Blocks::new(&mut area, JavaRandom::new(0), JavaRandom::new(7));
+            let (mut lcg, mut cave) = (3, 100);
+            w.random_ticks(
+                ((0, 0), others),
+                &mut lcg,
+                false,
+                &mut JavaRandom::new(1),
+                &mut cave,
+                &[],
+            );
+            (lcg, w.world_random.long(), cave)
+        };
+        let alone = run(&[]);
+        assert_eq!(alone.2, 99);
+        // Beside the first there is nothing more to tick; further out there is one chunk,
+        // however many are near it, and the sound's wait still runs down once.
+        assert_eq!(run(&[(0, 0), (1, 0)]), alone);
+        let apart = run(&[(15, 0)]);
+        assert_ne!(apart, alone);
+        assert_eq!(run(&[(15, 0), (16, 0), (0, 0)]), apart);
+        assert_eq!(apart.2, 99);
+    });
+}

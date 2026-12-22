@@ -83,6 +83,12 @@ impl Nibbles {
     pub(crate) fn get(&self, index: usize) -> u8 {
         (self.inner[index / 2] >> ((index % 2) * 4)) & 15
     }
+    /// Whether the values of an even range are the same in both.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn same(&self, other: &Self, range: std::ops::Range<usize>) -> bool {
+        let bytes = range.start / 2..range.end.div_ceil(2);
+        self.inner[bytes.clone()] == other.inner[bytes]
+    }
     fn set(&mut self, index: usize, value: u8) {
         let shift = (index % 2) * 4;
         self.inner[index / 2] = (self.inner[index / 2] & !(15 << shift)) | ((value & 15) << shift);

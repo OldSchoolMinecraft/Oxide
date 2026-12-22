@@ -47,6 +47,8 @@ cpal = "=0.16.0"
 # process, so no converter needs building or installing apart from the client. Release
 # builds compile it but call none of it.
 prism-cli = { path = "../../prism/crates/prism-cli" }
+# Playing in a friend's world without a server (src/net/p2p).
+oxide-p2p = { path = "../oxide-p2p" }
 
 # Controllers (src/app/gamepad.rs).
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]

@@ -200,7 +200,7 @@ impl App {
                 .keys
                 .contains(&self.gui.options.bindings[settings::LIST_BINDING]);
         self.hud.player_list = None;
-        if let Some(session) = self.remote.as_ref().filter(|s| listing && !s.is_local()) {
+        if let Some(session) = self.remote.as_ref().filter(|s| listing && s.is_shared()) {
             session.want_heads();
             let list = session.player_list(&self.options.username);
             let heads = list
@@ -256,7 +256,7 @@ impl App {
         );
         self.local_entities
             .set_local_swing(self.hand.swing_progress());
-        if let Some(session) = &self.remote {
+        if let Some(session) = &mut self.remote {
             for _ in 0..repeated_swings {
                 if let Err(error) = session.swing_arm() {
                     eprintln!("Arm animation packet failed: {error:#}");

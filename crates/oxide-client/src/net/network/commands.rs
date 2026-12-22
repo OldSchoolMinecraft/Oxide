@@ -18,6 +18,8 @@ impl Session {
     pub fn command(&mut self, spc: &mut Spc, input: &str) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.command_at(spc, input, &mut effects, 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tell_guests();
         // A teleport reaches the player now, before the client's own pose goes back into the
         // world.
         self.show_entities();

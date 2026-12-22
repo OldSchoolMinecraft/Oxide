@@ -165,6 +165,120 @@ fn mods_screen_renders() -> Result<()> {
 }
 
 #[test]
+#[ignore = "GPU: captures the screens for playing with friends, empty and full"]
+fn friends_screens_render() -> Result<()> {
+    use crate::gui::{
+        Friends, Gui, Screen,
+        friends::{GuestRow, Hosting, Joining},
+    };
+    let atlas = Atlas::load(None, false)?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/friends");
+    std::fs::create_dir_all(&dir)?;
+    let long = "The connection to the relay was lost and could not be made again ".repeat(8);
+    let hosting = |guests: i32, waiting: usize| Hosting {
+        status: "Open to friends, through relay.example.com".into(),
+        invite_ready: guests > 0,
+        guests: (0..guests)
+            .map(|i| GuestRow {
+                id: i + 2,
+                name: [
+                    "Bob",
+                    "A_Sixteen_Letter",
+                    "W_Wide_MMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+                ][i as usize % 3]
+                    .into(),
+                detail: "Direct, 24 ms".into(),
+            })
+            .collect(),
+        waiting: vec!["Knocker_Number".into(); waiting],
+    };
+    let mods = |count: usize, world: &str| Joining::Mods {
+        world: world.into(),
+        mods: (0..count)
+            .map(|i| {
+                let name = [
+                    "BuildCraft",
+                    "A mod with a name much longer than its row has room for",
+                ];
+                (name[i % 2].into(), format!("1.0.{i}, 90 KB"))
+            })
+            .collect(),
+    };
+    let progress = |fraction| Joining::Progress {
+        title: "Joining Alex's world".into(),
+        detail: "Getting mod 2 of 5: BuildCraft".into(),
+        fraction,
+    };
+    let host = |hosting| {
+        let mut friends = Friends::default();
+        friends.hosting = Some(hosting);
+        friends
+    };
+    let join = |joining| {
+        let mut friends = Friends::default();
+        friends.joining = Some(joining);
+        friends
+    };
+    let mut invited = Friends::default();
+    invited.invite = format!("OXP1-{}", "Ab9_WmQ".repeat(40));
+    let mut states: Vec<(&str, Screen, Friends)> = vec![
+        ("pause", Screen::Pause, Friends::default()),
+        ("pause-hosting", Screen::Pause, host(hosting(2, 0))),
+        ("multiplayer", Screen::Multiplayer, Friends::default()),
+        ("direct-connect", Screen::DirectConnect, Friends::default()),
+        ("warning", Screen::P2pWarning, Friends::default()),
+        ("host-form", Screen::HostGame, Friends::default()),
+        ("host-0", Screen::HostGame, host(hosting(0, 0))),
+        ("host-3", Screen::HostGame, host(hosting(3, 1))),
+        ("host-16", Screen::HostGame, host(hosting(16, 9))),
+        ("join", Screen::JoinFriend, invited),
+        ("progress", Screen::JoinProgress, join(progress(None))),
+        (
+            "progress-bar",
+            Screen::JoinProgress,
+            join(progress(Some(0.4))),
+        ),
+        ("mods-2", Screen::ModConsent, join(mods(2, "Alex's world"))),
+        ("mods-64", Screen::ModConsent, join(mods(64, &long))),
+    ];
+    for size in [(320, 240), (960, 720), (1920, 1080)] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+        let mut gui = Gui::new(true);
+        gui.pause(true);
+        gui.options.p2p_direct = size.0 != 1920;
+        let mut last = None;
+        for (name, screen, friends) in &mut states {
+            for notice in ["", long.as_str()] {
+                if !notice.is_empty() && !screen.is_friends() {
+                    continue;
+                }
+                gui.screen = *screen;
+                friends.notice = notice.into();
+                friends.returns = Some(Screen::Pause);
+                std::mem::swap(&mut gui.friends, friends);
+                gui.focus(false);
+                renderer.replace_ui(
+                    &gui.build(size, [0.; 2], &atlas.ui.glyph_widths, None),
+                    true,
+                );
+                std::mem::swap(&mut gui.friends, friends);
+                let pixels = renderer.capture_image()?;
+                let red = if notice.is_empty() { "" } else { "-notice" };
+                pixels.save(dir.join(format!("{}-{name}{red}.png", size.0)))?;
+                assert_ne!(
+                    last.as_ref(),
+                    Some(&pixels),
+                    "{name}{red} shows nothing new"
+                );
+                last = Some(pixels);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "GPU: captures underlined chat links and external website confirmation"]
 fn chat_links_and_warning_render() -> Result<()> {
     let atlas = vanilla_test_atlas()?;
@@ -1121,6 +1235,11 @@ fn menus_inventory_water_leaves_and_string_render() -> Result<()> {
         (Screen::MinimapRadar, "minimap-radar-options"),
         (Screen::Death, "death-menu"),
         (Screen::Respawning, "respawning-menu"),
+        (Screen::P2pWarning, "friends-warning"),
+        (Screen::HostGame, "friends-host"),
+        (Screen::JoinFriend, "friends-join"),
+        (Screen::JoinProgress, "friends-progress"),
+        (Screen::ModConsent, "friends-mods"),
     ] {
         gui.screen = screen;
         r.replace_ui(

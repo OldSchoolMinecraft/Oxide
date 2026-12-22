@@ -339,6 +339,66 @@ lists, three for its last answer kept from before, none for one it does not list
 out when it cannot be reached. The arrow beside a slot opens the server's full description
 under it, with **Auto Login...** for that server.
 
+## Playing with friends
+
+You can open a singleplayer world to friends, who join it straight from their own Oxide. No
+server is needed: your game runs the world for everybody. Each of you needs the same version
+of Oxide with this feature. The browser version cannot host or join.
+
+**To host**, open your world, press Escape and choose **Open to Friends**, then **Start**. When
+the invite is ready, press **Copy Invite** and send it to your friends privately: whoever has it
+can try to join. **New Invite** makes the old one worthless. The screen lists your guests, whom
+you can kick or ban. A ban also ends the invites given out before it, so copy the new one for
+the others. The world stays open until you press **Stop Hosting** or leave it, and it does not
+pause while it is open.
+
+**To join**, choose **Multiplayer > Join a Friend**, paste the invite and press **Join**. If the
+connection drops, your game tries to go back by itself a few times. The host's world keeps your
+place and inventory for the next visit. It knows you by a key your game keeps, not by your
+name, so a new installation of Oxide starts you afresh.
+
+### Your IP address
+
+- **Connection: Direct** is the usual choice. You and the other side see each other's IP
+  address, as may anybody the invite is passed on to. An IP address tells roughly where you are
+  and can be used to attack your connection, so only play with people you trust.
+- **Connection: Relay Only** sends everything through a relay. The players do not see each
+  other's address, but whoever runs the relay sees everybody's, and that may be the host. What
+  is said between the games is encrypted, so the relay cannot read it.
+
+Oxide says this before you first host or join.
+
+### When a direct connection does not work
+
+Oxide asks your router to let guests in (UPnP and NAT-PMP) and, with a relay, has both sides try
+to reach each other directly. Some networks allow neither, and then everything goes through
+the relay. **Oxide has no relay of its own**: somebody has to run one and give its address to
+the host, who types it into **Relay address**. The invite carries it to the guests. Without a
+relay, a guest can only join if the host's router lets them in, or on the same network.
+
+The relay is a small program for a computer with a public address. Build and run it with:
+
+```bash
+cargo run --release -p oxide-p2p --bin oxide-relay
+```
+
+It listens on UDP port 25571, which must be open in the firewall. `--help` lists its limits.
+
+### Mods
+
+A world's mods go along with it. Before you enter, Oxide shows which mods the world needs, with
+their versions and sizes, and nothing is downloaded or run until you press **Allow and Join**.
+They are checked against what the host listed, kept in `mods/cache`, and run in the same
+sandbox as any other mod, only while you are in that world. If one needs another version of
+Oxide, you are told so instead of joining.
+
+### What is different from a server
+
+- The whole party is in one dimension: when the host takes a portal, everybody goes along.
+- A modded machine's own screen opens only for the host.
+- Guests see a mod's blocks, but not always the shape they take in one place, such as a pipe's.
+- Oxide does not check guests for flying. Kick or ban whoever spoils the game.
+
 ## Item tooltips
 
 **Options > Oxide Settings > Item Tooltips** chooses how the name of the item under the pointer

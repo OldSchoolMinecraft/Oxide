@@ -605,6 +605,8 @@ fn main() -> Result<()> {
         mods,
         #[cfg(not(target_arch = "wasm32"))]
         mod_draw: Default::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        party: Default::default(),
         far_land: Default::default(),
         items: item_browser::ItemBrowser::new(&item_config),
         spc,
@@ -802,6 +804,9 @@ struct App {
     /// What the mods draw, their maps being drawn, and whether a mod's screen is shown.
     #[cfg(not(target_arch = "wasm32"))]
     mod_draw: app::mods::Drawing,
+    /// The worlds of friends, and this player's own open to them (`app::friends`).
+    #[cfg(not(target_arch = "wasm32"))]
+    party: app::friends::Party,
     far_land: app::far_land::FarLand,
     wake: EventLoopProxy<()>,
     minimap: minimap::Minimap,

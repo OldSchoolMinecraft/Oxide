@@ -239,6 +239,31 @@ impl HydraChannel {
         Ok(())
     }
 
+    /// Opens the channel of a friend's world on a stream of the connection to their game.
+    pub fn open_on(&self, stream: oxide_p2p::Stream, peer: oxide_p2p::Peer) -> Result<()> {
+        self.serve(Link::to_friend(stream, peer, self.shared.channels.clone())?)
+    }
+
+    /// Opens the channel of this player's own world, which `stream`'s other end serves.
+    pub fn open_to_self(&self, stream: oxide_p2p::Stream) -> Result<()> {
+        self.serve(Link::to_self(stream, self.shared.channels.clone())?)
+    }
+
+    fn serve(&self, (link, incoming): (Link, transport::Incoming)) -> Result<()> {
+        let mut slot = lock(&self.shared.slot);
+        ensure!(
+            matches!(*slot, Slot::Idle) && !self.shared.closed.load(Ordering::Acquire),
+            "the channel was opened before"
+        );
+        *slot = Slot::Open(link.clone());
+        drop(slot);
+        thread::Builder::new()
+            .name("hydra-channel".into())
+            .spawn(move || link.serve(incoming))
+            .context("Could not start the Hydra channel thread")?;
+        Ok(())
+    }
+
     /// The open connection, once connected and welcomed.
     fn link(&self) -> Option<Link> {
         match &*lock(&self.shared.slot) {

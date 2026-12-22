@@ -397,19 +397,7 @@ impl Event {
             Self::EntityRemoved(_) => "entity_removed",
             Self::EmoteStarted(_) => "emote_started",
             Self::EmoteEnded(_) => "emote_ended",
-            Self::World(event) => match event {
-                crate::content::WorldEvent::Ticked { .. } => "block_ticked",
-                crate::content::WorldEvent::Broken { .. } => "block_broken",
-                crate::content::WorldEvent::Used { .. } => "block_used",
-                crate::content::WorldEvent::Placed { .. } => "block_placed",
-                crate::content::WorldEvent::ItemUsed { .. } => "item_used",
-                crate::content::WorldEvent::Arrived { .. } => "arrived",
-                crate::content::WorldEvent::WorldTick { .. } => "world_tick",
-                crate::content::WorldEvent::ChunkGenerated { .. } => "chunk_generated",
-                crate::content::WorldEvent::TileLoaded { .. } => "tile_loaded",
-                crate::content::WorldEvent::TileUnloaded { .. } => "tile_unloaded",
-                crate::content::WorldEvent::TileRemoved { .. } => "tile_removed",
-            },
+            Self::World(event) => event.name(),
             Self::Message { name, .. } => name,
         }
     }
@@ -791,6 +779,9 @@ pub struct ModState {
     pub id: String,
     /// What the mod asked of the world since the game's last turn (`MAX_WORLD_ORDERS`).
     pub world_asked: usize,
+    /// It is being told of a guest's doing (`ModVm::emit`), which this game's own screens
+    /// have no part in.
+    pub for_guest: bool,
     pub name: String,
     pub version: String,
     pub commands: Vec<ModCommand>,

@@ -43,6 +43,23 @@ impl Session {
         self.local.is_some()
     }
 
+    /// This is a friend's world.
+    pub fn with_friend(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.friend().is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// Others are or may be here: a server's world, or one's own while it is open to friends.
+    pub fn is_shared(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.hosting.is_some() {
+            return true;
+        }
+        !self.is_local()
+    }
+
     /// The singleplayer world is in Creative mode.
     pub fn creative(&self) -> bool {
         self.local.as_ref().is_some_and(|world| world.creative)
@@ -73,7 +90,25 @@ impl Session {
     ) -> Option<R> {
         let mut world = self.local.take()?;
         std::mem::swap(&mut self.terrain, &mut world.terrain);
+        // The slots are the session's between ticks. A guest may do something to the player
+        // here at any time, which must find the slots as they are and be seen in them after.
+        let carried = (!world.alone()).then(|| {
+            world.player.slots = self.inventory.slots;
+            self.inventory.slots
+        });
         let result = f(self, &mut world);
+        if let Some(before) = carried {
+            let mut slots = self.inventory.slots;
+            let after = world.player.slots.iter().zip(&before);
+            for (slot, (now, _)) in (slots.iter_mut().zip(after)).filter(|(_, (a, b))| a != b) {
+                *slot = *now;
+            }
+            if slots != self.inventory.slots {
+                self.inventory.set_player_slots(slots);
+            }
+            // So must whatever a guest did to the container open here.
+            world.show_window(&mut self.inventory);
+        }
         std::mem::swap(&mut self.terrain, &mut world.terrain);
         for key in std::mem::take(&mut world.changed) {
             dirty_chunk(&mut self.dirty, key);
@@ -108,6 +143,7 @@ impl Session {
             .with_world(|session, world| {
                 world.player.slots = session.inventory.slots;
                 world.selected = session.inventory.selected;
+                world.sneaking = session.sneaking;
                 world.riding_input = session.riding_motion;
                 let stream_started = Instant::now();
                 // While frames are many, loading, the tick and the backlog of light take
@@ -146,6 +182,8 @@ impl Session {
                 });
                 timing.light_ms = light_started.elapsed().as_secs_f64() * 1000.;
                 session.local_timing = timing;
+                #[cfg(not(target_arch = "wasm32"))]
+                session.run_guests(world, timing.ticks);
                 // Pickups land in the inventory, as InventoryPlayer is the world's own.
                 if session.inventory.slots != world.player.slots {
                     session.inventory.set_player_slots(world.player.slots);
@@ -155,6 +193,8 @@ impl Session {
             })
             .unwrap_or(Ok(()));
         self.show_entities();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_guests();
         result
     }
     /// The local world's items and falling blocks into the entity store, drawn between the
@@ -165,12 +205,12 @@ impl Session {
         };
         let ticked = self.next_tick - Duration::from_millis(50);
         for (id, picked) in std::mem::take(&mut world.gone) {
-            if !picked {
+            let Some(picker) = picked else {
                 let _ = self
                     .entities
                     .apply(crate::entities::Update::Remove(id), ticked);
                 continue;
-            }
+            };
             if let Some(entity) = self.entities.tracked.get(&id) {
                 let pitch =
                     ((self.sound_random.float() - self.sound_random.float()) * 0.7 + 1.) * 2.;
@@ -180,11 +220,13 @@ impl Session {
                         .push(crate::sound_rules::Sound::new("random.pop", 0.2, pitch, at));
                 }
                 // EntityItem.onCollideWithPlayer: picking up leather is "Cow Tipper".
-                if matches!(entity.kind, crate::entities::Kind::Item { id: 334, .. }) {
+                if picker == crate::local_world::HOST
+                    && matches!(entity.kind, crate::entities::Kind::Item { id: 334, .. })
+                {
                     self.collected_leather = true;
                 }
             }
-            self.entities.collect(id, 1, Instant::now());
+            self.entities.collect(id, picker, Instant::now());
         }
         // The world's entities change when it ticks or is acted on, not every frame: between
         // those the store already shows them as they are.
@@ -241,8 +283,11 @@ impl Session {
                 self.explosions.push(explosion);
             }
         }
+        // With others here, some particles are only near them.
+        let (alone, eyes) = (world.alone(), world.eye_position());
         for particle in std::mem::take(&mut world.particles) {
-            if self.particles.len() < 4000 {
+            let near = alone || particle.1.distance_squared(eyes) <= 16. * 16.;
+            if near && self.particles.len() < 4000 {
                 self.particles.push(particle);
             }
         }
@@ -434,10 +479,14 @@ impl Session {
             let held = session.inventory.slots[index].filter(|_| world.creative);
             match command {
                 Command::Dig { status, hit } => {
-                    if let Some(broken) = world.dig(status, hit, &mut session.inventory)
-                        && session.changes.len() < 4096
-                    {
-                        session.changes.push((hit.pos, broken, (0, 0)));
+                    if let Some(broken) = world.dig(status, hit, &mut session.inventory) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(server) = &mut session.hosting {
+                            server.broke(hit.pos, broken);
+                        }
+                        if session.changes.len() < 4096 {
+                            session.changes.push((hit.pos, broken, (0, 0)));
+                        }
                     }
                 }
                 Command::Use(Some(hit)) => world.place(hit, &mut session.inventory),
@@ -478,12 +527,17 @@ impl Session {
 
     /// World.saveWorld(true) when leaving a singleplayer world.
     pub fn save_local(&mut self) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let closed = self.stop_hosting("The host closed the world.");
+        #[cfg(target_arch = "wasm32")]
+        let closed = Ok(());
         let slots = self.inventory.slots;
         self.with_world(|_, world| {
             world.player.slots = slots;
             world.save(true)
         })
         .unwrap_or(Ok(()))
+        .and(closed)
     }
 }
 

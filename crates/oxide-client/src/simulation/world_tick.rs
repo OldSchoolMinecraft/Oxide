@@ -254,32 +254,34 @@ impl<L: Level> Blocks<'_, L> {
         !snowy(biome) && biome != Biome::Desert
     }
 
-    /// World.updateBlocksAndPlayCaveSounds for the chunks within 9 of `centre`: a cave sound
-    /// when `cave` (soundCounter) runs out, lightning in storms, snow and ice in snowy biomes,
-    /// then 80 random block ticks per chunk. `listener` is the player's posX, posY (the eyes)
-    /// and posZ. Lightning sets fire when `ignite` is set; each bolt's random is seeded from
-    /// `seeds`. Returns the bolts.
+    /// World.updateBlocksAndPlayCaveSounds for the chunks within 9 of `first` and, after
+    /// those and each only once, of the `others`: a cave sound when `cave` (soundCounter) runs
+    /// out, lightning in storms, snow and ice in snowy biomes, then 80 random block ticks per
+    /// chunk. `listeners` are the players' posX, posY (the eyes) and posZ. Lightning sets fire
+    /// when `ignite` is set; each bolt's random is seeded from `seeds`. Returns the bolts.
     pub(crate) fn random_ticks(
         &mut self,
-        centre: ChunkKey,
+        (first, others): (ChunkKey, &[ChunkKey]),
         lcg: &mut i32,
         ignite: bool,
         seeds: &mut JavaRandom,
         cave: &mut i32,
-        listener: Option<DVec3>,
+        listeners: &[DVec3],
     ) -> Vec<Bolt> {
         let mut strikes = Vec::new();
         if *cave > 0 {
             *cave -= 1;
         }
-        for dx in -9..=9 {
-            for dz in -9..=9 {
+        for (n, centre) in std::iter::once(&first).chain(others).enumerate() {
+            let before = std::iter::once(&first).chain(others).take(n);
+            for (dx, dz) in (-9..=9).flat_map(|dx| (-9..=9).map(move |dz| (dx, dz))) {
                 let chunk = (centre.0 + dx, centre.1 + dz);
-                if !self.level.loaded(chunk) {
+                let ticked = |c: &ChunkKey| (c.0 - chunk.0).abs().max((c.1 - chunk.1).abs()) <= 9;
+                if before.clone().any(ticked) || !self.level.loaded(chunk) {
                     continue;
                 }
                 let base = IVec3::new(chunk.0 * 16, 0, chunk.1 * 16);
-                // A dark, sky-less air block near (but not right by) the player sounds.
+                // A dark, sky-less air block near (but not right by) a player sounds.
                 if *cave == 0 {
                     let v = next(lcg);
                     let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
@@ -288,8 +290,11 @@ impl<L: Level> Blocks<'_, L> {
                         && self.saved_sky(p) == 0
                     {
                         let at = p.as_dvec3() + DVec3::splat(0.5);
-                        let near = listener.filter(|l| l.distance_squared(at) < 64.);
-                        if near.is_some_and(|l| l.distance_squared(at) > 4.) {
+                        // World.getClosestPlayer within 8 blocks.
+                        let nearest = (listeners.iter())
+                            .map(|l| l.distance_squared(at))
+                            .fold(f64::INFINITY, f64::min);
+                        if nearest < 64. && nearest > 4. {
                             let pitch = 0.8 + self.world_random.float() * 0.2;
                             self.level.play_sound("ambient.cave.cave", 0.7, pitch, at);
                             *cave = self.rand(12000) + 6000;

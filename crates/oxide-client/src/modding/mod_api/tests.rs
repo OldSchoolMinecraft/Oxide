@@ -23,6 +23,7 @@ fn load_scripts(scripts: &[(&str, &str)], limit: Duration) -> Loaded {
     }));
     let view = Rc::new(RefCell::new(HostView::default()));
     let pack = Pack {
+        source: Default::default(),
         manifest,
         scripts: scripts
             .iter()
@@ -840,6 +841,7 @@ fn running_with(
     }));
     let view = Rc::new(RefCell::new(HostView::default()));
     let pack = Pack {
+        source: Default::default(),
         manifest,
         scripts: [("main".to_owned(), main.to_owned())].into(),
         images: images
@@ -1791,6 +1793,7 @@ fn running_with_weather(main: &str) -> (Vm, Rc<RefCell<ModState>>, Rc<RefCell<Ho
     let view = Rc::new(RefCell::new(HostView::default()));
     let map = |blue: u8| Arc::new(png(4, 4, [0, 0, blue, 255]));
     let pack = Pack {
+        source: Default::default(),
         manifest,
         scripts: [("main".to_owned(), main.to_owned())].into(),
         images: [

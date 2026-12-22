@@ -119,6 +119,8 @@ pub trait Level {
     }
     /// World.setBlockTileEntity with a new TileEntityPiston.
     fn set_piston(&mut self, _p: IVec3, _piston: crate::world_tiles::Piston) {}
+    /// World.playNoteAt for a piston: it pushes (0) or pulls back (1).
+    fn piston_told(&mut self, _p: IVec3, _action: u8, _facing: u8) {}
     /// Whether a minecart's box meets `bb`, for detector rails.
     fn minecart_in(&self, _bb: BoundingBox) -> bool {
         false

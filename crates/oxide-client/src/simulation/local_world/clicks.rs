@@ -118,7 +118,7 @@ impl LocalWorld {
         damage_item(&mut inventory.slots[index], amount);
         // The mods hear of a block of theirs dug out, and of any dug with a tool of theirs.
         if removed && (crate::content::kind(id).is_some() || crate::content::item(tool).is_some()) {
-            self.mod_events.push(crate::content::WorldEvent::Broken {
+            self.tell_mods(crate::content::WorldEvent::Broken {
                 at: pos.to_array(),
                 block: (id, meta),
                 tool,
@@ -185,7 +185,7 @@ impl LocalWorld {
             && !places_any
             && kind.is_some_and(|kind| kind.usable & (1 << (state.1 & 15)) != 0)
         {
-            self.mod_events.push(crate::content::WorldEvent::Used {
+            self.tell_mods(crate::content::WorldEvent::Used {
                 at: hit.pos.to_array(),
                 face: hit.face,
                 block: state,
@@ -196,7 +196,7 @@ impl LocalWorld {
         if let Some(item) = held
             && crate::content::claimed_use(item.id, Some(state.0))
         {
-            self.mod_events.push(crate::content::WorldEvent::ItemUsed {
+            self.tell_mods(crate::content::WorldEvent::ItemUsed {
                 item,
                 on: Some((hit.pos.to_array(), hit.face)),
             });
@@ -235,7 +235,7 @@ impl LocalWorld {
             if self.set_block(p, id, first) {
                 self.blocks(|b| b.placed(p, id, meta));
                 if crate::content::kind(id).is_some() {
-                    self.mod_events.push(crate::content::WorldEvent::Placed {
+                    self.tell_mods(crate::content::WorldEvent::Placed {
                         at: p.to_array(),
                         block: self.terrain.block_state(p),
                         face: hit.face,
@@ -259,18 +259,23 @@ impl LocalWorld {
     fn placement_clear(&self, plan: &placement::Placement) -> bool {
         !plan.blocks.iter().any(|&(p, id, meta)| {
             crate::shapes::collision(p, id, meta).any(|bb| {
-                self.entities.values().any(|e| {
-                    !e.dead
-                        && matches!(
-                            e.kind,
-                            Kind::Mob(_)
-                                | Kind::Tnt { .. }
-                                | Kind::Falling { .. }
-                                | Kind::Boat { .. }
-                                | Kind::Minecart { .. }
-                        )
-                        && e.bounds().intersects(bb)
-                })
+                // The others keep blocks out as well; whether the player placing it is in the
+                // way was asked when the click was made out (`placement::plan`).
+                let taken =
+                    |p: Someone| p.id != self.acting && !p.gone() && p.bounds().intersects(bb);
+                self.present().any(taken)
+                    || self.entities.values().any(|e| {
+                        !e.dead
+                            && matches!(
+                                e.kind,
+                                Kind::Mob(_)
+                                    | Kind::Tnt { .. }
+                                    | Kind::Falling { .. }
+                                    | Kind::Boat { .. }
+                                    | Kind::Minecart { .. }
+                            )
+                            && e.bounds().intersects(bb)
+                    })
             })
         })
     }
@@ -511,7 +516,7 @@ impl LocalWorld {
             return;
         };
         if crate::content::claimed_use(stack.id, None) {
-            self.mod_events.push(crate::content::WorldEvent::ItemUsed {
+            self.tell_mods(crate::content::WorldEvent::ItemUsed {
                 item: stack,
                 on: None,
             });
@@ -600,7 +605,7 @@ impl LocalWorld {
         let eyes = feet + DVec3::Y * f64::from(1.62_f32) + DVec3::Y * f64::from(0.12_f32);
         let (yaw, look) = (self.player.yaw, self.player.pitch);
         let seed = self.seed_entity();
-        let thrown = Entity::thrown(eyes, yaw, look, Some(Target::Player), egg, seed);
+        let thrown = Entity::thrown(eyes, yaw, look, Some(self.me()), egg, seed);
         self.add_entity(thrown);
     }
 
@@ -635,7 +640,7 @@ impl LocalWorld {
         let (yaw, look) = (self.player.yaw, self.player.pitch);
         let seed = self.seed_entity();
         let own = !self.creative;
-        let arrow = Entity::arrow(eyes, yaw, look, Some(Target::Player), own, seed);
+        let arrow = Entity::arrow(eyes, yaw, look, Some(self.me()), own, seed);
         self.add_entity(arrow);
     }
 
@@ -697,9 +702,13 @@ impl LocalWorld {
         self.sound(crate::sound_rules::Sound::new(name, volume, pitch, at));
     }
 
-    /// EntityPlayer.attackTargetEntityWithCurrentItem on a mob: the held item's damage, one
-    /// more while falling (or standing), then the item's hitEntity.
+    /// EntityPlayer.attackTargetEntityWithCurrentItem on a mob or another player: the held
+    /// item's damage, one more while falling (or standing), then the item's hitEntity.
     pub(crate) fn attack_entity(&mut self, id: i32, inventory: &mut Inventory) {
+        if id != self.acting && self.someone_present(id).is_some() {
+            self.attack_player(id, inventory);
+            return;
+        }
         if !self.entities.get(&id).is_some_and(|e| {
             matches!(
                 e.kind,
@@ -737,7 +746,7 @@ impl LocalWorld {
             return;
         }
         // EntityFireball.attackEntityFrom: off where the player looks, wearing nothing.
-        if let Some(look) = self.look_of(Target::Player)
+        if let Some(look) = self.look_of(self.me())
             && let Some(fireball) = self.entities.get_mut(&id)
             && matches!(fireball.kind, Kind::Fireball { .. })
         {
@@ -758,57 +767,41 @@ impl LocalWorld {
         let mut mob = self.entities.remove(&id).expect("checked");
         let by = Attacker {
             at: from,
-            who: Some(Target::Player),
+            who: Some(self.me()),
         };
         mob.attack_mob(Some(by), damage, self);
         let alive = mob.alive();
         if let Some(stack) = held {
             match stack.id {
-                // ItemSword and ItemTool.hitEntity.
-                267 | 268 | 272 | 276 | 283 => damage_item(&mut inventory.slots[index], 1),
-                256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => {
-                    damage_item(&mut inventory.slots[index], 2)
-                }
                 // ItemSaddle.hitEntity saddles a pig too.
                 329 => saddle(&mut mob, &mut inventory.slots[index]),
-                // A mod's sword wears by 1 and its tools by 2, as Beta's do.
-                id => match crate::content::item(id).and_then(|item| item.tool) {
-                    Some(own) if own.tool == crate::content::Tool::Sword => {
-                        damage_item(&mut inventory.slots[index], 1);
-                    }
-                    Some(_) => damage_item(&mut inventory.slots[index], 2),
-                    None => {}
-                },
+                id => damage_item(&mut inventory.slots[index], hit_wear(id)),
             }
         }
         self.entities.insert(id, mob);
         if alive {
-            self.alert_wolves(id, true);
+            self.alert_wolves(Target::Entity(id), true);
         }
     }
 
     /// EntityPlayer.alertWolves: the player's tame wolves within 16 blocks with no target of
-    /// their own stand and go after the mob (not a creeper, nor one of themselves); when the
-    /// player attacked, sitting ones stay put.
-    pub(super) fn alert_wolves(&mut self, foe: i32, attacked: bool) {
+    /// their own stand and go after the mob (not a creeper, nor one of themselves) or the other
+    /// player; when the player attacked, sitting ones stay put.
+    pub(super) fn alert_wolves(&mut self, foe: Target, attacked: bool) {
         use crate::world_mobs::Species;
-        let ticking = self.ticking.filter(|&(id, _)| id == foe).map(|(_, s)| s);
-        let Some(species) = self
-            .entities
-            .get(&foe)
-            .and_then(|e| e.living())
-            .map(|l| l.species)
-            .or(ticking)
-        else {
-            return;
-        };
-        if species == Species::Creeper {
-            return;
-        }
-        let owned = |l: &crate::world_mobs::Living| l.flags & 4 != 0 && l.owner == self.username;
-        let foe_wolf = self.entities.get(&foe).and_then(|e| e.living());
-        if species == Species::Wolf && foe_wolf.is_some_and(owned) {
-            return;
+        match foe {
+            Target::Player(id) if id == self.acting => return,
+            Target::Player(_) => {}
+            Target::Entity(id) => {
+                let ticking = self.ticking.filter(|t| t.0 == id).map(|(_, s)| s);
+                let foe = self.entities.get(&id).and_then(|e| e.living());
+                let owned = foe.is_some_and(|l| l.flags & 4 != 0 && l.owner == self.username);
+                match foe.map(|l| l.species).or(ticking) {
+                    None | Some(Species::Creeper) => return,
+                    Some(Species::Wolf) if owned => return,
+                    Some(_) => {}
+                }
+            }
         }
         let eyes = self.eyes();
         let bb = BoundingBox {
@@ -822,7 +815,7 @@ impl LocalWorld {
             let mine = l.flags & 4 != 0 && l.owner == username;
             if mine && l.target.is_none() && !(attacked && l.flags & 1 != 0) {
                 l.flags &= !1;
-                l.target = Some(Target::Entity(foe));
+                l.target = Some(foe);
             }
         }
     }
@@ -849,7 +842,7 @@ impl LocalWorld {
             .is_some_and(|e| matches!(e.kind, Kind::Boat(_)))
             .then(|| self.entities.remove(&id).expect("checked"))
         {
-            if boat.rider.is_none_or(|r| r == Target::Player) {
+            if boat.rider.is_none_or(|r| r == self.me()) {
                 self.mount(id, &mut boat);
             }
             self.entities.insert(id, boat);
@@ -857,13 +850,14 @@ impl LocalWorld {
         }
         let Some(mut mob) = self
             .entities
-            .remove(&id)
-            .filter(|e| matches!(e.kind, Kind::Mob(_)))
+            .get(&id)
+            .is_some_and(|e| matches!(e.kind, Kind::Mob(_)))
+            .then(|| self.entities.remove(&id).expect("checked"))
         else {
             return;
         };
         let held = inventory.slots[index];
-        let rider = mob.rider;
+        let (rider, me) = (mob.rider, self.me());
         let l = mob.living_mut();
         let used = match (l.species, held.map(|s| s.id)) {
             // EntityCow.interact.
@@ -888,7 +882,7 @@ impl LocalWorld {
                 used
             }
             // EntityPig.interact: a saddled pig nobody else rides takes the player on, or off.
-            (Species::Pig, _) if l.flags & 1 != 0 && rider.is_none_or(|r| r == Target::Player) => {
+            (Species::Pig, _) if l.flags & 1 != 0 && rider.is_none_or(|r| r == me) => {
                 self.mount(id, &mut mob);
                 true
             }
@@ -954,7 +948,7 @@ impl LocalWorld {
             self.unseat(Target::Entity(r));
         }
         self.vehicle = Some(id);
-        mob.rider = Some(Target::Player);
+        mob.rider = Some(self.me());
     }
 
     /// Block.blockActivated for the blocks that do something.
@@ -997,5 +991,19 @@ impl LocalWorld {
             }
             _ => {}
         }
+    }
+}
+
+/// ItemSword and ItemTool.hitEntity: how much hitting somebody wears what is held. A mod's
+/// sword wears by 1 and its tools by 2, as Beta's do.
+pub(super) fn hit_wear(item: u16) -> u16 {
+    match item {
+        267 | 268 | 272 | 276 | 283 => 1,
+        256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2,
+        id => match crate::content::item(id).and_then(|item| item.tool) {
+            Some(own) if own.tool == crate::content::Tool::Sword => 1,
+            Some(_) => 2,
+            None => 0,
+        },
     }
 }

@@ -52,6 +52,12 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     ui.raw_set(
         "open",
         lua.create_function(move |_, screen: Table| {
+            if opening.state.borrow().for_guest {
+                crate::modding::mod_live::with(|world| {
+                    world.tell("Only the host can open this so far.".into());
+                });
+                return Ok(false);
+            }
             // A screen opens over the game or over the mod's own screen, not over a menu.
             {
                 let view = opening.view.borrow();
@@ -86,7 +92,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         "close",
         lua.create_function(move |_, ()| {
             let mut state = closing.state.borrow_mut();
-            if !state.screen {
+            if !state.screen || state.for_guest {
                 return Ok(false);
             }
             state.screen = false;

@@ -4,7 +4,14 @@ use super::*;
 
 impl Gui {
     /// A GuiTextField: A0A0A0 round black, the text in E0E0E0 with the cursor blinking.
-    fn text_field(&self, b: &mut Builder<'_>, x: f32, y: f32, text: &str, focused: bool) {
+    pub(super) fn text_field(
+        &self,
+        b: &mut Builder<'_>,
+        x: f32,
+        y: f32,
+        text: &str,
+        focused: bool,
+    ) {
         b.solid([x - 1., y - 1., 202., 22.], [160. / 255.; 3]);
         b.solid([x, y, 200., 20.], [0.; 3]);
         let shown = if focused {
@@ -206,7 +213,11 @@ impl Gui {
                 | Screen::ModCatalog
                 | Screen::Language
                 | Screen::Travelling
-        ) || (self.screen.is_shaders() && !self.shows_world())
+                | Screen::JoinFriend
+                | Screen::JoinProgress
+                | Screen::ModConsent
+        ) || (self.screen == Screen::P2pWarning && !self.shows_world())
+            || (self.screen.is_shaders() && !self.shows_world())
             || (self.screen.minimap_settings().is_some() && !self.shows_world())
             || (matches!(self.screen, Screen::ItemsOptions | Screen::ItemsControls)
                 && !self.shows_world())
@@ -265,6 +276,8 @@ impl Gui {
                 | Screen::Achievements
                 | Screen::ItemsOptions
                 | Screen::ItemsControls
+                | Screen::P2pWarning
+                | Screen::HostGame
         ) || self.screen.is_shaders()
             || self.screen.minimap_settings().is_some()
         {
@@ -317,6 +330,11 @@ impl Gui {
             Screen::Waypoints => self.draw_waypoints(b, w),
             Screen::VoiceChat => self.draw_voice(b, w, h),
             Screen::VoicePlayers => self.draw_voice_players(b, w),
+            Screen::P2pWarning
+            | Screen::HostGame
+            | Screen::JoinFriend
+            | Screen::JoinProgress
+            | Screen::ModConsent => self.draw_friends(b, w, h),
             Screen::AddWaypoint => {
                 b.center("Add Waypoint", w / 2., 48., [1.; 3]);
                 b.text("Name this location", w / 2. - 100., 88., [0.75; 3]);
@@ -1360,7 +1378,11 @@ impl Gui {
 
     /// The last error, in red at the foot of the screen or over the server list.
     fn draw_error(&self, b: &mut Builder<'_>, w: f32, h: f32) {
-        if !self.settings_error.is_empty() && self.screen != Screen::Game {
+        // The friends' screens have a place of their own for it.
+        if !self.settings_error.is_empty()
+            && self.screen != Screen::Game
+            && !self.screen.is_friends()
+        {
             let y = if self.screen == Screen::Multiplayer {
                 b.solid(
                     [

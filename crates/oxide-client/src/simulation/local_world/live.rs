@@ -1,12 +1,24 @@
 //! The singleplayer world lent to the mods for the game's turn (`crate::modding::mod_live`).
 
 use super::*;
-use crate::modding::mod_live::{Container, LiveWorld, LooseItem};
+use crate::modding::mod_live::{Actor, Container, LiveWorld, LooseItem};
 
 /// The world and the player's inventory, as the mods' turn borrows them.
 pub(crate) struct Live<'a> {
     pub(crate) world: &'a mut LocalWorld,
     pub(crate) inventory: &'a mut Inventory,
+    /// The guest whose doing the mods are told of, if it is one's.
+    guest: Option<i32>,
+}
+
+impl<'a> Live<'a> {
+    pub(crate) fn new(world: &'a mut LocalWorld, inventory: &'a mut Inventory) -> Self {
+        Self {
+            world,
+            inventory,
+            guest: None,
+        }
+    }
 }
 
 impl LiveWorld for Live<'_> {
@@ -143,11 +155,57 @@ impl LiveWorld for Live<'_> {
             _ => return None,
         };
         self.world.entities.remove(&entity);
-        self.world.gone.push((entity, false));
+        self.world.gone.push((entity, None));
         Some(stack)
     }
 
     fn order(&mut self, order: crate::content::WorldOrder) {
-        self.world.order(order, self.inventory);
+        use crate::content::WorldOrder as Order;
+        let Some(guest) = self.guest else {
+            return self.world.order(order, self.inventory);
+        };
+        if self.world.someone(guest).is_none() {
+            // They left: what is about the world is done, and what is about them is not.
+            let theirs = matches!(
+                order,
+                Order::Give(_) | Order::SetSlot { .. } | Order::Launch(_) | Order::Travel { .. }
+            );
+            if !theirs {
+                self.world.order(order, self.inventory);
+            }
+            return;
+        }
+        self.world.as_player(guest, |w| {
+            let mut inventory = Inventory::default();
+            inventory.slots = w.player.slots;
+            w.order(order, &mut inventory);
+            w.player.slots = inventory.slots;
+        });
+    }
+
+    fn act_as(&mut self, guest: Option<i32>) -> Option<Actor> {
+        self.guest = guest;
+        let Some(player) = self.world.someone(guest?) else {
+            return Some(Actor::default());
+        };
+        Some(Actor {
+            position: player.data.feet.to_array(),
+            yaw: player.data.yaw,
+            pitch: player.data.pitch,
+            health: player.data.health,
+            dimension: player.data.dimension,
+            on_ground: player.data.on_ground,
+            sneaking: player.sneaking,
+            slots: player.data.slots,
+            selected: player.selected,
+        })
+    }
+
+    fn tell(&mut self, line: String) {
+        if let Some(guest) = self.guest
+            && self.world.mod_lines.len() < 256
+        {
+            self.world.mod_lines.push((guest, line));
+        }
     }
 }

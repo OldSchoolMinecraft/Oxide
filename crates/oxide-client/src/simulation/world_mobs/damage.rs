@@ -16,18 +16,18 @@ impl Entity {
         if self.living().expect("a mob").species == Species::Wolf {
             return self.wolf_hurt(by, amount, world);
         }
-        // EntityPigZombie.attackEntityFrom: the player angers it and every zombie pigman
+        // EntityPigZombie.attackEntityFrom: a player angers it and every zombie pigman
         // within 32 blocks.
         if self.living().expect("a mob").species == Species::PigZombie
-            && by.and_then(|b| b.who) == Some(Target::Player)
+            && let Some(Target::Player(player)) = by.and_then(|b| b.who)
         {
             let near = self.mob_bounds().inflate(DVec3::splat(32.));
             for other in world.mobs_in(near, Species::PigZombie) {
                 if let Some(pigman) = world.mob_mut(other) {
-                    pigman.living_mut().anger_at_player();
+                    pigman.living_mut().anger_at_player(player);
                 }
             }
-            self.living_mut().anger_at_player();
+            self.living_mut().anger_at_player(player);
         }
         let hit = self.hurt_mob(by, amount, world);
         // EntityMob.attackEntityFrom: never its own rider or mount.
@@ -47,7 +47,7 @@ impl Entity {
     }
 
     /// EntityWolf.attackEntityFrom: it stands; a mob's bite counts half. A wild wolf hit by
-    /// the player turns angry, and it and the wild wolves within 16 without a target go after
+    /// a player turns angry, and it and the wild wolves within 16 without a target go after
     /// whoever hit it; a tame one turns on its attacker unless that's its owner.
     fn wolf_hurt(
         &mut self,
@@ -57,7 +57,8 @@ impl Entity {
     ) -> bool {
         self.living_mut().flags &= !1;
         let who = by.and_then(|b| b.who);
-        if by.is_some() && who != Some(Target::Player) {
+        let player = matches!(who, Some(Target::Player(_)));
+        if by.is_some() && !player {
             amount = (amount + 1) / 2;
         }
         if !self.hurt_mob(by, amount, world) {
@@ -66,21 +67,21 @@ impl Entity {
         let l = self.living_mut();
         let id = l.id;
         if l.flags & 6 == 0 {
-            if who == Some(Target::Player) {
+            if player {
                 l.flags |= 2;
                 l.target = who;
             }
             if let Some(who) = who.filter(|&w| {
                 world
                     .body(w)
-                    .is_some_and(|b| b.species.is_some() || w == Target::Player)
+                    .is_some_and(|b| b.species.is_some() || matches!(w, Target::Player(_)))
             }) {
                 let p = self.position;
                 let bb = BoundingBox {
                     min: p - DVec3::new(16., 4., 16.),
                     max: p + DVec3::new(17., 5., 17.),
                 };
-                let angry = who == Target::Player;
+                let angry = player;
                 let mut pack = world.mobs_in(bb, Species::Wolf);
                 pack.retain(|&w| w != id);
                 for wolf in pack {
@@ -107,8 +108,8 @@ impl Entity {
             && who != Target::Entity(id)
         {
             let owner = l.flags & 4 != 0
-                && who == Target::Player
-                && l.owner.eq_ignore_ascii_case(world.username());
+                && matches!(who, Target::Player(id)
+                    if l.owner.eq_ignore_ascii_case(world.name_of(id)));
             if !owner {
                 self.living_mut().target = Some(who);
             }

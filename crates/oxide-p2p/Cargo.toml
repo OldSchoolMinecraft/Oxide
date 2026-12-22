@@ -1,0 +1,24 @@
+[package]
+name = "oxide-p2p"
+description = "Encrypted peer-to-peer connections for Oxide worlds, and the relay for players who cannot meet directly"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "oxide_p2p"
+path = "src/lib.rs"
+
+[[bin]]
+name = "oxide-relay"
+path = "src/bin/oxide-relay.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+# The QUIC state machine alone: the sockets and the threads are this crate's own, so no tokio.
+quinn-proto = { version = "0.11.19", default-features = false, features = ["rustls-ring"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

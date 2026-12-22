@@ -1121,6 +1121,23 @@ The Rei's Minimap mod keeps to the rule its original kept: on a server it shows 
 map and each kind of entity only if the server's welcome line allows it. That is the mod's
 own doing, not the API's.
 
+## In a friend's world
+
+A singleplayer world can be opened to friends
+([Playing with friends](PLAYER_GUIDE.md#playing-with-friends)). The host's mods are sent to
+the guests, who allow them before they join, and run on both sides:
+
+- **On the host's game** a mod has the world, as in singleplayer. What a guest does reaches it
+  as the same events. While a handler runs for a guest, `player`, the orders that give, set
+  slots, throw or travel, and `chat.print` are about that guest and not the host. Once the guest
+  has left, what is about the world still happens and what is about them does not.
+- **On a guest's game** a mod runs as it does on a server: it can draw, read and play sounds,
+  but the world is the host's, and nothing it changes there counts.
+
+`ui.open` for a guest returns false and tells them that only the host can open it so far. The
+looks a mod gives a block in one place, and sounds it plays for a guest's action, stay on the
+host's game. A pack over 64 MiB, or 256 MiB for all of a world's mods, cannot be shared.
+
 ## Not yet
 
 What a mod can do by itself in the client is here. What is left needs a server's part, or a

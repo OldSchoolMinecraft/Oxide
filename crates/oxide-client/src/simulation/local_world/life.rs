@@ -8,7 +8,7 @@ impl LocalWorld {
     /// it can't use any more (EntityPlayer.onUpdate), and picking items up. Once dead for 20
     /// ticks it has left the world.
     pub(super) fn update_player(&mut self) {
-        if self.life.death_time > 20 {
+        if self.life.death_time > 20 || self.landing.is_some() {
             return;
         }
         // Entity.updateRidden: off a dead mount, without an update this tick.
@@ -25,9 +25,9 @@ impl LocalWorld {
                 .bed
                 .is_some_and(|b| self.terrain.block(b) == block::BED);
             if !in_bed {
-                self.wake(true, true, false);
+                self.wake(true, false);
             } else if self.sky_subtracted < 4 {
-                self.wake(false, true, true);
+                self.wake(false, true);
             }
         } else if self.player.sleep_timer > 0 {
             self.player.sleep_timer += 1;
@@ -49,7 +49,9 @@ impl LocalWorld {
                 self.entities.insert(v, mount);
             }
             let feet = self.player.feet;
-            if self.portal_time.1 == 0. {
+            // A guest's own client makes these sounds, for them alone.
+            let host = self.acting == HOST;
+            if self.portal_time.1 == 0. && host {
                 let pitch = self.player_random.float() * 0.4 + 0.8;
                 let trigger = crate::sound_rules::Sound::new("portal.trigger", 1., pitch, feet);
                 self.sound(trigger);
@@ -58,10 +60,15 @@ impl LocalWorld {
             if self.portal_time.1 >= 1. {
                 self.portal_time.1 = 1.;
                 self.portal_cooldown = 10;
-                let pitch = self.player_random.float() * 0.4 + 0.8;
-                let travel = crate::sound_rules::Sound::new("portal.travel", 1., pitch, feet);
-                self.sound(travel);
-                self.travelling = true;
+                if host {
+                    let pitch = self.player_random.float() * 0.4 + 0.8;
+                    let travel = crate::sound_rules::Sound::new("portal.travel", 1., pitch, feet);
+                    self.sound(travel);
+                    self.travelling = true;
+                } else {
+                    self.messages
+                        .push("Only the host's portal trips take everyone along");
+                }
             }
         } else {
             if self.portal_time.1 > 0. {
@@ -81,6 +88,9 @@ impl LocalWorld {
             self.player_box()
                 .inflate(DVec3::new(f64::from(0.2_f32), 0., f64::from(0.2_f32)));
         let feet = self.player.feet;
+        // A guest's own client is pushed by what it sees around it; only what it pushes is
+        // the world's to know.
+        let (me, before) = (self.me(), self.push);
         let mut touching = std::mem::take(&mut self.touching);
         self.entities.solid_near(reach, &mut touching);
         for &other in &touching {
@@ -88,7 +98,7 @@ impl LocalWorld {
             let touched = |mob: &Entity| {
                 matches!(mob.kind, Kind::Mob(_) | Kind::Boat(_) | Kind::Minecart(_))
                     && !mob.dead
-                    && mob.rider != Some(Target::Player)
+                    && mob.rider != Some(me)
                     && mob.bounds().intersects(reach)
             };
             let Some(mob) = self.entities.get_mut_if(other, touched) else {
@@ -105,9 +115,20 @@ impl LocalWorld {
             }
         }
         self.touching = touching;
+        // So are players apart from each other, though none is moved but by its own client.
+        let apart = (self.present())
+            .filter(|p| p.id != self.acting && p.data.health > 0)
+            .filter(|p| self.vehicle.is_none() && p.vehicle.is_none())
+            .filter(|p| p.bounds().intersects(reach))
+            .map(|p| collision_push(p.data.feet, feet))
+            .sum::<DVec3>();
+        self.push -= apart;
+        if self.acting != HOST {
+            self.push = before;
+        }
         self.pick_up();
         if let Some(v) = self.vehicle {
-            self.position_rider(v, Target::Player);
+            self.position_rider(v, me);
         }
     }
 
@@ -129,28 +150,12 @@ impl LocalWorld {
     /// The player's boundingBox: 0.6 by 1.8, or 0.2 by 0.2 lying in bed or dead
     /// (EntityPlayer.sleepInBedAt's and onDeath's setSize).
     pub(super) fn player_box(&self) -> BoundingBox {
-        if self.player.sleeping || self.player.health <= 0 {
-            let half = DVec3::new(f64::from(0.1_f32), 0., f64::from(0.1_f32));
-            let feet = self.player.feet;
-            BoundingBox {
-                min: feet - half,
-                max: feet + half + DVec3::Y * f64::from(0.2_f32),
-            }
-        } else {
-            crate::player::body(self.player.feet)
-        }
+        self.myself().bounds()
     }
 
     /// The player's posY: its eyes, 1.62 up, or 0.2 lying in bed, or 0.1 dead (yOffset).
     pub(super) fn eyes(&self) -> DVec3 {
-        let height = if self.player.sleeping {
-            0.2_f32
-        } else if self.player.health <= 0 {
-            0.1
-        } else {
-            1.62 - self.y_size
-        };
-        self.player.feet + DVec3::Y * f64::from(height)
+        self.myself().eyes()
     }
 
     /// SpawnerAnimals.performSleepSpawning: up to 20 tries at a spider, zombie or skeleton
@@ -212,7 +217,7 @@ impl LocalWorld {
             mob.living_mut().previous_yaw = 0.;
             let id = self.add_entity(mob);
             self.creature_init(species, id);
-            self.wake(true, false, false);
+            self.wake(true, false);
             if let Some(mut mob) = id.and_then(|id| self.entities.remove(&id)) {
                 mob.talk(self);
                 self.entities.insert(id.expect("added"), mob);
@@ -243,7 +248,7 @@ impl LocalWorld {
             .collect();
         for id in slimes {
             if let Some(mut slime) = self.entities.remove(&id) {
-                slime.touch_player(self);
+                slime.touch_player(self.acting, self);
                 self.entities.insert(id, slime);
             }
         }
@@ -274,7 +279,7 @@ impl LocalWorld {
                     a.rand.float();
                     a.rand.float();
                     self.entities.remove(&id);
-                    self.gone.push((id, true));
+                    self.gone.push((id, Some(self.acting)));
                 }
                 continue;
             }
@@ -282,7 +287,7 @@ impl LocalWorld {
                 && give(&mut self.player.slots, stack)
             {
                 self.entities.remove(&id);
-                self.gone.push((id, true));
+                self.gone.push((id, Some(self.acting)));
             }
         }
     }
@@ -407,6 +412,9 @@ impl LocalWorld {
             self.attack(1);
         }
         // EntityLiving.onEntityUpdate: drowning, and eyes in water put out fire.
+        if self.acting != HOST {
+            self.breathe();
+        }
         for amount in std::mem::take(&mut self.life.drowned) {
             self.attack(amount);
         }
@@ -532,7 +540,7 @@ impl LocalWorld {
         monster: bool,
     ) -> bool {
         let from = by.map(|b| b.at);
-        if self.player.health <= 0 {
+        if self.player.health <= 0 || self.landing.is_some() {
             return false;
         }
         // Release 1.6.4's EntityPlayer.attackEntityFrom: in Creative (capabilities.
@@ -542,7 +550,7 @@ impl LocalWorld {
             return false;
         }
         if self.player.sleeping {
-            self.wake(true, true, false);
+            self.wake(true, false);
         }
         if monster {
             amount = match self.difficulty {
@@ -556,7 +564,7 @@ impl LocalWorld {
             return false;
         }
         // The player's wolves go for whoever hurt them, sitting or not.
-        if let Some(Some(Target::Entity(foe))) = by.map(|b| b.who) {
+        if let Some(foe) = by.and_then(|b| b.who) {
             self.alert_wolves(foe, false);
         }
         let fresh = self.life.hearts <= 10;
@@ -664,6 +672,10 @@ impl LocalWorld {
     /// Minecraft.respawn without a bed: World.setSpawnLocation walks the spawn to solid
     /// ground, then a new player starts above it, and the terrain around is built.
     pub(crate) fn respawn(&mut self) -> Result<()> {
+        if self.acting != HOST {
+            self.respawn_guest();
+            return Ok(());
+        }
         // WorldProviderHell.canRespawnHere is false: back to the Overworld first, its terrain
         // built round where the player comes out ("Leaving the Nether").
         if self.in_nether() {
@@ -720,11 +732,7 @@ impl LocalWorld {
         self.centre = current_chunk(feet);
         let feet = match at_bed {
             Some(b) => {
-                let feet = DVec3::new(
-                    f64::from(b.x as f32 + 0.5),
-                    f64::from(b.y as f32 + 0.1),
-                    f64::from(b.z as f32 + 0.5),
-                );
+                let feet = seats::beside_bed(b);
                 self.centre = current_chunk(feet);
                 feet
             }
@@ -779,7 +787,7 @@ impl LocalWorld {
             return;
         }
         if meta & 4 != 0 {
-            if self.player.sleeping && self.bed == Some(p) {
+            if self.player.sleeping && self.bed == Some(p) || self.bed_taken(p) {
                 self.messages.push("This bed is occupied");
                 return;
             }
@@ -805,19 +813,20 @@ impl LocalWorld {
         self.moved = Some(feet);
         self.knocked = Some(DVec3::ZERO);
         self.bed = Some(p);
-        self.all_sleeping = true;
         let meta = self.terrain.block_state(p).1;
         self.blocks(|b| b.set_meta_notify(p, meta | 4));
     }
 
     /// EntityPlayer.wakeUpPlayer: the bed is freed and the player stands up beside it (or on
     /// it), with the fade starting over (`reset`) or finishing; `home` makes it the spawn.
-    pub(crate) fn wake(&mut self, reset: bool, update: bool, home: bool) {
+    pub(crate) fn wake(&mut self, reset: bool, home: bool) {
         if let Some(b) = self.bed
             && self.terrain.block(b) == block::BED
         {
             let meta = self.terrain.block_state(b).1;
-            self.blocks(|x| x.set_meta_notify(b, meta & !4));
+            if !self.bed_taken(b) {
+                self.blocks(|x| x.set_meta_notify(b, meta & !4));
+            }
             let spot = self.bed_spot(b, 0).unwrap_or(b + IVec3::Y);
             let feet = DVec3::new(
                 f64::from(spot.x as f32 + 0.5),
@@ -828,9 +837,6 @@ impl LocalWorld {
             self.moved = Some(feet);
         }
         self.player.sleeping = false;
-        if update {
-            self.all_sleeping = false;
-        }
         self.player.sleep_timer = if reset { 0 } else { 100 };
         if home {
             self.player.spawn_bed = self.bed;
@@ -839,7 +845,7 @@ impl LocalWorld {
 
     /// BlockBed.getNearestEmptyChunkCoordinates: the `skip`th place around the bed's two
     /// halves to stand on, with two blocks of air above solid ground.
-    fn bed_spot(&self, p: IVec3, mut skip: i32) -> Option<IVec3> {
+    pub(super) fn bed_spot(&self, p: IVec3, mut skip: i32) -> Option<IVec3> {
         let step = bed_step(self.terrain.block_state(p).1);
         for half in 0..=1 {
             let x0 = p.x - step.x * half - 1;

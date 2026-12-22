@@ -246,7 +246,7 @@ impl App {
         // open container stays usable after death until it's closed.
         let dead =
             session.health <= 0 && !(session.is_local() && session.inventory.window.is_some());
-        let sleeping = session.sleeping.is_some() && !session.is_local();
+        let sleeping = session.sleeping.is_some() && session.is_shared();
         let spawned = session.spawn.is_some();
         let travelling = session.travelling();
         let edit_sign = session.pending_sign.and_then(|(pos, time)| {
@@ -839,7 +839,7 @@ impl App {
                 now,
             );
             let _ = self.local_entities.apply(entities::Update::Swing(0), now);
-            if let Some(session) = &self.remote
+            if let Some(session) = &mut self.remote
                 && let Err(error) = session.swing_arm()
             {
                 eprintln!("Arm animation packet failed: {error:#}");

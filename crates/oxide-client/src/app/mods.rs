@@ -594,7 +594,7 @@ impl App {
 
     /// The mods' atlas tiles and block models, when they have changed: the atlas is
     /// painted again, the mesher told, and the terrain drawn again.
-    fn sync_mod_terrain(&mut self) {
+    pub(super) fn sync_mod_terrain(&mut self) {
         let tiles = self.mods.take_tiles();
         let models = self.mods.take_models();
         let lights = self.mods.take_light_colors();
@@ -951,7 +951,7 @@ impl App {
         let mods = &mut self.mods;
         let lent = self.remote.as_mut().and_then(|session| {
             session.with_local(|world, inventory| {
-                let mut live = crate::local_world::Live { world, inventory };
+                let mut live = crate::local_world::Live::new(world, inventory);
                 let _lent = crate::modding::mod_live::lend(&mut live);
                 mods.update(view.clone(), paused, chat.clone(), &taken);
             })
@@ -1228,6 +1228,7 @@ impl App {
                 let from = match row.source {
                     mod_host::Source::Local => row.id.clone(),
                     mod_host::Source::Dev => format!("{} (--mod-dev)", row.id),
+                    mod_host::Source::Session => format!("{} (from this world)", row.id),
                 };
                 let (detail, usable, failed) = match &row.status {
                     mod_host::Status::Enabled | mod_host::Status::Disabled => (from, true, false),
@@ -1605,10 +1606,10 @@ impl App {
             self.show_mod_lines(lines);
         }
         for line in self.mods.take_sends() {
-            if self.remote.as_ref().is_some_and(|s| s.is_local()) {
+            if self.chat_is_command(&line) {
                 // Singleplayer's chat is SinglePlayerCommands'.
                 self.run_command(&line);
-            } else if let Some(session) = &self.remote
+            } else if let Some(session) = &mut self.remote
                 && let Err(error) = session.say(&line)
             {
                 eprintln!("A mod's chat line was not sent: {error:#}");

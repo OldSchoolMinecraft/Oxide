@@ -855,6 +855,7 @@ impl App {
                 self.wait_for_save();
                 event_loop.exit();
             }
+            Action::Friends(action) => self.friends_action(action)?,
             Action::Multiplayer => {
                 self.gui.open_servers()?;
             }
@@ -898,6 +899,9 @@ impl App {
                         Err(error) => {
                             self.gui.error = format!("{error:#}");
                             self.gui.screen = Screen::Error;
+                            if let Err(error) = session.save_local() {
+                                eprintln!("Saving world: {error:#}");
+                            }
                             self.remote = None;
                             self.gui.active_mesh_threads = None;
                         }
@@ -989,52 +993,7 @@ impl App {
         if let Some(result) = result {
             self.connecting = None;
             match result {
-                Ok((mut session, local)) => {
-                    if session.is_local() {
-                        self.auto_login.disconnect();
-                    } else if let Some(address) = &self.options.server {
-                        self.auto_login.begin(address, &self.options.username)?;
-                    }
-                    self.gui.connect_failed = false;
-                    if self.benchmark.is_none() {
-                        self.statistics = statistics::Statistics::load(&self.options.username);
-                    }
-                    self.statistics
-                        .add(if local.is_some() { 1002 } else { 1003 }, 1);
-                    self.local_server = local;
-                    self.ambient.clear();
-                    session.terrain.lighting.smooth = self.gui.options.smooth_lighting;
-                    session.terrain.lighting.fancy = self.gui.options.fancy;
-                    session.terrain.lighting.colors = Arc::new(self.atlas.colors.clone());
-                    if let Some(r) = &mut self.renderer {
-                        r.clear_world();
-                    }
-                    self.offline = None;
-                    self.preview_entities = None;
-                    self.flight.active = false;
-                    self.orbit = None;
-                    if let Some(pose) = session.correction.take().or(session.spawn) {
-                        self.camera.set_remote(pose);
-                        self.player.teleport(pose.feet);
-                    }
-                    // Entity.readFromNBT: a saved fall, breath and speed carry on.
-                    if let Some((fall, air, motion)) = session.saved_movement() {
-                        (self.player.fall_distance, self.player.air) = (fall, air);
-                        self.player.velocity = motion;
-                    }
-                    let mut stream =
-                        chunk_stream::ChunkStream::configured(self.gui.options.mesh_threads)?;
-                    for &key in session.terrain.chunks.keys() {
-                        stream.invalidate(&session.terrain, key);
-                    }
-                    session.dirty.clear();
-                    self.chunk_stream = Some(stream);
-                    self.gui.active_mesh_threads = Some(self.gui.options.mesh_threads);
-                    self.remote = Some(session);
-                    self.gui.screen = gui::Screen::Game;
-                    self.capture(true);
-                    self.open_commands();
-                }
+                Ok((session, local)) => self.enter_world(session, local)?,
                 Err(e) => {
                     // GuiConnectFailed: a socket failure says so; a refused login is "Disconnected".
                     self.gui.connect_failed = self.gui.connect_stage == 0;
@@ -1043,6 +1002,61 @@ impl App {
                 }
             }
         }
+        Ok(())
+    }
+    /// A world is ready to be played in: this player's own, a server's or a friend's.
+    pub(super) fn enter_world(
+        &mut self,
+        mut session: network::Session,
+        local: Option<singleplayer::LocalServer>,
+    ) -> Result<()> {
+        if session.is_local() || session.with_friend() {
+            self.auto_login.disconnect();
+        } else if let Some(address) = &self.options.server {
+            self.auto_login.begin(address, &self.options.username)?;
+        }
+        self.gui.connect_failed = false;
+        if self.benchmark.is_none() {
+            // A world may be entered straight from another, a friend's lost and found again.
+            if let Err(error) = self.statistics.save() {
+                eprintln!("Saving statistics: {error}");
+            }
+            self.statistics = statistics::Statistics::load(&self.options.username);
+        }
+        self.statistics
+            .add(if local.is_some() { 1002 } else { 1003 }, 1);
+        self.local_server = local;
+        self.ambient.clear();
+        session.terrain.lighting.smooth = self.gui.options.smooth_lighting;
+        session.terrain.lighting.fancy = self.gui.options.fancy;
+        session.terrain.lighting.colors = Arc::new(self.atlas.colors.clone());
+        if let Some(r) = &mut self.renderer {
+            r.clear_world();
+        }
+        self.offline = None;
+        self.preview_entities = None;
+        self.flight.active = false;
+        self.orbit = None;
+        if let Some(pose) = session.correction.take().or(session.spawn) {
+            self.camera.set_remote(pose);
+            self.player.teleport(pose.feet);
+        }
+        // Entity.readFromNBT: a saved fall, breath and speed carry on.
+        if let Some((fall, air, motion)) = session.saved_movement() {
+            (self.player.fall_distance, self.player.air) = (fall, air);
+            self.player.velocity = motion;
+        }
+        let mut stream = chunk_stream::ChunkStream::configured(self.gui.options.mesh_threads)?;
+        for &key in session.terrain.chunks.keys() {
+            stream.invalidate(&session.terrain, key);
+        }
+        session.dirty.clear();
+        self.chunk_stream = Some(stream);
+        self.gui.active_mesh_threads = Some(self.gui.options.mesh_threads);
+        self.remote = Some(session);
+        self.gui.screen = gui::Screen::Game;
+        self.capture(true);
+        self.open_commands();
         Ok(())
     }
     pub(super) fn menu_key(
@@ -1145,6 +1159,14 @@ impl App {
         if self.gui.pending_link.is_some() {
             if key == KeyCode::Escape {
                 self.gui.pending_link = None;
+            }
+            return;
+        }
+        // The friends' screens say what Escape, Enter and the keys of their lists do.
+        let size = self.window_size;
+        if let Some(action) = self.gui.friends_key(key, size) {
+            if let Some(action) = action {
+                self.menu_action(action, event_loop);
             }
             return;
         }
@@ -1271,11 +1293,11 @@ impl App {
                     let message = self.gui.submitted();
                     if self.mods_command(&message) {
                         // `/mods ...` is the client's own: it is sent nowhere.
-                    } else if self.remote.as_ref().is_some_and(|s| s.is_local()) {
+                    } else if self.chat_is_command(&message) {
                         // EntityPlayerSP.sendChatMessage: SinglePlayerCommands.
                         self.run_command(&message);
                     } else if !message.is_empty()
-                        && let Some(s) = &self.remote
+                        && let Some(s) = &mut self.remote
                         && s.say(&message).is_ok()
                     {
                         match self.auto_login.manual(&message) {
@@ -1353,7 +1375,7 @@ impl App {
                 let names: Vec<String> = self
                     .remote
                     .as_ref()
-                    .filter(|session| !session.is_local())
+                    .filter(|session| session.is_shared())
                     .map(|session| {
                         session
                             .player_list(&self.options.username)
