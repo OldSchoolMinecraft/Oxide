@@ -81,8 +81,8 @@ impl App {
         let world = self
             .remote
             .as_ref()
-            .and_then(|session| Some((session.seed?, &session.terrain)));
-        let (Some((distance, full)), Some((seed, terrain))) = (wanted, world) else {
+            .and_then(|session| Some((session.seed?, session.rules(), &session.terrain)));
+        let (Some((distance, full)), Some((seed, rules, terrain))) = (wanted, world) else {
             if self.far_land.lod.take().is_some() {
                 self.camera.set_far(0.);
                 if let Some(renderer) = &mut self.renderer {
@@ -113,6 +113,7 @@ impl App {
         lod.set_spec(spec);
         let world = World {
             seed,
+            rules: rules.worldgen.clone(),
             colors: terrain.lighting.colors.clone(),
             folder: self.playing_lod.clone(),
             level: self.playing_level.clone(),

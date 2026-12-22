@@ -204,7 +204,19 @@ impl LocalWorld {
                 who: Some(o),
             });
             let monster = a.owner_monster;
-            if crate::world_mobs::Surroundings::hit(self, target, by, 4, monster) {
+            // EntityArrow.onUpdate of Beta 1.8, where bows are drawn: twice its speed,
+            // rounded up, and a critical arrow's nextInt(damage / 2 + 2) more.
+            let damage = match self.rules.mechanics.bow {
+                crate::rules::Bow::Instant => 4,
+                crate::rules::Bow::Charged => {
+                    let mut damage = (f64::from(v.length() as f32) * 2.).ceil() as i32;
+                    if a.critical {
+                        damage += a.rand.int((damage / 2 + 2) as u32) as i32;
+                    }
+                    damage
+                }
+            };
+            if crate::world_mobs::Surroundings::hit(self, target, by, damage, monster) {
                 let a = entity.arrow_mut().expect("an arrow");
                 let pitch = drr(a);
                 self.sound(crate::sound_rules::Sound::new(
@@ -233,6 +245,8 @@ impl LocalWorld {
             let pitch = drr(a);
             a.in_ground = true;
             a.shake = 7;
+            // EntityArrow.onUpdate of Beta 1.8: an arrow in a block is critical no more.
+            a.critical = false;
             self.sound(crate::sound_rules::Sound::new(
                 "random.drr",
                 1.,

@@ -394,8 +394,7 @@ impl WeatherField {
 
 /// Whether what falls on a column is snow: Biome.getEnableSnow, by the game's own rule.
 fn snows(terrain: &Terrain, x: i32, z: i32) -> bool {
-    let (temperature, _) = terrain.lighting.climate.at(x, z);
-    (temperature * 63.) as i32 as f32 / 63. < 0.5
+    terrain.lighting.climate.falls(x, z).0
 }
 
 /// The places within six blocks, nearest first (WeatherAPI.OFFSETS).

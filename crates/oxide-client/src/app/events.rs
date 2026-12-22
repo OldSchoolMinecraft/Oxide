@@ -365,6 +365,19 @@ impl ApplicationHandler for App {
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.update_voice();
+        // What a singleplayer world's rules change outside the world: the food bar, whether
+        // food stacks, and whether the item browser is this world's to use.
+        let mechanics = (self.remote.as_ref())
+            .filter(|s| s.is_local())
+            .map(|s| &s.rules().mechanics);
+        crate::registry::set_food_stacking(mechanics.is_some_and(|m| m.food_stacking));
+        if self.recipe_book_off() {
+            self.items.viewer = None;
+        }
+        self.hud.food = self.remote.as_ref().and_then(|s| s.food());
+        if self.hud.food.is_some() {
+            self.hud.food_icons = food_icons(&self.atlas.ui.layers[1]);
+        }
         let sneaking = self.sneaking();
         if !paused && let Some(session) = &mut self.remote {
             let mut pose = self.camera.network_pose();
@@ -420,4 +433,15 @@ impl ApplicationHandler for App {
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(due));
     }
+}
+
+/// Whether an icons.png has Beta 1.8's food icons: anything drawn where the full one is, at
+/// 52, 27 of 256, nine across. Beta 1.7.3's sheet is empty there.
+fn food_icons(sheet: &image::RgbaImage) -> bool {
+    let scale = sheet.width() as f32 / 256.;
+    (0..81).any(|i| {
+        let x = ((52.5 + (i % 9) as f32) * scale) as u32;
+        let y = ((27.5 + (i / 9) as f32) * scale) as u32;
+        x < sheet.width() && y < sheet.height() && sheet.get_pixel(x, y).0[3] > 0
+    })
 }

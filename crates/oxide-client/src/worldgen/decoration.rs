@@ -13,6 +13,7 @@ use crate::{
     },
     generation::{Biome, Generator, cos, floor, sin},
     nbt::Tag,
+    rules::{TerrainKind, WorldGen},
 };
 use glam::IVec3;
 use std::f32::consts::PI;
@@ -49,7 +50,7 @@ impl<L: Level> Blocks<'_, L> {
         IVec3::new(x, y, z)
     }
     /// `nextInt(nextInt(120) + 8)`: springs and lava lakes favour low heights.
-    fn spring_y(&mut self) -> i32 {
+    pub(crate) fn spring_y(&mut self) -> i32 {
         let n = self.int(120) as u32 + 8;
         self.int(n)
     }
@@ -73,11 +74,29 @@ impl<L: Level> Blocks<'_, L> {
 /// ChunkProviderGenerate.populate for one chunk. Its +X, +Z and +XZ neighbours must be loaded.
 pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKey) {
     if let Some(hell) = &generator.hell {
+        // Release 1.0's fortresses come first in ChunkProviderHell.populate, and draw nothing
+        // from its random numbers. Nothing is done unless the rules have them.
+        crate::worldgen::structures::populate_nether(level, generator, (cx, cz));
         return hell.populate(level, (cx, cz));
     }
     if let Some(islands) = &generator.islands {
         return islands.populate(level, (cx, cz));
     }
+    // The Overworld's, by the family of terrain the world's rules name.
+    match generator.rules.generator {
+        TerrainKind::Climate => populate_climate(level, generator, (cx, cz)),
+        // Beta 1.8's: the biome's own decorator, and the structures.
+        TerrainKind::Layered => crate::layered::decorate::populate(level, generator, (cx, cz)),
+    }
+}
+
+/// ChunkProviderGenerate.populate of Alpha and Beta's terrain, with the world's rules for its
+/// numbers. A feature the rules leave out is skipped whole, with its random draws, so what
+/// comes after it in the chunk moves; but an ore or the clay left out still draws, and only
+/// places nothing, so that the rest stays where it was.
+fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKey) {
+    let rules = &*generator.rules;
+    let sea = rules.sea_level;
     let seed = generator.seed;
     let (bx, bz) = (cx * 16, cz * 16);
     let biome = Biome::of(&generator.climate, bx + 16, bz + 16);
@@ -94,60 +113,74 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
     );
     w.fall_instantly = true;
     let base = (bx, bz);
-    if w.int(4) == 0 {
+    // Beta 1.8's structures come first, where the rules have any: without them nothing is
+    // drawn. A chunk a village reaches gets no lakes, and their chances are not drawn.
+    let village = (rules.strongholds || rules.mineshafts || rules.villages)
+        && crate::worldgen::structures::populate(&mut *w.level, generator, (cx, cz), &mut w.random);
+    if !village && rules.water_lakes && w.int(bound(rules.water_lake_rarity)) == 0 {
         let p = w.at(base, 8, |w| w.int(128));
         w.lake(p, block::WATER_STILL);
     }
-    if w.int(8) == 0 {
+    if !village && rules.lava_lakes && w.int(bound(rules.lava_lake_rarity)) == 0 {
         let p = w.at(base, 8, |w| w.spring_y());
-        if p.y < 64 || w.int(10) == 0 {
+        if p.y < sea || w.int(10) == 0 {
             w.lake(p, block::LAVA_STILL);
         }
     }
-    for _ in 0..8 {
-        let p = w.at(base, 8, |w| w.int(128));
-        w.dungeon(p);
-    }
-    for _ in 0..10 {
-        let p = w.at(base, 0, |w| w.int(128));
-        w.clay(p, 32);
-    }
-    for (count, ore, size, height) in [
-        (20, block::DIRT, 32, 128),
-        (10, block::GRAVEL, 32, 128),
-        (20, block::COAL_ORE, 16, 128),
-        (20, block::IRON_ORE, 8, 64),
-        (2, block::GOLD_ORE, 8, 32),
-        (8, block::REDSTONE_ORE, 7, 16),
-        (1, block::DIAMOND_ORE, 7, 16),
-    ] {
-        for _ in 0..count {
-            let p = w.at(base, 0, |w| w.int(height));
-            w.vein(p, ore, size);
+    if rules.dungeons {
+        for _ in 0..rules.dungeon_attempts {
+            let p = w.at(base, 8, |w| w.int(128));
+            w.dungeon(p);
         }
     }
-    let p = w.at(base, 0, |w| {
-        let a = w.int(16);
-        a + w.int(16)
-    });
-    w.vein(p, block::LAPIS_ORE, 6);
+    let clay = rules.clay;
+    for _ in 0..clay.attempts {
+        let p = w.at(base, 0, |w| w.int(bound(clay.max_height)));
+        w.clay(p, clay.size.max(1), clay.enabled);
+    }
+    for (rule, ore) in [
+        (rules.dirt, block::DIRT),
+        (rules.gravel, block::GRAVEL),
+        (rules.coal, block::COAL_ORE),
+        (rules.iron, block::IRON_ORE),
+        (rules.gold, block::GOLD_ORE),
+        (rules.redstone, block::REDSTONE_ORE),
+        (rules.diamond, block::DIAMOND_ORE),
+    ] {
+        for _ in 0..rule.attempts {
+            let p = w.at(base, 0, |w| w.int(bound(rule.max_height)));
+            w.ore(p, ore, rule.size.max(1), rule.enabled);
+        }
+    }
+    // Lapis: the sum of two draws, so thickest at its height and none at twice it.
+    let lapis = rules.lapis;
+    for _ in 0..lapis.attempts {
+        let p = w.at(base, 0, |w| {
+            let a = w.int(bound(lapis.max_height));
+            a + w.int(bound(lapis.max_height))
+        });
+        w.ore(p, block::LAPIS_ORE, lapis.size.max(1), lapis.enabled);
+    }
 
-    let noise = generator.tree_noise(bx, bz) / 8.;
-    let tree_noise = ((noise + w.random.double() * 4. + 4.) / 3.) as i32;
-    let mut trees = i32::from(w.int(10) == 0);
     use Biome::*;
-    trees += match biome {
-        Forest | Rainforest | Taiga => tree_noise + 5,
-        SeasonalForest => tree_noise + 2,
-        Desert | Tundra | Plains => -20,
-        _ => 0,
-    };
-    for _ in 0..trees {
-        let x = bx + w.int(16) + 8;
-        let z = bz + w.int(16) + 8;
-        let tree = Tree::pick(biome, &mut w.random);
-        let y = w.height(x, z);
-        w.tree(tree, IVec3::new(x, y, z));
+    if rules.trees {
+        let noise = generator.tree_noise(bx, bz) / 8.;
+        let tree_noise = ((noise + w.random.double() * 4. + 4.) / 3.) as i32;
+        let mut trees = i32::from(w.int(10) == 0);
+        trees += match biome {
+            Forest | Rainforest | Taiga => tree_noise + 5,
+            SeasonalForest => tree_noise + 2,
+            Desert | Tundra | Plains => -20,
+            _ => 0,
+        };
+        trees += rules.tree_density;
+        for _ in 0..trees {
+            let x = bx + w.int(16) + 8;
+            let z = bz + w.int(16) + 8;
+            let tree = Tree::pick(biome, &mut w.random).allowed(rules);
+            let y = w.height(x, z);
+            w.tree(tree, IVec3::new(x, y, z));
+        }
     }
     let flowers = match biome {
         Forest | Taiga => 2,
@@ -155,6 +188,7 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
         Plains => 3,
         _ => 0,
     };
+    let flowers = if rules.flowers { flowers } else { 0 };
     for _ in 0..flowers {
         let p = w.at(base, 8, |w| w.int(128));
         w.flowers(p, block::DANDELION);
@@ -165,46 +199,49 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
         Taiga => 1,
         _ => 0,
     };
+    let grass = if rules.tall_grass { grass } else { 0 };
     for _ in 0..grass {
         let fern = biome == Rainforest && w.int(3) != 0;
         let p = w.at(base, 8, |w| w.int(128));
         w.grass(p, block::TALL_GRASS, if fern { 2 } else { 1 }, 128);
     }
-    if biome == Desert {
+    if biome == Desert && rules.dead_bush {
         for _ in 0..2 {
             let p = w.at(base, 8, |w| w.int(128));
             w.grass(p, block::DEAD_BUSH, 0, 4);
         }
     }
-    for (chance, plant) in [
-        (2, block::POPPY),
-        (4, block::BROWN_MUSHROOM),
-        (8, block::RED_MUSHROOM),
+    for (chance, plant, grows) in [
+        (2, block::POPPY, rules.flowers),
+        (4, block::BROWN_MUSHROOM, rules.mushrooms),
+        (8, block::RED_MUSHROOM, rules.mushrooms),
     ] {
-        if w.int(chance) == 0 {
+        if grows && w.int(chance) == 0 {
             let p = w.at(base, 8, |w| w.int(128));
             w.flowers(p, plant);
         }
     }
-    for _ in 0..10 {
-        let p = w.at(base, 8, |w| w.int(128));
-        w.reeds(p);
+    if rules.reeds {
+        for _ in 0..10 {
+            let p = w.at(base, 8, |w| w.int(128));
+            w.reeds(p);
+        }
     }
-    if w.int(32) == 0 {
+    if rules.pumpkins && w.int(32) == 0 {
         let p = w.at(base, 8, |w| w.int(128));
         w.pumpkins(p);
     }
-    if biome == Desert {
+    if biome == Desert && rules.cactus {
         for _ in 0..10 {
             let p = w.at(base, 8, |w| w.int(128));
             w.cacti(p);
         }
     }
-    for _ in 0..50 {
+    for _ in 0..rules.water_springs {
         let p = w.at(base, 8, |w| w.spring_y());
         w.spring(p, block::WATER_MOVING);
     }
-    for _ in 0..20 {
+    for _ in 0..rules.lava_springs {
         let p = w.at(base, 8, |w| {
             let a = w.int(112) as u32 + 8;
             let b = w.int(a) as u32 + 8;
@@ -212,11 +249,14 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
         });
         w.spring(p, block::LAVA_MOVING);
     }
+    if !rules.snow_and_ice {
+        return;
+    }
     for x in bx + 8..bx + 24 {
         for z in bz + 8..bz + 24 {
             let top = w.top_solid(x, z);
             let (t, _) = generator.climate.at(x, z);
-            let temperature = t - f64::from(top - 64) / 64. * 0.3;
+            let temperature = t - f64::from(top - sea) / 64. * 0.3;
             let p = IVec3::new(x, top, z);
             if temperature < 0.5 && top > 0 && top < 128 && w.air(p) {
                 let below = w.id(p - IVec3::Y);
@@ -226,6 +266,11 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
             }
         }
     }
+}
+
+/// A rule's number as the bound of a nextInt, which takes none below 1.
+pub(crate) fn bound(value: i32) -> u32 {
+    value.max(1) as u32
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +299,18 @@ impl Tree {
             _ if random.int(10) == 0 => Tree::Big(5),
             _ => Tree::Oak,
         }
+    }
+
+    /// This tree, or the plain oak in its place where the world's rules have none of its
+    /// kind. It is asked after the tree is picked, so the picking draws the same either way.
+    pub(crate) fn allowed(self, rules: &WorldGen) -> Self {
+        let grows = match self {
+            Tree::Oak => true,
+            Tree::Birch => rules.birch,
+            Tree::Big(_) => rules.big_trees,
+            Tree::Pine | Tree::Spruce => rules.spruce,
+        };
+        if grows { self } else { Tree::Oak }
     }
 }
 
@@ -349,7 +406,7 @@ impl<L: Level> Blocks<'_, L> {
     }
 
     /// WorldGenDungeons.
-    fn dungeon(&mut self, p: IVec3) {
+    pub(crate) fn dungeon(&mut self, p: IVec3) {
         let (x, y, z) = (p.x, p.y, p.z);
         let hx = self.int(2) + 2;
         let hz = self.int(2) + 2;
@@ -484,6 +541,17 @@ impl<L: Level> Blocks<'_, L> {
         let radius = bulge * spread + 1.;
         ([t(0), t(1), t(2)], radius, radius)
     }
+    /// A vein of populate's: WorldGenMinable, or for an ore the rules leave out its random
+    /// draws alone (none of which follows from the world), so nothing after it moves.
+    pub(crate) fn ore(&mut self, p: IVec3, ore: u8, size: i32, placed: bool) {
+        if placed {
+            return self.vein(p, ore, size);
+        }
+        let (a, b) = self.line(p, size);
+        for i in 0..=size {
+            self.blob(a, b, i, size);
+        }
+    }
     /// WorldGenMinable: replaces stone along a line of spheres.
     fn vein(&mut self, p: IVec3, ore: u8, size: i32) {
         // All vein materials have the same opacity and emission as stone.
@@ -557,14 +625,18 @@ impl<L: Level> Blocks<'_, L> {
             }
         }
     }
-    /// WorldGenClay: only where the start is water, and only replacing sand.
-    fn clay(&mut self, p: IVec3, size: i32) {
+    /// WorldGenClay: only where the start is water, and only replacing sand. Clay the rules
+    /// leave out (`placed` false) looks for the water and draws all the same.
+    fn clay(&mut self, p: IVec3, size: i32, placed: bool) {
         if !water(self.id(p)) {
             return;
         }
         let (a, b) = self.line(p, size);
         for i in 0..=size {
             let (c, rh, rv) = self.blob(a, b, i, size);
+            if !placed {
+                continue;
+            }
             let lo = |k: usize, r: f64| floor(c[k] - r / 2.);
             let hi = |k: usize, r: f64| floor(c[k] + r / 2.);
             for x in lo(0, rh)..=hi(0, rh) {
@@ -739,7 +811,7 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
     /// WorldGenTallGrass and WorldGenDeadBush: drop to the ground, then `tries` tries around it.
-    fn grass(&mut self, mut p: IVec3, id: u8, meta: u8, tries: u32) {
+    pub(crate) fn grass(&mut self, mut p: IVec3, id: u8, meta: u8, tries: u32) {
         while matches!(self.id(p), block::AIR | block::LEAVES) && p.y > 0 {
             p.y -= 1;
         }
@@ -751,7 +823,7 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
     /// WorldGenReed: canes two to four high beside water.
-    fn reeds(&mut self, p: IVec3) {
+    pub(crate) fn reeds(&mut self, p: IVec3) {
         for _ in 0..20 {
             let x = self.spread(p.x, 4);
             let z = self.spread(p.z, 4);
@@ -770,7 +842,7 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
     /// WorldGenPumpkin: on grass, facing a random way.
-    fn pumpkins(&mut self, p: IVec3) {
+    pub(crate) fn pumpkins(&mut self, p: IVec3) {
         for _ in 0..64 {
             let q = self.scatter(p, 8, 4);
             if self.air(q) && self.id(q - IVec3::Y) == block::GRASS {
@@ -780,7 +852,7 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
     /// WorldGenCactus: one to three high on sand.
-    fn cacti(&mut self, p: IVec3) {
+    pub(crate) fn cacti(&mut self, p: IVec3) {
         for _ in 0..10 {
             let q = self.scatter(p, 8, 4);
             if self.air(q) {
@@ -796,7 +868,7 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
     /// WorldGenLiquids: a source in a stone wall with one open side, which flows at once.
-    fn spring(&mut self, p: IVec3, id: u8) {
+    pub(crate) fn spring(&mut self, p: IVec3, id: u8) {
         if self.id(p + IVec3::Y) != block::STONE
             || self.id(p - IVec3::Y) != block::STONE
             || !matches!(self.id(p), block::AIR | block::STONE)

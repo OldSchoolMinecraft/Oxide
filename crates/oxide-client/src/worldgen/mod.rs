@@ -3,4 +3,8 @@
 pub mod decoration;
 pub mod dimension;
 pub mod generation;
+pub mod layered;
 pub mod nether;
+pub mod ravine;
+pub mod structures;
+pub mod substitute;

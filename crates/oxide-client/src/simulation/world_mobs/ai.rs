@@ -440,7 +440,13 @@ impl Entity {
         let l = self.living_mut();
         let pitch = 1. / (l.rand.float() * 0.4 + 0.8);
         say(world, "random.bow", 1., pitch, self.position);
-        arrow.aim(DVec3::new(dx, dy + f64::from(lift), dz), 0.6, 12.);
+        // Beta 1.8's skeleton shoots at 1.6, where an arrow hurts by its speed (which comes
+        // to the same 4): EntitySkeleton.attackEntity of each.
+        let speed = match world.rules().mechanics.bow {
+            crate::rules::Bow::Instant => 0.6,
+            crate::rules::Bow::Charged => 1.6,
+        };
+        arrow.aim(DVec3::new(dx, dy + f64::from(lift), dz), speed, 12.);
         if let Some(a) = arrow.arrow_mut() {
             a.owner_monster = true;
         }
@@ -489,7 +495,7 @@ impl Entity {
         if world.difficulty() == 0 {
             self.dead = true;
         }
-        self.despawn(world.player());
+        self.despawn(world);
         let player = world.prey();
         let position = self.position;
         let l = self.living_mut();
@@ -819,7 +825,7 @@ impl Entity {
         let player = world.player();
         let eyes = self.position.y + f64::from(self.eye_height());
         self.living_mut().age += 1;
-        self.despawn(player);
+        self.despawn(world);
         let position = self.position;
         let l = self.living_mut();
         l.strafe = 0.;

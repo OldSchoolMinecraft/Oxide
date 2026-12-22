@@ -43,6 +43,52 @@ pub struct LoadedChunk {
     pub extra: Tag,
     pub signs: Vec<(IVec3, [String; 4])>,
 }
+/// FoodStats of Beta 1.8: how fed the player is. Only a world with hunger changes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Food {
+    /// foodLevel, of 20.
+    pub level: i32,
+    /// foodTickTimer: counts to 80 between the heals of the well fed and the hurts of
+    /// the starving.
+    pub timer: i32,
+    /// foodSaturationLevel, which is spent before the level is.
+    pub saturation: f32,
+    /// foodExhaustionLevel: every 4 of it costs one of saturation, or of the level.
+    pub exhaustion: f32,
+}
+
+impl Default for Food {
+    /// FoodStats' fields as a new player has them.
+    fn default() -> Self {
+        Self {
+            level: 20,
+            timer: 0,
+            saturation: 5.,
+            exhaustion: 0.,
+        }
+    }
+}
+
+/// EnumAction of Beta 1.8: what holding the use button does with the item in the hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseAction {
+    Eat,
+    Bow,
+    Block,
+}
+
+/// EntityPlayer.itemInUse and itemInUseCount of Beta 1.8: the item the use button is held
+/// on. The world's own, never saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemUse {
+    pub action: UseAction,
+    /// The item and the hotbar slot it is in: another in the hand ends the use.
+    pub id: u16,
+    pub slot: u8,
+    /// The ticks it has been used for.
+    pub ticks: i32,
+}
+
 pub struct PlayerData {
     pub feet: DVec3,
     pub yaw: f32,
@@ -64,6 +110,14 @@ pub struct PlayerData {
     pub air: i16,
     pub motion: DVec3,
     pub on_ground: bool,
+    /// FoodStats, under B's names in the save (foodLevel, foodTickTimer,
+    /// foodSaturationLevel, foodExhaustionLevel); a player saved without them is full.
+    pub food: Food,
+    /// The item in use, whether the movement code has the player sprinting, and whether a
+    /// hit has just ended the sprint. None is saved.
+    pub using: Option<ItemUse>,
+    pub sprinting: bool,
+    pub sprint_ended: bool,
     raw: Tag,
 }
 
@@ -533,6 +587,20 @@ impl<T> Save<T> {
             sleep_timer,
             spawn_bed,
             fire: raw.short("Fire"),
+            // FoodStats.readStatsFromNBT: all four, or none.
+            food: if raw.get("foodLevel").is_some() {
+                Food {
+                    level: raw.int("foodLevel"),
+                    timer: raw.int("foodTickTimer"),
+                    saturation: raw.float("foodSaturationLevel"),
+                    exhaustion: raw.float("foodExhaustionLevel"),
+                }
+            } else {
+                Food::default()
+            },
+            using: None,
+            sprinting: false,
+            sprint_ended: false,
             feet,
             yaw: rotation
                 .first()
@@ -588,6 +656,14 @@ impl<T> Save<T> {
         tag.set("OnGround", Tag::Byte(i8::from(player.on_ground)));
         tag.set("Air", Tag::Short(player.air));
         tag.set("FallDistance", Tag::Float(player.fall_distance));
+        // FoodStats.writeStatsToNBT, once there is something to keep: a world without
+        // hunger saves the player as Beta 1.7.3 does.
+        if player.food != Food::default() || tag.get("foodLevel").is_some() {
+            tag.set("foodLevel", Tag::Int(player.food.level));
+            tag.set("foodTickTimer", Tag::Int(player.food.timer));
+            tag.set("foodSaturationLevel", Tag::Float(player.food.saturation));
+            tag.set("foodExhaustionLevel", Tag::Float(player.food.exhaustion));
+        }
         if tag.get("HurtTime").is_none() {
             // EntityLiving.writeEntityToNBT always writes these.
             for name in ["HurtTime", "DeathTime", "AttackTime"] {
@@ -646,6 +722,10 @@ impl Save {
             air: 300,
             motion: DVec3::ZERO,
             on_ground: false,
+            food: Food::default(),
+            using: None,
+            sprinting: false,
+            sprint_ended: false,
             raw: Tag::Compound(Vec::new()),
         }
     }

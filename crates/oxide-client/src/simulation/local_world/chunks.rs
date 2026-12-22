@@ -49,7 +49,15 @@ impl LocalWorld {
             std::process::id()
         ));
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        let mut world = Self::open_seeded(&dir, "Survey", seed, 0, &cancel, 173)?;
+        let mut world = Self::open_seeded(
+            &dir,
+            "Survey",
+            seed,
+            0,
+            &crate::rules::Rules::default(),
+            &cancel,
+            173,
+        )?;
         world.set_view(radius, radius + KEEP_EXTRA_CHUNKS);
         while world.stream_origin.is_none() || !world.stream_wanted.is_empty() {
             world.stream(Duration::from_millis(50))?;

@@ -16,6 +16,8 @@ impl Session {
         session.health = player.health;
         session.inventory.slots = player.slots;
         session.seed = Some(world.seed());
+        // The session's own copy: the world is out of `local` while it ticks.
+        session.rules = world.rules.clone();
         session.spawn_point = world.spawn;
         session.world_time = world.sky_time();
         session.raining = world.weather.wet() && world.has_weather();
@@ -27,7 +29,16 @@ impl Session {
         world.changed.clear();
         world.edited.clear();
         session.local = Some(Box::new(world));
+        session.apply_mechanics();
         session
+    }
+
+    /// What of a singleplayer world's mechanics is kept outside the world: whose screens its
+    /// containers are, and whether food stacks.
+    fn apply_mechanics(&mut self) {
+        let mechanics = &self.rules.mechanics;
+        self.inventory.alpha_crafting = Some(mechanics.crafting == crate::rules::Style::Alpha);
+        crate::registry::set_food_stacking(mechanics.food_stacking);
     }
     /// The singleplayer world's loading screen after a portal: its title and percentage.
     pub fn travelling(&self) -> Option<(&'static str, u8)> {
@@ -318,6 +329,18 @@ impl Session {
             world.motion = velocity;
         }
     }
+    /// Gives the singleplayer world new rules to play by, from the World Rules screen: its
+    /// mechanics and mobs. How its land is made was fixed when the world was created, and
+    /// stays the world's own. Nothing on a server, whose rules are never ours.
+    pub fn set_rules(&mut self, mut rules: crate::rules::Rules) {
+        let Some(world) = &mut self.local else {
+            return;
+        };
+        rules.worldgen = world.rules.worldgen.clone();
+        world.rules = rules.clone();
+        self.rules = rules;
+        self.apply_mechanics();
+    }
     /// The singleplayer world's level folder.
     pub fn local_dir(&self) -> Option<std::path::PathBuf> {
         self.local.as_ref().map(|world| world.dir.clone())
@@ -422,6 +445,49 @@ impl Session {
                 world.queue_movement_damage(amount, fall);
             }
         }
+    }
+
+    /// Native singleplayer: what the movement code found the player's moving and jumping to
+    /// cost (EntityPlayer.addExhaustion of Beta 1.8), and whether it has them sprinting.
+    pub fn exert_local(&mut self, exhaustion: f32, sprinting: bool) {
+        if let Some(world) = &mut self.local {
+            world.player.sprinting = sprinting;
+            if exhaustion > 0. {
+                world.exhaust(exhaustion);
+            }
+        }
+    }
+
+    /// Native singleplayer, in a world with hunger: FoodStats' level and saturation.
+    pub fn food(&self) -> Option<(i32, f32)> {
+        let world = self.local.as_ref()?;
+        let food = world.player.food;
+        world
+            .rules
+            .mechanics
+            .hunger
+            .then_some((food.level, food.saturation))
+    }
+
+    /// Native singleplayer: the item the use button is held on (EntityPlayer.isUsingItem of
+    /// Beta 1.8), and for how many ticks.
+    pub fn using_item(&self) -> Option<crate::world_save::ItemUse> {
+        self.local.as_ref()?.player.using
+    }
+
+    /// Native singleplayer: the use button was let go with an item in use
+    /// (PlayerController.onStoppedUsingItem of Beta 1.8).
+    pub fn stop_using_item(&mut self) {
+        if self.using_item().is_none() {
+            return;
+        }
+        self.with_world(|session, world| world.stop_using(&mut session.inventory));
+    }
+
+    /// Native singleplayer: whether a hit has ended the player's sprint since this was last
+    /// asked.
+    pub fn take_sprint_ended(&mut self) -> bool {
+        (self.local.as_mut()).is_some_and(|world| std::mem::take(&mut world.player.sprint_ended))
     }
 
     /// PlayerControllerSP: digging and using blocks act on the world at once.

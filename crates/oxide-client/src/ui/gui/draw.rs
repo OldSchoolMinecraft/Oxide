@@ -206,7 +206,9 @@ impl Gui {
                 | Screen::ModCatalog
                 | Screen::Language
                 | Screen::Travelling
-        ) || (self.screen.is_shaders() && !self.shows_world())
+        ) || (matches!(self.screen, Screen::WorldRules | Screen::RulePresets)
+            && !self.shows_world())
+            || (self.screen.is_shaders() && !self.shows_world())
             || (self.screen.minimap_settings().is_some() && !self.shows_world())
             || (matches!(self.screen, Screen::ItemsOptions | Screen::ItemsControls)
                 && !self.shows_world())
@@ -265,6 +267,8 @@ impl Gui {
                 | Screen::Achievements
                 | Screen::ItemsOptions
                 | Screen::ItemsControls
+                | Screen::WorldRules
+                | Screen::RulePresets
         ) || self.screen.is_shaders()
             || self.screen.minimap_settings().is_some()
         {
@@ -297,6 +301,8 @@ impl Gui {
             Screen::DirectConnect => self.draw_direct_connect(b, w, h),
             // GuiCreateWorld and GuiRenameWorld.
             Screen::CreateWorld | Screen::RenameWorld => self.draw_world_form(b, w, h),
+            Screen::WorldRules => self.draw_world_rules(b, w, h),
+            Screen::RulePresets => self.draw_rule_presets(b, w, h),
             Screen::EditServer => self.draw_edit_server(b, w, h),
             // GuiIngameMenu.drawScreen: the save notice pulses for the menu's first second.
             Screen::Pause => self.draw_pause(b, w, h),
@@ -1322,6 +1328,8 @@ impl Gui {
                 b.center(&fit(url, b, width - 8.), center, y + 14., [0.78; 3]);
             } else if self.screen.minimap_settings().is_some() {
                 draw_minimap_button(b, &button, mouse);
+            } else if matches!(self.screen, Screen::WorldRules | Screen::RulePresets) {
+                world_rules::draw_rule_button(b, &button, mouse);
             } else if button.label.contains('\n') {
                 draw_two_line_button(b, &button, mouse);
             } else {

@@ -117,6 +117,9 @@ impl block_update::Level for LocalWorld {
     fn fancy_leaves(&self) -> bool {
         self.fancy
     }
+    fn rules(&self) -> &crate::rules::Rules {
+        &self.rules
+    }
     fn hell(&self) -> bool {
         self.in_nether()
     }
@@ -138,6 +141,9 @@ impl block_update::Level for LocalWorld {
     }
     fn biome(&self, x: i32, z: i32) -> Biome {
         Biome::of(&self.generator.climate, x, z)
+    }
+    fn snows(&self, x: i32, z: i32) -> bool {
+        self.generator.snows(x, z)
     }
     fn spawn_item(&mut self, at: DVec3, stack: ItemStack, motion: Option<DVec3>, delay: i32) {
         if let Some(captured) = &mut self.captured {
@@ -258,6 +264,21 @@ impl block_update::Level for LocalWorld {
         self.add_entity(Entity::falling(at, id, seed));
         true
     }
+    /// Nothing of the world's own random numbers goes into it: the animal is its chunk's.
+    fn spawn_animal(
+        &mut self,
+        species: crate::world_mobs::Species,
+        at: DVec3,
+        yaw: f32,
+        seed: u64,
+        fleece: u8,
+    ) {
+        let mut animal = crate::world_mobs::mob(species, at, yaw, seed);
+        if species == crate::world_mobs::Species::Sheep {
+            animal.living_mut().flags = fleece;
+        }
+        self.add_entity(animal);
+    }
 }
 
 impl crate::world_mobs::Surroundings for LocalWorld {
@@ -365,6 +386,9 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     }
     fn difficulty(&self) -> u8 {
         self.difficulty
+    }
+    fn rules(&self) -> &crate::rules::Rules {
+        &self.rules
     }
     fn rider_fall(&mut self, rider: Target, distance: f32) {
         match rider {

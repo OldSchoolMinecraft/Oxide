@@ -65,6 +65,32 @@ impl App {
         self.gui.screen = gui::Screen::Singleplayer;
         Ok(())
     }
+    /// Singleplayer worlds are run on a Java server JAR, which no world rules apply to.
+    fn singleplayer_on_server(&self) -> bool {
+        singleplayer::server_jar(self.options.singleplayer_server.as_deref())
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// The World Rules screen's Done. A new world's rules wait for the world to be made. A
+    /// running world's, if they were changed, are saved in its folder and given to it:
+    /// its mechanics and mobs change at once, and its land is made as it always was.
+    fn finish_world_rules(&mut self) -> Result<()> {
+        if self.gui.rules.changed() {
+            let set = &self.gui.rules.set;
+            let rules = crate::rules::Rules::resolve(set)?;
+            let folder = self.gui.rules.folder.clone();
+            let folder = folder.context("No world of your own is open")?;
+            crate::rules::store::save(&folder, set)?;
+            if let Some(session) = &mut self.remote {
+                session.set_rules(rules);
+            }
+        }
+        self.gui.close_world_rules();
+        Ok(())
+    }
+
     pub(super) fn play_world(&mut self, world: singleplayer::World) -> Result<()> {
         let jar = singleplayer::server_jar(self.options.singleplayer_server.as_deref())?;
         self.load_waypoints(format!(
@@ -73,6 +99,8 @@ impl App {
         ));
         let name = self.options.username.clone();
         self.playing_world = world.name.clone();
+        // Where the world's rules are kept, for the pause menu's World Rules.
+        self.gui.rules.folder = Some(world.path.clone());
         // Where a mod's far land is read from and kept: the level's own save, and a folder
         // of the game's data named as the world's folder is.
         let level = singleplayer::level_dir(&world);
@@ -101,11 +129,15 @@ impl App {
             let result = (|| -> Result<_> {
                 let Some(jar) = jar.filter(|_| !native) else {
                     stage.store(3, std::sync::atomic::Ordering::Relaxed);
+                    // The world's own rules. A file of them that can't be read fails the
+                    // opening, as a level that can't be read does.
+                    let rules = singleplayer::rules(&world)?;
                     let mut world = local_world::LocalWorld::open(
                         &singleplayer::level_dir(&world),
                         &world.name,
                         &world.seed,
                         difficulty,
+                        &rules,
                         &cancel,
                     )?;
                     world.username = name.clone();
@@ -730,20 +762,82 @@ impl App {
                 self.gui.world_name = "New World".into();
                 self.gui.world_seed.clear();
                 self.gui.world_creative = false;
+                // A new world starts from Beta 1.7.3's rules, whatever the last one had.
+                let server = self.singleplayer_on_server();
+                self.gui.rules.start_new(server);
                 self.gui.screen = Screen::CreateWorld;
                 self.gui.focus(true);
             }
             Action::WorldMode => self.gui.world_creative = !self.gui.world_creative,
             Action::CreateConfirm => {
-                let world = singleplayer::create(
-                    &singleplayer::worlds_root(),
-                    &self.gui.world_name,
-                    &self.gui.world_seed,
-                )?;
+                // A server JAR that is set and can't be found fails here, before there is
+                // a world: `play_world` would refuse it after the world had been made.
+                let on_server =
+                    singleplayer::server_jar(self.options.singleplayer_server.as_deref())?
+                        .is_some();
+                let root = singleplayer::worlds_root();
+                let (name, seed) = (&self.gui.world_name, &self.gui.world_seed);
+                // Beta 1.7.3 untouched needs no file, and a Java server has rules of its own:
+                // a file it did not make the land by would be wrong of the world.
+                let world = if self.gui.rules.is_default() || on_server {
+                    singleplayer::create(&root, name, seed)?
+                } else {
+                    singleplayer::create_with_rules(&root, name, seed, &self.gui.rules.set)?
+                };
                 self.statistics.add(1001, 1);
                 self.new_world_creative = self.gui.world_creative;
                 self.play_world(world)?;
             }
+            Action::WorldRules => {
+                if self.gui.screen == Screen::Pause {
+                    // The running world's own. A file that can't be read is said, not
+                    // taken for none.
+                    let folder = self.gui.rules.folder.clone();
+                    let folder = folder.context("No world of your own is open")?;
+                    let set = crate::rules::store::load(&folder)?.unwrap_or_default();
+                    self.gui.rules.start_live(set);
+                } else {
+                    self.gui.rules.server = self.singleplayer_on_server();
+                    self.gui.rules.keep_draft();
+                }
+                self.gui.open_world_rules();
+            }
+            // What goes wrong is said on the screen itself, which has the room for it.
+            Action::RulesDone => {
+                if let Err(error) = self.finish_world_rules() {
+                    self.gui.rules.fail(format!("{error:#}"));
+                }
+            }
+            Action::RulesCancel => {
+                self.gui.rules.drop_draft();
+                self.gui.close_world_rules();
+            }
+            Action::RulesPreset => self.gui.rules.cycle_base(),
+            Action::RulesTerrain => self.gui.rules.cycle_terrain(),
+            Action::RulesCategory(category) => self.gui.rules.show_category(category.into()),
+            Action::RulesPage(forward) | Action::RulePresetPage(forward) => {
+                self.gui.rules_page(forward, self.window_size)
+            }
+            Action::RuleChange(option) => self.gui.rules.change(option.into()),
+            Action::RuleStep(option, up) => {
+                // Shift goes ten steps at a time.
+                let fast = [KeyCode::ShiftLeft, KeyCode::ShiftRight]
+                    .iter()
+                    .any(|key| self.keys.contains(key));
+                self.gui.rules.step(option.into(), up, fast);
+            }
+            Action::RuleShow(_) => {}
+            Action::RulesReset => self.gui.rules.reset(),
+            Action::RulesSave => self.gui.save_rules_preset(),
+            Action::RulesLoad => self.gui.open_rule_presets(),
+            Action::RulePresetPick(preset) => self.gui.rules.pick_preset(preset),
+            Action::RulePresetLoad => {
+                if self.gui.rules.load_preset() {
+                    self.gui.close_rule_presets();
+                }
+            }
+            Action::RulePresetDelete => self.gui.rules.delete_preset(),
+            Action::RulePresetsBack => self.gui.close_rule_presets(),
             Action::PlayWorld => {
                 if let Some(world) = self.gui.selected.and_then(|i| self.worlds.get(i)).cloned() {
                     self.play_world(world)?;
@@ -1252,6 +1346,9 @@ impl App {
                 Screen::CreateWorld | Screen::RenameWorld | Screen::DeleteWorld => {
                     self.menu_action(Action::Main, event_loop)
                 }
+                // Escape is Cancel: the rules are left as they were when the screen opened.
+                Screen::WorldRules => self.menu_action(Action::RulesCancel, event_loop),
+                Screen::RulePresets => self.menu_action(Action::RulePresetsBack, event_loop),
                 Screen::TexturePacks => self.gui.close_texture_packs(),
                 Screen::Mods => self.gui.screen = self.gui.mods_parent,
                 Screen::ModCatalog => self.menu_action(Action::CatalogBack, event_loop),

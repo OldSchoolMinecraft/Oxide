@@ -782,8 +782,27 @@ fn chunks_kept_are_saved_and_read_back_for_the_same_world_only() {
     let land = land();
     let high = ChunkLod::read(&chunk(|x, z| 70 + x + z), -1, 40, &land);
     let flat = ChunkLod::read(&chunk(|_, _| 64), 5, 5, &land);
-    let stamped = stamp(173, &land.colors);
-    assert_ne!(stamped, stamp(174, &land.colors));
+    let rules = crate::rules::WorldGen::default();
+    let stamped = stamp(173, &land.colors, &rules);
+    assert_ne!(stamped, stamp(174, &land.colors, &rules));
+    // Beta 1.7.3's rules leave the stamp what it was before there were rules: the seed and
+    // the colours alone. Any other rules are another world's.
+    let mut before = 0xCBF2_9CE4_8422_2325_u64;
+    let colors = [&land.colors.grass, &land.colors.foliage];
+    let maps = colors.into_iter().flatten().flat_map(|map| map.as_raw());
+    for byte in 173_i64.to_le_bytes().iter().chain(maps) {
+        before = (before ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01B3);
+    }
+    assert_eq!(stamped, before);
+    let lower = crate::rules::WorldGen {
+        sea_level: 63,
+        ..rules.clone()
+    };
+    assert_ne!(stamped, stamp(173, &land.colors, &lower));
+    assert_eq!(
+        stamp(173, &land.colors, &lower),
+        stamp(173, &land.colors, &lower.clone())
+    );
     {
         let store = Store::new(Some(folder.clone()), stamped);
         store.put((-1, 40), high.clone(), true);
@@ -823,7 +842,10 @@ fn chunks_kept_are_saved_and_read_back_for_the_same_world_only() {
     assert_eq!(again.lock().kept.len(), 2);
     // Another world of the same name, or other colours, reads nothing of it; nor is a
     // damaged file read.
-    let stranger = Store::new(Some(folder.clone()), stamp(174, &land.colors));
+    let stranger = Store::new(
+        Some(folder.clone()),
+        stamp(174, &land.colors, &crate::rules::WorldGen::default()),
+    );
     stranger.read((0, 0));
     assert!(stranger.lock().kept.is_empty());
     let file = std::fs::read(folder.join("r.0.0.lod")).unwrap();
@@ -839,6 +861,7 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
     terrain.chunks.insert((0, 0), chunk(|_, _| 100));
     let world = World {
         seed: 173,
+        rules: crate::rules::WorldGen::shared(),
         colors: terrain.lighting.colors.clone(),
         folder: None,
         level: None,
@@ -926,6 +949,23 @@ fn the_land_is_built_around_the_camera_and_follows_it() {
     let changes = lod.update(eye, None, &other, &terrain);
     assert!(changes.reset && changes.built.is_empty());
     assert_eq!(lod.progress().built, 0);
+    // The same rules held elsewhere are the same world; other rules are another, whose
+    // generator has them.
+    let again = World {
+        rules: Arc::new(crate::rules::WorldGen::default()),
+        ..other.clone()
+    };
+    assert!(!lod.update(eye, None, &again, &terrain).reset);
+    let lower = World {
+        rules: Arc::new(crate::rules::WorldGen {
+            sea_level: 63,
+            ..Default::default()
+        }),
+        ..other.clone()
+    };
+    assert!(lod.update(eye, None, &lower, &terrain).reset);
+    assert_eq!(lod.land.as_ref().unwrap().generator.rules.sea_level, 63);
+    assert!(!lod.update(eye, None, &lower, &terrain).reset);
 }
 
 /// However the tiles come in and wherever the camera goes meanwhile, nothing is drawn twice,
@@ -1069,6 +1109,7 @@ fn a_changed_chunk_is_read_again_and_one_that_left_is_read_from_the_save() {
     terrain.chunks.insert((0, 0), chunk(|_, _| 100));
     let world = World {
         seed: 173,
+        rules: crate::rules::WorldGen::shared(),
         colors: terrain.lighting.colors.clone(),
         folder: None,
         level: None,
@@ -1151,6 +1192,7 @@ fn what_is_zoomed_in_on_is_generated_first() {
     let terrain = Terrain::empty();
     let world = World {
         seed: 173,
+        rules: crate::rules::WorldGen::shared(),
         colors: terrain.lighting.colors.clone(),
         folder: None,
         level: None,

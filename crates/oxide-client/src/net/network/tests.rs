@@ -3164,7 +3164,14 @@ fn hmi_cheats_change_world() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-hmi-cheats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let world = LocalWorld::open(&dir, "HMI", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "HMI",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let mut s = Session::singleplayer(world);
     // Cheat mode's left click: a whole stack into the first free slot, hotbar first.
     s.inventory.slots = [None; 45];
@@ -3224,7 +3231,14 @@ fn spc_runs_in_singleplayer() -> Result<()> {
     let _ = std::fs::remove_dir_all(&root);
     let world_dir = root.join("world");
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let world = LocalWorld::open(&world_dir, "SPC", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &world_dir,
+        "SPC",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let mut s = Session::singleplayer(world);
     assert_eq!(s.local_dir().as_deref(), Some(world_dir.as_path()));
     let mut spc = Spc::new(root.join("mods/sppcommands"));
@@ -4716,7 +4730,14 @@ fn unchanged_local_world_is_not_shown_again() -> Result<()> {
     use std::sync::atomic::AtomicBool;
     let dir = std::env::temp_dir().join(format!("oxide-shown-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Shown", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Shown",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     world.entities.clear();
     let at = world.player.feet + DVec3::new(2., 0.5, 0.);
     world.entities.insert(900, Entity::loose_arrow(at, 1));
@@ -4818,5 +4839,45 @@ fn a_liquid_the_server_settles_is_not_meshed_again() -> Result<()> {
         Packet::Blocks(vec![(pos, block::WATER_MOVING, 1)]),
     )?;
     assert_ne!(s.dirty.sections(&(0, 0)), 0);
+    Ok(())
+}
+
+/// A server's session plays by Beta 1.7.3's rules with its version's Alpha ways, made when
+/// the version is set; a singleplayer session by its world's own, also while the world ticks.
+#[test]
+fn a_session_plays_by_the_rules_of_its_world_or_its_server() -> Result<()> {
+    use crate::rules::{Rules, Style, WorldGen};
+    let (mut session, ..) = packet_session()?;
+    assert_eq!(*session.rules(), Rules::default());
+    session.speak(protocol::Version::Alpha126);
+    assert_eq!(
+        *session.rules(),
+        Rules::for_server(protocol::Version::Alpha126)
+    );
+    assert_eq!(session.rules().mechanics.movement, Style::Alpha);
+    session.speak(protocol::Version::Beta173);
+    assert_eq!(*session.rules(), Rules::default());
+
+    let dir = std::env::temp_dir().join(format!("oxide-session-rules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut rules = Rules::default();
+    rules.mechanics.hunger = true;
+    rules.worldgen = std::sync::Arc::new(WorldGen {
+        tree_density: 1,
+        ..WorldGen::default()
+    });
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let world = LocalWorld::open_seeded(&dir, "Rules", "173", 2, &rules, &cancel, 173)?;
+    assert_eq!(world.rules, rules);
+    assert_eq!(*crate::block_update::Level::rules(&world), rules);
+    assert_eq!(*crate::world_mobs::Surroundings::rules(&world), rules);
+    let mut s = Session::singleplayer(world);
+    assert_eq!(*s.rules(), rules);
+    assert!(std::sync::Arc::ptr_eq(&s.rules().worldgen, &rules.worldgen));
+    // The world is out of the session while it ticks; the rules are not.
+    let seen = s.with_world(|session, world| (session.rules().clone(), world.rules.clone()));
+    assert_eq!(seen, Some((rules.clone(), rules)));
+    drop(s);
+    let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

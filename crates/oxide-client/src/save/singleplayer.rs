@@ -67,6 +67,14 @@ pub fn list(root: &Path) -> Result<Vec<World>> {
 /// GuiCreateWorld.func_22129_j: the folder a world of this name is saved in. The characters a
 /// file name can't hold become underscores, and a taken name grows dashes.
 pub fn folder_name(root: &Path, name: &str) -> String {
+    let mut folder = file_name(name);
+    while crate::fs::exists(&root.join(&folder)) {
+        folder.push('-');
+    }
+    folder
+}
+/// `folder_name` before it looks for a name not taken: `name` as a file may be called.
+pub fn file_name(name: &str) -> String {
     let mut folder: String = name
         .trim()
         .chars()
@@ -82,9 +90,6 @@ pub fn folder_name(root: &Path, name: &str) -> String {
     if folder.trim_end_matches(['.', ' ']).is_empty() {
         folder = "World".into();
     }
-    while crate::fs::exists(&root.join(&folder)) {
-        folder.push('-');
-    }
     folder
 }
 pub fn create(root: &Path, name: &str, seed: &str) -> Result<World> {
@@ -97,11 +102,41 @@ pub fn create(root: &Path, name: &str, seed: &str) -> Result<World> {
         name: name.chars().take(32).collect(),
         seed: seed.into(),
     };
-    crate::fs::write(
-        world.path.join("oxide-world.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({"name":world.name,"seed":world.seed}))?,
+    write_whole(
+        &world.path.join("oxide-world.json"),
+        &serde_json::to_vec_pretty(&serde_json::json!({"name":world.name,"seed":world.seed}))?,
     )?;
     Ok(world)
+}
+/// A file is whole or as it was: written beside itself, then moved into place. A world whose
+/// metadata was cut short would not be listed.
+fn write_whole(path: &Path, contents: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    crate::fs::write(&tmp, contents)?;
+    crate::fs::rename(&tmp, path)?;
+    Ok(())
+}
+/// `create` for a world with rules of its own, which are saved in its folder before anything
+/// opens it: its land is made by them from the first chunk.
+pub fn create_with_rules(
+    root: &Path,
+    name: &str,
+    seed: &str,
+    rules: &crate::rules::RuleSet,
+) -> Result<World> {
+    // Rules that can't be used are found out before there is a folder.
+    crate::rules::Rules::resolve(rules)?;
+    let world = create(root, name, seed)?;
+    if let Err(error) = crate::rules::store::save(&world.path, rules) {
+        let _ = crate::fs::remove_dir_all(&world.path);
+        return Err(error.context("Saving the world's rules"));
+    }
+    Ok(world)
+}
+/// What a world plays by: its `oxide-rules.json`, and Beta 1.7.3 where it has none. A file
+/// that can't be read is an error for whoever opens the world; `list` never reads it.
+pub fn rules(world: &World) -> Result<crate::rules::Rules> {
+    crate::rules::store::rules(&world.path)
 }
 fn validate(root: &Path, world: &World) -> Result<PathBuf> {
     ensure!(
@@ -122,10 +157,16 @@ fn validate(root: &Path, world: &World) -> Result<PathBuf> {
 /// ISaveFormat.func_22170_a: the world's new name, in its metadata and level.dat's LevelName.
 pub fn rename(root: &Path, world: &World, name: &str) -> Result<()> {
     let path = validate(root, world)?;
-    crate::fs::write(
-        world_metadata(&path),
-        serde_json::to_vec_pretty(&serde_json::json!({"name":name,"seed":world.seed}))?,
-    )?;
+    // Whatever else the file holds is kept. The world's rules are a file of their own, which
+    // a rename leaves alone.
+    let metadata = world_metadata(&path);
+    let mut meta = crate::fs::read_to_string(&metadata)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({"seed":world.seed}));
+    meta["name"] = name.into();
+    write_whole(&metadata, &serde_json::to_vec_pretty(&meta)?)?;
     let dir = level_dir(world);
     let level = if crate::fs::is_file(&dir.join("level.dat")) {
         dir.join("level.dat")
@@ -334,9 +375,33 @@ pub fn import_world(root: &Path, source: &Path) -> Result<World> {
         }
         Ok(())
     }
+    // The rules the world was made by come with it, or its new chunks would be Beta 1.7.3's:
+    // they are beside the level where it was dropped bare, and in the folder above it in a
+    // world of Oxide's own.
+    let rules_file = crate::rules::store::WORLD_FILE;
+    let above = source.parent().filter(|parent| {
+        ["oxide-world.json", "hydra-world.json"]
+            .iter()
+            .any(|name| crate::fs::is_file(&parent.join(name)))
+    });
+    let rules = [Some(source.as_path()), above]
+        .into_iter()
+        .flatten()
+        .find(|folder| crate::fs::is_file(&folder.join(rules_file)));
     let complete = (|| -> Result<()> {
         crate::fs::write(world.path.join(".oxide-importing"), [])?;
+        // Rules that can't be read stop the import: the world is not Beta 1.7.3's.
+        if let Some(folder) = rules
+            && let Some(set) = crate::rules::store::load(folder)?
+        {
+            crate::rules::store::save(&world.path, &set)?;
+        }
         copy_tree(&source, &world.path.join("world"))?;
+        // Nothing reads rules from inside the level.
+        let inside = world.path.join("world").join(rules_file);
+        if crate::fs::is_file(&inside) {
+            crate::fs::remove_file(inside)?;
+        }
         crate::fs::remove_file(world.path.join(".oxide-importing"))?;
         Ok(())
     })();

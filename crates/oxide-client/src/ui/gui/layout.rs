@@ -146,6 +146,8 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         ),
         // GuiCreateWorld and GuiRenameWorld: the first button wants a name.
         Screen::CreateWorld | Screen::RenameWorld => world_form_buttons(gui, &mut add, w, h),
+        Screen::WorldRules => world_rules::rules_buttons(gui, &mut add, w, h),
+        Screen::RulePresets => world_rules::rule_presets_buttons(gui, &mut add, w, h),
         // GuiYesNo's two GuiSmallButtons.
         Screen::DeleteWorld => delete_world_buttons(&mut add, w, h),
         // GuiStats.func_27130_k: a tab with nothing counted can't be opened.
@@ -471,8 +473,21 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::Statistics,
     );
-    // Beta leaves this row empty; the browser build has no mods.
-    if !cfg!(target_arch = "wasm32") {
+    // Beta leaves this row empty; the browser build has no mods. A world of one's own has
+    // rules to show, which share the row.
+    let mods = !cfg!(target_arch = "wasm32");
+    if gui.own_world {
+        let (rules_x, width) = if mods { (x + 102., 98.) } else { (x, 200.) };
+        if mods {
+            add([x, y + 72., 98., 20.], "Mods...", true, Action::Mods);
+        }
+        add(
+            [rules_x, y + 72., width, 20.],
+            "World Rules...",
+            true,
+            Action::WorldRules,
+        );
+    } else if mods {
         add([x, y + 72., 200., 20.], "Mods...", true, Action::Mods);
     }
     add([x, y + 96., 98., 20.], "Options...", true, Action::Options);
@@ -1186,7 +1201,7 @@ fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
     let (left, top) = ((w / 2.).floor() - 100., (h / 4.).floor());
     // Creating a world, release 1.6.4's Game Mode button comes first and the others move down.
-    let below = if screen == Screen::CreateWorld {
+    if screen == Screen::CreateWorld {
         add(
             [left, top + 108., 200., 20.],
             if gui.world_creative {
@@ -1197,24 +1212,36 @@ fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             true,
             Action::WorldMode,
         );
+        // The rules the world is made by, under the mode. The last row is then release
+        // 1.6.4's: Create New World beside Cancel, so that the form still fits 240 high.
         add(
             [left, top + 132., 200., 20.],
+            &format!("World Rules: {}", gui.rules.summary()),
+            true,
+            Action::WorldRules,
+        );
+        add(
+            [left - 55., top + 156., 150., 20.],
             "Create New World",
             !gui.world_name.is_empty(),
             Action::CreateConfirm,
         );
-        24.
-    } else {
         add(
-            [left, top + 108., 200., 20.],
-            "Rename",
-            !gui.world_name.trim().is_empty(),
-            Action::RenameConfirm,
+            [left + 105., top + 156., 150., 20.],
+            "Cancel",
+            true,
+            Action::Singleplayer,
         );
-        0.
-    };
+        return;
+    }
     add(
-        [left, top + 132. + below, 200., 20.],
+        [left, top + 108., 200., 20.],
+        "Rename",
+        !gui.world_name.trim().is_empty(),
+        Action::RenameConfirm,
+    );
+    add(
+        [left, top + 132., 200., 20.],
         "Cancel",
         true,
         Action::Singleplayer,

@@ -25,8 +25,7 @@ pub fn rainy_column(terrain: &Terrain, x: i32, z: i32) -> bool {
     if terrain.lighting.dimension != 0 {
         return false;
     }
-    let (t, h) = terrain.lighting.climate.at(x, z);
-    rains(t, h)
+    terrain.lighting.climate.falls(x, z).1
 }
 
 /// First air block above solid material or liquid. Unloaded columns have no weather.
@@ -101,9 +100,9 @@ pub fn build_precipitation(
     let partial = ticks.fract() as f32;
     for x in center.x - radius..=center.x + radius {
         for z in center.z - radius..=center.z + radius {
-            let (temperature, humidity) = terrain.lighting.climate.at(x, z);
-            let column_snow = snow || (temperature * 63.) as i32 as f32 / 63. < 0.5;
-            if !column_snow && !rains(temperature, humidity) {
+            let (snowy, rainy) = terrain.lighting.climate.falls(x, z);
+            let column_snow = snow || snowy;
+            if !column_snow && !rainy {
                 continue;
             }
             let Some(surface) = surface(terrain, x, z) else {

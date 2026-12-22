@@ -11,6 +11,7 @@ mod gameplay;
 mod modding;
 mod net;
 mod render;
+mod rules;
 mod save;
 mod settings;
 mod simulation;

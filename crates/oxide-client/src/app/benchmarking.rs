@@ -26,6 +26,8 @@ impl App {
                 benchmark::WORLD_NAME,
                 benchmark::WORLD_SEED,
                 benchmark::DIFFICULTY,
+                // Beta 1.7.3's rules, whatever a later default may be: the runs compare.
+                &crate::rules::Rules::default(),
                 &cancel,
                 benchmark::RANDOM_SEED,
             )

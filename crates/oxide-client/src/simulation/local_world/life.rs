@@ -2,6 +2,23 @@
 //! items it picks up and throws.
 
 use super::*;
+use crate::rules::Regeneration;
+
+/// ItemFood.getMaxItemUseDuration of Beta 1.8.
+pub(super) const EATING_TICKS: i32 = 32;
+
+/// DamageSource of Beta 1.8, as far as its rules tell one hurt from another. Armour takes its
+/// share of all of them but starving, as it does in Beta 1.7.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// A blow, a blast, a burn: what a raised sword halves, and what tires (hungerDamage 0.3).
+    Blow,
+    /// setDamageBypassesArmor: fire on the body, a wall, drowning, a fall, the void. A sword
+    /// is no help against it and it costs no food.
+    Within,
+    /// DamageSource.starve: Within, and past the armour too.
+    Starve,
+}
 
 impl LocalWorld {
     /// EntityPlayerSP's turn in World.updateEntities: its living update, closing a container
@@ -18,6 +35,7 @@ impl LocalWorld {
             self.vehicle = None;
             return;
         }
+        self.tick_item_use();
         // EntityPlayer.onUpdate: asleep until the bed is gone or it's day; then the fade.
         if self.player.sleeping {
             self.player.sleep_timer = (self.player.sleep_timer + 1).min(100);
@@ -75,6 +93,7 @@ impl LocalWorld {
             self.portal_cooldown -= 1;
         }
         self.tick_player_health();
+        self.tick_food();
         // EntityLiving.onLivingUpdate: mobs touching the player's box widened by 0.2 across
         // are pushed apart from it.
         let reach =
@@ -169,6 +188,10 @@ impl LocalWorld {
             let z = floor.z + roll(32) - roll(32);
             let y = (floor.y + roll(16) - roll(16)).clamp(1, 128);
             let species = [Species::Spider, Species::Zombie, Species::Skeleton][roll(3) as usize];
+            // A monster the rules keep from spawning by itself does not come for a sleeper.
+            if !self.spawns_naturally(species) {
+                continue;
+            }
             let mut top = y;
             while top > 2 && !block_update::normal(self.terrain.block(IVec3::new(x, top - 1, z))) {
                 top -= 1;
@@ -386,7 +409,7 @@ impl LocalWorld {
                 self.player.fire = (self.player.fire - 4).max(0);
             } else {
                 if self.player.fire % 20 == 0 {
-                    self.attack(1);
+                    self.attack_from(None, 1, false, Source::Within);
                 }
                 self.player.fire -= 1;
             }
@@ -404,11 +427,11 @@ impl LocalWorld {
             self.attack_unstoppably(None, 4);
         }
         if self.player.health > 0 && !self.player.sleeping && self.inside_opaque_block() {
-            self.attack(1);
+            self.attack_from(None, 1, false, Source::Within);
         }
         // EntityLiving.onEntityUpdate: drowning, and eyes in water put out fire.
         for amount in std::mem::take(&mut self.life.drowned) {
-            self.attack(amount);
+            self.attack_from(None, amount, false, Source::Within);
         }
         let eyes = feet + DVec3::Y * crate::player::MATERIAL_EYE_HEIGHT;
         if self.player.health > 0 && crate::interactions::eyes_in_water(&self.terrain, eyes) {
@@ -418,12 +441,16 @@ impl LocalWorld {
         if self.player.health <= 0 {
             self.life.death_time += 1;
         }
-        if self.difficulty == 0 && self.player.health < 20 && self.life.ticks % 20 == 0 {
+        if self.rules.mechanics.regeneration != Regeneration::None
+            && self.difficulty == 0
+            && self.player.health < 20
+            && self.life.ticks % 20 == 0
+        {
             self.heal(1);
         }
         // Entity.moveEntity: updateFallState, then burning and block collisions.
         for amount in std::mem::take(&mut self.life.falls) {
-            self.attack(amount);
+            self.attack_from(None, amount, false, Source::Within);
         }
         // Entity.moveEntity: fire or lava touching the body burns; water or rain puts it out.
         let inside = body.inflate(DVec3::splat(-0.001));
@@ -510,7 +537,7 @@ impl LocalWorld {
     /// A hit that Creative mode does not stop: the void's, and the kill command's.
     pub(super) fn attack_unstoppably(&mut self, by: Option<Attacker>, amount: i32) -> bool {
         let before = std::mem::replace(&mut self.harms_creative, true);
-        let hit = self.attack_by(by, amount, false);
+        let hit = self.attack_from(by, amount, false, Source::Within);
         self.harms_creative = before;
         hit
     }
@@ -525,11 +552,17 @@ impl LocalWorld {
     /// EntityPlayer.attackEntityFrom: a sleeper wakes, and a monster's or an arrow's hit
     /// scales with the difficulty (none in Peaceful, a third plus one in Easy, half again in
     /// Hard). Then EntityLiving's, with the knockback from an attacker at `from`.
-    pub(crate) fn attack_by(
+    pub(crate) fn attack_by(&mut self, by: Option<Attacker>, amount: i32, monster: bool) -> bool {
+        self.attack_from(by, amount, monster, Source::Blow)
+    }
+
+    /// `attack_by`, for a hurt of the kind `source`.
+    pub(super) fn attack_from(
         &mut self,
         by: Option<Attacker>,
         mut amount: i32,
         monster: bool,
+        source: Source,
     ) -> bool {
         let from = by.map(|b| b.at);
         if self.player.health <= 0 {
@@ -547,7 +580,10 @@ impl LocalWorld {
         if monster {
             amount = match self.difficulty {
                 0 => 0,
-                1 => amount / 3 + 1,
+                1 => match self.rules.mechanics.easy_damage {
+                    crate::rules::EasyDamage::Classic => amount / 3 + 1,
+                    crate::rules::EasyDamage::Modern => amount / 2 + 1,
+                },
                 3 => amount * 3 / 2,
                 _ => amount,
             };
@@ -563,12 +599,12 @@ impl LocalWorld {
         if fresh {
             self.life.last_hit = amount;
             self.life.hearts = 20;
-            self.damage(amount);
+            self.damage(amount, source);
         } else {
             if amount <= self.life.last_hit {
                 return false;
             }
-            self.damage(amount - self.life.last_hit);
+            self.damage(amount - self.life.last_hit, source);
             self.life.last_hit = amount;
         }
         // attackedAtYaw: towards the attacker, from where the player faces.
@@ -613,10 +649,23 @@ impl LocalWorld {
 
     /// EntityPlayer.damageEntity: armour takes what it can, keeping the remainder for the
     /// next hit, and wears by the whole hit.
-    fn damage(&mut self, amount: i32) {
+    ///
+    /// Beta 1.8's first halves a blow met with a raised sword (rounding up), and every blow
+    /// that lands tires the player by 0.3.
+    fn damage(&mut self, mut amount: i32, source: Source) {
         // SinglePlayerCommands' damage off: EntityPlayerSP.damageEntity does nothing.
         if !self.cheats.damage {
             return;
+        }
+        if source == Source::Starve {
+            self.player.health -= amount as i16;
+            return;
+        }
+        if source == Source::Blow {
+            if self.blocking() {
+                amount = (1 + amount) >> 1;
+            }
+            self.exhaust(0.3);
         }
         let total = amount * (25 - i32::from(crate::inventory::armor(&self.player.slots)))
             + self.life.remainder;
@@ -633,6 +682,7 @@ impl LocalWorld {
     /// the main inventory from the hotbar, then the armour from the boots).
     /// The body hops 0.1 up and, killed by something, 0.1 away from it (`attacked_at`).
     fn die(&mut self, fresh: bool, attacked_at: Option<f32>) {
+        self.player.using = None;
         if fresh {
             self.player_events.push(PlayerEvent::Died);
         }
@@ -659,6 +709,138 @@ impl LocalWorld {
                 self.scatter(stack);
             }
         }
+    }
+
+    /// EntityPlayer.addExhaustion: nothing in Creative (capabilities.disableDamage), and
+    /// nothing in a world without hunger. FoodStats.addExhaustion holds it to 40.
+    pub(crate) fn exhaust(&mut self, amount: f32) {
+        if !self.rules.mechanics.hunger || self.creative {
+            return;
+        }
+        let food = &mut self.player.food;
+        food.exhaustion = (food.exhaustion + amount).min(40.);
+    }
+
+    /// FoodStats.addStats: the level to 20 at most, and saturation by twice the food times
+    /// its modifier, never above the level.
+    pub(super) fn feed(&mut self, points: i32, saturation: f32) {
+        let food = &mut self.player.food;
+        food.level = (points + food.level).min(20);
+        food.saturation =
+            (food.saturation + points as f32 * saturation * 2.).min(food.level as f32);
+    }
+
+    /// FoodStats.onUpdate, after the living update, in a world with hunger: every 4 of
+    /// exhaustion costs one of saturation or, that gone and off Peaceful, one of the level.
+    /// Fed to 18 and hurt, half a heart is healed every 80 ticks (where regeneration is by
+    /// hunger); starved, half a heart is lost every 80: down to 5 hearts on Easy, to half a
+    /// heart on Normal, to death on Hard.
+    fn tick_food(&mut self) {
+        // Creative too: only addExhaustion is stopped there, and a starved Creative player is
+        // not hurt (`attack_from`).
+        if !self.rules.mechanics.hunger || self.player.health <= 0 {
+            return;
+        }
+        let difficulty = self.difficulty;
+        let heals = self.rules.mechanics.regeneration == Regeneration::Hunger;
+        let health = self.player.health;
+        let mut food = self.player.food;
+        let (mut heal, mut starve) = (false, false);
+        if food.exhaustion > 4. {
+            food.exhaustion -= 4.;
+            if food.saturation > 0. {
+                food.saturation = (food.saturation - 1.).max(0.);
+            } else if difficulty > 0 {
+                food.level = (food.level - 1).max(0);
+            }
+        }
+        // EntityPlayer.shouldHeal: alive and short of 20.
+        if heals && food.level >= 18 && health < 20 {
+            food.timer += 1;
+            if food.timer >= 80 {
+                food.timer = 0;
+                heal = true;
+            }
+        } else if food.level <= 0 {
+            food.timer += 1;
+            if food.timer >= 80 {
+                food.timer = 0;
+                starve = health > 10 || difficulty >= 3 || health > 1 && difficulty >= 2;
+            }
+        } else {
+            food.timer = 0;
+        }
+        self.player.food = food;
+        if heal {
+            self.heal(1);
+        }
+        if starve {
+            self.attack_from(None, 1, false, Source::Starve);
+        }
+    }
+
+    /// EntityPlayer.func_35162_ad: a sword is raised.
+    pub(super) fn blocking(&self) -> bool {
+        self.player
+            .using
+            .is_some_and(|u| u.action == crate::world_save::UseAction::Block)
+    }
+
+    /// The start of Beta 1.8's EntityPlayer.onUpdate: an item in use is let go of when
+    /// another is in the hand; food is eaten when its 32 ticks are up, with the sound of
+    /// eating every fourth tick of the last 25.
+    fn tick_item_use(&mut self) {
+        use crate::world_save::UseAction;
+        let Some(mut using) = self.player.using else {
+            return;
+        };
+        let held = self.player.slots[36 + usize::from(self.selected)];
+        if using.slot != self.selected
+            || held.is_none_or(|s| s.id != using.id)
+            || self.player.health <= 0
+            || self.player.sleeping
+        {
+            self.player.using = None;
+            return;
+        }
+        // EntityPlayer.onUpdate: the count is looked at for the sound before it goes down.
+        let before = EATING_TICKS - using.ticks;
+        using.ticks += 1;
+        self.player.using = Some(using);
+        if using.action != UseAction::Eat {
+            return;
+        }
+        let left = EATING_TICKS - using.ticks;
+        if left > 0 && before <= 25 && before % 4 == 0 {
+            self.eating_sound();
+        }
+        if left <= 0 {
+            self.eating_sound();
+            let mut slots = self.player.slots;
+            let index = 36 + usize::from(self.selected);
+            // Release 1.6.4's Creative: the stack in the hand is not used up.
+            let eaten = self.eat(&mut slots[index]);
+            if !self.creative || !eaten {
+                self.player.slots = slots;
+            }
+            self.player.using = None;
+        }
+    }
+
+    /// EntityPlayer.func_35201_a's sound. B asks for "mob.eat"; the eating sound of the
+    /// releases is "random.eat", which is the one asked for here (unchecked against a Beta
+    /// 1.8 jar). Beta 1.7.3's own sounds have neither, and then nothing plays.
+    fn eating_sound(&mut self) {
+        let r = &mut self.player_random;
+        let volume = 0.5 + 0.5 * r.int(2) as f32;
+        let pitch = (r.float() - r.float()) * 0.2 + 1.;
+        let feet = self.player.feet;
+        self.sound(crate::sound_rules::Sound::new(
+            "random.eat",
+            volume,
+            pitch,
+            feet,
+        ));
     }
 
     /// Minecraft.respawn without a bed: World.setSpawnLocation walks the spawn to solid
@@ -757,6 +939,10 @@ impl LocalWorld {
     /// BlockBed.blockActivated: from the foot, the head; a bed whose sleeper is gone is freed;
     /// then EntityPlayer.sleepInBedAt: only at night, from within 3 blocks across and 2 up.
     pub(super) fn use_bed(&mut self, mut p: IVec3) {
+        // A world whose rules have no sleeping: a bed is furniture, here and in the Nether.
+        if !self.rules.mechanics.beds {
+            return;
+        }
         let mut meta = self.terrain.block_state(p).1;
         if meta & 8 == 0 {
             p += bed_step(meta);

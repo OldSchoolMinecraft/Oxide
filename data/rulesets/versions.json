@@ -1,0 +1,12 @@
+[
+  {"id": "a1.2.6", "name": "Alpha 1.2.6", "approximate": true},
+  {"id": "b1.1_02", "name": "Beta 1.1_02", "approximate": true, "preset": false},
+  {"id": "b1.2", "name": "Beta 1.2", "approximate": true, "preset": false},
+  {"id": "b1.3", "name": "Beta 1.3", "approximate": true, "preset": false},
+  {"id": "b1.4", "name": "Beta 1.4", "approximate": true, "preset": false},
+  {"id": "b1.5", "name": "Beta 1.5", "approximate": true, "preset": false},
+  {"id": "b1.6", "name": "Beta 1.6", "approximate": true, "preset": false},
+  {"id": "b1.7.3", "name": "Beta 1.7.3", "approximate": false},
+  {"id": "b1.8.1", "name": "Beta 1.8.1", "approximate": true},
+  {"id": "1.0", "name": "Release 1.0", "approximate": false}
+]

@@ -135,7 +135,22 @@ pub fn smelted(input: u16) -> Option<crate::inventory::ItemStack> {
 pub fn smelting_list() -> &'static [(u16, crate::inventory::ItemStack)] {
     &registry().smelting_list
 }
+/// Whether food stacks as Beta 1.8's does, in the singleplayer world that is open
+/// (`mechanics.food_stacking`). No server's world, and no world of Beta 1.7.3's rules, has it.
+static FOOD_STACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set as a singleplayer world opens, by its rules, and unset when there is none.
+pub fn set_food_stacking(stacks: bool) {
+    FOOD_STACKS.store(stacks, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn max_stack(id: u16) -> u8 {
+    // Item.maxStackSize of Beta 1.8, which ItemFood leaves at 64; ItemSoup keeps its 1.
+    if matches!(id, 260 | 297 | 319 | 320 | 322 | 349 | 350 | 357)
+        && FOOD_STACKS.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return 64;
+    }
     (registry().max_stack.get(&id).copied())
         .or_else(|| crate::content::item(id).map(|item| item.max_stack))
         .unwrap_or(64)

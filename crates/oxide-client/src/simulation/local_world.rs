@@ -15,6 +15,7 @@ use crate::{
     lighting::{java_cos, java_sin},
     nbt::Tag,
     placement,
+    rules::{Rules, WorldGen},
     targeting::{BlockHit, delta},
     terrain::Terrain,
     world_entities::{Entity, Kind},
@@ -101,6 +102,9 @@ pub struct LocalWorld {
     sky_subtracted: i32,
     pub(crate) time: i64,
     pub(crate) difficulty: u8,
+    /// What the world plays by. Its part for world generation is the generator's too, and
+    /// is what it was when the world was made.
+    pub(crate) rules: Rules,
     /// GameSettings.fancyGraphics, which Beta's snow rule reads through the leaves.
     pub(crate) fancy: bool,
     pub(crate) player: PlayerData,
@@ -378,8 +382,8 @@ fn title(text: String) -> &'static str {
 }
 
 /// The generator of a dimension, or why a world cannot be opened in it.
-fn generator(seed: i64, dimension: i8) -> Result<Generator> {
-    Generator::of(seed, dimension).ok_or_else(|| {
+fn generator(seed: i64, dimension: i8, rules: &Arc<WorldGen>) -> Result<Generator> {
+    Generator::with(seed, dimension, rules.clone()).ok_or_else(|| {
         anyhow::anyhow!(
             "This world is in dimension {dimension}, which a mod added and no running mod adds now"
         )
@@ -554,15 +558,17 @@ fn clock() -> i64 {
 impl LocalWorld {
     /// Minecraft.startWorld and changeWorld: open or create the level, find a new world's spawn,
     /// build the terrain around the player ("Building terrain", `progress` 0 to 100), and place
-    /// a new player at the spawn.
+    /// a new player at the spawn. `rules` are the world's own (`singleplayer::rules`), which
+    /// `Rules::default()` is for a world that has none.
     pub fn open(
         dir: &Path,
         name: &str,
         seed: &str,
         difficulty: u8,
+        rules: &Rules,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        Self::open_seeded(dir, name, seed, difficulty, cancel, clock())
+        Self::open_seeded(dir, name, seed, difficulty, rules, cancel, clock())
     }
 
     /// `open` with the clock value that seeds World.rand and the other `new Random()`s, so
@@ -572,6 +578,7 @@ impl LocalWorld {
         name: &str,
         seed: &str,
         difficulty: u8,
+        rules: &Rules,
         cancel: &AtomicBool,
         clock: i64,
     ) -> Result<Self> {
@@ -588,7 +595,7 @@ impl LocalWorld {
             time: save.time(),
             terrain: Terrain::empty(),
             extra: BTreeMap::new(),
-            generator: Arc::new(generator(save.seed(), dimension)?),
+            generator: Arc::new(generator(save.seed(), dimension, &rules.worldgen)?),
             generating: generating::Generating::new(),
             generated_here: (0, Duration::ZERO),
             saving: saving::Saving::new(files)?,
@@ -615,6 +622,7 @@ impl LocalWorld {
             weather: save.weather(),
             sky_subtracted: world_tick::sky_subtracted(save.time(), &save.weather()),
             difficulty,
+            rules: rules.clone(),
             fancy: false,
             player: Save::new_player(DVec3::ZERO),
             spawn: IVec3::ZERO,
@@ -696,7 +704,8 @@ impl LocalWorld {
         if dimension != 0 {
             world.saving.set_dimension(dimension)?;
         }
-        world.terrain.lighting.climate = Arc::new(crate::biome::Climate::new(world.save.seed()));
+        // The world's own source of biomes: the climate, or the layers of layered terrain.
+        world.terrain.lighting.climate = world.generator.climate.clone();
         if new {
             world.finding_spawn = true;
             let spawn = world.find_spawn()?;
@@ -781,7 +790,12 @@ impl LocalWorld {
     /// World.getFirstUncoveredBlock.
     fn first_uncovered(&mut self, x: i32, z: i32) -> Result<u8> {
         self.load(chunk_of(IVec3::new(x, 0, z)))?;
-        let mut y = 63;
+        // Its 63: the block under the sea level. Beta 1.8 lowered the sea to 63 and left
+        // this where it was, so in layered terrain it is the sea level itself.
+        let mut y = self.rules.worldgen.sea_level - 1;
+        if self.generator.land.is_some() {
+            y += 1;
+        }
         while self.terrain.block(IVec3::new(x, y + 1, z)) != block::AIR {
             y += 1;
         }
@@ -792,17 +806,44 @@ impl LocalWorld {
     /// sand. World.rand is unseeded here, so the spawn differs between new worlds of one seed.
     fn find_spawn(&mut self) -> Result<IVec3> {
         let step = |random: &mut JavaRandom| random.int(64) as i32 - random.int(64) as i32;
+        if let Some(land) = self.generator.land.clone() {
+            // Beta 1.8's World.generateSpawnPoint: a place in a forest, swampland or taiga
+            // within 256 blocks of the origin (WorldChunkManager.func_35556_a), then wandering
+            // from it until the top block is grass (WorldProvider.canCoordinateBeSpawn), a
+            // thousand times at most. Its random numbers are the seed's own.
+            let mut random = JavaRandom::new(self.save.seed());
+            let found = land
+                .layers
+                .find_biome_position(0, 0, 256, &[4, 6, 5], &mut random);
+            let (mut x, mut z) = found.unwrap_or((0, 0));
+            for _ in 0..1000 {
+                if self.first_uncovered(x, z)? == block::GRASS {
+                    break;
+                }
+                x += step(&mut random);
+                z += step(&mut random);
+            }
+            // WorldInfo.setSpawn at half the world's height (64), one above the sea.
+            return Ok(IVec3::new(x, self.rules.worldgen.sea_level + 1, z));
+        }
         let (mut x, mut z) = (0, 0);
-        while self.first_uncovered(x, z)? != block::SAND {
+        // A world whose rules have no beaches has sand in its deserts alone, which may be
+        // far: grass will do there.
+        let beaches = self.rules.worldgen.beaches;
+        loop {
+            let top = self.first_uncovered(x, z)?;
+            if top == block::SAND || !beaches && top == block::GRASS {
+                break;
+            }
             x += step(&mut self.random);
             z += step(&mut self.random);
         }
-        Ok(IVec3::new(x, 64, z))
+        Ok(IVec3::new(x, self.rules.worldgen.sea_level, z))
     }
 
     #[cfg(test)]
     fn first_uncovered_loaded(&self, x: i32, z: i32) -> u8 {
-        let mut y = 63;
+        let mut y = self.rules.worldgen.sea_level - 1;
         while self.terrain.block(IVec3::new(x, y + 1, z)) != block::AIR {
             y += 1;
         }
@@ -900,7 +941,12 @@ impl LocalWorld {
         self.tick_tiles();
         // World.updateWeather: the Nether has none.
         if self.has_weather() {
-            self.weather.update(&mut self.random);
+            if self.rules.mechanics.weather {
+                self.weather.update(&mut self.random);
+            } else {
+                // The rules have none: nothing starts, and what there was dies away.
+                self.weather.clear();
+            }
         }
         // World.isAllPlayersFullyAsleep: unless a monster comes for the sleeper, morning,
         // everyone up, and the rain stops.
@@ -1225,7 +1271,7 @@ impl LocalWorld {
     /// Minecraft.changeWorld for any dimension: the player is put at `feet` in it, the old
     /// world saved and dropped, and the new one's generator made.
     fn leave_to(&mut self, to: i8, feet: DVec3) -> Result<()> {
-        let made = generator(self.save.seed(), to)?;
+        let made = generator(self.save.seed(), to, &self.rules.worldgen)?;
         // World.setEntityDead: off its mount.
         if let Some(v) = self.vehicle.take()
             && let Some(mount) = self.entities.get_mut(&v)
@@ -1269,6 +1315,11 @@ impl LocalWorld {
         self.prefetch.clear();
         self.stream_origin = None;
         self.generator = Arc::new(made);
+        // Layered terrain's biomes are its generator's: the mesher and the weather ask the
+        // one that makes the chunks, and the one left behind is let go.
+        if self.generator.land.is_some() {
+            self.terrain.lighting.climate = self.generator.climate.clone();
+        }
         self.terrain.lighting.dimension = to;
         self.centre = current_chunk(self.player.feet);
         Ok(())

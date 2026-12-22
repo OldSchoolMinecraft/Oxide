@@ -1311,6 +1311,7 @@ fn seus_frame_cost_on_singleplayer_world() -> Result<()> {
         "Cost",
         "173",
         0,
+        &crate::rules::Rules::default(),
         &std::sync::atomic::AtomicBool::new(false),
     );
     let _ = std::fs::remove_dir_all(&save);

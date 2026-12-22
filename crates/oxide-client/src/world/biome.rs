@@ -174,11 +174,17 @@ impl Octaves {
     }
 }
 
+/// Where a world's biomes come from: WorldChunkManager. For Alpha and Beta's terrain it is the
+/// simplex climate; for a local world of layered terrain (Beta 1.8's) it is that world's
+/// biome layers, which answer in its place wherever a biome is asked for. A server's world is
+/// always the first.
 #[derive(Debug)]
 pub struct Climate {
     temperature: Octaves,
     humidity: Octaves,
     detail: Octaves,
+    /// The layers of a world of layered terrain, which then answer everything.
+    layered: Option<std::sync::Arc<crate::layered::Land>>,
 }
 impl Climate {
     pub fn new(seed: i64) -> Self {
@@ -186,9 +192,22 @@ impl Climate {
             temperature: Octaves::new(seed.wrapping_mul(9871), 4),
             humidity: Octaves::new(seed.wrapping_mul(39811), 4),
             detail: Octaves::new(seed.wrapping_mul(543321), 2),
+            layered: None,
         }
     }
+    /// The biome source of a world whose terrain is `land`'s.
+    pub fn layered(seed: i64, land: std::sync::Arc<crate::layered::Land>) -> Self {
+        Self {
+            layered: Some(land),
+            ..Self::new(seed)
+        }
+    }
+    /// The temperature and the humidity (rainfall, of layered terrain) of a column: what
+    /// tints its grass and leaves.
     pub fn at(&self, x: i32, z: i32) -> (f64, f64) {
+        if let Some(land) = &self.layered {
+            return land.climate_at(x, z);
+        }
         let detail = self.detail.sample(x, z, 0.25, 0.5882352941176471) * 1.1 + 0.5;
         let t = (self.temperature.sample(x, z, f64::from(0.025_f32), 0.25) * 0.15 + 0.7) * 0.99
             + detail * 0.01;
@@ -197,7 +216,44 @@ impl Climate {
         ((1. - (1. - t) * (1. - t)).clamp(0., 1.), h.clamp(0., 1.))
     }
     pub fn sky_temperature(&self, x: i32, z: i32) -> f32 {
+        if let Some(land) = &self.layered {
+            // World.getSkyColor: getSkyColorByTemp of the column's temperature.
+            return land.temperature_at(x, z);
+        }
         // World.getSkyColor calls getTemperature before biome lookup overwrites it.
         self.temperature.sample(x, z, f64::from(0.025_f32), 0.5) as f32
+    }
+    /// WorldChunkManager.getBiomeGenAt in Beta 1.7.3's terms. A biome of layered terrain is
+    /// the Beta biome nearest it (`layered::beta`).
+    pub fn biome(&self, x: i32, z: i32) -> crate::generation::Biome {
+        if let Some(land) = &self.layered {
+            return crate::layered::beta(land.biome_at(x, z));
+        }
+        let (t, h) = self.at(x, z);
+        crate::generation::Biome::at(t, h)
+    }
+    /// BiomeGenBase.biomeName of a column, with its temperature and humidity as `at` gives
+    /// them. A biome of layered terrain has its own name.
+    pub fn described(&self, x: i32, z: i32) -> (&'static str, f64, f64) {
+        let (t, h) = self.at(x, z);
+        let name = match &self.layered {
+            Some(land) => crate::layered::name(land.biome_at(x, z)),
+            None => crate::generation::Biome::at(t, h).name(),
+        };
+        (name, t, h)
+    }
+    /// What falls on a column when the weather is wet: whether it is snow, and whether
+    /// rain falls there at all (EntityRenderer.renderRainSnow). Where both are false the
+    /// column is dry, unless it is snow.
+    pub fn falls(&self, x: i32, z: i32) -> (bool, bool) {
+        if let Some(land) = &self.layered {
+            return (land.snows(x, z), land.rains(x, z));
+        }
+        let (t, h) = self.at(x, z);
+        // BiomeGenBase.getEnableSnow by the quantized lookup, and its rain.
+        (
+            (t * 63.) as i32 as f32 / 63. < 0.5,
+            crate::weather::rains(t, h),
+        )
     }
 }

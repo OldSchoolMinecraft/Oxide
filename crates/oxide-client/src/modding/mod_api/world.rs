@@ -13,7 +13,6 @@ use super::{
     assets::{Handle, reserve},
 };
 use crate::{
-    generation::Biome,
     geometry::BoundingBox,
     modding::mod_events::{
         EntityView, MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView, next_texture,
@@ -140,13 +139,8 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 // BiomeGenHell, the same everywhere.
                 return ("Hell", 1., 0.).into_lua_multi(lua);
             }
-            let (temperature, humidity) = climate.at(x, z);
-            (
-                Biome::at(temperature, humidity).name(),
-                temperature,
-                humidity,
-            )
-                .into_lua_multi(lua)
+            // A world of layered terrain names its own biomes ("Extreme Hills").
+            climate.described(x, z).into_lua_multi(lua)
         })?,
     )?;
     let heights = context.clone();

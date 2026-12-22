@@ -1,4 +1,5 @@
-//! Beta HUD in integer-scaled GUI pixels. There is no hunger/XP bar in Beta.
+//! Beta HUD in integer-scaled GUI pixels. There is no hunger/XP bar in Beta; a singleplayer
+//! world whose rules have hunger shows Beta 1.8's food bar.
 use crate::{
     inventory::{Inventory, ItemStack},
     mesh::{self, Mesh, Vertex},
@@ -222,6 +223,10 @@ pub struct Hud {
     /// EntityPlayer.sleepTimer, which darkens the screen.
     pub sleep_timer: i32,
     pub air: Option<i16>,
+    /// FoodStats' level and saturation, in a singleplayer world with hunger: the food bar
+    /// is drawn. `food_icons` says the pack's icons.png has Beta 1.8's food icons.
+    pub food: Option<(i32, f32)>,
+    pub food_icons: bool,
     pub show_debug: bool,
     pub flight_speed: Option<u16>,
     /// The tab list, while List Players is held on a server.
@@ -452,12 +457,20 @@ impl Hud {
             }
         }
         let armor = if bars { inventory.armor() } else { 0 };
+        // Beta 1.8's GuiIngame: with a food bar on the right of the hearts' row, the air is
+        // above it and the armour above the hearts, each filling from its own side.
+        let food = self.food.filter(|_| bars);
         if let Some(air) = self.air.filter(|_| bars) {
             let full = ((f32::from(air) - 2.) * 10. / 300.).ceil().max(0.) as u32;
             let total = (f32::from(air) * 10. / 300.).ceil().max(0.) as u32;
             for i in 0..total.min(10) {
+                let x = if food.is_some() {
+                    left + 182. - i as f32 * 8. - 9.
+                } else {
+                    left + i as f32 * 8.
+                };
                 b.sprite(
-                    [left + i as f32 * 8., h - 41., 9., 9.],
+                    [x, h - 41., 9., 9.],
                     [if i < full { 16. } else { 25. }, 18., 9., 9.],
                     5.,
                 );
@@ -466,8 +479,13 @@ impl Hud {
         if armor > 0 {
             for i in 0..10 {
                 let threshold = i * 2 + 1;
+                let at = if food.is_some() {
+                    [left + i as f32 * 8., h - 41., 9., 9.]
+                } else {
+                    [left + 182. - i as f32 * 8. - 9., h - 32., 9., 9.]
+                };
                 b.sprite(
-                    [left + 182. - i as f32 * 8. - 9., h - 32., 9., 9.],
+                    at,
                     [
                         if armor > threshold {
                             34.
@@ -482,6 +500,40 @@ impl Hud {
                     ],
                     5.,
                 );
+            }
+        }
+        if let Some((level, saturation)) = food {
+            for i in 0..10_u32 {
+                // With no saturation left the icons shake, the more the emptier.
+                let ticks = (self.time * 20.) as u32;
+                let shake = if saturation <= 0. && ticks % (level.max(0) as u32 * 3 + 1) == 0 {
+                    (ticks.wrapping_mul(312871).wrapping_add(i * 17) >> (i % 8)) % 3
+                } else {
+                    1
+                };
+                let x = left + 182. - i as f32 * 8. - 9.;
+                let y = h - 32. + shake as f32 - 1.;
+                let threshold = (i * 2 + 1) as i32;
+                if self.food_icons {
+                    // icons.png of Beta 1.8: the outline at 16, 27, full at 52 and half at 61.
+                    b.sprite([x, y, 9., 9.], [16., 27., 9., 9.], 5.);
+                    if level > threshold {
+                        b.sprite([x, y, 9., 9.], [52., 27., 9., 9.], 5.);
+                    } else if level == threshold {
+                        b.sprite([x, y, 9., 9.], [61., 27., 9., 9.], 5.);
+                    }
+                } else {
+                    // A sheet of Beta 1.7.3 has no food icons: plain pips, filling from the
+                    // right as the icons do.
+                    b.solid([x + 1., y + 1., 7., 7.], [0.; 3]);
+                    b.solid([x + 2., y + 2., 5., 5.], [0.25, 0.16, 0.08]);
+                    let fill = [0.78, 0.5, 0.2];
+                    if level > threshold {
+                        b.solid([x + 2., y + 2., 5., 5.], fill);
+                    } else if level == threshold {
+                        b.solid([x + 4., y + 2., 3., 5.], fill);
+                    }
+                }
             }
         }
         for (slot, stack) in inventory.hotbar().iter().enumerate() {

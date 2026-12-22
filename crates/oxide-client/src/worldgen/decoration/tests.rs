@@ -114,6 +114,76 @@ pub(crate) fn with_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// FNV-1a, 64 bits, carried on from `hash`: what the golden tests sum a world's bytes with.
+pub(crate) const FNV: u64 = 0xcbf2_9ce4_8422_2325;
+pub(crate) fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The 5 by 5 chunks around (0, 0) loaded X outer, Z inner, which decorates the 4 by 4 with
+/// the lower coordinates in a fixed order.
+fn golden_area(generator: &Generator) -> Area<'_> {
+    let mut area = Area::new(generator);
+    for x in -2..=2 {
+        for z in -2..=2 {
+            area.load((x, z));
+        }
+    }
+    area
+}
+
+/// What the default generator and populate make today, with no Java world to compare: a
+/// hash of the blocks and metadata of every decorated chunk, and how many blocks of some
+/// ores and plants are in them, so a change shows what moved. A change that is meant to
+/// leave Beta 1.7.3 worlds alone must leave these alone.
+#[test]
+fn decorated_chunks_are_as_they_were() {
+    // Coal, iron, gold, diamond, redstone, lapis, clay, logs, tall grass, spawners.
+    let counted = [
+        block::COAL_ORE,
+        block::IRON_ORE,
+        block::GOLD_ORE,
+        block::DIAMOND_ORE,
+        block::REDSTONE_ORE,
+        block::LAPIS_ORE,
+        block::CLAY,
+        block::LOG,
+        block::TALL_GRASS,
+        block::SPAWNER,
+    ];
+    let expected: [(i64, u64, [usize; 10]); 2] = [
+        (
+            173,
+            0x55c4_040a_b392_5e3a,
+            [1825, 925, 90, 57, 235, 25, 0, 93, 52, 0],
+        ),
+        (
+            -4_172_144_997_902_289_642,
+            0x158e_7656_ec0d_bc17,
+            [1697, 1007, 124, 45, 428, 40, 13, 0, 90, 1],
+        ),
+    ];
+    let got = with_stack(|| {
+        expected.map(|(seed, ..)| {
+            let generator = Generator::new(seed);
+            let area = golden_area(&generator);
+            assert_eq!(area.populated.len(), 16, "seed {seed}");
+            let (mut hash, mut counts) = (FNV, [0; 10]);
+            for key in &area.populated {
+                let chunk = &area.chunks[key];
+                hash = fnv(fnv(hash, &chunk.block), &chunk.metadata.inner);
+                for (count, id) in counts.iter_mut().zip(counted) {
+                    *count += chunk.block.iter().filter(|&&b| b == id).count();
+                }
+            }
+            (seed, hash, counts)
+        })
+    });
+    assert_eq!(got, expected, "(seed, hash, counts)");
+}
+
 /// WorldGenMinable as it was first written here: a read through the level for every cell
 /// of every sphere, each write straight after its read.
 fn vein_one_read_a_cell<L: Level>(w: &mut Blocks<L>, p: IVec3, ore: u8, size: i32) {

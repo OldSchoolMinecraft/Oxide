@@ -118,6 +118,7 @@ fn build_test_world() -> Result<()> {
         "Oxide Test World",
         "oxide",
         2,
+        &crate::rules::Rules::default(),
         &AtomicBool::new(false),
     )?;
     let spawn = world.spawn;
@@ -580,7 +581,14 @@ fn build_test_world() -> Result<()> {
     let portal = IVec3::new(spawn.x - 38, G + 1, spawn.z - 13);
     drop(world);
     // Opened again, it has what was built.
-    let mut again = LocalWorld::open(&dir, "", "", 2, &AtomicBool::new(false))?;
+    let mut again = LocalWorld::open(
+        &dir,
+        "",
+        "",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     assert_eq!(again.terrain.block(portal), block::PORTAL);
     let chest = IVec3::new(spawn.x - 16, G, spawn.z - 4);
     assert!(matches!(again.tile(chest), Some(Tile::Chest(s)) if s[0].is_some()));

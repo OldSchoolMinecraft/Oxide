@@ -9,7 +9,15 @@ fn profile_local_stream() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-stream-{}-{}", std::process::id(), clock()));
     let cancel = AtomicBool::new(false);
     let start = Instant::now();
-    let mut world = LocalWorld::open_seeded(&dir, "Streaming", "173", 2, &cancel, 173)?;
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Streaming",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+        173,
+    )?;
     let opened = start.elapsed();
     let timing = world.generation_timing();
     println!(
@@ -50,8 +58,15 @@ fn profile_local_stream() -> Result<()> {
 fn extended_stream_tracks_movement_and_cancels_evictions() -> Result<()> {
     let dir =
         std::env::temp_dir().join(format!("oxide-extended-{}-{}", std::process::id(), clock()));
-    let mut world =
-        LocalWorld::open_seeded(&dir, "Extended", "173", 2, &AtomicBool::new(false), 173)?;
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Extended",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+        173,
+    )?;
     let (x, z) = current_chunk(world.player.feet);
     let edge = (x - 32, z);
     world.set_view(32, 34);
@@ -86,13 +101,28 @@ fn reopening_builds_around_the_saved_player() -> Result<()> {
     let dir =
         std::env::temp_dir().join(format!("oxide-arrival-{}-{}", std::process::id(), clock()));
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open_seeded(&dir, "Arrival", "173", 2, &cancel, 173)?;
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Arrival",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+        173,
+    )?;
     let spawn = chunk_of(world.spawn);
     let feet = DVec3::new(-1600.5, 100., 800.25);
     world.player.feet = feet;
     world.save(true)?;
     drop(world);
-    let world = LocalWorld::open(&dir, "Arrival", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "Arrival",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert_eq!(world.player.feet, feet);
     assert!(!world.terrain.chunks.contains_key(&spawn));
     assert!(
@@ -110,7 +140,14 @@ fn reopening_builds_around_the_saved_player() -> Result<()> {
 fn shrinking_budget_evicts_outer_chunks() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-chunk-budget-{}", std::process::id()));
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Chunk budget", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Chunk budget",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let (cx, cz) = current_chunk(world.player.feet);
     let inner = (cx + TICKED, cz);
     let outer = (cx + TICKED + 1, cz);
@@ -139,7 +176,14 @@ fn autosave_keeps_newer_edits_dirty() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-local-autosave-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Autosave", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Autosave",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let original_feet = world.player.feet;
     let key = current_chunk(original_feet);
     let pos = IVec3::new(key.0 * 16 + 8, 120, key.1 * 16 + 8);
@@ -192,7 +236,14 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-local-world-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let feet = world.player.feet;
     assert!(!world.colliding(feet) && world.player.yaw == -180.);
     // A new world's spawn is on sand, and the player starts above it.
@@ -234,21 +285,42 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
     drop(session);
     // With level.dat lost mid-save, level.dat_old opens the same world, not a new one.
     std::fs::rename(dir.join("level.dat"), dir.join("level.dat_kept"))?;
-    let old = LocalWorld::open(&dir, "Test", "174", 2, &cancel)?;
+    let old = LocalWorld::open(
+        &dir,
+        "Test",
+        "174",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert_eq!(
         (old.seed(), old.spawn),
         (world_save::java_seed("173"), spawn)
     );
     drop(old);
     std::fs::rename(dir.join("level.dat_kept"), dir.join("level.dat"))?;
-    let world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert_eq!(world.terrain.block(top), block::STONE);
     assert_eq!(world.player.slots[36].map(|s| s.count), Some(1));
     assert!((world.player.feet - feet).length() < 1e-9);
     let session = Session::singleplayer(world);
     assert_eq!(session.saved_movement(), Some((12.5, 40, fall)));
     drop(session);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     (world.motion, world.player.fall_distance, world.player.air) = (DVec3::ZERO, 0., 300);
     use block_update::Level;
     // Chunk.needsSaving: a chunk with entities waits 600 ticks, a modified one doesn't.
@@ -320,7 +392,14 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
     world.throw(cobble);
     world.save(true)?;
     drop(world);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert!(world.entities.values().any(|e| matches!(
         e.kind,
         Kind::Item { stack, .. } if stack == cobble
@@ -457,7 +536,14 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
 fn items_used_on_blocks_and_air() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-item-use-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x, 100, at.z);
@@ -554,7 +640,14 @@ fn items_used_on_blocks_and_air() -> Result<()> {
 fn lit_tnt_chain_reacts() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-tnt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let t = IVec3::new(at.x + 10, 100, at.z);
     world.set_block(t - IVec3::Y, block::STONE, 0);
@@ -617,7 +710,14 @@ fn lit_tnt_chain_reacts() -> Result<()> {
 fn lever_fires_dispenser() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-dispenser-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     world.ticks = Ticks::default();
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
@@ -680,7 +780,14 @@ fn lever_fires_dispenser() -> Result<()> {
 fn pistons_push_pull_and_carry() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-piston-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     world.ticks = Ticks::default();
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
@@ -765,7 +872,14 @@ fn pistons_push_pull_and_carry() -> Result<()> {
 fn pressure_plate_plays_note_block() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-plate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -3..=5 {
@@ -808,7 +922,14 @@ fn pressure_plate_plays_note_block() -> Result<()> {
 fn sleeping_skips_night_and_sets_spawn() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-bed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let foot = IVec3::new(at.x + 5, 100, at.z);
     let head = foot + IVec3::Z;
@@ -861,7 +982,14 @@ fn sleeping_skips_night_and_sets_spawn() -> Result<()> {
     // Saved asleep, Pos is the lying posY, and the player loads standing beside the bed.
     world.save(true)?;
     drop(world);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     assert!(!world.player.sleeping);
     assert_eq!(
         world.player.feet.floor().as_ivec3(),
@@ -916,7 +1044,14 @@ fn monsters_fight_and_leave_in_peaceful() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-monsters-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     world.time = 18000;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
@@ -1035,7 +1170,14 @@ fn snowballs_knock_and_eggs_break() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-snowball-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -4..=4 {
@@ -1109,7 +1251,14 @@ fn snowballs_knock_and_eggs_break() -> Result<()> {
 fn paintings_hang_and_fall() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-painting-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -4..=4 {
@@ -1213,7 +1362,14 @@ fn paintings_hang_and_fall() -> Result<()> {
 fn boats_float_carry_and_break() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-boat-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -4..=4 {
@@ -1325,7 +1481,14 @@ fn boats_float_carry_and_break() -> Result<()> {
 fn carts_roll_and_ride_rails() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-carts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     // Generation queued thousands of sand and gravel checks; at 1000 a tick the detector
     // rail's would wait behind them.
     world.ticks = Ticks::default();
@@ -1500,7 +1663,14 @@ fn carts_roll_and_ride_rails() -> Result<()> {
 fn fishing_rods_cast_and_catch() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-fishing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 4, 100, at.z);
     // A pool from z 2 to 13, three deep, with the player on its south edge.
@@ -1618,7 +1788,14 @@ fn fishing_rods_cast_and_catch() -> Result<()> {
 fn cave_sounds_play_in_dark() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-caves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     // A sealed room underground, the player in the middle.
     let at = world.player.feet.floor().as_ivec3();
     let middle = IVec3::new(at.x, 12, at.z);
@@ -1662,7 +1839,14 @@ fn ghasts_spit_and_pigmen_anger() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-ghasts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -12..=12 {
@@ -1763,7 +1947,14 @@ fn lightning_transforms_mobs() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-bolts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -8..=8 {
@@ -1824,7 +2015,14 @@ fn lightning_transforms_mobs() -> Result<()> {
 fn broken_sign_drops_text() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-sign-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let p = world.player.feet.floor().as_ivec3() + IVec3::new(3, 0, 0);
     world.set_block(p - IVec3::Y, block::STONE, 0);
     world.set_block(p, block::SIGN, 0);
@@ -1847,7 +2045,14 @@ fn broken_sign_drops_text() -> Result<()> {
 fn portal_leads_to_nether() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-portal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     // Equal distances prefer ascending X/Z, then the higher run in a column.
@@ -1929,7 +2134,14 @@ fn portal_leads_to_nether() -> Result<()> {
     world.save(true)?;
     drop(world);
     assert!(dir.join("DIM-1").join("region").is_dir());
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     assert!(world.in_nether());
     assert_eq!(world.terrain.lighting.dimension, -1);
     assert_eq!(world.player.feet, arrived);
@@ -1957,7 +2169,14 @@ fn riding_pigs_and_spider_jockeys() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-riding-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -4..=4 {
@@ -2032,7 +2251,14 @@ fn slimes_split_and_squid_swim() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-slimes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
     for x in -8..=8 {
@@ -2126,7 +2352,14 @@ fn wolves_tame_and_turn_hostile() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-wolves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     // World.rand is seeded from the clock; the follow below wandered off ~1 run in 10.
     world.random = JavaRandom::new(173);
     world.entity_seeds = JavaRandom::new(174);
@@ -2200,7 +2433,14 @@ fn animals_spawn_wander_and_drop() -> Result<()> {
     use crate::world_mobs::{Species, new_mob};
     let dir = std::env::temp_dir().join(format!("oxide-mobs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     // Animals come on their own in daylight on grass, away from the player.
     for _ in 0..400 {
         world.spawn_mobs();
@@ -2317,7 +2557,14 @@ fn animals_spawn_wander_and_drop() -> Result<()> {
 fn nearby_drops_merge() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-item-merge-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 0, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     world.ticks = Ticks::default();
     let at = world.player.feet.floor().as_ivec3();
     let floor = IVec3::new(at.x + 8, 100, at.z);
@@ -2377,7 +2624,14 @@ fn spc_settings_change_world() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-spc-world-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "SPC", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "SPC",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let stone = ItemStack {
         id: block::STONE.into(),
         count: 10,
@@ -2560,7 +2814,14 @@ fn generated_caves_lit_from_side() -> Result<()> {
         let dir =
             std::env::temp_dir().join(format!("oxide-side-light-{}-{seed}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut world = LocalWorld::open(&dir, "Test", seed, 0, &AtomicBool::new(false))?;
+        let mut world = LocalWorld::open(
+            &dir,
+            "Test",
+            seed,
+            0,
+            &crate::rules::Rules::default(),
+            &AtomicBool::new(false),
+        )?;
         light_queue::drain(&mut world);
         let sky = |w: &mut LocalWorld, q: IVec3| w.chunk(chunk_of(q)).get_sky_light(q);
         let keys: Vec<_> = world.terrain.chunks.keys().copied().collect();
@@ -2610,7 +2871,14 @@ fn placed_spawner_makes_pigs() -> Result<()> {
     use crate::world_mobs::Species;
     let dir = std::env::temp_dir().join(format!("oxide-spawner-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Spawner", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Spawner",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     // A grass field up in the daylight, the player at its edge and a spawner in the middle.
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x + 6, 100, at.z);
@@ -2723,7 +2991,14 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-creative-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Creative", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Creative",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     // A world is Survival until it is told otherwise.
     assert!(!world.creative);
     // A stone floor up in the air to work on.
@@ -2854,7 +3129,14 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
     // The mode is the level's: it is there when the world opens again.
     world.save(true)?;
     drop(world);
-    let world = LocalWorld::open(&dir, "Creative", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "Creative",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert!(world.creative);
     // Through the session, what is used is not used up: a block placed, a tool worn.
     let floor = world.player.feet.floor().as_ivec3() - IVec3::Y;
@@ -2902,7 +3184,14 @@ fn sand_placed_over_falling_sand_waits_for_it() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-sand-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Sand", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Sand",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     world.set_creative(true);
     // A stone floor in the air, the player at one end and a pillar to build off at the other.
     let at = world.player.feet.floor().as_ivec3();
@@ -3019,7 +3308,14 @@ fn chunks_wait_for_a_light_backlog() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-light-stall-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Light stall", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Light stall",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     // Boxes two apart never merge, and block light deep in the bedrock changes nothing.
     let (cx, cz) = current_chunk(world.player.feet);
     let base = IVec3::new(cx * 16, 0, cz * 16);
@@ -3062,7 +3358,15 @@ fn sky_floor(
     let dir = std::env::temp_dir().join(format!("oxide-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open_seeded(&dir, "Test", "173", 2, &cancel, clock)?;
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+        clock,
+    )?;
     let at = world.player.feet.floor().as_ivec3();
     let base = IVec3::new(at.x, 100, at.z);
     for x in -radius..=radius {
@@ -3501,8 +3805,15 @@ fn writes_that_do_not_show_are_saved_and_not_meshed() -> Result<()> {
 #[test]
 fn work_waits_for_another_frame_only_while_there_are_many() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-frames-{}-{}", std::process::id(), clock()));
-    let mut world =
-        LocalWorld::open_seeded(&dir, "Frames", "173", 0, &AtomicBool::new(false), 173)?;
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Frames",
+        "173",
+        0,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+        173,
+    )?;
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     // The first has none before it to go by.
@@ -3541,6 +3852,7 @@ fn the_benchmark_scene_of_lamps_is_built() -> Result<()> {
         crate::benchmark::WORLD_NAME,
         crate::benchmark::WORLD_SEED,
         crate::benchmark::DIFFICULTY,
+        &crate::rules::Rules::default(),
         &cancel,
         crate::benchmark::RANDOM_SEED,
     )?;
@@ -3700,7 +4012,14 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
 
     let dir = std::env::temp_dir().join(format!("oxide-mod-dimension-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let mut inventory = Inventory::default();
     let home = world.player.feet;
     let build = |world: &mut LocalWorld| -> Result<Vec<&'static str>> {
@@ -3978,7 +4297,14 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
     world.save(true)?;
     drop(world);
     assert!(dir.join("DIM7").join("region").is_dir());
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     assert_eq!(world.player.dimension, 7);
     assert_eq!(world.terrain.block(sapling), LOG);
     assert_eq!(world.terrain.block(base + IVec3::new(1, 1, -2)), STONE);
@@ -4022,14 +4348,28 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
     drop(world);
 
     // Without the mod, a world left in its dimension does not open as something else.
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     world.order(travel(7), &mut inventory);
     world.tick()?;
     build(&mut world)?;
     world.save(true)?;
     drop(world);
     drop(_installed);
-    let refused = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false));
+    let refused = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    );
     assert!(
         refused.is_err_and(|error| error.to_string().contains("dimension 7")),
         "a world in a dimension no mod adds must not open"
@@ -4054,7 +4394,14 @@ fn a_mods_data_is_kept_with_its_block_saved_and_told() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-mod-tiles-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3() + IVec3::new(2, 3, 0);
     let data = serde_json::json!({ "items": [[4, 12, 0]], "speed": 0.25 });
@@ -4093,7 +4440,14 @@ fn a_mods_data_is_kept_with_its_block_saved_and_told() -> Result<()> {
     // It is saved with the chunk and told again when the world is opened.
     world.save(true)?;
     drop(world);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let told: Vec<_> = std::mem::take(&mut world.mod_events);
     assert!(
         told.contains(&WorldEvent::TileLoaded {
@@ -4145,7 +4499,14 @@ fn a_mods_data_is_kept_with_its_block_saved_and_told() -> Result<()> {
     );
     world.save(true)?;
     drop(world);
-    let world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert!(world.mod_tiles.is_empty());
     drop(world);
     std::fs::remove_dir_all(dir)?;
@@ -4172,7 +4533,14 @@ fn a_lent_world_is_changed_at_once() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-mod-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3() + IVec3::new(3, 2, 0);
     let mut live = Live {
@@ -4304,7 +4672,14 @@ fn a_mods_look_where_a_block_stands_is_kept_with_it() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-mod-looks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3() + IVec3::new(2, 4, 0);
     let centre = ShapeBox {
@@ -4371,7 +4746,14 @@ fn a_mods_look_where_a_block_stands_is_kept_with_it() -> Result<()> {
     // Saved with the tile, and there from the chunk's first mesh when it is opened again.
     world.save(true)?;
     drop(world);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert_eq!(world.terrain.look(at), Some(&look));
     // Another block in its place has no look; nor does the tile.
     world.set_block(at, block::STONE, 0);
@@ -4425,7 +4807,15 @@ fn a_new_chunk_is_told_once_its_decorations_are_on() -> Result<()> {
         clock()
     ));
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open_seeded(&dir, "Generated", "173", 2, &cancel, 173)?;
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Generated",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+        173,
+    )?;
     let told: Vec<((i32, i32), i8, u32)> = (world.mod_events.iter())
         .filter_map(|event| match *event {
             WorldEvent::ChunkGenerated {
@@ -4467,7 +4857,14 @@ fn a_new_chunk_is_told_once_its_decorations_are_on() -> Result<()> {
     // Opened again, nothing is new.
     world.save(true)?;
     drop(world);
-    let world = LocalWorld::open(&dir, "Generated", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "Generated",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     assert!(
         !world
             .mod_events
@@ -4524,7 +4921,14 @@ fn a_mods_liquid_goes_in_its_own_bucket() -> Result<()> {
     let _installed = Installing::new(content);
     let dir = std::env::temp_dir().join(format!("oxide-mod-bucket-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut world = LocalWorld::open(&dir, "Test", "173", 2, &AtomicBool::new(false))?;
+    let mut world = LocalWorld::open(
+        &dir,
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+    )?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3();
     let w = IVec3::new(at.x, 100, at.z);
@@ -4615,7 +5019,14 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     assert_eq!(crate::content::bucket_liquid(BUCKET_OIL), Some(OIL));
 
     let cancel = AtomicBool::new(false);
-    let mut world = LocalWorld::open(&root.join("world"), "Test", "173", 2, &cancel)?;
+    let mut world = LocalWorld::open(
+        &root.join("world"),
+        "Test",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     world.mod_ticks = true;
     let mut inventory = Inventory::default();
     let view = HostView {
@@ -5080,5 +5491,191 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     drop(host);
     drop(world);
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// What spawns in a new world with a fixed clock, as the benchmark opens one: 400 ticks from
+/// dawn and 400 from nightfall at Normal, the player standing where the world put them and
+/// no chunks streamed in after opening. Every mob in the order it was added, its kind and
+/// the block it appeared in, hashed, and then the next draw of World.rand: SpawnerAnimals'
+/// draws, the mobs' own and the weather's all come before it. A change that is meant to
+/// leave Beta 1.7.3 worlds alone must leave these alone.
+#[test]
+fn spawning_is_as_it_was() -> Result<()> {
+    use crate::decoration::tests::{FNV, fnv};
+    let dir = std::env::temp_dir().join(format!("oxide-spawn-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open_seeded(
+        &dir,
+        "Spawning",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &AtomicBool::new(false),
+        173,
+    )?;
+    let (mut seen, mut hash, mut kinds) = (BTreeSet::new(), FNV, BTreeMap::new());
+    for tick in 0..800 {
+        if tick == 400 {
+            world.time = 13000;
+        }
+        world.tick()?;
+        for (&id, entity) in world.entities.iter() {
+            let Some(living) = entity.living() else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            let name = format!("{:?}", living.species);
+            hash = fnv(hash, name.as_bytes());
+            for v in entity.position.floor().as_ivec3().to_array() {
+                hash = fnv(hash, &v.to_le_bytes());
+            }
+            *kinds.entry(name).or_insert(0) += 1;
+        }
+    }
+    let next = world.random.long();
+    drop(world);
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("spawned {kinds:?}, hash {hash:#x}, next {next}");
+    assert_eq!(
+        (seen.len(), hash, next),
+        (116, 0xf443_6e67_9ffb_4f48, 4_033_684_762_538_940_115),
+        "{kinds:?}"
+    );
+    Ok(())
+}
+
+/// Every block of the loaded chunks is one Beta 1.7.3 has: nothing of a later version's is
+/// written as itself. How many chunks there were.
+fn only_beta_blocks(world: &LocalWorld, what: &str) -> usize {
+    for (key, chunk) in &world.terrain.chunks {
+        if let Some(i) = chunk.block.iter().position(|&id| id > 96) {
+            panic!(
+                "{what}: block {} in chunk {key:?} at x {} y {} z {}",
+                chunk.block[i],
+                i >> 11,
+                i & 127,
+                i >> 7 & 15
+            );
+        }
+    }
+    world.terrain.chunks.len()
+}
+
+/// The loading screen's terrain round `feet` in dimension `to`, and the player stood in it.
+fn go(world: &mut LocalWorld, to: i8, feet: DVec3) -> Result<()> {
+    if world.player.dimension != to {
+        world.leave_to(to, feet)?;
+    }
+    world.player.feet = feet;
+    world.centre = current_chunk(feet);
+    world.build_terrain(feet, &AtomicBool::new(false))?;
+    world.land();
+    world.arrive(false);
+    Ok(())
+}
+
+/// How many blocks of `ids` the loaded chunks hold inside a structure's box.
+fn blocks_within(world: &LocalWorld, b: [i32; 6], ids: &[u8]) -> usize {
+    let mut count = 0;
+    for x in b[0]..=b[3] {
+        for z in b[2]..=b[5] {
+            let Some(chunk) = world.terrain.chunks.get(&(x >> 4, z >> 4)) else {
+                continue;
+            };
+            let column = chunk.column(x, z);
+            count += (b[1].max(0)..=b[4].min(127))
+                .filter(|&y| ids.contains(&column[y as usize]))
+                .count();
+        }
+    }
+    count
+}
+
+/// The built start of `kind` nearest the chunk `from`, and the middle of its box.
+fn nearest_start(world: &LocalWorld, kind: &str, from: ChunkKey, reach: i32) -> ([i32; 6], DVec3) {
+    let starts = crate::worldgen::structures::starts_near(&world.generator, kind, from, reach);
+    let (_, b) = starts
+        .into_iter()
+        .min_by_key(|((x, z), _)| (x - from.0).pow(2) + (z - from.1).pow(2))
+        .unwrap_or_else(|| panic!("no {kind} within {reach} chunks of {from:?}"));
+    let middle = DVec3::new(
+        f64::from(b[0] + b[3]) / 2.,
+        100.,
+        f64::from(b[2] + b[5]) / 2.,
+    );
+    (b, middle)
+}
+
+/// Each version's rules make a world that runs: its terrain built as the loading screen
+/// builds it, then half a minute of the game on Normal, with nothing in the loaded chunks
+/// that Oxide has no block for. Release 1.0's is then taken to a village, a mineshaft, a
+/// stronghold and, in the Nether, a fortress, each found by the placing of its own kind, to
+/// see them built with Oxide's blocks.
+#[test]
+fn every_version_s_world_runs() -> Result<()> {
+    use crate::rules::{RuleSet, Rules};
+    for version in ["a1.2.6", "b1.7.3", "b1.8.1", "1.0"] {
+        let rules = Rules::resolve(&RuleSet::of(version))?;
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-version-{version}-{}-{}",
+            std::process::id(),
+            clock()
+        ));
+        let cancel = AtomicBool::new(false);
+        let mut world = LocalWorld::open_seeded(&dir, version, "173", 2, &rules, &cancel, 173)?;
+        assert_eq!(world.rules, rules, "{version}");
+        assert_eq!(world.generator.land.is_some(), version == "b1.8.1" || version == "1.0");
+        let spawn = chunk_of(world.spawn);
+        assert!((0..BUILT).all(|n| world.terrain.chunks.contains_key(&build_key(world.spawn.as_dvec3())(n))));
+        for _ in 0..600 {
+            world.tick()?;
+        }
+        assert!(only_beta_blocks(&world, version) >= BUILT, "{version}");
+        // The player is where the land is, and alive.
+        assert!(world.player.feet.y > 0. && world.player.health > 0, "{version}");
+        if version == "1.0" {
+            assert!(rules.worldgen.villages && rules.worldgen.mineshafts);
+            assert!(rules.worldgen.strongholds && rules.worldgen.nether_fortresses);
+            // Planks, cobblestone and fences are a village's; rails and fences a mineshaft's
+            // (its planks are a village's too); a stronghold is of stone brick, which Oxide
+            // has not, and its doors, torches and iron bars' stand-ins are not looked for.
+            for (kind, reach, ids, least) in [
+                ("village", 64, &[block::WOOD, block::COBBLESTONE][..], 40),
+                ("mineshaft", 48, &[block::WOOD, block::FENCE, block::RAIL][..], 40),
+                ("stronghold", 8, &[][..], 0),
+            ] {
+                let (b, middle) = nearest_start(&world, kind, spawn, reach);
+                go(&mut world, 0, middle)?;
+                for _ in 0..40 {
+                    world.tick()?;
+                }
+                only_beta_blocks(&world, kind);
+                let built = blocks_within(&world, b, ids);
+                println!("{kind} at {b:?}: {built} blocks of {ids:?}");
+                assert!(built >= least, "{kind} at {b:?}: {built} blocks of {ids:?}");
+            }
+            let (b, middle) = nearest_start(&world, "fortress", (0, 0), 48);
+            go(&mut world, -1, middle)?;
+            assert!(world.in_nether() && world.generator.hell.is_some());
+            for _ in 0..40 {
+                world.tick()?;
+            }
+            only_beta_blocks(&world, "fortress");
+            // Nether brick is Oxide's brick, which nothing else in the Nether is made of.
+            let built = blocks_within(&world, b, &[block::BRICK]);
+            println!("fortress at {b:?}: {built} bricks");
+            assert!(built >= 500, "fortress at {b:?}: {built} bricks");
+            // And back, as a portal would take the player.
+            let home = world.spawn.as_dvec3();
+            go(&mut world, 0, home)?;
+            only_beta_blocks(&world, "back");
+        }
+        world.save(true)?;
+        drop(world);
+        std::fs::remove_dir_all(&dir)?;
+    }
     Ok(())
 }

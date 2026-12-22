@@ -14,7 +14,14 @@ fn recipe_setup_clears_grid_then_places() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("oxide-hmi-setup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let world = LocalWorld::open(&dir, "HMI", "173", 2, &cancel)?;
+    let world = LocalWorld::open(
+        &dir,
+        "HMI",
+        "173",
+        2,
+        &crate::rules::Rules::default(),
+        &cancel,
+    )?;
     let mut s = network::Session::singleplayer(world);
     // A plank's recipe (one log) set out in the inventory's grid by the viewer's "+":
     // what the grid held goes back to the inventory first.

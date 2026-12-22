@@ -113,6 +113,26 @@ pub struct Player {
     /// Release 1.6.4's isSprinting, as of the last tick. Beta has no sprinting: only a mod
     /// starts it.
     pub sprinting: bool,
+    /// Beta 1.8's sprinting, where the world's rules have it: started by a second press of
+    /// forward within seven ticks of the first, or by `sprint_key` held.
+    pub sprint_rule: bool,
+    pub sprint_key: bool,
+    /// The player is fed enough to sprint (FoodStats.getFoodLevel above 6), where there is
+    /// hunger.
+    pub can_sprint: bool,
+    /// EntityPlayer.isUsingItem of Beta 1.8: eating, drawing a bow or holding a sword up,
+    /// which slows the player to a fifth and stops a sprint.
+    pub using_item: bool,
+    /// EntityPlayerSP.sprintToggleTimer, whether forward was held on the last tick, and
+    /// the sprint the two started.
+    sprint_toggle: u8,
+    was_forward: bool,
+    sprint_started: bool,
+    /// EntityPlayerSP.sprintingTicksLeft: a sprint is over after 600 ticks.
+    sprint_left: u16,
+    /// EntityPlayer.addExhaustion of Beta 1.8 since the last look, for native singleplayer:
+    /// what walking, sprinting, swimming and jumping cost.
+    pub exertion: f32,
     /// Entity.isCollidedHorizontally after the last tick.
     blocked: bool,
     /// EntityPlayerSP.flyToggleTimer: the ticks left for a second press of jump to start or
@@ -200,6 +220,15 @@ impl Player {
             movement: Movement::default(),
             sprint: false,
             sprinting: false,
+            sprint_rule: false,
+            sprint_key: false,
+            can_sprint: true,
+            using_item: false,
+            sprint_toggle: 0,
+            was_forward: false,
+            sprint_started: false,
+            sprint_left: 0,
+            exertion: 0.,
             blocked: false,
             fly_toggle: 0,
             was_jumping: false,
@@ -317,6 +346,55 @@ impl Player {
             || self.alpha && environment::on_ladder(terrain, self.feet + DVec3::Y)
     }
 
+    /// EntityPlayerSP.onLivingUpdate of Beta 1.8, where the world's rules have sprinting: on
+    /// the ground, a press of forward within seven ticks of the last starts a sprint, if the
+    /// player is fed and using nothing; it lasts while forward is held, nothing is in the
+    /// way and the food does. The sprint key held starts one the same way without the
+    /// second press.
+    fn tick_sprint(&mut self, input: Input) {
+        self.sprint_toggle = self.sprint_toggle.saturating_sub(1);
+        if !self.sprint_rule {
+            (self.sprint_toggle, self.sprint_started, self.was_forward) = (0, false, false);
+            self.sprint_left = 0;
+            return;
+        }
+        // EntityPlayerSP.onLivingUpdate: setSprinting(true) gave it 600 ticks.
+        if self.sprint_left > 0 {
+            self.sprint_left -= 1;
+            if self.sprint_left == 0 {
+                self.sprint_started = false;
+            }
+        }
+        if self.using_item {
+            self.sprint_toggle = 0;
+        }
+        // MovementInputFromOptions: sneaking has already brought moveForward to 0.3.
+        let forward = input.forward * if input.sneak { 0.3 } else { 1. } >= 0.8;
+        let may = self.can_sprint && !self.using_item;
+        if self.on_ground && forward && !self.sprint_started && may {
+            if self.sprint_key {
+                self.sprint_started = true;
+                self.sprint_toggle = 0;
+                self.sprint_left = 600;
+            } else if !self.was_forward {
+                if self.sprint_toggle == 0 {
+                    self.sprint_toggle = 7;
+                } else {
+                    self.sprint_started = true;
+                    self.sprint_toggle = 0;
+                    self.sprint_left = 600;
+                }
+            }
+        }
+        if self.sprint_started && (!forward || self.blocked || !self.can_sprint) {
+            self.sprint_started = false;
+        }
+        if !self.sprint_started {
+            self.sprint_left = 0;
+        }
+        self.was_forward = forward;
+    }
+
     fn colliders(&self, terrain: &Terrain, bb: BoundingBox) -> Vec<BoundingBox> {
         let min = bb.min.floor().as_ivec3() - IVec3::Y;
         let max = (bb.max + DVec3::ONE).floor().as_ivec3();
@@ -342,7 +420,17 @@ impl Player {
         self.portal_time.1 > self.portal_time.0 || self.portal_time.1 >= 1.
     }
 
-    fn tick(&mut self, terrain: &Terrain, input: Input, yaw: f32) {
+    /// EntityPlayer.setSprinting(false), as a sprinter's hit does.
+    pub fn stop_sprinting(&mut self) {
+        (self.sprint_started, self.sprinting, self.sprint_left) = (false, false, 0);
+    }
+
+    fn tick(&mut self, terrain: &Terrain, mut input: Input, yaw: f32) {
+        // EntityPlayerSP.onLivingUpdate of Beta 1.8: using an item slows to a fifth.
+        if self.using_item {
+            input.forward *= 0.2;
+            input.strafe *= 0.2;
+        }
         self.previous_walked = self.walked;
         self.previous_camera_yaw = self.camera_yaw;
         self.previous_camera_pitch = self.camera_pitch;
@@ -407,8 +495,12 @@ impl Player {
         let changed = self.movement;
         // EntityPlayerSP.onLivingUpdate: sprinting takes running forward, upright, with
         // nothing in the way.
-        self.sprinting =
-            self.sprint && !self.dead && !input.sneak && !self.blocked && input.forward >= 0.8;
+        self.tick_sprint(input);
+        self.sprinting = (self.sprint || self.sprint_started)
+            && !self.dead
+            && !input.sneak
+            && !self.blocked
+            && input.forward >= 0.8;
         // A mod's flight in Survival: what was flown down is not fallen.
         if flying && changed.fly == Some(true) {
             self.fall_distance = 0.;
@@ -535,6 +627,8 @@ impl Player {
                 self.velocity.y += f64::from(0.04_f32);
             } else if self.on_ground {
                 self.velocity.y = cheats.jump() * changed.jump;
+                // EntityPlayer.jump of Beta 1.8.
+                self.exertion += if self.sprinting { 0.8 } else { 0.2 };
                 // EntityLivingBase.jump: a sprinter leaps forward.
                 if self.sprinting {
                     let (sin, cos) = crate::geometry::mc_sin_cos(yaw * std::f32::consts::PI / 180.);
@@ -780,6 +874,28 @@ impl Player {
                     self.sounds.push(sound);
                 }
             }
+        }
+        // EntityPlayer.addMovementStat of Beta 1.8, in whole centimetres: diving and swimming
+        // cost 0.015 a metre, walking 0.01 and sprinting 0.1; climbing and the air nothing.
+        if !spc_fly && !self.dead {
+            let delta = self.feet - self.previous;
+            let cm = |squared: f64| ((squared.sqrt() as f32) * 100.).round() as i32;
+            let across = cm(delta.x * delta.x + delta.z * delta.z);
+            if self.submerged {
+                let all = cm(delta.length_squared());
+                self.exertion += 0.015 * all as f32 * 0.01;
+            } else if in_water {
+                self.exertion += 0.015 * across as f32 * 0.01;
+            } else if self.on_ladder(terrain) {
+            } else if self.on_ground {
+                self.exertion += if self.sprinting {
+                    10.0_f32 * 0.01 * across as f32 * 0.01
+                } else {
+                    0.01 * across as f32 * 0.01
+                };
+            }
+            // Never drained on a server: it only has to stay a number.
+            self.exertion = self.exertion.min(40.);
         }
         let speed = if self.on_ground {
             ((self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z).sqrt() as f32)

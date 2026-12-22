@@ -4,6 +4,7 @@ use crate::{
     biome::{Climate, JavaRandom},
     block,
     chunk::Chunk,
+    rules::{TerrainKind, WorldGen},
 };
 use std::sync::Arc;
 
@@ -293,12 +294,12 @@ impl Biome {
         }
     }
     /// WorldChunkManager.getBiomeGenAt.
+    /// A biome of layered terrain is given as the Beta biome nearest it.
     pub fn of(climate: &Climate, x: i32, z: i32) -> Self {
-        let (t, h) = climate.at(x, z);
-        Self::at(t, h)
+        climate.biome(x, z)
     }
     /// BiomeGenBase topBlock/fillerBlock: only the desert is sand.
-    fn surface(self) -> (u8, u8) {
+    pub(crate) fn surface(self) -> (u8, u8) {
         if self == Biome::Desert {
             (block::SAND, block::SAND)
         } else {
@@ -310,7 +311,14 @@ impl Biome {
 /// ChunkProviderGenerate for one world seed.
 pub struct Generator {
     pub seed: i64,
-    pub climate: Climate,
+    /// The world's rules of world generation. What is generated follows from the seed and
+    /// these alone.
+    pub rules: Arc<WorldGen>,
+    /// Where the world's biomes come from: the climate's noise, or `land`'s layers.
+    pub climate: Arc<Climate>,
+    /// Beta 1.8's terrain, where the rules name it: its biome layers and noise, which then
+    /// make the Overworld's land in place of the octaves below.
+    pub land: Option<Arc<crate::layered::Land>>,
     low: Octaves,
     high: Octaves,
     selector: Octaves,
@@ -324,18 +332,37 @@ pub struct Generator {
     pub(crate) hell: Option<Box<crate::nether::Hell>>,
     /// A dimension of a mod's own, which is made in the Overworld's place.
     pub(crate) islands: Option<Box<crate::dimension::Islands>>,
+    /// The villages, strongholds, mineshafts and fortresses found so far, where the rules
+    /// have any.
+    pub(crate) structures: crate::worldgen::structures::Found,
 }
 
 /// MapGenBase.range.
-const CAVE_RANGE: i32 = 8;
+pub(crate) const CAVE_RANGE: i32 = 8;
 
 impl Generator {
+    /// The Overworld's generator as Beta 1.7.3 has it: a world with no rules of its own.
     pub fn new(seed: i64) -> Self {
+        Self::ruled(seed, WorldGen::shared())
+    }
+
+    /// The Overworld's generator for a world of these rules.
+    pub fn ruled(seed: i64, rules: Arc<WorldGen>) -> Self {
+        // WorldChunkManager's layers and ChunkProviderGenerate's noise, as Java makes them:
+        // neither draws from the random numbers of the octaves below.
+        let land = (rules.generator == TerrainKind::Layered)
+            .then(|| Arc::new(crate::layered::Land::new(seed, &rules)));
+        let climate = Arc::new(match &land {
+            Some(land) => Climate::layered(seed, land.clone()),
+            None => Climate::new(seed),
+        });
         let mut random = JavaRandom::new(seed);
         let mut octaves = |n| Octaves::new(&mut random, n);
         Self {
             seed,
-            climate: Climate::new(seed),
+            rules,
+            climate,
+            land,
             low: octaves(16),
             high: octaves(16),
             selector: octaves(8),
@@ -346,26 +373,36 @@ impl Generator {
             trees: octaves(8),
             hell: None,
             islands: None,
+            structures: Default::default(),
         }
     }
 
     /// The generator of a dimension by its number: Beta's own two, or one a mod added.
     /// `None` for a number no running mod knows.
     pub fn of(seed: i64, dimension: i8) -> Option<Self> {
+        Self::with(seed, dimension, WorldGen::shared())
+    }
+
+    /// `of` for a world of these rules, which every dimension's generator carries.
+    pub fn with(seed: i64, dimension: i8, rules: Arc<WorldGen>) -> Option<Self> {
         Some(match dimension {
-            0 => Self::new(seed),
-            -1 => Self::nether(seed),
+            0 => Self::ruled(seed, rules),
+            -1 => Self {
+                hell: Some(Box::new(crate::nether::Hell::new(seed))),
+                ..Self::ruled(seed, rules)
+            },
             other => Self {
                 islands: Some(Box::new(crate::dimension::Islands::new(
                     seed,
                     crate::content::dimension(other)?,
                 ))),
-                ..Self::new(seed)
+                ..Self::ruled(seed, rules)
             },
         })
     }
 
     /// WorldProviderHell's generator, for the Nether of the world with `seed`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn nether(seed: i64) -> Self {
         Self {
             hell: Some(Box::new(crate::nether::Hell::new(seed))),
@@ -388,24 +425,12 @@ impl Generator {
         if let Some(islands) = &self.islands {
             return islands.chunk(cx, cz);
         }
-        let mut random = JavaRandom::new(
-            i64::from(cx)
-                .wrapping_mul(341_873_128_712)
-                .wrapping_add(i64::from(cz).wrapping_mul(132_897_987_541)),
-        );
-        // WorldChunkManager.loadBlockGeneratorData, indexed x * 16 + z.
-        let mut temperature = [0.; 256];
-        let mut humidity = [0.; 256];
-        for i in 0..256 {
-            let (t, h) = self
-                .climate
-                .at(cx * 16 + (i / 16) as i32, cz * 16 + (i % 16) as i32);
-            (temperature[i], humidity[i]) = (t, h);
-        }
-        let mut blocks = vec![0u8; 32768];
-        self.terrain(cx, cz, &mut blocks, &temperature, &humidity);
-        self.surface(cx, cz, &mut blocks, &temperature, &humidity, &mut random);
-        self.caves(cx, cz, &mut blocks);
+        // The Overworld's land, by the family of terrain the world's rules name.
+        let blocks = match &self.land {
+            None => self.climate_blocks(cx, cz),
+            // Beta 1.8's: biomes, the noise field, its fill and surfaces, caves and ravines.
+            Some(land) => land.blocks(&self.rules, cx, cz),
+        };
         let mut chunk = Chunk::new();
         let c = Arc::make_mut(&mut chunk);
         c.block.copy_from_slice(&blocks);
@@ -433,6 +458,56 @@ impl Generator {
         chunk
     }
 
+    /// The blocks of a chunk of Alpha and Beta's terrain, the one shaped by temperature and
+    /// humidity: ChunkProviderGenerate.provideChunk's terrain, biome surfaces and caves, and
+    /// Beta 1.8's ravines after them where the rules have them.
+    fn climate_blocks(&self, cx: i32, cz: i32) -> Vec<u8> {
+        let mut random = JavaRandom::new(
+            i64::from(cx)
+                .wrapping_mul(341_873_128_712)
+                .wrapping_add(i64::from(cz).wrapping_mul(132_897_987_541)),
+        );
+        // WorldChunkManager.loadBlockGeneratorData, indexed x * 16 + z.
+        let mut temperature = [0.; 256];
+        let mut humidity = [0.; 256];
+        for i in 0..256 {
+            let (t, h) = self
+                .climate
+                .at(cx * 16 + (i / 16) as i32, cz * 16 + (i % 16) as i32);
+            (temperature[i], humidity[i]) = (t, h);
+        }
+        let mut blocks = vec![0u8; 32768];
+        self.terrain(cx, cz, &mut blocks, &temperature, &humidity);
+        self.surface(cx, cz, &mut blocks, &temperature, &humidity, &mut random);
+        self.caves(cx, cz, &mut blocks);
+        if self.rules.ravines {
+            // BiomeGenBase.topBlock at a block of this chunk, which is all a ravine asks of.
+            let top = |x: i32, z: i32| {
+                let i = ((x & 15) * 16 + (z & 15)) as usize;
+                Biome::at(temperature[i], humidity[i]).surface().0
+            };
+            crate::ravine::ravines(
+                self.seed,
+                cx,
+                cz,
+                &mut blocks,
+                self.rules.ravine_rarity,
+                &top,
+            );
+        }
+        blocks
+    }
+
+    /// Whether a column is snowy: where snow settles and water freezes in a storm, and what
+    /// falls is snow. Beta 1.7.3's BiomeGenBase.enableSnow (taiga and tundra), or the
+    /// temperature of layered terrain (World.func_40478_r).
+    pub fn snows(&self, x: i32, z: i32) -> bool {
+        match &self.land {
+            Some(land) => land.snows(x, z),
+            None => matches!(Biome::of(&self.climate, x, z), Biome::Taiga | Biome::Tundra),
+        }
+    }
+
     /// The mob spawner noise at a block position, as populate samples it.
     pub fn tree_noise(&self, x: i32, z: i32) -> f64 {
         self.trees.at(f64::from(x) * 0.5, f64::from(z) * 0.5)
@@ -444,6 +519,9 @@ impl Generator {
     /// air; caves, the surface's blocks and everything populate adds are left out. For
     /// drawing the land far off (`lod`), where a whole chunk would cost too much.
     pub fn grid_height(&self, gx: i32, gz: i32) -> f32 {
+        if let Some(land) = &self.land {
+            return land.grid_height(gx, gz);
+        }
         let (t, h) = self.climate.at(gx * 4, gz * 4);
         let (x, z) = (f64::from(gx), f64::from(gz));
         let size = [1, 17, 1];
@@ -517,6 +595,10 @@ impl Generator {
     /// Whether replaceBlocksForBiome lays sand at a shore here: its sand noise, without the
     /// little it adds at random.
     pub fn sandy(&self, x: i32, z: i32) -> bool {
+        // Beta 1.8's surfaces have no shores of sand: its sand is the decorator's.
+        if self.land.is_some() {
+            return false;
+        }
         let s = 1. / 32.;
         self.sand_gravel.at(f64::from(x) * s, f64::from(z) * s) > 0.
     }
@@ -604,7 +686,8 @@ impl Generator {
         out
     }
 
-    /// ChunkProviderGenerate.generateTerrain: trilinear density to stone; water below 64, ice on cold seas.
+    /// ChunkProviderGenerate.generateTerrain: trilinear density to stone; water below the sea
+    /// level (its 64), ice on cold seas.
     fn terrain(
         &self,
         cx: i32,
@@ -615,6 +698,8 @@ impl Generator {
     ) {
         let noise = self.density(cx, cz, temperature, humidity);
         let at = |x: usize, z: usize, y: usize| noise[(x * 5 + z) * 17 + y];
+        let sea = self.rules.sea_level as usize;
+        let icy = self.rules.snow_and_ice;
         for gx in 0..4 {
             for gz in 0..4 {
                 for gy in 0..16 {
@@ -641,8 +726,8 @@ impl Generator {
                             for sz in 0..4 {
                                 let z = gz * 4 + sz;
                                 let mut id = 0;
-                                if y < 64 {
-                                    id = if temperature[x * 16 + z] < 0.5 && y >= 63 {
+                                if y < sea {
+                                    id = if icy && temperature[x * 16 + z] < 0.5 && y + 1 >= sea {
                                         block::ICE
                                     } else {
                                         block::WATER_STILL
@@ -688,6 +773,10 @@ impl Generator {
         let stone = self
             .stone_depth
             .generate([x0, z0, 0.], [16, 16, 1], [s * 2., s * 2., s * 2.]);
+        // Its 64, and what the rules leave out. What is left out still draws its random
+        // numbers, so the rest of the chunk's surface is as it was.
+        let rules = &*self.rules;
+        let sea = rules.sea_level;
         for z in 0..16 {
             for x in 0..16 {
                 let i = x * 16 + z;
@@ -697,10 +786,17 @@ impl Generator {
                 let depth = (stone[i] / 3. + 3. + random.double() * 0.25) as i32;
                 let mut remaining = -1;
                 let (mut top, mut filler) = biome.surface();
+                // Without sandstone the filler stays sand where Java's has become sandstone,
+                // which draws no more: this is that it has.
+                let mut spent = false;
                 for y in (0..128).rev() {
                     let index = i * 128 + y as usize;
+                    // Without bedrock the block is left the stone it is, and passed over as
+                    // Java passes over its bedrock.
                     if y <= random.int(5) as i32 {
-                        blocks[index] = block::BEDROCK;
+                        if rules.bedrock {
+                            blocks[index] = block::BEDROCK;
+                        }
                         continue;
                     }
                     match blocks[index] {
@@ -708,27 +804,34 @@ impl Generator {
                         block::STONE if remaining == -1 => {
                             if depth <= 0 {
                                 (top, filler) = (block::AIR, block::STONE);
-                            } else if (60..=65).contains(&y) {
+                                spent = false;
+                            } else if (sea - 4..=sea + 1).contains(&y) {
                                 (top, filler) = biome.surface();
-                                if gravelly {
+                                spent = false;
+                                if gravelly && rules.beaches {
                                     (top, filler) = (block::AIR, block::GRAVEL);
                                 }
-                                if sandy {
+                                if sandy && rules.beaches {
                                     (top, filler) = (block::SAND, block::SAND);
                                 }
                             }
-                            if y < 64 && top == block::AIR {
+                            if y < sea && top == block::AIR {
                                 top = block::WATER_STILL;
                             }
                             remaining = depth;
-                            blocks[index] = if y >= 63 { top } else { filler };
+                            blocks[index] = if y >= sea - 1 { top } else { filler };
                         }
                         block::STONE if remaining > 0 => {
                             remaining -= 1;
                             blocks[index] = filler;
-                            if remaining == 0 && filler == block::SAND {
-                                remaining = random.int(4) as i32;
-                                filler = block::SANDSTONE;
+                            if remaining == 0 && filler == block::SAND && !spent {
+                                let under = random.int(4) as i32;
+                                if rules.sandstone {
+                                    remaining = under;
+                                    filler = block::SANDSTONE;
+                                } else {
+                                    spent = true;
+                                }
                             }
                         }
                         _ => {}
@@ -739,14 +842,23 @@ impl Generator {
     }
 
     /// MapGenBase.generate with MapGenCaves: every chunk within 8 may start tunnels that reach this one.
+    /// None where the rules have no caves, or a frequency of none.
     fn caves(&self, cx: i32, cz: i32, blocks: &mut [u8]) {
-        caves(self.seed, cx, cz, blocks, false);
+        if self.rules.caves && self.rules.cave_frequency > 0 {
+            carve_caves(self.seed, cx, cz, blocks, false, self.rules.cave_frequency);
+        }
     }
 }
 
 /// MapGenBase.generate with MapGenCaves, or MapGenCavesHell when `hell`: every chunk within 8
 /// may start tunnels that reach this one.
 pub(crate) fn caves(seed: i64, cx: i32, cz: i32, blocks: &mut [u8], hell: bool) {
+    carve_caves(seed, cx, cz, blocks, hell, if hell { 10 } else { 40 });
+}
+
+/// `caves` with `most` for recursiveGenerate's 40 (MapGenCavesHell's 10): the bound of the
+/// first of the three draws that count a chunk's cave starts. At least 1, as nextInt asks.
+fn carve_caves(seed: i64, cx: i32, cz: i32, blocks: &mut [u8], hell: bool, most: i32) {
     let mut random = JavaRandom::new(seed);
     let salt_x = random.long() / 2 * 2 + 1;
     let salt_z = random.long() / 2 * 2 + 1;
@@ -756,6 +868,7 @@ pub(crate) fn caves(seed: i64, cx: i32, cz: i32, blocks: &mut [u8], hell: bool) 
         blocks,
         random,
         hell,
+        most,
     };
     for x in cx - CAVE_RANGE..=cx + CAVE_RANGE {
         for z in cz - CAVE_RANGE..=cz + CAVE_RANGE {
@@ -774,6 +887,8 @@ struct Caves<'a> {
     blocks: &'a mut [u8],
     random: JavaRandom,
     hell: bool,
+    /// recursiveGenerate's 40, or the rules' own.
+    most: i32,
 }
 const PI: f32 = std::f32::consts::PI;
 
@@ -784,7 +899,7 @@ impl Caves<'_> {
     /// MapGenCaves.recursiveGenerate for the origin chunk `(ox, oz)`.
     fn start(&mut self, ox: i32, oz: i32) {
         // MapGenCavesHell: fewer, anywhere up the height, twice as wide and half as tall.
-        let (most, rare) = if self.hell { (10, 5) } else { (40, 15) };
+        let (most, rare) = (self.most, if self.hell { 5 } else { 15 });
         let a = self.int(most) + 1;
         let b = self.int(a) + 1;
         let mut count = self.int(b);

@@ -12,6 +12,11 @@ pub(super) fn context<'a>(
     size: (u32, u32),
 ) -> Option<item_browser::Context<'a>> {
     let session = session?;
+    // `mechanics.recipe_book`: a singleplayer world's rules may leave the browser and its
+    // recipe viewer out. A server's never do, and the browser's own settings are not touched.
+    if !session.rules().mechanics.recipe_book {
+        return None;
+    }
     let inventory = &session.inventory;
     let (scale, (w, h)) = hud::gui_size(size);
     let window = inventory.window.as_ref();
@@ -70,6 +75,11 @@ impl App {
         self.window_size
     }
 
+    /// The world's rules leave the item browser and recipe viewer out (`mechanics.recipe_book`).
+    pub(super) fn recipe_book_off(&self) -> bool {
+        (self.remote.as_ref()).is_some_and(|s| !s.rules().mechanics.recipe_book)
+    }
+
     /// A container or the recipe viewer is open over the game.
     pub(super) fn item_browser_active(&self) -> bool {
         // The Creative inventory has the screen to itself.
@@ -92,6 +102,10 @@ impl App {
             self.cursor,
             size,
         ) else {
+            // Without the browser the click is the container's.
+            if self.recipe_book_off() {
+                self.window_click(button);
+            }
             return;
         };
         let effects = self.items.press(&mut self.gui.items, &ctx, button);

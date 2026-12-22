@@ -36,6 +36,7 @@ fn far_land_renders() -> Result<()> {
     renderer.set_clouds(false);
     let world = World {
         seed: 173,
+        rules: crate::rules::WorldGen::shared(),
         colors: terrain.lighting.colors.clone(),
         // Kept from one run to the next, the land is generated once for them all.
         folder: std::env::var_os("OXIDE_LOD_FOLDER").map(Into::into),
@@ -273,6 +274,7 @@ fn far_land_matches_full_detail() -> Result<()> {
     });
     let world = World {
         seed: crate::world_save::java_seed(&seed),
+        rules: crate::rules::WorldGen::shared(),
         colors: terrain.lighting.colors.clone(),
         folder: None,
         level: None,
@@ -360,6 +362,7 @@ fn far_land_steps() -> Result<()> {
     renderer.render_distance = 256.;
     let world = World {
         seed: 173,
+        rules: crate::rules::WorldGen::shared(),
         colors: Arc::new(atlas.colors.clone()),
         folder: std::env::var_os("OXIDE_LOD_FOLDER").map(Into::into),
         level: None,
@@ -474,6 +477,7 @@ fn far_land_cpu() -> Result<()> {
     renderer.render_distance = 256.;
     let world = World {
         seed: 173,
+        rules: crate::rules::WorldGen::shared(),
         colors: Arc::new(atlas.colors.clone()),
         folder: std::env::var_os("OXIDE_LOD_FOLDER").map(Into::into),
         level: None,

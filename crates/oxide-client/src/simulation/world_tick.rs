@@ -79,6 +79,15 @@ impl Weather {
         self.rain = step(self.rain, self.raining);
         self.thunder = step(self.thunder, self.thundering);
     }
+    /// A world whose rules have no weather: no timer runs and nothing is drawn, the rain and
+    /// thunder are off, and their strengths fall as they do when a storm ends.
+    pub fn clear(&mut self) {
+        (self.rain_time, self.thunder_time) = (0, 0);
+        (self.raining, self.thundering) = (false, false);
+        let step = |strength: f32| ((f64::from(strength) - 0.01) as f32).clamp(0., 1.);
+        self.rain = step(self.rain);
+        self.thunder = step(self.thunder);
+    }
     /// World.func_27161_C: rain strength above 0.2. The server tells clients when this changes.
     pub fn wet(&self) -> bool {
         f64::from(self.rain) > 0.2
@@ -109,10 +118,6 @@ pub fn sky_subtracted(time: i64, weather: &Weather) -> i32 {
     ((1. - light) * 11.) as i32
 }
 
-/// BiomeGenBase.enableSnow.
-fn snowy(biome: Biome) -> bool {
-    matches!(biome, Biome::Taiga | Biome::Tundra)
-}
 /// Material.getBurning: wood, leaves, wool and TNT.
 fn burns(id: u8) -> bool {
     matches!(
@@ -250,8 +255,7 @@ impl<L: Level> Blocks<'_, L> {
         if !self.level.weather().wet() || !self.sees_sky(p) || self.top_solid(p.x, p.z) > p.y {
             return false;
         }
-        let biome = self.level.biome(p.x, p.z);
-        !snowy(biome) && biome != Biome::Desert
+        !self.level.snows(p.x, p.z) && self.level.biome(p.x, p.z) != Biome::Desert
     }
 
     /// World.updateBlocksAndPlayCaveSounds for the chunks within 9 of `centre`: a cave sound
@@ -322,7 +326,7 @@ impl<L: Level> Blocks<'_, L> {
                     let v = next(lcg);
                     let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
                     let p = IVec3::new(x, self.top_solid(x, z), z);
-                    if snowy(self.level.biome(x, z))
+                    if self.level.snows(x, z)
                         && !self.level.hell()
                         && (0..128).contains(&p.y)
                         && self.saved_block(p) < 10
@@ -621,6 +625,8 @@ impl<L: Level> Blocks<'_, L> {
             _ if self.rand(10) == 0 => Tree::Big(4),
             _ => Tree::Oak,
         };
+        // A kind the world's rules have none of grows as the plain oak.
+        let tree = tree.allowed(&self.level.rules().worldgen);
         std::mem::swap(&mut self.random, &mut self.world_random);
         let grew = self.tree(tree, p);
         std::mem::swap(&mut self.random, &mut self.world_random);

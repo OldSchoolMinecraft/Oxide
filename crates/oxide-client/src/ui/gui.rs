@@ -73,6 +73,10 @@ pub enum Screen {
     Language,
     Singleplayer,
     CreateWorld,
+    /// The rules a new world is made with, or those of the world being played, and the
+    /// list of the presets saved from it (`world_rules`).
+    WorldRules,
+    RulePresets,
     RenameWorld,
     DeleteWorld,
     Statistics,
@@ -134,6 +138,7 @@ impl Screen {
                 | Self::DirectConnect
                 | Self::EditServer
                 | Self::CreateWorld
+                | Self::WorldRules
                 | Self::RenameWorld
                 | Self::LoginSettings
                 | Self::LogoText
@@ -292,6 +297,34 @@ pub enum Action {
     CreateConfirm,
     /// The Create New World screen's Game Mode button: Survival or Creative.
     WorldMode,
+    /// Opens the World Rules screen: a new world's rules from Create New World, the running
+    /// world's from the pause menu. Done keeps them (and gives a running world them);
+    /// Cancel leaves a running world's as they were.
+    WorldRules,
+    RulesDone,
+    RulesCancel,
+    /// The next version as the preset, and as the version the land is made as.
+    RulesPreset,
+    RulesTerrain,
+    /// A category's tab, and the next page of its options or the one before.
+    RulesCategory(u8),
+    RulesPage(bool),
+    /// An option, by its place in the catalog: a switch or a choice clicked, a number
+    /// stepped down or (true) up, and a number's own field, which does nothing.
+    RuleChange(u16),
+    RuleStep(u16, bool),
+    RuleShow(u16),
+    RulesReset,
+    /// Saves the rules as a preset under the name typed; opens the list of presets.
+    RulesSave,
+    RulesLoad,
+    /// The list of presets: one chosen, its page turned, the chosen one taken or deleted,
+    /// and back to the rules.
+    RulePresetPick(usize),
+    RulePresetPage(bool),
+    RulePresetLoad,
+    RulePresetDelete,
+    RulePresetsBack,
     /// Options > Language..., a language of its list, and its Done.
     Language,
     PickLanguage(usize),
@@ -400,6 +433,8 @@ pub struct Gui {
     pub world_seed: String,
     /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
     pub world_creative: bool,
+    /// The World Rules screens: the rules of the world being made, or of the one played.
+    pub rules: RulesPanel,
     /// The Language screen's list, and what it says under it while a language is fetched.
     pub languages: Vec<crate::lang::Language>,
     pub language_notice: String,
@@ -489,6 +524,8 @@ impl Gui {
                 self.items_parent == Screen::Game || self.options_parent != Screen::Main
             }
             Screen::Mods | Screen::ModCatalog => self.mods_parent != Screen::Main,
+            // A running world's rules are shown over it; a new world's over the dirt.
+            Screen::WorldRules | Screen::RulePresets => self.rules.live(),
             Screen::TexturePacks => {
                 self.pack_parent != Screen::Main
                     && (self.pack_parent != Screen::Options || self.options_parent != Screen::Main)
@@ -700,6 +737,7 @@ impl Gui {
             world_name: "New World".into(),
             world_seed: String::new(),
             world_creative: false,
+            rules: RulesPanel::default(),
             languages: Vec::new(),
             language_notice: String::new(),
             importing_world: false,
@@ -1651,6 +1689,11 @@ const HINT_WIDTH: f32 = 170.;
 /// pointer, which they follow as later Minecraft's tooltips do: there is none while a
 /// slider is dragged, which the pointer is busy with.
 fn hint_lines(gui: &Gui, b: &Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) -> Option<Vec<String>> {
+    // The World Rules screens' hints are made of the catalog's, not written here.
+    if matches!(gui.screen, Screen::WorldRules | Screen::RulePresets) {
+        let hint = world_rules::rules_hint(gui, w, h, mouse)?;
+        return Some(wrap_words(&hint, b, HINT_WIDTH));
+    }
     if !matches!(
         gui.screen,
         Screen::Performance
@@ -1718,6 +1761,8 @@ mod layout;
 mod server_list;
 use layout::buttons;
 mod voice_menu;
+mod world_rules;
+pub use world_rules::RulesPanel;
 // The browser has no voice chat to fill the screens with.
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub use voice_menu::{PLAYERS_PER_PAGE, PlayerRow, VoicePanel, next_device};

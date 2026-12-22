@@ -67,6 +67,11 @@ pub trait Level {
     fn sky_subtracted(&self) -> i32;
     /// WorldChunkManager.getBiomeGenAt.
     fn biome(&self, x: i32, z: i32) -> Biome;
+    /// Whether a column is snowy: BiomeGenBase.enableSnow, which is the taiga and the tundra.
+    /// A world of layered terrain answers by the column's temperature instead.
+    fn snows(&self, x: i32, z: i32) -> bool {
+        matches!(self.biome(x, z), Biome::Taiga | Biome::Tundra)
+    }
     /// World.entityJoinedWorld for an EntityItem. `motion` None keeps EntityItem's random
     /// start. Only native singleplayer has entities.
     fn spawn_item(&mut self, _at: DVec3, _stack: ItemStack, _motion: Option<DVec3>, _delay: i32) {}
@@ -83,6 +88,18 @@ pub trait Level {
     fn spawn_falling(&mut self, _p: IVec3, _id: u8) -> bool {
         false
     }
+    /// World.entityJoinedWorld for an animal made with its chunk (SpawnerAnimals.func_35957_a
+    /// of Beta 1.8): `seed` starts its own random, and `fleece` is a sheep's colour. Only
+    /// native singleplayer has entities.
+    fn spawn_animal(
+        &mut self,
+        _species: crate::world_mobs::Species,
+        _at: DVec3,
+        _yaw: f32,
+        _seed: u64,
+        _fleece: u8,
+    ) {
+    }
     /// BlockContainer.onBlockAdded: a new, empty container tile entity. Dungeon chests
     /// replace theirs through `add_tile_entity`.
     fn new_tile_entity(&mut self, _p: IVec3, _id: u8) {}
@@ -96,6 +113,10 @@ pub trait Level {
     /// BlockLeaves.graphicsLevel: under Fancy graphics the client's leaves are no opaque cube.
     fn fancy_leaves(&self) -> bool {
         false
+    }
+    /// What the world plays by: Beta 1.7.3's rules, unless it has its own.
+    fn rules(&self) -> &crate::rules::Rules {
+        crate::rules::Rules::shared()
     }
     /// Whether an entity (`everything`) or a living one, the player included, is in `bb`.
     fn entity_in(&self, _bb: BoundingBox, _everything: bool) -> bool {

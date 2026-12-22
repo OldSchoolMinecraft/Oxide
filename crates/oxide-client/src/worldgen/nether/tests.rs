@@ -72,6 +72,73 @@ fn nether_chunks_match_java() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What the Nether's generator and populate make today, with no Java world to compare: a
+/// hash of the blocks and metadata of four chunks before decoration, and of the four that
+/// loading 3 by 3 chunks, X outer, decorates. A change that is meant to leave Beta 1.7.3
+/// worlds alone must leave these alone.
+#[test]
+fn nether_chunks_are_as_they_were() {
+    use crate::decoration::tests::{FNV, fnv};
+    let chunks = [(0, 0), (3, -7), (-12, 5), (200, -150)];
+    let expected: [(i64, [u64; 4], u64, [usize; 4]); 2] = [
+        (
+            173,
+            [
+                0x90d6_bbf8_5da1_f366,
+                0xd043_956f_f2e1_f46b,
+                0x5d93_cdbe_b1bc_f36f,
+                0xd1c9_7dfd_d9d2_d15f,
+            ],
+            0x16f2_3541_0066_2e6f,
+            [22, 0, 0, 0],
+        ),
+        (
+            -4_172_144_997_902_289_642,
+            [
+                0xd7f5_9a44_c932_4ee7,
+                0x1a05_ec4e_3715_8f93,
+                0x03d0_47de_7cc3_2a97,
+                0xd65f_178d_d227_8e07,
+            ],
+            0xc8d8_20c2_83c5_a95d,
+            [11, 2, 0, 0],
+        ),
+    ];
+    // Glowstone, fire, brown and red mushrooms.
+    let counted = [
+        crate::block::GLOWSTONE,
+        crate::block::FIRE,
+        crate::block::BROWN_MUSHROOM,
+        crate::block::RED_MUSHROOM,
+    ];
+    let got = with_stack(|| {
+        expected.map(|(seed, ..)| {
+            let generator = Generator::nether(seed);
+            let plain = chunks.map(|(cx, cz)| {
+                let chunk = generator.chunk(cx, cz);
+                fnv(fnv(FNV, &chunk.block), &chunk.metadata.inner)
+            });
+            let mut area = Area::new(&generator);
+            for x in 0..3 {
+                for z in 0..3 {
+                    area.load((x, z));
+                }
+            }
+            assert_eq!(area.populated.len(), 4, "seed {seed}");
+            let (mut hash, mut counts) = (FNV, [0; 4]);
+            for key in &area.populated {
+                let chunk = &area.chunks[key];
+                hash = fnv(fnv(hash, &chunk.block), &chunk.metadata.inner);
+                for (count, id) in counts.iter_mut().zip(counted) {
+                    *count += chunk.block.iter().filter(|&&b| b == id).count();
+                }
+            }
+            (seed, plain, hash, counts)
+        })
+    });
+    assert_eq!(got, expected, "(seed, undecorated, decorated, counts)");
+}
+
 #[test]
 fn decoration_starts_from_world_chunk() {
     let hell = crate::nether::Hell::new(173);

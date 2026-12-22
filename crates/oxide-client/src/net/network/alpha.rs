@@ -110,6 +110,7 @@ impl Session {
     /// Only Alpha 1.2.6 leaves the inventory to the client.
     pub(super) fn speak(&mut self, version: protocol::Version) {
         self.version = version;
+        self.rules = crate::rules::Rules::for_server(version);
         self.alpha = (version == protocol::Version::Alpha126).then(Alpha::new);
         self.inventory.version = version;
     }

@@ -263,6 +263,8 @@ pub(crate) trait Surroundings {
     /// World.canBlockSeeTheSky.
     fn sees_sky(&mut self, p: IVec3) -> bool;
     fn difficulty(&self) -> u8;
+    /// What the world plays by.
+    fn rules(&self) -> &crate::rules::Rules;
     /// Entity.fall passing a fall on to the rider.
     fn rider_fall(&mut self, rider: Target, distance: f32);
 }
@@ -404,7 +406,7 @@ pub(crate) fn new_mob(
     mob(species, feet, yaw, seed)
 }
 
-fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity {
+pub(crate) fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity {
     let mut rand = JavaRandom::new(seed as i64);
     let egg_time = if species == Species::Chicken {
         rand.int(6000) as i32 + 6000
@@ -952,7 +954,7 @@ impl Entity {
     /// EntitySlime.updatePlayerActionState: it faces the player within 16 blocks and hops at
     /// it every 10 to 29 ticks, three times as often when someone is near.
     fn hop(&mut self, world: &mut impl Surroundings) {
-        self.despawn(world.player());
+        self.despawn(world);
         let near = world
             .prey()
             .filter(|p| (*p - self.position).length_squared() < 256.)
@@ -1002,7 +1004,7 @@ impl Entity {
             let up = -0.1 + l.rand.float() * 0.2;
             l.squid.heading = [java_cos(angle) * 0.2, up, java_sin(angle) * 0.2];
         }
-        self.despawn(world.player());
+        self.despawn(world);
     }
 
     /// EntitySlime.onCollideWithPlayer: one bigger than 1 hurts a player it sees within 0.6
@@ -1032,24 +1034,31 @@ impl Entity {
     }
 
     /// EntityLiving.func_27021_X: far from the player it's gone, and old ones go now and then.
-    fn despawn(&mut self, player: Option<DVec3>) {
-        let Some(p) = player else {
+    /// Where the rules have animals stay (EntityAnimal.canDespawn of Beta 1.8, which is false),
+    /// a pig, sheep, cow or chicken is never gone; its age is drawn against all the same.
+    fn despawn(&mut self, world: &impl Surroundings) {
+        let Some(p) = world.player() else {
             return;
         };
+        let stays = world.rules().mobs.animals_persist
+            && matches!(
+                self.living().expect("a mob").species,
+                Species::Pig | Species::Sheep | Species::Cow | Species::Chicken
+            );
         // EntityWolf.canDespawn: not once tamed.
         let l = self.living().expect("a mob");
         if l.species == Species::Wolf && l.flags & 4 != 0 {
             return;
         }
         let distance = (p - self.position).length_squared();
-        if distance > 16384. {
+        if distance > 16384. && !stays {
             self.dead = true;
         }
         let l = self.living_mut();
         if l.age > 600 && l.rand.int(800) == 0 {
             if distance < 1024. {
                 l.age = 0;
-            } else {
+            } else if !stays {
                 self.dead = true;
             }
         }

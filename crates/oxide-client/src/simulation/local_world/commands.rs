@@ -404,7 +404,7 @@ impl LocalWorld {
         }
         let eyes = self.eyes();
         let climate = &self.terrain.lighting.climate;
-        crate::generation::Biome::of(climate, eyes.x as i32, eyes.z as i32).name()
+        climate.described(eyes.x as i32, eyes.z as i32).0
     }
     /// platform: glass two blocks under the eyes' block.
     pub(crate) fn platform(&mut self) {

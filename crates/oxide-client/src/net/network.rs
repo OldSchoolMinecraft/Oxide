@@ -446,6 +446,9 @@ pub struct Session {
     pub closed_window: bool,
     connection: Option<Connection>,
     version: protocol::Version,
+    /// What is played by: the local world's rules, or `Rules::for_server` of `version`, made
+    /// when the version is set.
+    rules: crate::rules::Rules,
     /// What only an Alpha 1.2.6 server leaves to the client.
     alpha: Option<Box<alpha::Alpha>>,
     /// Native singleplayer: the world itself, ticked on the game thread instead of a connection.
@@ -782,6 +785,7 @@ impl Session {
             closed_window: false,
             connection,
             version: Default::default(),
+            rules: Default::default(),
             alpha: None,
             local: None,
             paused: false,
@@ -862,6 +866,12 @@ impl Session {
 
     pub fn version(&self) -> protocol::Version {
         self.version
+    }
+
+    /// What is played by. A singleplayer world's own rules; on a server, Beta 1.7.3's with
+    /// Alpha's ways where `version` has them, and never anything a world of ours was given.
+    pub fn rules(&self) -> &crate::rules::Rules {
+        &self.rules
     }
 
     /// A chat line or command, in the server's own string encoding.

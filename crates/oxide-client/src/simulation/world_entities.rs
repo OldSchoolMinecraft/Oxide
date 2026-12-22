@@ -87,6 +87,8 @@ pub(crate) struct Arrow {
     pub(crate) first_update: bool,
     pub(crate) previous_yaw: f32,
     pub(crate) previous_pitch: f32,
+    /// arrowCritical of Beta 1.8: loosed from a bow fully drawn. Not saved.
+    pub(crate) critical: bool,
 }
 
 pub(crate) enum Kind {
@@ -361,6 +363,7 @@ impl Entity {
             first_update: true,
             previous_yaw: 0.,
             previous_pitch: 0.,
+            critical: false,
         };
         Self::new(Kind::Arrow(Box::new(arrow)), at, DVec3::ZERO, 0., seed)
     }
@@ -763,6 +766,7 @@ impl Entity {
                     first_update: true,
                     previous_yaw: rotation.first().copied().unwrap_or(0.),
                     previous_pitch: rotation.get(1).copied().unwrap_or(0.),
+                    critical: false,
                 });
                 if tag.string("id") == "Snowball" {
                     Kind::Thrown { egg: false, flight }

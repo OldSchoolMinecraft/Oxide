@@ -209,6 +209,8 @@ impl Gui {
         } else if naming && self.name_focus {
             // GuiTextField.setMaxStringLength(32) on a world's name.
             32
+        } else if self.screen == Screen::WorldRules {
+            world_rules::NAME_LENGTH
         } else {
             255
         };
@@ -298,6 +300,9 @@ impl Gui {
             }
         } else if self.screen == Screen::RenameWorld {
             &mut self.world_name
+        } else if self.screen == Screen::WorldRules {
+            // The name the rules are saved under as a preset.
+            &mut self.rules.set.name
         } else if self.screen == Screen::EditServer && self.name_focus {
             &mut self.server_name
         } else {
@@ -593,6 +598,10 @@ impl Gui {
             Screen::Dogs if notches != 0. => {
                 let lines = (notches.abs() * 3.).ceil() as i32;
                 self.scroll_dogs(if notches > 0. { -lines } else { lines }, size);
+            }
+            // The rules' options and presets are in pages: a notch turns one.
+            Screen::WorldRules | Screen::RulePresets if notches != 0. => {
+                self.rules_wheel(notches, size);
             }
             _ => {}
         }

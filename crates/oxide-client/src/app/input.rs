@@ -222,6 +222,8 @@ impl App {
             | gui::Screen::Mods
             | gui::Screen::ModCatalog
             | gui::Screen::Dogs
+            | gui::Screen::WorldRules
+            | gui::Screen::RulePresets
             | gui::Screen::Statistics => self.scroll_list(delta),
             gui::Screen::Chat | gui::Screen::Sleep => self.scroll_chat(delta),
             _ if self.creative_screen_active() => self.creative_wheel(delta),

@@ -18,6 +18,8 @@ pub struct Window {
     // A server result (including an empty result) wins until this grid changes.
     server_crafting_grid: Option<Vec<Option<ItemStack>>>,
     alpha: bool,
+    /// A singleplayer world's grid, where a mod's recipes are found beside Alpha's.
+    mods: bool,
 }
 struct PendingClick {
     window: u8,
@@ -60,6 +62,9 @@ pub struct Inventory {
     /// The server's version. Alpha 1.2.6 and Beta 1.1_02 screens have Alpha's recipes, no
     /// shift-click, and stacks told apart by ID alone.
     pub version: crate::protocol::Version,
+    /// A singleplayer world's `mechanics.crafting`: whether its screens are Alpha's. `None`
+    /// on a server, where `version` says.
+    pub alpha_crafting: Option<bool>,
 }
 
 impl Default for Inventory {
@@ -83,11 +88,18 @@ impl Default for Inventory {
             slots: [None; 45],
             selected: 0,
             version: Default::default(),
+            alpha_crafting: None,
         }
     }
 }
 
 impl Inventory {
+    /// Alpha's screens: its recipes, no shift-click, and stacks told apart by ID alone.
+    fn alpha(&self) -> bool {
+        self.alpha_crafting
+            .unwrap_or_else(|| self.version.alpha_rules())
+    }
+
     pub fn open_player(&mut self) {
         self.cancel_pointer();
         self.pending_clicks.clear();
@@ -105,7 +117,8 @@ impl Inventory {
             pending: None,
             progress: [0; 3],
             server_crafting_grid: self.player_server_crafting_grid.clone(),
-            alpha: self.version.alpha_rules(),
+            alpha: self.alpha(),
+            mods: self.alpha_crafting.is_some(),
         });
         refresh_crafting(self.window.as_mut().unwrap());
     }
@@ -136,7 +149,8 @@ impl Inventory {
             pending: None,
             progress: [0; 3],
             server_crafting_grid: None,
-            alpha: self.version.alpha_rules(),
+            alpha: self.alpha(),
+            mods: self.alpha_crafting.is_some(),
         });
     }
     /// EntityClientPlayerMP.closeScreen closes at once, whatever the server has yet to answer.
@@ -352,7 +366,7 @@ impl Inventory {
     /// click's packet is returned and the others follow it.
     fn shift_click(&mut self, slot: i16, button: u8) -> Option<Vec<u8>> {
         let kind = self.window.as_ref()?.kind;
-        if self.version.alpha_rules() {
+        if self.alpha() {
             return self.click(slot, button, true);
         }
         if slot == 0 && matches!(kind, 1 | 4) {
@@ -453,7 +467,8 @@ impl Inventory {
     }
     pub fn click(&mut self, slot: i16, button: u8, shift: bool) -> Option<Vec<u8>> {
         // GuiContainer.mouseClicked in Alpha: no shift transfer, and same ID is same item.
-        let alpha = self.version.alpha_rules();
+        let alpha = self.alpha();
+        let mods = self.alpha_crafting.is_some();
         let shift = shift && !alpha;
         let same = |a: ItemStack, b: ItemStack| {
             if alpha {
@@ -498,7 +513,7 @@ impl Inventory {
                         if moving.count == result.count {
                             break;
                         }
-                        consume_recipe(&mut after, w.kind, alpha);
+                        consume_recipe(&mut after, w.kind, alpha, mods);
                         match after[0] {
                             Some(next) if next.count < result.count => result = next,
                             _ => break,
@@ -513,7 +528,7 @@ impl Inventory {
                         count: cursor.map_or(0, |c| c.count) + output.count,
                         ..output
                     });
-                    consume_recipe(&mut after, w.kind, alpha);
+                    consume_recipe(&mut after, w.kind, alpha, mods);
                 }
                 if shift && after == w.slots {
                     None
@@ -614,7 +629,7 @@ impl Inventory {
         // Ordinary inventory clicks do not change the crafting matrix in Java.
         // Recompute only when ingredients changed; otherwise retain slot 0.
         if crafting_grid(&after, w.kind) != crafting_grid(&w.slots, w.kind) {
-            refresh_slots(&mut after, w.kind, alpha);
+            refresh_slots(&mut after, w.kind, alpha, mods);
         }
         self.action = self.action.wrapping_add(1);
         if w.pending.is_none() {
@@ -986,7 +1001,7 @@ fn refresh_crafting(w: &mut Window) {
         }
         w.server_crafting_grid = None;
     }
-    refresh_slots(&mut w.slots, w.kind, w.alpha);
+    refresh_slots(&mut w.slots, w.kind, w.alpha, w.mods);
 }
 fn crafting_grid(slots: &[Option<ItemStack>], kind: u8) -> Option<&[Option<ItemStack>]> {
     match kind {
@@ -995,7 +1010,7 @@ fn crafting_grid(slots: &[Option<ItemStack>], kind: u8) -> Option<&[Option<ItemS
         _ => None,
     }
 }
-fn refresh_slots(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
+fn refresh_slots(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool, mods: bool) {
     let size = match kind {
         1 => 3,
         4 => 2,
@@ -1004,11 +1019,12 @@ fn refresh_slots(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
     let grid = &slots[1..=size * size];
     slots[0] = if alpha {
         crate::crafting::alpha_result(grid, size)
+            .or_else(|| mods.then(|| crate::content::crafted(grid, size)).flatten())
     } else {
         crate::crafting::result(grid, size)
     };
 }
-fn consume_recipe(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
+fn consume_recipe(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool, mods: bool) {
     let count = if kind == 4 { 4 } else { 9 };
     for slot in &mut slots[1..=count] {
         if let Some(s) = slot {
@@ -1026,7 +1042,7 @@ fn consume_recipe(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
             }
         }
     }
-    refresh_slots(slots, kind, alpha);
+    refresh_slots(slots, kind, alpha, mods);
 }
 /// Container.func_28125_a, a shift-click's transfer: `moving` tops up the stacks of its
 /// kind in `indices`' order, each to the item's own limit.

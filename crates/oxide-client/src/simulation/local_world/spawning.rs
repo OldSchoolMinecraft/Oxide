@@ -1,14 +1,97 @@
 //! SpawnerAnimals: where and when animals and monsters spawn.
 
 use super::*;
+use crate::{
+    rules::{Biomes, Mob, Mobs},
+    world_mobs::Species,
+};
+
+/// One SpawnListEntry as a pass draws from it: the mob, its weight, and the fewest and the
+/// most hops of one of its packs.
+type Listed = (Species, i32, i32, i32);
+
+/// The rule of a mob that spawns by itself.
+fn rule(mobs: &Mobs, species: Species) -> &Mob {
+    match species {
+        Species::Pig => &mobs.pig,
+        Species::Sheep => &mobs.sheep,
+        Species::Cow => &mobs.cow,
+        Species::Chicken => &mobs.chicken,
+        Species::Wolf => &mobs.wolf,
+        Species::Squid => &mobs.squid,
+        Species::Zombie => &mobs.zombie,
+        Species::Skeleton => &mobs.skeleton,
+        Species::Spider => &mobs.spider,
+        Species::Creeper => &mobs.creeper,
+        Species::Slime => &mobs.slime,
+        Species::Ghast => &mobs.ghast,
+        Species::PigZombie => &mobs.zombie_pigman,
+    }
+}
 
 impl LocalWorld {
+    /// Whether the rules let this mob spawn by itself. Only that is theirs to say: a mob
+    /// spawner, an egg thrown and the spawn command make a mob whatever its rule.
+    pub(super) fn spawns_naturally(&self, species: Species) -> bool {
+        rule(&self.rules.mobs, species).enabled
+    }
+
+    /// BiomeGenBase.getSpawnableList for a pass in the chunk, as the rules have it: the
+    /// lists of Beta 1.7.3 in their order, without the mobs that are off or that the rules
+    /// keep to other biomes. With the default rules these are Beta's lists themselves; a mob
+    /// taken out of one changes what every draw from that list comes to. A mob's biomes say
+    /// nothing in the Nether, which has none.
+    fn spawn_list(&self, pass: Pass, cx: i32, cz: i32) -> ([Listed; 5], usize) {
+        let nether = self.in_nether();
+        let kinds: &[Species] = match pass {
+            // BiomeGenHell: ghasts and zombie pigmen, and nothing else.
+            Pass::Monster if nether => &[Species::Ghast, Species::PigZombie],
+            _ if nether => &[],
+            Pass::Monster => &[
+                Species::Spider,
+                Species::Zombie,
+                Species::Skeleton,
+                Species::Creeper,
+                Species::Slime,
+            ],
+            Pass::Water => &[Species::Squid],
+            // BiomeGenForest and BiomeGenTaiga add the wolf: the default rule of its biomes.
+            Pass::Creature => &[
+                Species::Sheep,
+                Species::Pig,
+                Species::Chicken,
+                Species::Cow,
+                Species::Wolf,
+            ],
+        };
+        let mut list = [(Species::Pig, 0, 4, 4); 5];
+        let mut listed = 0;
+        let mut biome = None;
+        for &species in kinds {
+            let mob = rule(&self.rules.mobs, species);
+            if !mob.enabled {
+                continue;
+            }
+            if !nether && let Biomes::Only(only) = &mob.biomes {
+                let here = *biome
+                    .get_or_insert_with(|| block_update::Level::biome(self, cx * 16, cz * 16));
+                if !only.contains(&here) {
+                    continue;
+                }
+            }
+            list[listed] = (species, mob.weight, mob.group_min, mob.group_max);
+            listed += 1;
+        }
+        (list, listed)
+    }
+
     /// SpawnerAnimals.performSpawning, for monsters (not in Peaceful) and then animals. In the
     /// 17 by 17 chunks around the player, roughly in the order Java's HashSet gives them, while
     /// there are no more of the kind than 70 (monsters) or 15 per 256 of those chunks: a kind
     /// by the biome's weights, a random point in the chunk with air, then three groups of four
     /// hops of up to 5 blocks, each spawning where the mob could stand and its getCanSpawnHere
     /// allows, at least 24 blocks from the player and the spawn point, up to four a chunk.
+    /// The caps, the lists and the packs are the rules'; those numbers are Beta 1.7.3's.
     pub(super) fn spawn_mobs(&mut self) {
         // A dimension a mod added has none of Beta's creatures.
         if crate::content::dimension(self.player.dimension).is_some() {
@@ -42,18 +125,25 @@ impl LocalWorld {
             if pass == Pass::Monster && self.difficulty == 0 {
                 continue;
             }
+            // World.tick of Beta 1.8: the peaceful kinds, animals and squid, are tried only
+            // every 400th tick of the world's time. Beta 1.7.3 tries them every tick.
+            let interval = i64::from(self.rules.mobs.animal_spawn_interval);
+            if pass != Pass::Monster && interval > 1 && self.time % interval != 0 {
+                continue;
+            }
             let count = self
                 .entities
                 .values()
                 .filter(|e| e.living().is_some_and(|l| Pass::of(l.species) == pass))
                 .filter(|e| simulated(self.centre, chunk_of(e.position.floor().as_ivec3())))
                 .count();
+            // EnumCreatureType.maxNumberOfCreature.
             let cap = match pass {
-                Pass::Monster => 70,
-                Pass::Creature => 15,
-                Pass::Water => 5,
+                Pass::Monster => self.rules.mobs.cap_monster,
+                Pass::Creature => self.rules.mobs.cap_creature,
+                Pass::Water => self.rules.mobs.cap_water,
             };
-            if count <= cap * chunks.len() / 256 {
+            if count <= cap.max(0) as usize * chunks.len() / 256 {
                 self.spawn_kind(pass, &chunks);
             }
         }
@@ -61,55 +151,25 @@ impl LocalWorld {
 
     /// One pass of SpawnerAnimals.performSpawning over `chunks`.
     fn spawn_kind(&mut self, pass: Pass, chunks: &[(i32, i32)]) {
-        use crate::world_mobs::Species;
         let eyes = self.eyes();
         'chunks: for &(cx, cz) in chunks {
-            // BiomeGenBase's lists.
-            let list: &[(Option<Species>, i32)] = if self.in_nether() {
-                // BiomeGenHell: ghasts and zombie pigmen, and nothing else.
-                if pass != Pass::Monster {
-                    continue;
-                }
-                &[(Some(Species::Ghast), 10), (Some(Species::PigZombie), 10)]
-            } else if pass == Pass::Monster {
-                &[
-                    (Some(Species::Spider), 10),
-                    (Some(Species::Zombie), 10),
-                    (Some(Species::Skeleton), 10),
-                    (Some(Species::Creeper), 10),
-                    (Some(Species::Slime), 10),
-                ]
-            } else if pass == Pass::Water {
-                &[(Some(Species::Squid), 10)]
-            } else if matches!(
-                block_update::Level::biome(self, cx * 16, cz * 16),
-                Biome::Forest | Biome::Taiga
-            ) {
-                &[
-                    (Some(Species::Sheep), 12),
-                    (Some(Species::Pig), 10),
-                    (Some(Species::Chicken), 10),
-                    (Some(Species::Cow), 8),
-                    (Some(Species::Wolf), 2),
-                ]
-            } else {
-                &[
-                    (Some(Species::Sheep), 12),
-                    (Some(Species::Pig), 10),
-                    (Some(Species::Chicken), 10),
-                    (Some(Species::Cow), 8),
-                ]
-            };
-            let total = list.iter().map(|(_, w)| w).sum::<i32>();
+            let (list, listed) = self.spawn_list(pass, cx, cz);
+            let list = &list[..listed];
+            let total = list.iter().map(|listed| listed.1).sum::<i32>();
+            // Nothing of this kind spawns here: in the Nether, or by the rules.
+            if total <= 0 {
+                continue;
+            }
             let mut pick = self.random.int(total as u32) as i32;
-            let mut kind = list[0].0;
-            for &(species, weight) in list {
-                pick -= weight;
+            let mut kind = list[0];
+            for &listed in list {
+                pick -= listed.1;
                 if pick < 0 {
-                    kind = species;
+                    kind = listed;
                     break;
                 }
             }
+            let (species, _, least, most) = kind;
             let start = IVec3::new(
                 cx * 16 + self.random.int(16) as i32,
                 self.random.int(128) as i32,
@@ -126,7 +186,14 @@ impl LocalWorld {
             let mut count = 0;
             for _ in 0..3 {
                 let mut p = start;
-                for _ in 0..4 {
+                // Beta 1.7.3's four. A pack of the rules' own size is drawn as Beta 1.8's
+                // SpawnerAnimals.func_35957_a draws one, from the fewest to the most.
+                let hops = if (least, most) == (4, 4) {
+                    4
+                } else {
+                    least + self.random.int((1 + most - least).max(1) as u32) as i32
+                };
+                for _ in 0..hops {
                     p.x += self.random.int(6) as i32 - self.random.int(6) as i32;
                     p.y += self.random.int(1) as i32 - self.random.int(1) as i32;
                     p.z += self.random.int(6) as i32 - self.random.int(6) as i32;
@@ -152,14 +219,6 @@ impl LocalWorld {
                     if from_spawn < 576. {
                         continue;
                     }
-                    let Some(species) = kind else {
-                        // Its constructor's Math.random draws and the yaw, then nothing.
-                        for _ in 0..4 {
-                            self.math.double();
-                        }
-                        self.random.float();
-                        continue;
-                    };
                     let seed = self.seed_entity();
                     let mut mob = crate::world_mobs::new_mob(species, at, seed, self);
                     mob.yaw = self.random.float() * 360.;
@@ -169,13 +228,19 @@ impl LocalWorld {
                     count += 1;
                     let id = self.add_entity(mob);
                     self.creature_init(species, id);
-                    // getMaxSpawnedInChunk: 8 wolves, 1 ghast, 4 of anything else.
-                    let most = match species {
+                    // getMaxSpawnedInChunk: 8 wolves, 1 ghast, 4 of anything else; and
+                    // room for the largest pack the rules ask for, where they ask.
+                    let limit = match species {
                         Species::Wolf => 8,
                         Species::Ghast => 1,
                         _ => 4,
                     };
-                    if count >= most {
+                    let limit = if (least, most) == (4, 4) {
+                        limit
+                    } else {
+                        limit.max(most)
+                    };
+                    if count >= limit {
                         continue 'chunks;
                     }
                 }
@@ -185,8 +250,7 @@ impl LocalWorld {
 
     /// SpawnerAnimals.creatureSpecificInit for the mob just added: a sheep's fleece; one
     /// spider in a hundred carries a skeleton.
-    pub(super) fn creature_init(&mut self, species: crate::world_mobs::Species, id: Option<i32>) {
-        use crate::world_mobs::Species;
+    pub(super) fn creature_init(&mut self, species: Species, id: Option<i32>) {
         match species {
             Species::Spider => {
                 if self.random.int(100) == 0

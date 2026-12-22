@@ -2,6 +2,59 @@
 //! items and buckets, activating blocks, and hitting and using entities.
 
 use super::*;
+use crate::{
+    rules::{Bow, CriticalHits, Eating, SwordDamage},
+    world_save::{ItemUse, UseAction},
+};
+
+/// What a food is worth: ItemFood's healAmount of Beta 1.7.3 and, of Beta 1.8's, the food it
+/// gives, its saturation modifier, and whether it is eaten on a full stomach.
+#[derive(Clone, Copy)]
+struct Meal {
+    heal: i16,
+    points: i32,
+    saturation: f32,
+    always: bool,
+}
+
+/// Item's foods in Beta 1.7.3 (Item.java of A) and in Beta 1.8 (of B). A mod's food gives
+/// what it heals with ItemFood's usual modifier of 0.6.
+fn meal(id: u16) -> Option<Meal> {
+    let meal = |heal, points, saturation| Meal {
+        heal,
+        points,
+        saturation,
+        always: id == 322,
+    };
+    Some(match id {
+        260 => meal(4, 4, 0.3),
+        282 => meal(10, 8, 0.6),
+        297 => meal(5, 5, 0.6),
+        319 => meal(3, 3, 0.3),
+        320 => meal(8, 8, 0.8),
+        // ItemAppleGold: its Regeneration is not Oxide's to give.
+        322 => meal(42, 10, 1.2),
+        349 => meal(2, 2, 0.3),
+        350 => meal(5, 5, 0.6),
+        357 => meal(1, 1, 0.1),
+        // What a mod said its item heals.
+        id => {
+            let heal = crate::content::item(id).and_then(|item| item.food)?;
+            if heal <= 0 {
+                return None;
+            }
+            meal(heal, i32::from(heal), 0.6)
+        }
+    })
+}
+
+/// ItemSword, or a mod's sword.
+fn sword(id: u16) -> bool {
+    matches!(id, 267 | 268 | 272 | 276 | 283)
+        || crate::content::item(id)
+            .and_then(|item| item.tool)
+            .is_some_and(|own| own.tool == crate::content::Tool::Sword)
+}
 
 impl LocalWorld {
     /// PlayerControllerSP.clickBlock (`status` 0) and the end of sendBlockRemoving (2). Returns
@@ -153,6 +206,8 @@ impl LocalWorld {
             }
             _ => self.blocks(|b| b.drop_as_item(pos, id, meta)),
         }
+        // Block.harvestBlock of Beta 1.8.
+        self.exhaust(0.025);
         // BlockIce.harvestBlock: ice over something solid or liquid leaves flowing water.
         let below = self.terrain.block(pos - IVec3::Y);
         if id == block::ICE && (block_update::solid(below) || block_update::liquid(below)) {
@@ -518,7 +573,21 @@ impl LocalWorld {
             return;
         }
         if stack.id == 261 {
-            self.shoot(inventory);
+            match self.rules.mechanics.bow {
+                Bow::Instant => self.shoot(inventory),
+                // ItemBow.onItemRightClick of Beta 1.8: drawn while there is an arrow.
+                Bow::Charged => {
+                    let arrow = inventory.slots[9..45].iter().flatten().any(|s| s.id == 262);
+                    if arrow || self.creative {
+                        self.start_using(inventory, UseAction::Bow);
+                    }
+                }
+            }
+            return;
+        }
+        // ItemSword.onItemRightClick of Beta 1.8: raised while the button is held.
+        if self.rules.mechanics.sword_blocking && sword(stack.id) {
+            self.start_using(inventory, UseAction::Block);
             return;
         }
         if matches!(stack.id, 332 | 344) {
@@ -540,33 +609,23 @@ impl LocalWorld {
                 damage: 0,
             })
         };
-        // ItemFood's heal amounts.
-        let heal = match stack.id {
-            260 => 4,
-            282 => 10,
-            297 => 5,
-            319 => 3,
-            320 => 8,
-            322 => 42,
-            349 => 2,
-            350 => 5,
-            357 => 1,
-            // What a mod said its item heals.
-            id => crate::content::item(id)
-                .and_then(|item| item.food)
-                .unwrap_or(0),
-        };
-        inventory.slots[index] = if heal > 0 {
-            self.heal(heal);
-            if stack.id == 282 {
-                bucket(281)
-            } else {
-                (stack.count > 1).then_some(ItemStack {
-                    count: stack.count - 1,
-                    ..stack
-                })
+        if let Some(meal) = meal(stack.id) {
+            // ItemFood.onItemRightClick of Beta 1.8, and EntityPlayer.func_35197_b: with
+            // hunger there is no eating when full, but for what is always eaten, and none
+            // in Creative.
+            let hunger = self.rules.mechanics.hunger;
+            if hunger && (self.creative || !meal.always && self.player.food.level >= 20) {
+                return;
             }
-        } else if matches!(stack.id, 325..=327 | 335)
+            match self.rules.mechanics.eating {
+                Eating::Instant => {
+                    self.eat(&mut inventory.slots[index]);
+                }
+                Eating::Timed => self.start_using(inventory, UseAction::Eat),
+            }
+            return;
+        }
+        inventory.slots[index] = if matches!(stack.id, 325..=327 | 335)
             || crate::content::bucket_liquid(stack.id).is_some()
         {
             match self.bucket(stack.id) {
@@ -576,6 +635,163 @@ impl LocalWorld {
         } else {
             return;
         };
+    }
+
+    /// ItemFood.onItemRightClick of Beta 1.7.3 or onFoodEaten of Beta 1.8: one of the food in
+    /// `slot` eaten (soup leaves its bowl). It heals, or in a world with hunger it feeds.
+    /// Returns whether there was food to eat.
+    pub(super) fn eat(&mut self, slot: &mut Option<ItemStack>) -> bool {
+        let Some(stack) = *slot else {
+            return false;
+        };
+        let Some(meal) = meal(stack.id) else {
+            return false;
+        };
+        if self.rules.mechanics.hunger {
+            self.feed(meal.points, meal.saturation);
+        } else {
+            self.heal(meal.heal);
+        }
+        *slot = if stack.id == 282 {
+            Some(ItemStack {
+                id: 281,
+                count: 1,
+                damage: 0,
+            })
+        } else {
+            (stack.count > 1).then_some(ItemStack {
+                count: stack.count - 1,
+                ..stack
+            })
+        };
+        true
+    }
+
+    /// EntityPlayer.setItemInUse of Beta 1.8, on the held item; one already in use goes on.
+    fn start_using(&mut self, inventory: &Inventory, action: UseAction) {
+        let Some(stack) = inventory.held() else {
+            return;
+        };
+        let using = ItemUse {
+            action,
+            id: stack.id,
+            slot: inventory.selected,
+            ticks: 0,
+        };
+        if self
+            .player
+            .using
+            .is_none_or(|u| (u.action, u.id, u.slot) != (action, using.id, using.slot))
+        {
+            self.player.using = Some(using);
+        }
+    }
+
+    /// PlayerController.onStoppedUsingItem of Beta 1.8: the use button let go. A drawn bow
+    /// fires (ItemBow.onPlayerStoppedUsing); food half eaten is left, and a sword is lowered.
+    pub(crate) fn stop_using(&mut self, inventory: &mut Inventory) {
+        let Some(using) = self.player.using.take() else {
+            return;
+        };
+        let held = inventory.held().is_some_and(|s| s.id == using.id);
+        if using.action == UseAction::Bow && held && inventory.selected == using.slot {
+            self.loose(inventory, using.ticks);
+        }
+    }
+
+    /// ItemBow.onPlayerStoppedUsing of Beta 1.8 after `ticks` of drawing: a pull of
+    /// (t*t + 2t) / 3 for t = ticks / 20, nothing under 0.1 and no more than 1, which is a
+    /// second's draw. The arrow leaves at twice the pull times EntityArrow's 1.5, and at a
+    /// full pull is critical. The bow wears by 1 where it can wear: B's has no maxDamage,
+    /// as Beta 1.7.3's has none, so only a mod's bow would.
+    fn loose(&mut self, inventory: &mut Inventory, ticks: i32) {
+        let arrow = (36..45)
+            .chain(9..36)
+            .find(|&i| inventory.slots[i].is_some_and(|s| s.id == 262));
+        if arrow.is_none() && !self.creative {
+            return;
+        }
+        let mut pull = ticks as f32 / 20.;
+        pull = (pull * pull + pull * 2.) / 3.;
+        if f64::from(pull) < 0.1 {
+            return;
+        }
+        pull = pull.min(1.);
+        let index = 36 + usize::from(inventory.selected);
+        damage_item(&mut inventory.slots[index], 1);
+        let pitch = 1. / (self.item_random.float() * 0.4 + 1.2) + pull * 0.5;
+        let feet = self.player.feet;
+        self.sound(crate::sound_rules::Sound::new(
+            "random.bow",
+            1.,
+            pitch,
+            feet,
+        ));
+        if !self.creative
+            && let Some(slot) = arrow
+        {
+            let stack = inventory.slots[slot].as_mut().expect("found");
+            stack.count -= 1;
+            if stack.count == 0 {
+                inventory.slots[slot] = None;
+            }
+        }
+        let eyes = feet + DVec3::Y * f64::from(1.62_f32) + DVec3::Y * f64::from(0.12_f32);
+        let (yaw, look) = (self.player.yaw, self.player.pitch);
+        let seed = self.seed_entity();
+        let own = !self.creative;
+        let mut arrow = Entity::arrow(eyes, yaw, look, Some(Target::Player), own, seed);
+        // EntityArrow(World, EntityLiving, float): setArrowHeading at the pull's speed, in
+        // place of the 1.5 the arrow was made with.
+        let pi = std::f32::consts::PI;
+        let (y, p) = (yaw / 180. * pi, look / 180. * pi);
+        let heading = DVec3::new(
+            f64::from(-java_sin(y) * java_cos(p)),
+            f64::from(-java_sin(p)),
+            f64::from(java_cos(y) * java_cos(p)),
+        );
+        arrow.aim(heading, pull * 2. * 1.5, 1.);
+        if let Some(a) = arrow.arrow_mut() {
+            a.critical = pull == 1.;
+        }
+        self.add_entity(arrow);
+    }
+
+    /// EntityPlayer.attackTargetEntityWithCurrentItem's damage with `held` in the hand.
+    /// Beta 1.7.3: the item's, and one more while motionY is below zero, as it is falling
+    /// or standing. Beta 1.8: swords do 4 and one a tier in place of two, and a hit while
+    /// falling through the air, off a ladder and out of water, adds nextInt(damage / 2 + 2).
+    fn strike(&mut self, held: Option<ItemStack>) -> i32 {
+        let mechanics = &self.rules.mechanics;
+        let modern = mechanics.sword_damage == SwordDamage::Modern;
+        let critical = mechanics.critical_hits;
+        let mut damage = match held.map(|s| s.id) {
+            None => 1,
+            // ItemSword of Beta 1.8: 4 + EnumToolMaterial.getDamageVsEntity.
+            Some(268 | 283) if modern => 4,
+            Some(272) if modern => 5,
+            Some(267) if modern => 6,
+            Some(276) if modern => 7,
+            Some(id) => weapon_damage(id),
+        };
+        match critical {
+            CriticalHits::Classic => damage += i32::from(self.falling),
+            CriticalHits::Modern => {
+                let feet = self.player.feet;
+                let body = self.player_box();
+                let water = body
+                    .inflate(DVec3::new(0., -f64::from(0.4_f32), 0.))
+                    .inflate(DVec3::splat(-0.001));
+                if self.falling
+                    && !self.on_ground
+                    && !crate::movement_environment::on_ladder(&self.terrain, feet)
+                    && !crate::movement_environment::water_current_box(&self.terrain, water).0
+                {
+                    damage += self.player_random.int((damage / 2 + 2) as u32) as i32;
+                }
+            }
+        }
+        damage
     }
 
     /// ItemSnowball and ItemEgg.onItemRightClick: one off the held stack, thrown where the
@@ -731,7 +947,7 @@ impl LocalWorld {
             .then(|| self.entities.remove(&id).expect("checked"))
         {
             let held = inventory.slots[36 + usize::from(inventory.selected)];
-            let damage = held.map_or(1, |s| weapon_damage(s.id)) + i32::from(self.falling);
+            let damage = self.strike(held);
             self.hurt_vehicle(id, &mut boat, damage);
             self.entities.insert(id, boat);
             return;
@@ -746,10 +962,7 @@ impl LocalWorld {
         }
         let index = 36 + usize::from(inventory.selected);
         let held = inventory.slots[index];
-        let mut damage = held.map_or(1, |s| weapon_damage(s.id));
-        if self.falling {
-            damage += 1;
-        }
+        let mut damage = self.strike(held);
         // SinglePlayerCommands' instantkill: attackEntityFrom(player, Integer.MAX_VALUE).
         if self.cheats.instant_kill {
             damage = i32::MAX;
@@ -760,7 +973,24 @@ impl LocalWorld {
             at: from,
             who: Some(Target::Player),
         };
-        mob.attack_mob(Some(by), damage, self);
+        let hit = mob.attack_mob(Some(by), damage, self);
+        // Beta 1.8: a sprinter's hit throws its mark half a block a tick further along the
+        // way the player faces, and a tenth up; the player slows, and the sprint is over.
+        if hit && self.rules.mechanics.sprint_knockback && self.player.sprinting {
+            let yaw = self.player.yaw * std::f32::consts::PI / 180.;
+            mob.motion.velocity += DVec3::new(
+                f64::from(-java_sin(yaw) * 0.5),
+                0.1,
+                f64::from(java_cos(yaw) * 0.5),
+            );
+            // The slowing is of the velocity the player has now, which is the client's: it is
+            // done where the sprint's end is taken (`App::update_player`).
+            self.motion.x *= 0.6;
+            self.motion.z *= 0.6;
+            (self.player.sprinting, self.player.sprint_ended) = (false, true);
+        }
+        // EntityPlayer.attackTargetEntityWithCurrentItem of Beta 1.8 ends in addExhaustion.
+        self.exhaust(0.3);
         let alive = mob.alive();
         if let Some(stack) = held {
             match stack.id {

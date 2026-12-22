@@ -48,6 +48,7 @@ use crate::{
     generation::{Biome, Generator},
     light_queue,
     nbt::Tag,
+    rules::WorldGen,
     terrain::Terrain,
     world_tick::Weather,
 };
@@ -566,8 +567,10 @@ fn parse_region(file: &[u8], stamp: u64) -> Option<Vec<(usize, ChunkLod, bool)>>
     rest.is_empty().then_some(chunks)
 }
 
-/// What tells a world's saved chunks from another's: its seed and its biome colours.
-fn stamp(seed: i64, colors: &ColorMaps) -> u64 {
+/// What tells a world's saved chunks from another's: its seed, its biome colours and the
+/// rules its land is made by. Beta 1.7.3's rules add nothing, so that what was saved before
+/// there were rules is still that world's.
+fn stamp(seed: i64, colors: &ColorMaps, rules: &WorldGen) -> u64 {
     let mut hash = 0xCBF2_9CE4_8422_2325_u64;
     let mut feed = |bytes: &[u8]| {
         for byte in bytes {
@@ -577,6 +580,9 @@ fn stamp(seed: i64, colors: &ColorMaps) -> u64 {
     feed(&seed.to_le_bytes());
     for map in [&colors.grass, &colors.foliage].into_iter().flatten() {
         feed(map.as_raw());
+    }
+    if !rules.is_default() {
+        feed(&rules.fingerprint().to_le_bytes());
     }
     hash
 }
@@ -670,9 +676,6 @@ impl Saved<'_> {
     }
 }
 
-/// World's sea level: water fills the land below it.
-const SEA: i32 = 64;
-
 impl Land {
     /// The grass and the leaf colour of a column.
     fn tints(&self, x: i32, z: i32) -> ([f32; 3], [f32; 3]) {
@@ -707,17 +710,40 @@ impl Land {
             west * (1. - fx) + east * fx
         };
         let height = height.round() as i32;
-        let (temperature, humidity) = self.generator.climate.at(mid_x, mid_z);
-        let cold = temperature < 0.5;
-        if height < SEA {
+        // The column's temperature, humidity and biome, and whether it is snowy. Layered
+        // terrain is read at the quarter scale its land is shaped by, each biome at its own
+        // temperature and rainfall: the layers' blended ones cost a chunk's worth a column.
+        let (temperature, humidity, biome, snowy) = match &self.generator.land {
+            None => {
+                let (temperature, humidity) = self.generator.climate.at(mid_x, mid_z);
+                let biome = Biome::at(temperature, humidity);
+                (temperature, humidity, biome, temperature < 0.5)
+            }
+            Some(land) => {
+                let id = land.quarter_at(mid_x >> 2, mid_z >> 2);
+                let own = crate::layered::table::biome(id);
+                (
+                    f64::from(own.temperature.clamp(0., 1.)),
+                    f64::from(own.rainfall.clamp(0., 1.)),
+                    crate::layered::beta(id),
+                    crate::layered::layers::is_cold(own.temperature),
+                )
+            }
+        };
+        // What the world's rules make of the land: its sea level, which water fills the land
+        // below, and whether it freezes, has shores of sand, and grows trees.
+        let rules = &*self.generator.rules;
+        let sea = rules.sea_level;
+        let cold = snowy && rules.snow_and_ice;
+        if height < sea {
             return if cold {
-                vec![Layer::ice(SEA, height, tiles::SAND)]
+                vec![Layer::ice(sea, height, tiles::SAND)]
             } else {
-                vec![Layer::sea(SEA, height, tiles::SAND)]
+                vec![Layer::sea(sea, height, tiles::SAND)]
             };
         }
-        let biome = Biome::at(temperature, humidity);
-        if biome == Biome::Desert || height <= SEA + 2 && self.generator.sandy(mid_x, mid_z) {
+        let shore = rules.beaches && height <= sea + 2 && self.generator.sandy(mid_x, mid_z);
+        if biome == Biome::Desert || shore {
             let sides = [(tiles::SAND, 3), (tiles::SANDSTONE_SIDE, 2)];
             return vec![Layer::stacked(
                 (0, height),
@@ -736,6 +762,7 @@ impl Land {
             Biome::Swampland | Biome::Savanna | Biome::Shrubland => 0.06,
             Biome::Plains | Biome::Tundra | Biome::Desert => 0.,
         };
+        let cover = if rules.trees { cover } else { 0. };
         let crown = (4 >> level).max(1);
         let chance = hash(x.div_euclid(size * crown), z.div_euclid(size * crown));
         let snow = |tile: u8| if cold { tiles::SNOW } else { tile };
@@ -751,7 +778,7 @@ impl Land {
         if f64::from(chance & 0xFFFF) / 65536. >= cover {
             return vec![ground];
         }
-        let (leaves, log, tint) = if biome == Biome::Taiga {
+        let (leaves, log, tint) = if biome == Biome::Taiga && rules.spruce {
             (tiles::PINE_LEAVES, tiles::PINE_LOG, rgb(PINE))
         } else {
             let foliage = self.colors.color(true, temperature, humidity);
@@ -838,6 +865,9 @@ impl Level for Area<'_> {
     }
     fn biome(&self, x: i32, z: i32) -> Biome {
         Biome::of(&self.generator.climate, x, z)
+    }
+    fn snows(&self, x: i32, z: i32) -> bool {
+        self.generator.snows(x, z)
     }
 }
 
@@ -1083,6 +1113,8 @@ fn work(queue: &Queue, done: &mpsc::Sender<Done>) {
 #[derive(Clone)]
 pub struct World {
     pub seed: i64,
+    /// The rules its land is made by.
+    pub rules: Arc<WorldGen>,
     pub colors: Arc<ColorMaps>,
     /// The folder its chunks are saved in as they show from afar, if they are to be.
     pub folder: Option<PathBuf>,
@@ -1235,10 +1267,10 @@ impl Lod {
         self.folder = world.folder.clone();
         self.store = Arc::new(Store::new(
             world.folder.clone(),
-            stamp(world.seed, &world.colors),
+            stamp(world.seed, &world.colors, &world.rules),
         ));
         self.land = Some(Arc::new(Land {
-            generator: Generator::new(world.seed),
+            generator: Generator::ruled(world.seed, world.rules.clone()),
             colors: Arc::clone(&world.colors),
             level: world.level.clone(),
         }));
@@ -1272,7 +1304,10 @@ impl Lod {
         terrain: &Terrain,
     ) -> LodChanges {
         let same = self.land.as_ref().is_some_and(|land| {
-            land.generator.seed == world.seed && Arc::ptr_eq(&land.colors, &world.colors)
+            land.generator.seed == world.seed
+                && (Arc::ptr_eq(&land.generator.rules, &world.rules)
+                    || land.generator.rules == world.rules)
+                && Arc::ptr_eq(&land.colors, &world.colors)
         }) && self.folder == world.folder;
         if !same {
             self.enter(world);

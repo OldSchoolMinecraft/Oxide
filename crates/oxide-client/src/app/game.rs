@@ -340,6 +340,27 @@ impl App {
         // A mod may let them fly in any mode, or not at all.
         self.player.movement = self.mod_movement();
         self.player.sprint = self.mod_sprint();
+        // The world's rules: Beta 1.8's sprinting, which needs food where there is hunger and
+        // stops while an item is in use. A server's world has none of it.
+        let mechanics = self.remote.as_ref().map(|s| &s.rules().mechanics);
+        self.player.sprint_rule = mechanics.is_some_and(|m| m.sprinting);
+        // Left Ctrl held runs too, while no control is bound to it: it is Zoom's key until
+        // Zoom is given another.
+        let bound = (self.gui.options.bindings).contains(&KeyCode::ControlLeft);
+        self.player.sprint_key =
+            self.captured && !bound && self.keys.contains(&KeyCode::ControlLeft);
+        self.player.can_sprint = self
+            .remote
+            .as_ref()
+            .is_none_or(|s| s.creative() || s.food().is_none_or(|(level, _)| level > 6));
+        self.player.using_item = (self.remote.as_ref()).is_some_and(|s| s.using_item().is_some());
+        // EntityPlayer.attackTargetEntityWithCurrentItem of Beta 1.8, after a sprinter's hit:
+        // motionX and motionZ times 0.6, and setSprinting(false).
+        if self.remote.as_mut().is_some_and(|s| s.take_sprint_ended()) {
+            self.player.velocity.x *= 0.6;
+            self.player.velocity.z *= 0.6;
+            self.player.stop_sprinting();
+        }
         self.player.can_fly = self.remote.as_ref().is_some_and(|s| {
             s.vehicle.is_none() && self.player.movement.fly.unwrap_or_else(|| s.creative())
         });
@@ -351,10 +372,11 @@ impl App {
             // At rest, so that flight started on the ground is not over at once.
             self.player.velocity.y = 0.;
         }
+        // `Rules::for_server` keeps a server's movement by its version.
         self.player.alpha = self
             .remote
             .as_ref()
-            .is_some_and(|s| s.version().alpha_rules());
+            .is_some_and(|s| s.rules().mechanics.movement == crate::rules::Style::Alpha);
         if self.options.entity_preview {
             return;
         }
@@ -483,6 +505,10 @@ impl App {
         {
             s.hurt_local(&harm);
         }
+        let exertion = std::mem::take(&mut self.player.exertion);
+        if let Some(s) = &mut self.remote {
+            s.exert_local(exertion, self.player.sprinting);
+        }
     }
 
     pub(super) fn update_interactions(&mut self) -> Result<()> {
@@ -529,9 +555,23 @@ impl App {
             .then(|| self.pet_under_hand(terrain, reach.entity, now))
             .flatten();
         let mut patted = false;
+        // Minecraft.runTick of Beta 1.8: while an item is in use no click is made, and the use
+        // ends when the button is let go (or a screen takes it).
+        let using = self
+            .remote
+            .as_ref()
+            .is_some_and(|s| s.using_item().is_some());
+        // The letting go is looked for only while no screen is up, as there: what is eaten
+        // behind an inventory is eaten, and a bow drawn behind one is still drawn.
+        let stopped = using && allowed && !self.using_item;
         let input = interactions::InteractionInput {
-            attack: allowed && self.attacking && self.hand.can_mine(),
-            use_item: allowed && self.using_item,
+            // A held button goes on breaking a block (sendClickBlockToController is not
+            // stopped by the use); only the clicks are not made.
+            attack: allowed
+                && self.attacking
+                && self.hand.can_mine()
+                && !(using && !matches!(self.target, Some(crate::targeting::Target::Block(_)))),
+            use_item: allowed && self.using_item && !using,
             pat: pat.is_some(),
             target: self.target,
             held: inventory.held(),
@@ -543,10 +583,11 @@ impl App {
         };
         self.interaction.local = self.remote.as_ref().is_some_and(|s| s.is_local());
         self.interaction.creative = creative;
-        self.interaction.alpha = self
-            .remote
-            .as_ref()
-            .is_some_and(|s| s.version().alpha_rules());
+        // `Rules::for_server` keeps a server's mining by its version. Creative mode's own
+        // way of breaking blocks comes first.
+        self.interaction.alpha = self.remote.as_ref().is_some_and(|s| {
+            s.rules().mechanics.mining == crate::rules::Style::Alpha && !(s.is_local() && creative)
+        });
         let commands = self.interaction.advance(dt, input, terrain);
         let mut used_item = false;
         let mut consumed_placement = false;
@@ -727,6 +768,9 @@ impl App {
             }
         }
         if let Some(session) = &mut self.remote {
+            if stopped {
+                session.stop_using_item();
+            }
             for command in queued {
                 session.interact(command)?;
             }
