@@ -29,6 +29,7 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
                     id: item as u16,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }),
             })
         }
@@ -62,6 +63,7 @@ fn item(read: &mut impl Read) -> Result<Option<ItemStack>> {
         id: id as u16,
         count: byte(read)?,
         damage: u16::from(byte(read)?),
+        enchants: Default::default(),
     }))
 }
 

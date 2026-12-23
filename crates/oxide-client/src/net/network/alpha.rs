@@ -480,7 +480,7 @@ impl Session {
             Command::Dig { status: 0, hit } => {
                 self.send(protocol::alpha::digging(0, hit.pos, hit.face)?)?;
                 let held = self.inventory.held().map_or(0, |s| s.id);
-                if crate::interactions::strength(true, held, hit.state.0, false, true) >= 1. {
+                if crate::interactions::strength(true, held, hit.state.0, false, true, 0.) >= 1. {
                     self.alpha_broke(hit)?;
                 }
                 Ok(())
@@ -608,6 +608,7 @@ impl Session {
                 id: 281,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
             // ItemBoat: only on a block within 5.
             333 if ray(self, true).is_some() => less(stack),
@@ -636,6 +637,7 @@ impl Session {
                     id,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }))
             }
             _ => Some(stack),
@@ -696,6 +698,7 @@ impl Session {
                     id: 335,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }))
             }
             Some(329) if pig && !saddled => self.alpha_saddle(id),

@@ -1234,6 +1234,7 @@ fn the_sky_eyes_and_held_lamps_glow() -> Result<()> {
             id: item,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         };
         let mut others = Entities::default();
         others.apply(
@@ -1329,6 +1330,7 @@ fn the_sky_eyes_and_held_lamps_glow() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
         let mut hand = crate::first_person::FirstPerson::default();
         for _ in 0..40 {

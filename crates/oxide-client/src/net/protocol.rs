@@ -222,6 +222,7 @@ fn item(read: &mut impl Read) -> Result<Option<ItemStack>> {
         id: id as u16,
         count: byte(read)?,
         damage: read.read_java_short()? as u16,
+        enchants: Default::default(),
     }))
 }
 
@@ -435,6 +436,7 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
                     id: item as u16,
                     count: 1,
                     damage: damage as u16,
+                    enchants: Default::default(),
                 }),
             })
         }
@@ -517,6 +519,7 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
                     id: held as u16,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }),
                 spawn: Box::new(Update::Spawn {
                     id,

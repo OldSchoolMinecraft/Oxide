@@ -7,7 +7,7 @@ use crate::{
     block_update::{Blocks, ChunkKey, Level, SIDES, key, normal, solid, water},
     decoration::Tree,
     generation::Biome,
-    lighting,
+    late_growth, lighting,
 };
 use glam::{DVec3, IVec3};
 
@@ -141,7 +141,7 @@ fn burns(id: u8) -> bool {
             | block::FENCE
             | block::LOCKED_CHEST
             | block::TRAPDOOR
-    )
+    ) || late_growth::burns(id)
 }
 /// BlockFire.chanceToEncourageFire and abilityToCatchFire.
 fn fire_chances(id: u8) -> (i32, i32) {
@@ -152,7 +152,7 @@ fn fire_chances(id: u8) -> (i32, i32) {
         block::BOOKSHELF => (30, 20),
         block::TNT => (15, 100),
         block::TALL_GRASS => (60, 100),
-        _ => (0, 0),
+        _ => late_growth::fire_chances(id),
     }
 }
 fn opacity(id: u8) -> i32 {
@@ -199,6 +199,7 @@ fn ticks_randomly(id: u8) -> bool {
             | block::REDSTONE_TORCH_LIT
             | block::DETECTOR_RAIL
     ) || crate::content::liquid(id).is_some_and(|(flowing, _)| flowing == id)
+        || late_growth::ticks_randomly(id)
 }
 
 /// The six neighbours in BlockFire's order.
@@ -222,7 +223,8 @@ impl<L: Level> Blocks<'_, L> {
         if matches!(
             self.id(p),
             block::SLAB | block::FARMLAND | block::COBBLESTONE_STAIR | block::WOOD_STAIR
-        ) {
+        ) || crate::late::stair(self.id(p))
+        {
             return [IVec3::Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
                 .into_iter()
                 .map(|s| self.plain_light(p + s))
@@ -406,7 +408,7 @@ impl<L: Level> Blocks<'_, L> {
     }
 
     /// Block.updateTick for the blocks with Block.tickOnLoad set.
-    fn random_tick(&mut self, p: IVec3, id: u8) {
+    pub(crate) fn random_tick(&mut self, p: IVec3, id: u8) {
         match id {
             block::WATER_MOVING | block::LAVA_MOVING => self.flow(p, id, true),
             block::LAVA_STILL => self.lava_fire(p),
@@ -420,6 +422,14 @@ impl<L: Level> Blocks<'_, L> {
             block::SAPLING => self.sapling(p),
             block::DANDELION | block::POPPY | block::TALL_GRASS | block::DEAD_BUSH => {
                 self.stay_or_go(p, id);
+            }
+            // With mycelium the mushrooms spread as Release 1.0's do.
+            block::BROWN_MUSHROOM | block::RED_MUSHROOM
+                if late_growth::given(crate::late::MYCELIUM) =>
+            {
+                if self.late_turn() {
+                    self.late_mushroom(p, id);
+                }
             }
             block::BROWN_MUSHROOM | block::RED_MUSHROOM => self.mushroom(p, id),
             block::SUGAR_CANES | block::CACTUS => self.grow_up(p, id),
@@ -443,6 +453,11 @@ impl<L: Level> Blocks<'_, L> {
             | block::REDSTONE_TORCH
             | block::REDSTONE_TORCH_LIT
             | block::DETECTOR_RAIL => self.tick(p, id, true),
+            id if late_growth::ticks_randomly(id) => {
+                if self.late_turn() {
+                    self.late_random_tick(p, id);
+                }
+            }
             _ => {
                 // A mod's block: it comes away where it cannot stand, and the mod is told
                 // of the tick if it asked to be.
@@ -463,7 +478,7 @@ impl<L: Level> Blocks<'_, L> {
         let below = self.id(p - IVec3::Y);
         let facing = match walls.iter().position(|&w| w) {
             Some(i) => Some(i as u8 + 1),
-            None => (normal(below) || below == block::FENCE).then_some(5),
+            None => (normal(below) || crate::block_update::fence(below)).then_some(5),
         };
         match facing {
             Some(meta) => self.set_meta_notify(p, meta),
@@ -471,7 +486,7 @@ impl<L: Level> Blocks<'_, L> {
         }
     }
     /// BlockFlower.checkFlowerChange. Returns whether the plant stayed.
-    fn stay_or_go(&mut self, p: IVec3, id: u8) -> bool {
+    pub(crate) fn stay_or_go(&mut self, p: IVec3, id: u8) -> bool {
         let stays = self.can_stay(p, id);
         if !stays {
             self.break_off(p);
@@ -569,15 +584,15 @@ impl<L: Level> Blocks<'_, L> {
         }
         let meta = self.meta(p);
         if self.light(p + IVec3::Y) >= 9 && meta < 7 {
-            let rate = self.growth_rate(p);
+            let rate = self.growth_rate(p, block::WHEAT);
             if self.rand((100. / rate) as i32) == 0 {
                 self.set_meta_notify(p, meta + 1);
             }
         }
     }
-    /// BlockCrops.getGrowthRate.
-    fn growth_rate(&mut self, p: IVec3) -> f32 {
-        let mut crop = |dx: i32, dz: i32| self.id(p + IVec3::new(dx, 0, dz)) == block::WHEAT;
+    /// BlockCrops.getGrowthRate, of the crop `id`.
+    pub(crate) fn growth_rate(&mut self, p: IVec3, id: u8) -> f32 {
+        let mut crop = |dx: i32, dz: i32| self.id(p + IVec3::new(dx, 0, dz)) == id;
         let row_x = crop(-1, 0) || crop(1, 0);
         let row_z = crop(0, -1) || crop(0, 1);
         let diagonal = crop(-1, -1) || crop(1, -1) || crop(1, 1) || crop(-1, 1);
@@ -673,7 +688,7 @@ impl<L: Level> Blocks<'_, L> {
     }
     /// BlockFarmland.updateTick: one in five ticks, wet from water within 4 or rain, or dry out
     /// and turn back into dirt when nothing grows on it.
-    fn farmland(&mut self, p: IVec3) {
+    pub(crate) fn farmland(&mut self, p: IVec3) {
         if self.rand(5) != 0 {
             return;
         }
@@ -692,8 +707,11 @@ impl<L: Level> Blocks<'_, L> {
         let moisture = self.meta(p);
         if moisture > 0 {
             self.set_meta_notify(p, moisture - 1);
-        } else if self.id(p + IVec3::Y) != block::WHEAT {
-            self.set_notify(p, block::DIRT);
+        } else {
+            let above = self.id(p + IVec3::Y);
+            if above != block::WHEAT && !late_growth::stem(above) {
+                self.set_notify(p, block::DIRT);
+            }
         }
     }
 
@@ -709,7 +727,9 @@ impl<L: Level> Blocks<'_, L> {
     /// burning its neighbours away and spreading into air next to fuel. Burning TNT is lit.
     pub(crate) fn fire(&mut self, p: IVec3) {
         let below = self.id(p - IVec3::Y);
-        let on_netherrack = below == block::NETHERRACK;
+        // Bedrock too, in the End.
+        let on_netherrack = below == block::NETHERRACK
+            || below == block::BEDROCK && self.level.no_sky() && !self.level.hell();
         if !self.fire_can_stay(p) {
             self.set_notify(p, block::AIR);
         }

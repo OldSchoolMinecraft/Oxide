@@ -479,6 +479,13 @@ impl<L: Level> Blocks<'_, L> {
             let heading = DVec3::new(x, f64::from(0.1_f32), z);
             self.level.fire(at, heading, stack.id);
             self.level.world_effect(1002, p, 0);
+        } else if stack.id == crate::late::POTION
+            && crate::late::known()
+            && crate::potions::splash(stack.damage)
+        {
+            let heading = DVec3::new(x, f64::from(0.1_f32), z);
+            self.level.fire_potion(at, heading, stack.damage);
+            self.level.world_effect(1002, p, 0);
         } else {
             let r = &mut self.world_random;
             let speed = r.double() * 0.1 + 0.2;

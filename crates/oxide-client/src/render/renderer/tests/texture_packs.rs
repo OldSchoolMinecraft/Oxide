@@ -37,6 +37,7 @@ fn hd_sprite_and_cloud_side_walls() -> Result<()> {
                 id: 284,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }
@@ -144,6 +145,7 @@ fn hd_entity_sprite_side_walls() -> Result<()> {
                         id,
                         count: 1,
                         damage: 0,
+                        enchants: Default::default(),
                     }),
                 },
                 now,
@@ -372,6 +374,7 @@ fn purebdcraft_pack_round_trip() -> Result<()> {
                 id: 284,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }

@@ -12,6 +12,18 @@ fn spawner_mob(name: &str) -> Option<(i32, crate::world_mobs::Species)> {
 }
 
 impl LocalWorld {
+    /// The mob a spawner of `name` makes here. A spawner keeps the name it was made with, and
+    /// where the rules have none of that mob it makes the one Beta 1.7.3 has in its place.
+    fn caged_mob(&self, name: &str) -> Option<(i32, crate::world_mobs::Species)> {
+        use crate::worldgen::substitute;
+        let late = &self.rules.mobs.late;
+        spawner_mob(match name {
+            "CaveSpider" | "Silverfish" => substitute::spawner_mob_among(name, late),
+            "Blaze" if !late.blaze => substitute::spawner_mob(name),
+            _ => name,
+        })
+    }
+
     pub(super) fn insert_tile(&mut self, p: IVec3, tile: Tile) {
         // The client's piston renderer draws moving blocks.
         if let Tile::Piston(m) = tile {
@@ -42,7 +54,7 @@ impl LocalWorld {
             return;
         };
         let caged = crate::spawners::Caged {
-            mob: spawner_mob(&s.mob).map(|(id, _)| id as u8),
+            mob: self.caged_mob(&s.mob).map(|(id, _)| id as u8),
             last_yaw: s.last_yaw as f32,
             yaw: s.yaw as f32,
             at: Instant::now(),
@@ -87,13 +99,13 @@ impl LocalWorld {
         if waiting {
             s.delay -= 1;
         }
-        let mob = spawner_mob(&s.mob);
+        let named = (!waiting).then(|| s.mob.clone());
         self.show_spawner(p);
-        if waiting {
+        let Some(named) = named else {
             return;
-        }
+        };
         // EntityList.createEntityInWorld gives nothing for a name it doesn't know.
-        let Some((_, species)) = mob else {
+        let Some((_, species)) = self.caged_mob(&named) else {
             return;
         };
         let class = Class::Species(species);
@@ -227,12 +239,19 @@ impl LocalWorld {
         }
     }
 
-    /// BlockCake.eatCakeSlice: a hurt player heals 3 and the cake loses a slice.
+    /// BlockCake.eatCakeSlice: a hurt player heals 3 and the cake loses a slice. With hunger,
+    /// from Beta 1.8, a hungry one is fed 2 instead.
     pub(super) fn eat_cake(&mut self, p: IVec3) {
-        if self.player.health >= 20 {
+        if self.rules.mechanics.hunger {
+            if self.creative || self.player.food.level >= 20 {
+                return;
+            }
+            self.feed(2, 0.1);
+        } else if self.player.health >= 20 {
             return;
+        } else {
+            self.heal(3);
         }
-        self.heal(3);
         let slices = self.terrain.block_state(p).1 + 1;
         self.blocks(|b| {
             if slices >= 6 {
@@ -299,6 +318,7 @@ impl LocalWorld {
         let size = match kind {
             0 => 27 * at.len(),
             2 => 3,
+            crate::inventory::BREWING => 4,
             _ => 9,
         };
         if kind != 1 {
@@ -362,6 +382,10 @@ impl LocalWorld {
         if open.kind == 1 || w.id != self.window_id || w.pending.is_some() {
             return;
         }
+        if self.at_table() {
+            self.show_offers(inventory);
+            return;
+        }
         if let Some(cart) = open.cart {
             if let Some(Kind::Minecart(m)) = self.entities.get(&cart).map(|e| &e.kind) {
                 for (slot, &stack) in w.slots.iter_mut().zip(&m.cargo) {
@@ -387,10 +411,19 @@ impl LocalWorld {
         {
             w.progress = [f.cook, f.burn, f.item_burn].map(|v| v as i16);
         }
+        if let Some(Tile::Brewing(stand)) =
+            open.at.first().and_then(|p| self.tiles.get(&tile_key(*p)))
+        {
+            w.progress[0] = stand.left as i16;
+        }
     }
 
     /// After a click the window's top goes back into the tile entities behind it.
     pub(crate) fn store_window(&mut self, inventory: &Inventory) {
+        if self.at_table() {
+            self.table_changed(inventory);
+            return;
+        }
         let (Some(open), Some(w)) = (&self.open, &inventory.window) else {
             return;
         };
@@ -450,6 +483,7 @@ impl LocalWorld {
         open.at.iter().zip(&open.serials).all(|(&p, &serial)| {
             let there = match open.kind {
                 1 => self.terrain.block(p) == block::CRAFTING_TABLE,
+                crate::enchanting::WINDOW => self.enchants_at(self.terrain.block(p)),
                 _ => self.serial(p) == serial,
             };
             there && eyes.distance_squared(p.as_dvec3() + DVec3::splat(0.5)) <= 64.
@@ -465,10 +499,16 @@ impl LocalWorld {
         for p in crate::spawners::nearby(&self.terrain, self.eyes()) {
             self.tile(p);
         }
+        self.tick_books();
         let mut order: Vec<_> = self
             .tiles
             .iter()
-            .filter(|(_, t)| matches!(t, Tile::Furnace(_) | Tile::Piston(_) | Tile::Spawner(_)))
+            .filter(|(_, t)| {
+                matches!(
+                    t,
+                    Tile::Furnace(_) | Tile::Piston(_) | Tile::Spawner(_) | Tile::Brewing(_)
+                )
+            })
             .filter(|&(&(x, _, z), _)| simulated(self.centre, (x >> 4, z >> 4)))
             .filter_map(|(k, _)| self.serials.get(k).map(|&s| (s, *k)))
             .collect();
@@ -491,6 +531,7 @@ impl LocalWorld {
                 }
                 Some(Tile::Piston(_)) => self.tick_piston(p),
                 Some(Tile::Spawner(_)) => self.tick_spawner(p),
+                Some(Tile::Brewing(_)) => self.tick_stand(p),
                 _ => {}
             }
         }

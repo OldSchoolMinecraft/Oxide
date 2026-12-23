@@ -6,10 +6,12 @@
 //! The world's rules have their say as they do in `decoration::populate_climate`. A feature
 //! the rules leave out is skipped whole, with its random draws, so what comes after it in the
 //! chunk moves; but an ore or the clay left out still draws, and only places nothing, so that
-//! the rest stays where it was. What Oxide has no block for (lily pads, huge
-//! mushrooms, the vines of swamp trees) draws as Java does and is not placed.
+//! the rest stays where it was. Lily pads, huge mushrooms and the vines of swamp
+//! trees that the rules leave out draw as Java does too, and are not placed.
+//!
+//! Beta 1.8.1's decorator (the `adventure` terrain) has no lily pads to draw for, and both its
+//! flowers are dandelions.
 use super::{
-    Land,
     features::{self, HEIGHT, id, int, top_solid_block},
     table::{self, Biome, Spawn},
     trees,
@@ -20,8 +22,9 @@ use crate::{
     block_update::{Blocks, ChunkKey, Level, liquid, normal},
     decoration::bound,
     generation::Generator,
-    rules::{Mobs, WorldGen},
+    rules::{Mobs, TerrainKind, WorldGen},
     world_mobs::Species,
+    worldgen::{big_mushroom, structures::Edition},
 };
 use glam::{DVec3, IVec3};
 
@@ -58,13 +61,13 @@ pub(crate) fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): 
     let base = (bx, bz);
     if !village && rules.water_lakes && w.int(bound(rules.water_lake_rarity)) == 0 {
         let p = w.at(base, 8, |w| w.int(128));
-        features::lake(&mut w, land, p.x, p.y, p.z, block::WATER_STILL, rules.snow_and_ice);
+        features::lake(&mut w, land, p.x, p.y, p.z, block::WATER_STILL, rules.snow_and_ice, rules.mycelium());
     }
     if !village && rules.lava_lakes && w.int(bound(rules.lava_lake_rarity)) == 0 {
         let p = w.at(base, 8, |w| w.spring_y());
         // World.field_35470_e, the sea level: 63 in this version.
         if p.y < sea || w.int(10) == 0 {
-            features::lake(&mut w, land, p.x, p.y, p.z, block::LAVA_STILL, rules.snow_and_ice);
+            features::lake(&mut w, land, p.x, p.y, p.z, block::LAVA_STILL, rules.snow_and_ice, rules.mycelium());
         }
     }
     if rules.dungeons {
@@ -73,7 +76,7 @@ pub(crate) fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): 
             w.dungeon(p);
         }
     }
-    decorate(&mut w, land, rules, bx, bz, biome);
+    decorate(&mut w, rules, bx, bz, biome);
     if let Some(list) = animals {
         spawn_animals(&mut w, &list, bx + 8, bz + 8, 16, 16);
     }
@@ -124,9 +127,13 @@ fn generate_ores<L: Level>(w: &mut Blocks<L>, rules: &WorldGen, base: (i32, i32)
 
 /// BiomeDecorator.decorate (decorate_do): `chunk_x` and `chunk_z` are block coordinates of the
 /// chunk's corner (chunk * 16), as populate passes them. `biome` is the one populate looked up.
-fn decorate<L: Level>(w: &mut Blocks<L>, land: &Land, rules: &WorldGen, chunk_x: i32, chunk_z: i32, biome: &Biome) {
+fn decorate<L: Level>(w: &mut Blocks<L>, rules: &WorldGen, chunk_x: i32, chunk_z: i32, biome: &Biome) {
     let d = &biome.decorator;
     let base = (chunk_x, chunk_z);
+    let adventure = rules.generator == TerrainKind::Adventure;
+    // BlockReed.canPlaceBlockAt takes sand from Beta 1.8 on. The land made before there were
+    // these editions is without it, and keeps so.
+    let sandy_reeds = Edition::of(rules) != Edition::Pre6;
     generate_ores(w, rules, base);
     // WorldGenSand's discs under shallow water are this version's own, and no rule leaves them
     // out: `terrain.beaches` is the noise shores of Alpha and Beta, which Beta 1.8's presets
@@ -172,7 +179,13 @@ fn decorate<L: Level>(w: &mut Blocks<L>, land: &Land, rules: &WorldGen, chunk_x:
         let x = spot(w, chunk_x);
         let z = spot(w, chunk_z);
         let y = w.height(x, z);
-        trees::big_mushroom(w, x, y, z, -1);
+        if rules.big_mushrooms {
+            big_mushroom::grow(&mut *w.level, &mut w.random, IVec3::new(x, y, z), None);
+        } else {
+            // Its kind and its height: all it draws.
+            int(w, 2);
+            int(w, 3);
+        }
     }
     if rules.flowers {
         for _ in 0..d.flowers {
@@ -180,7 +193,7 @@ fn decorate<L: Level>(w: &mut Blocks<L>, land: &Land, rules: &WorldGen, chunk_x:
             w.flowers(p, block::DANDELION);
             if int(w, 4) == 0 {
                 let p = w.at(base, 8, |w| w.int(128));
-                w.flowers(p, block::POPPY);
+                w.flowers(p, if adventure { block::DANDELION } else { block::POPPY });
             }
         }
     }
@@ -197,14 +210,15 @@ fn decorate<L: Level>(w: &mut Blocks<L>, land: &Land, rules: &WorldGen, chunk_x:
             w.grass(p, block::DEAD_BUSH, 0, 4);
         }
     }
-    for _ in 0..d.waterlily {
+    let lily_pads = if adventure && !rules.lily_pads { 0 } else { d.waterlily };
+    for _ in 0..lily_pads {
         let x = spot(w, chunk_x);
         let z = spot(w, chunk_z);
         let mut y = int(w, HEIGHT);
         while y > 0 && id(w, x, y - 1, z) == 0 {
             y -= 1;
         }
-        features::waterlily(w, land, x, y, z);
+        features::waterlily(w, x, y, z, rules.lily_pads);
     }
     if rules.mushrooms {
         for _ in 0..d.mushrooms {
@@ -237,11 +251,11 @@ fn decorate<L: Level>(w: &mut Blocks<L>, land: &Land, rules: &WorldGen, chunk_x:
             let x = spot(w, chunk_x);
             let z = spot(w, chunk_z);
             let y = int(w, HEIGHT);
-            w.reeds(IVec3::new(x, y, z));
+            w.reeds_on(IVec3::new(x, y, z), sandy_reeds);
         }
         for _ in 0..10 {
             let p = w.at(base, 8, |w| w.int(128));
-            w.reeds(p);
+            w.reeds_on(p, sandy_reeds);
         }
     }
     if rules.pumpkins && int(w, 32) == 0 {
@@ -277,7 +291,7 @@ type Listed = (Species, i32, i32, i32);
 
 /// BiomeGenBase.getSpawnableList(EnumCreatureType.creature) of the biome, for the animals
 /// made with a chunk: None where the rules have none made (`mobs.spawn_with_chunks`). A mob
-/// the rules switch off is left out, as is one Oxide lacks (the mooshroom).
+/// the rules switch off is left out.
 ///
 /// These groups are the ones Beta 1.8 reads a SpawnListEntry's least and most for, so the
 /// rules' `group_min` and `group_max` are theirs (4 and 4 in every list of Java's that is
@@ -295,6 +309,7 @@ fn spawn_list(mobs: &Mobs, biome: &Biome) -> Option<Vec<Listed>> {
             "EntityChicken" => (Species::Chicken, &mobs.chicken, 10),
             "EntityCow" => (Species::Cow, &mobs.cow, 8),
             "EntityWolf" => (Species::Wolf, &mobs.wolf, 5),
+            "EntityMooshroom" => (Species::Mooshroom, &mobs.mooshroom, 8),
             _ => return None,
         };
         let weight = if rule.weight == own {
@@ -302,7 +317,8 @@ fn spawn_list(mobs: &Mobs, biome: &Biome) -> Option<Vec<Listed>> {
         } else {
             rule.weight
         };
-        rule.enabled
+        // The rules' biomes are Beta 1.7.3's, one of which each of this terrain's counts as.
+        (rule.enabled && rule.biomes.allow(super::beta(biome.id)))
             .then_some((species, weight, rule.group_min, rule.group_max))
     };
     Some(biome.creatures.iter().filter_map(listed).collect())

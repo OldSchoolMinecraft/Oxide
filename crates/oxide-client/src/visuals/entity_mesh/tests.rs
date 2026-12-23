@@ -244,6 +244,7 @@ fn equipment_and_armour_meshes() -> anyhow::Result<()> {
                     id,
                     count: 1,
                     damage: 17,
+                    enchants: Default::default(),
                 }),
             },
             now,
@@ -273,6 +274,7 @@ fn equipment_and_armour_meshes() -> anyhow::Result<()> {
                     id,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }),
             },
             now,
@@ -535,6 +537,7 @@ fn inventory_player_holds_items() {
         id: 276,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     entities.set_local_held(Some(sword));
     let held = portrait_with_fire(
@@ -677,6 +680,7 @@ fn self_disguise_draws_pig() {
         id: 310,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     let pig = Kind::Mob(90);
     for (disguise, skin) in [(None, None), (Some(&pig), Some(Skin::Pig)), (None, None)] {

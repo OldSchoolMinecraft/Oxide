@@ -66,6 +66,26 @@ pub fn name(b: &mut Builder<'_>, name: &str, mouse: [i32; 2], size: [i32; 2]) {
     }
 }
 
+/// `name` for a stack: what is enchanted has a line for each enchantment under its name, and
+/// a potion one for what it does.
+pub fn stack(
+    b: &mut Builder<'_>,
+    stack: crate::inventory::ItemStack,
+    own: &str,
+    mouse: [i32; 2],
+    size: [i32; 2],
+) {
+    let notes = crate::potions::notes(stack);
+    match crate::enchanting::tooltip(stack, own) {
+        None if notes.is_empty() => name(b, own, mouse, size),
+        lines => {
+            let mut lines = lines.unwrap_or_else(|| vec![own.into()]);
+            lines.extend(notes);
+            draw(b, &lines, mouse, size);
+        }
+    }
+}
+
 /// Lines beside the pointer at `mouse`, kept on a screen `size`: the first is what the pointer
 /// is on, the rest say more of it. Nothing is drawn for no lines.
 pub fn draw<S: AsRef<str>>(b: &mut Builder<'_>, lines: &[S], mouse: [i32; 2], size: [i32; 2]) {

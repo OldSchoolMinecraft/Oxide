@@ -10,7 +10,9 @@ fn main_menu_logo_choices() -> Result<()> {
         settings::MenuLogo,
     };
     let atlas = Atlas::load(None, false)?;
-    assert_eq!(atlas.ui.layers.len(), 24);
+    // Beta's 23, the logo, and what Release 1.0's own screens are drawn from.
+    let late = crate::assets::LATE_UI_FILES.len();
+    assert_eq!(atlas.ui.layers.len(), 24 + late);
     assert_eq!(
         atlas.ui.layers[23].dimensions(),
         atlas.ui.layers[0].dimensions()
@@ -250,6 +252,7 @@ fn small_item_models_and_resized_menu_text() -> Result<()> {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             },
             20. + i as f32 * 44.,
             40.,
@@ -478,11 +481,13 @@ fn requested_vanilla_ui_and_mob_regressions() -> Result<()> {
             id,
             count: 64,
             damage: 0,
+            enchants: Default::default(),
         });
         inventory.slots[36 + i] = Some(ItemStack {
             id,
             count: 64,
             damage: 0,
+            enchants: Default::default(),
         });
     }
     let hand = FirstPerson::default();
@@ -765,6 +770,7 @@ fn inventory_hover_tooltips_render() -> Result<()> {
                 id,
                 count: 12,
                 damage,
+                enchants: Default::default(),
             }),
         );
     }
@@ -791,6 +797,7 @@ fn inventory_hover_tooltips_render() -> Result<()> {
             id: 1,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
         let hidden = hud.build(&inv, (800, 600), &atlas.ui.glyph_widths, None).0;
         assert!(tooltip.vertices.len() > hidden.vertices.len());
@@ -1177,16 +1184,19 @@ fn menus_inventory_water_leaves_and_string_render() -> Result<()> {
         id: 287,
         count: 32,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.slots[9] = Some(ItemStack {
         id: 17,
         count: 4,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.slots[5] = Some(ItemStack {
         id: 310,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     let mut hand = FirstPerson::default();
     for _ in 0..12 {
@@ -1209,6 +1219,7 @@ fn menus_inventory_water_leaves_and_string_render() -> Result<()> {
             id: 17,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     r.update_overlay(
@@ -1331,12 +1342,14 @@ fn interaction_feedback_and_container_render() -> Result<()> {
             id: 264,
             count: 12,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     inventory.cursor = Some(ItemStack {
         id: 1,
         count: 32,
         damage: 0,
+        enchants: Default::default(),
     });
     renderer.update_overlay(
         &Hud::new(20),
@@ -1459,7 +1472,7 @@ fn hud_and_hand_render_over_world() -> Result<()> {
     .into_iter()
     .enumerate()
     {
-        inventory.slots[36 + i] = Some(ItemStack { id, count, damage });
+        inventory.slots[36 + i] = Some(ItemStack { id, count, damage, enchants: Default::default() });
     }
     inventory.select(3);
     renderer.update_overlay(
@@ -1690,6 +1703,7 @@ fn item_browser_screens(atlas: &Atlas, folder: &str) -> Result<()> {
             id: 5,
             count: 9,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     let mut hud = crate::hud::Hud::new(20);
@@ -1802,6 +1816,7 @@ fn item_browser_screens(atlas: &Atlas, folder: &str) -> Result<()> {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         };
         let (effects, _) = browser.key(config, &ctx, key, None, false, false);
@@ -1938,6 +1953,7 @@ fn creative_inventory_renders() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     let mut slots = [None; 45];
@@ -2079,6 +2095,7 @@ fn clock_and_compass_items_render() -> Result<()> {
         id,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     let mut shots = Vec::new();
     for (name, time, yaw) in [
@@ -2355,6 +2372,7 @@ fn item_tooltips_render_in_both_styles() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         });
     }
     inventory.open_player();
@@ -2521,6 +2539,7 @@ fn classic_creative_inventory_renders() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     let mut slots = [None; 45];
@@ -3138,6 +3157,7 @@ fn a_mods_modelled_blocks_as_items() -> Result<()> {
                 id,
                 count: 1,
                 damage,
+                enchants: Default::default(),
             },
             4. + (i % 6) as f32 * 34.,
             8. + (i / 6) as f32 * 34.,
@@ -3159,6 +3179,7 @@ fn a_mods_modelled_blocks_as_items() -> Result<()> {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             },
             4. + (i % 15) as f32 * 20.,
             4. + (i / 15) as f32 * 20.,

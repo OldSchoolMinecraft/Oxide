@@ -38,6 +38,13 @@ pub fn name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
     if let Some(own) = own_name(stack) {
         return Some(own).filter(|name| !name.is_empty());
     }
+    if stack.id == 44 && crate::late::known() {
+        match stack.damage {
+            4 => return Some("Bricks Slab"),
+            5 => return Some("Stone Bricks Slab"),
+            _ => {}
+        }
+    }
     let item = items().get(&stack.id)?;
     item.names
         .get(if item.subtypes {
@@ -51,6 +58,10 @@ pub fn name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
 }
 /// The name of a block or an item a mod added.
 fn own_name(stack: crate::inventory::ItemStack) -> Option<&'static str> {
+    // Every damage value of a potion is a potion of its own.
+    if stack.id == crate::late::POTION && crate::late::known() {
+        return Some(crate::potions::name(stack.damage));
+    }
     if let Some(kind) = u8::try_from(stack.id).ok().and_then(crate::content::kind) {
         return Some(kind.name(stack.damage));
     }
@@ -76,7 +87,7 @@ pub fn has_subtypes(id: u16) -> bool {
     own_subtypes(id).unwrap_or_else(|| items().get(&id).is_some_and(|item| item.subtypes))
 }
 pub fn same_kind(a: crate::inventory::ItemStack, b: crate::inventory::ItemStack) -> bool {
-    a.id == b.id && (!has_subtypes(a.id) || a.damage == b.damage)
+    a.id == b.id && (!has_subtypes(a.id) || a.damage == b.damage) && a.enchants == b.enchants
 }
 
 #[cfg(test)]

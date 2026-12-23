@@ -27,6 +27,8 @@ use sblock::*;
 
 /// Biome ids of `MapGenStronghold.allowedBiomeGenBases`, in its order: desert, forest, extreme hills, swampland.
 pub const ALLOWED_BIOMES: [i32; 4] = [2, 4, 3, 6];
+/// Release 1.0's, which adds the taiga, the ice plains and the ice mountains.
+const RELEASE_BIOMES: [i32; 7] = [2, 4, 3, 6, 5, 12, 13];
 
 /// `ComponentStrongholdRoomCrossing.field_35061_c`: the loot of the storeroom chest.
 pub const ROOM_CROSSING_LOOT: [StructurePieceTreasure; 7] = [
@@ -159,6 +161,19 @@ pub const PIECE_WEIGHTS: [(PieceClass, i32, i32); 11] = [
     (PieceClass::ChestCorridor, 5, 4),
     (PieceClass::Library, 10, 2),
     (PieceClass::PortalRoom, 20, 1),
+];
+
+/// `pieceWeightArray` of Beta 1.8.1: no chest corridor and no portal room, one library, and more stairs.
+const ADVENTURE_WEIGHTS: [(PieceClass, i32, i32); 9] = [
+    (PieceClass::Straight, 40, 0),
+    (PieceClass::Prison, 5, 5),
+    (PieceClass::LeftTurn, 20, 0),
+    (PieceClass::RightTurn, 20, 0),
+    (PieceClass::RoomCrossing, 10, 6),
+    (PieceClass::StairsStraight, 5, 10),
+    (PieceClass::Stairs, 5, 10),
+    (PieceClass::Crossing, 5, 4),
+    (PieceClass::Library, 10, 1),
 ];
 
 /// The class-specific fields of a piece.
@@ -336,6 +351,8 @@ pub struct StrongholdLayout {
     pub last_class: Option<PieceClass>,
     /// `ComponentStrongholdStairs2.field_35037_b`: indices of pieces whose `buildComponent` is still to run.
     pub pending: Vec<usize>,
+    /// Beta 1.8.1's crossing and start.
+    adventure: bool,
 }
 
 impl StrongholdLayout {
@@ -350,7 +367,18 @@ impl StrongholdLayout {
             total_weight: 0,
             last_class: None,
             pending: Vec::new(),
+            adventure: false,
         }
+    }
+
+    /// `prepareStructurePieces` of Beta 1.8.1.
+    fn adventure() -> Self {
+        let mut layout = Self::new();
+        layout.piece_list = ADVENTURE_WEIGHTS
+            .map(|(piece_class, weight, limit)| PieceWeight { piece_class, weight, spawned: 0, limit })
+            .to_vec();
+        layout.adventure = true;
+        layout
     }
 
     /// `StructureStrongholdPieces.canAddStructurePieces`: sums the weights of the remaining classes into
@@ -381,6 +409,7 @@ fn get_stronghold_component_from_weighted_piece(
     z: i32,
     mode: i32,
     depth: i32,
+    adventure: bool,
 ) -> Option<StrongholdPiece> {
     let make = |ox, oy, sx, sy, sz| StructureBoundingBox::get_component_to_add_bounding_box(x, y, z, ox, oy, 0, sx, sy, sz, mode);
     let bb = match class {
@@ -405,6 +434,13 @@ fn get_stronghold_component_from_weighted_piece(
     };
     if !fits(pieces, &bb) {
         return None;
+    }
+    if adventure && class == PieceClass::Crossing {
+        // ComponentStrongholdCrossing of Beta 1.8.1 tosses a coin for its fourth door as for the others.
+        let door = get_random_door(rand);
+        let [left_low, left_high, right_low, right_high] = std::array::from_fn(|_| rand.next_boolean());
+        let data = PieceData::Crossing { left_low, left_high, right_low, right_high };
+        return Some(StrongholdPiece { base: ComponentBase::new(depth, mode, bb), door, data });
     }
     Some(StrongholdPiece::construct(class, depth, rand, bb, mode))
 }
@@ -443,7 +479,7 @@ fn pick_piece(
     }
     if let Some(class) = layout.forced_class.take() {
         // Not counted in instancesSpawned and not remembered as the last class.
-        if let Some(piece) = get_stronghold_component_from_weighted_piece(class, pieces, rand, x, y, z, mode, depth) {
+        if let Some(piece) = get_stronghold_component_from_weighted_piece(class, pieces, rand, x, y, z, mode, depth, layout.adventure) {
             return Some(piece);
         }
     }
@@ -457,7 +493,7 @@ fn pick_piece(
                 if !weight.can_spawn_more_structures_of_type(depth) || layout.last_class == Some(weight.piece_class) {
                     break;
                 }
-                let piece = get_stronghold_component_from_weighted_piece(weight.piece_class, pieces, rand, x, y, z, mode, depth);
+                let piece = get_stronghold_component_from_weighted_piece(weight.piece_class, pieces, rand, x, y, z, mode, depth, layout.adventure);
                 if let Some(piece) = piece {
                     layout.piece_list[index].spawned += 1;
                     layout.last_class = Some(weight.piece_class);
@@ -581,7 +617,7 @@ pub fn build_component(
     match pieces[index].data.clone() {
         // ComponentStrongholdStairs.buildComponent
         PieceData::Stairs { is_start, .. } => {
-            if is_start {
+            if is_start && !layout.adventure {
                 layout.forced_class = Some(PieceClass::Crossing);
             }
             next_forward(layout, pieces, rand, &base, 1, 1);
@@ -625,7 +661,7 @@ pub fn build_component(
         // ComponentStrongholdCrossing.buildComponent
         PieceData::Crossing { left_low, left_high, right_low, right_high } => {
             let (mut low, mut high) = (3, 5);
-            if mode == 1 || mode == 2 {
+            if (mode == 1 || mode == 2) && !layout.adventure {
                 low = 8 - low;
                 high = 8 - high;
             }
@@ -658,7 +694,10 @@ pub fn build_component(
 /// block `(chunk * 16 + 2)` and everything grown from it, in creation order, at layout height (start at
 /// y 64; `stronghold_start` then moves it underground).
 pub fn layout_stronghold(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> Vec<StrongholdPiece> {
-    let mut layout = StrongholdLayout::new();
+    layout_with(StrongholdLayout::new(), rand, chunk_x, chunk_z)
+}
+
+fn layout_with(mut layout: StrongholdLayout, rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> Vec<StrongholdPiece> {
     let mut pieces = vec![StrongholdPiece::new_start(rand, (chunk_x << 4) + 2, (chunk_z << 4) + 2)];
     build_component(&mut layout, &mut pieces, 0, rand);
     while !layout.pending.is_empty() {
@@ -677,7 +716,11 @@ pub fn stronghold_start(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> St
 
 /// `stronghold_start` in a world of this sea level (Java's is 63).
 pub fn stronghold_start_under(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32, sea_level: i32) -> StructureStart {
-    let pieces = layout_stronghold(rand, chunk_x, chunk_z);
+    raise(layout_stronghold(rand, chunk_x, chunk_z), rand, sea_level)
+}
+
+/// The rest of `StructureStrongholdStart`: the pieces as a start, moved underground.
+fn raise(pieces: Vec<StrongholdPiece>, rand: &mut JavaRandom, sea_level: i32) -> StructureStart {
     let components: Vec<Box<dyn StructureComponent>> =
         pieces.into_iter().map(|piece| Box::new(piece) as Box<dyn StructureComponent>).collect();
     let mut start = StructureStart::new(components);
@@ -1270,12 +1313,16 @@ pub struct StrongholdKind<B: FnMut(i32, i32, i32, i32) -> Vec<i32>> {
     pub structure_coords: Option<[(i32, i32); 3]>,
     /// The world's sea level: 63 in Java.
     pub sea_level: i32,
+    /// Whose strongholds these are.
+    pub edition: super::Edition,
+    /// Each has a portal room, whoever's they are: the End is reached through no other place.
+    pub portal: bool,
 }
 
 impl<B: FnMut(i32, i32, i32, i32) -> Vec<i32>> StrongholdKind<B> {
     /// `new MapGenStronghold()` over a biome lookup.
     pub fn new(biome_layer: B) -> Self {
-        Self { biome_layer, structure_coords: None, sea_level: WORLD_SEA_LEVEL }
+        Self { biome_layer, structure_coords: None, sea_level: WORLD_SEA_LEVEL, edition: super::Edition::Pre6, portal: false }
     }
 
     /// The first-call half of `MapGenStronghold.canSpawnStructureAtCoords`: reseeds `rand` with the world
@@ -1284,11 +1331,12 @@ impl<B: FnMut(i32, i32, i32, i32) -> Vec<i32>> StrongholdKind<B> {
         rand.set_seed(world_seed);
         let mut angle = rand.next_double() * std::f64::consts::PI * 2.0;
         let mut coords = [(0, 0); 3];
+        let allowed: &[i32] = if self.edition == super::Edition::Release { &RELEASE_BIOMES } else { &ALLOWED_BIOMES };
         for coord in &mut coords {
             let distance = (1.25 + rand.next_double()) * 32.0;
             let mut cx = java_round(angle.cos() * distance);
             let mut cz = java_round(angle.sin() * distance);
-            let found = find_biome_position(&mut self.biome_layer, (cx << 4) + 8, (cz << 4) + 8, 112, &ALLOWED_BIOMES, rand);
+            let found = find_biome_position(&mut self.biome_layer, (cx << 4) + 8, (cz << 4) + 8, 112, allowed, rand);
             if let Some((x, z)) = found {
                 cx = x >> 4;
                 cz = z >> 4;
@@ -1313,7 +1361,22 @@ impl<B: FnMut(i32, i32, i32, i32) -> Vec<i32>> StructureKind for StrongholdKind<
     }
     /// `MapGenStronghold.getStructureStart`.
     fn get_structure_start(&mut self, _world_seed: i64, rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> StructureStart {
-        stronghold_start_under(rand, chunk_x, chunk_z, self.sea_level)
+        match self.edition {
+            super::Edition::Pre6 if !self.portal => stronghold_start_under(rand, chunk_x, chunk_z, self.sea_level),
+            super::Edition::Adventure if !self.portal => {
+                raise(layout_with(StrongholdLayout::adventure(), rand, chunk_x, chunk_z), rand, self.sea_level)
+            }
+            // Release 1.0 lays it out again, with the random numbers that follow, until it has a portal room.
+            // So is one of any other land that is to lead to the End.
+            _ => loop {
+                let pieces = layout_stronghold(rand, chunk_x, chunk_z);
+                let portal = matches!(pieces[0].data, PieceData::Stairs { portal_room: Some(_), .. });
+                let start = raise(pieces, rand, self.sea_level);
+                if portal {
+                    return start;
+                }
+            },
+        }
     }
     /// `MapGenStronghold.func_40482_a`: the middle of each start chunk at y 64 (`ChunkCoordIntPair.func_40737_a`);
     /// empty before the strongholds are placed.

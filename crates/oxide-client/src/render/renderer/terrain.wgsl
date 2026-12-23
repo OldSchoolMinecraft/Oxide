@@ -42,7 +42,7 @@ struct VertexOut {
 
 // Terrain vertices store light before sky darkening, so a change in darkness
 // needs no remesh. A negative shade is -(1 + factor + 4 * sample 3 + 8192 * the
-// tile's ninth bit), and the tile's upper 24 bits hold samples 0-2 (each block << 4 | sky). The table holds
+// tile's ninth and tenth bits), and the tile's upper 24 bits hold samples 0-2 (each block << 4 | sky). The table holds
 // the CPU-computed factor * average brightness for every combination of levels.
 struct TerrainLight {
     shade: f32,
@@ -63,10 +63,17 @@ fn terrain_light(shade: f32, tile: u32) -> TerrainLight {
     return TerrainLight(lit, lit_tile(shade, tile));
 }
 
-// mesh::Vertex::atlas_tile: a GPU-lit vertex keeps its tile's ninth bit in the shade code.
+// mesh::Vertex::atlas_tile: a GPU-lit vertex keeps its tile's ninth and tenth bits in the shade code.
 fn lit_tile(shade: f32, tile: u32) -> u32 {
     if shade >= 0.0 {return tile;}
-    return (tile & 255u) | (((u32(-shade) - 1u) >> 13u) & 1u) << 8u;
+    return (tile & 255u) | (((u32(-shade) - 1u) >> 13u) & 3u) << 8u;
+}
+
+// EntityRenderer.updateLightmap in the End: what no block lights is a dim green, which goes
+// over into white as the light does. The light itself is `lighting::brightness`'s.
+fn end_cast(shade: f32) -> vec3<f32> {
+    if camera.position_low.w >= 0.0 {return vec3(1.0);}
+    return mix(vec3(0.89, 1.11, 1.0), vec3(1.0), clamp((shade - 0.25) / 0.6, 0.0, 1.0));
 }
 
 fn terrain_relative(position: vec3<f32>, position_low: vec3<f32>) -> vec3<f32> {
@@ -152,7 +159,7 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, tint: vec3<f32>,
     out.fog_relative = relative;
     out.tile = tile;
     // Tessellator stores vertex colours in unsigned bytes before interpolation.
-    out.lit_tint = floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
+    out.lit_tint = floor(clamp(tint*shade*end_cast(shade),vec3(0.0),vec3(1.0))*255.0)/255.0;
     if (mode-select(0.0,64.0,mode>=64.0))<3.5 || (mode>10.5 && mode<11.5) {out.shade=floor(shade*255.0)/255.0;}
     out.hurt_red=select(-1.0,clamp(tint.r*shade,0.0,1.0),mode>=64.0);
     out.mode=mode-select(0.0,64.0,mode>=64.0);
@@ -170,15 +177,17 @@ fn entity_vertex(relative: vec3<f32>, uv: vec2<f32>, tint: vec3<f32>,
     shade: f32, packed_mode: f32, tile: u32) -> VertexOut {
     var out: VertexOut;
     let white=floor(packed_mode/1024.0);
-    let mode=packed_mode-white*1024.0;
+    let flagged=packed_mode-white*1024.0;
+    let enchanted=select(0.0,128.0,flagged>=128.0);
+    let mode=flagged-enchanted;
     out.white=white/255.0;
     out.position=camera.relative_view_projection*vec4(relative,1.0);
     out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode; out.tile=tile;
     out.distance=length(relative);
-    out.lit_tint=floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
+    out.lit_tint=floor(clamp(tint*shade*end_cast(shade),vec3(0.0),vec3(1.0))*255.0)/255.0;
     if (mode-select(0.0,64.0,mode>=64.0))<3.5 || (mode>10.5 && mode<11.5) {out.shade=floor(shade*255.0)/255.0;}
     out.hurt_red=select(-1.0,clamp(tint.r*shade,0.0,1.0),mode>=64.0);
-    out.mode=mode-select(0.0,64.0,mode>=64.0);
+    out.mode=mode-select(0.0,64.0,mode>=64.0)+enchanted;
     return out;
 }
 
@@ -350,7 +359,156 @@ fn minimap_color(in: VertexOut) -> vec4<f32> {
     return vec4(color, alpha);
 }
 
+// A pixel of misc/particlefield.png: black, but for about one in ninety, white or grey with
+// a dimmer one under it.
+fn portal_star(texel: vec2<i32>) -> f32 {
+    var h = u32(texel.x & 255) * 374761393u + u32(texel.y & 255) * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return select(0.0, f32((h >> 8u) & 255u) / 340.0 + 0.25, h % 90u == 7u);
+}
+
+// RenderEndPortal: sixteen fields of stars, each a block further below the surface than the
+// next, scaled, turned and tinted its own way, all drifting. Where the eye's ray through this
+// place meets each field is what its texture matrix works out. `relative` is from the eye;
+// camera.position.w is the seconds they have drifted for, a whole picture in 700. Drawn without the jar's pictures.
+fn end_portal(relative: vec3<f32>) -> vec3<f32> {
+    // The colours Java's Random(31100) gives, and each field's turn in degrees.
+    var fields = array<vec4<f32>, 16>(
+        vec4(1.0, 1.0, 1.0, 0.0), vec4(0.1011, 0.8154, 0.7606, 20.0),
+        vec4(0.2211, 0.8135, 0.8026, 44.0), vec4(0.3492, 0.8241, 0.8613, 72.0),
+        vec4(0.4543, 0.8239, 0.6803, 104.0), vec4(0.4144, 0.5648, 0.8037, 140.0),
+        vec4(0.5089, 0.6720, 0.9983, 180.0), vec4(0.5362, 0.8477, 0.5009, 224.0),
+        vec4(0.5308, 0.6557, 0.9760, 272.0), vec4(0.4397, 0.4958, 0.8425, 324.0),
+        vec4(0.5341, 0.5531, 0.5943, 20.0), vec4(0.2450, 0.8517, 0.8253, 80.0),
+        vec4(0.5903, 0.4287, 0.6441, 144.0), vec4(0.1182, 0.7883, 0.8049, 212.0),
+        vec4(0.4093, 0.7800, 0.6041, 284.0), vec4(0.1214, 0.4722, 0.9922, 0.0));
+    let high = max(-relative.y, 0.02);
+    // Only the place within 1024 blocks matters, and a float holds that one finely.
+    let eye = camera.position.xz - round(camera.position.xz / 1024.0) * 1024.0
+        + camera.position_low.xz;
+    let away = length(relative);
+    // How wide a pixel is here, of a view about a radian high.
+    let pixel = away * away / high * 1.2 / max(camera.viewport.y, 1.0);
+    var sum = vec3(0.0);
+    for (var i = 0; i < 16; i++) {
+        var depth = f32(16 - i);
+        var scale = 0.0625;
+        if i == 0 {depth = 65.0; scale = 0.125;}
+        if i == 1 {scale = 0.5;}
+        let further = (high + depth) / high;
+        let place = -(eye + relative.xz * further) - 0.5;
+        let turn = radians(fields[i].w);
+        let turned = vec2(cos(turn) * place.x - sin(turn) * place.y,
+            sin(turn) * place.x + cos(turn) * place.y) + 0.5;
+        let uv = fract(turned * scale + vec2(0.0, fract(camera.position.w / 700.0))) * 256.0;
+        if i == 0 {
+            // misc/tunnel.png: noise of every colour, a tenth as bright.
+            let at = vec2<u32>(uv * 0.5);
+            var h = at.x * 374761393u + at.y * 668265263u + 77u;
+            h = (h ^ (h >> 13u)) * 1274126177u;
+            h = h ^ (h >> 16u);
+            let noise = vec3(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0;
+            sum += mix(noise, vec3(0.5), clamp(pixel * further * scale * 128.0 - 1.0, 0.0, 1.0)) * 0.1;
+        } else {
+            let texel = vec2<i32>(uv);
+            let star = max(portal_star(texel), portal_star(texel - vec2(0, 1)) * 0.5);
+            // Stars smaller than a pixel are the field's mean light, not a flicker.
+            let blur = clamp(pixel * further * scale * 256.0 - 1.0, 0.0, 1.0);
+            sum += fields[i].rgb * (mix(star, 0.01, blur) / (depth + 1.0));
+        }
+    }
+    return min(sum, vec3(1.0));
+}
+
+// `mode` from 128 on is what is enchanted, drawn as the mode less 128 and with Release 1.0's
+// glint over it (enchanting_table::GLINT).
 fn surface_color(in: VertexOut) -> vec4<f32> {
+    // One call for both: each is compiled in whole wherever it stands.
+    let enchanted = in.mode > 127.5;
+    var plain = in;
+    if enchanted {plain.mode = in.mode - 128.0;}
+    var color = plain_color(plain);
+    if enchanted {color = vec4(min(color.rgb + glint(plain), vec3(1.0)), color.a);}
+    return color;
+}
+
+// misc/glint.png (assets::GLINT_LAYER), side by side for ever and smoothed.
+fn glint_texel(uv: vec2<f32>) -> vec3<f32> {
+    let side = i32(textureDimensions(ui_textures).x);
+    let p = fract(uv) * f32(side) - 0.5;
+    let f = fract(p);
+    let a = (vec2<i32>(floor(p)) + vec2(side)) % vec2(side);
+    let b = (a + vec2(1)) % vec2(side);
+    let top = mix(textureLoad(ui_textures, a, 27, 0), textureLoad(ui_textures, vec2(b.x, a.y), 27, 0), f.x);
+    let bottom = mix(textureLoad(ui_textures, vec2(a.x, b.y), 27, 0), textureLoad(ui_textures, b, 27, 0), f.x);
+    return mix(top, bottom, f.y).rgb;
+}
+fn glint_turn(uv: vec2<f32>, degrees: f32) -> vec2<f32> {
+    let s = sin(radians(degrees));
+    let c = cos(radians(degrees));
+    return vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
+}
+// Two passes of it, each blended as GL_SRC_COLOR, GL_ONE: its own colour squared.
+fn glint(in: VertexOut) -> vec3<f32> {
+    let time = camera.position.w;
+    let runs = vec2(fract(time / 3.0), fract(time / 4.873));
+    var color = vec3(0.5, 0.25, 0.8);
+    var first: vec2<f32>;
+    var second: vec2<f32>;
+    if in.mode > 2.5 && in.mode < 3.5 {
+        // RenderLiving's over armour, by where its skin is on the 64 by 32 texture.
+        color *= 0.76;
+        let origin = vec2(f32((in.tile >> 5u) & 63u), f32((in.tile >> 11u) & 63u));
+        let size = vec2(f32((in.tile >> 17u) & 63u), f32((in.tile >> 23u) & 63u));
+        let uv = (origin + in.uv * size) / vec2(64.0, 32.0);
+        let ticks = time * 20.0;
+        first = glint_turn(uv + vec2(0.0, ticks * 0.02), 30.0) / 3.0;
+        second = glint_turn(uv + vec2(0.0, ticks * 0.08), -30.0) / 3.0;
+    } else {
+        // Where in its own picture it is: of the items, of the terrain, or of a tile alone.
+        var uv = in.uv;
+        if (in.mode > 5.5 && in.mode < 6.5) || (in.mode > 16.5 && in.mode < 17.5) {
+            uv = fract(in.uv * 16.0);
+        } else if in.mode > 15.5 && in.mode < 16.5 {
+            let size = vec2<f32>(textureDimensions(atlas, 0));
+            uv = fract(in.uv * vec2(16.0, 16.0 * size.y / size.x));
+        }
+        if in.distance < 0.0 {
+            // RenderItem.renderItemIntoGUI: over the 20 pixels square about the slot's 16.
+            let p = uv * 16.0 + 2.0;
+            first = vec2(runs.x + (p.x + p.y * 4.0) / 256.0, p.y / 256.0);
+            second = vec2(runs.y + (p.x - p.y) / 256.0, p.y / 256.0);
+        } else {
+            // ItemRenderer.renderItem.
+            color *= 0.76;
+            first = glint_turn(uv, -50.0) / 8.0 + vec2(runs.x, 0.0);
+            second = glint_turn(uv, 10.0) / 8.0 - vec2(runs.y, 0.0);
+        }
+    }
+    let a = glint_texel(first) * color;
+    let b = glint_texel(second) * color;
+    return a * a + b * b;
+}
+
+fn plain_color(in: VertexOut) -> vec4<f32> {
+    if in.mode == 57.0 || in.mode == 58.0 {
+        // The whole of a skin's layer, for a sheet finer than the 64 parts `sample_skin` knows:
+        // the ender dragon's, lit, or its eyes and the beam to it, which are not.
+        let side = f32(textureDimensions(skins).x);
+        let v = select(in.uv.y, fract(in.uv.y), in.uv.y < 0.0 || in.uv.y > 1.0);
+        let pixel = clamp(vec2<i32>(floor(vec2(in.uv.x, v) * side)), vec2<i32>(0), vec2<i32>(i32(side) - 1));
+        let sheet = textureLoad(skins, pixel, i32(in.tile & 255u), 0);
+        if sheet.a < 0.1 { discard; }
+        if in.mode == 58.0 { return vec4(sheet.rgb * in.tint, select(1.0, sheet.a, (in.tile & 256u) != 0u)); }
+        // RenderDragon's death: gone where the third picture is no more than the time past.
+        let worn = (in.tile >> 8u) & 255u;
+        if worn > 0u && textureLoad(skins, pixel, i32((in.tile >> 16u) & 255u), 0).a <= f32(worn) / 255.0 { discard; }
+        return vec4(sheet.rgb * in.lit_tint, 1.0);
+    }
+    if in.mode == 56.0 {
+        return vec4(end_portal(in.fog_relative), 1.0);
+    }
     if in.mode == 53.0 {
         return minimap_color(in);
     }
@@ -563,7 +721,7 @@ fn vs_hand(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
         -10.0/9.95*position.z-0.5/9.95,-position.z);
     out.position.z=out.position.w-out.position.z;
     out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode; out.tile=tile; out.distance=0.0;
-    out.lit_tint=floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
+    out.lit_tint=floor(clamp(tint*shade*end_cast(shade),vec3(0.0),vec3(1.0))*255.0)/255.0;
     if mode<3.5 {out.shade=floor(shade*255.0)/255.0;}
     out.hurt_red=-1.0; return out;
 }
@@ -575,15 +733,18 @@ fn vs_hud(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     var out: VertexOut;
     out.position=vec4(position.x/camera.viewport.x*2.0-1.0,1.0-position.y/camera.viewport.y*2.0,0.0,1.0);
     // The inventory's player is hurt like the one in the world: mode + 64.
-    let hurt=mode>=64.0;
-    out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode-select(0.0,64.0,hurt); out.tile=tile; out.distance=0.0;
+    let enchanted=select(0.0,128.0,mode>=128.0);
+    let hurt=mode-enchanted>=64.0;
+    out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode-select(0.0,64.0,hurt); out.tile=tile;
+    // An enchanted item's glint is measured in the slot's pixels here.
+    out.distance=select(0.0,-1.0,enchanted>0.0);
     if mode == 53.0 { out.distance = position.z; }
     out.lit_tint=floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
     out.hurt_red=select(-1.0,clamp(tint.r*shade,0.0,1.0),hurt); return out;
 }
 
 fn sample_skin(packed: u32, uv: vec2<f32>) -> vec4<f32> {
-    let layer = i32(packed&31u);
+    let layer = i32((packed&31u)|((packed>>29u)<<5u));
     let scale = textureDimensions(skins,0).x/64u;
     let origin = vec2<u32>((packed>>5u)&63u,(packed>>11u)&63u)*scale;
     let size = vec2<u32>((packed>>17u)&63u,(packed>>23u)&63u)*scale;
@@ -635,13 +796,33 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyRay {
     return sky_triangle(index);
 }
 
+// RenderGlobal.renderSky in the End: misc/tunnel.png sixteen times across each side of a box
+// about the eye, at 24 parts of 255. Each side is the floor turned: `p` is the ray as that has it.
+const END_SKY_LAYER: i32 = 57;
+fn end_sky(ray: vec3<f32>) -> vec3<f32> {
+    let size = abs(ray);
+    var p = ray;
+    if size.y >= size.x && size.y >= size.z {
+        if ray.y > 0.0 { p = vec3(ray.x, -ray.y, -ray.z); }
+    } else if size.z >= size.x {
+        if ray.z < 0.0 { p = vec3(ray.x, ray.z, -ray.y); } else { p = vec3(ray.x, -ray.z, ray.y); }
+    } else {
+        if ray.x > 0.0 { p = vec3(ray.y, -ray.x, ray.z); } else { p = vec3(-ray.y, ray.x, ray.z); }
+    }
+    let uv = fract((p.xz / max(-p.y, 0.00001) * 0.5 + 0.5) * 16.0);
+    let side = textureDimensions(skins).x;
+    let pixel = min(vec2<u32>(uv * f32(side)), vec2(side - 1u));
+    return textureLoad(skins, pixel, END_SKY_LAYER, 0).rgb * (24.0 / 255.0);
+}
+
 @fragment
 fn fs_sky(in: SkyRay) -> @location(0) vec4<f32> {
     // EntityRenderer.renderWorld draws no sky at Short and Tiny, and RenderGlobal.renderSky
     // none in the Nether: what shows is the clear colour, the fog's.
-    if camera.position_low.w<=0.0 {return vec4(camera.fog.rgb,1.0);}
     let far=camera.inverse_view_projection*vec4(in.ndc,1.0,1.0);
     let ray=normalize(far.xyz/far.w);
+    if camera.position_low.w == -1.0 {return vec4(end_sky(ray), 1.0);}
+    if camera.position_low.w<=0.0 {return vec4(camera.fog.rgb,1.0);}
     // RenderGlobal's sky is two planes of the sky's colour, 16 blocks above the eye and
     // 16 below. setupFog(-1) fogs them from the eye to 80% of the far plane, nearer than
     // it fogs terrain, or with the liquid's own fog when the eye is in one.

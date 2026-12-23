@@ -33,11 +33,11 @@ fn key(p: IVec3) -> (i32, i32, i32) {
 }
 /// Block.getMobilityFlag: 0 moves, 1 breaks, 2 stays.
 pub(crate) fn mobility(id: u8) -> u8 {
-    properties()[usize::from(id)].0
+    crate::late_growth::mobility(id).unwrap_or_else(|| properties()[usize::from(id)].0)
 }
 /// Block.isBlockContainer: a tile entity holds it in place.
 pub(crate) fn container(id: u8) -> bool {
-    properties()[usize::from(id)].1
+    properties()[usize::from(id)].1 || crate::late_growth::container(id)
 }
 /// BlockPistonBase.canPushBlock without the tile entity: a piston base moves while it is in,
 /// whatever its material says.

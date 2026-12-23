@@ -78,6 +78,7 @@ pub(super) fn picked_item(id: u8, meta: u8) -> Option<inventory::ItemStack> {
         id: item,
         count: 1,
         damage,
+        enchants: Default::default(),
     })
 }
 

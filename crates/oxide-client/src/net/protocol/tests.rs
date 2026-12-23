@@ -47,7 +47,8 @@ fn inventory_and_batch_packets_align() -> anyhow::Result<()> {
             stack: Some(ItemStack {
                 id: 264,
                 count: 3,
-                damage: 0
+                damage: 0,
+                ..
             })
         }
     ));
@@ -61,7 +62,8 @@ fn inventory_and_batch_packets_align() -> anyhow::Result<()> {
         Some(ItemStack {
             id: 264,
             count: 3,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
     );
     assert!(matches!(

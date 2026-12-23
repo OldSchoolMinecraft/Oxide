@@ -16,9 +16,9 @@ pub use looks::{BlockShape, Looks, NO_FACE, ShapeBox, set_looks};
 // What an item is drawn in: the browser has it too, without mods to colour any light.
 pub use looks::own_light;
 
-/// Where in a GPU-lit vertex's shade code the ninth bit of its tile is (`Vertex::gpu_lit`).
+/// Where in a GPU-lit vertex's shade code the ninth and tenth bits of its tile are (`Vertex::gpu_lit`).
 pub(crate) const TILE_BIT: u32 = 13;
-pub use crate::assets::{ATLAS_TILES, atlas_uv};
+pub use crate::assets::{ATLAS_TILES, OpaqueTiles, atlas_uv};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -40,7 +40,7 @@ impl Vertex {
     /// Terrain light resolved on the GPU, so sky darkening needs no remesh.
     /// The low 8 bits of an atlas tile stay in `tile`, whose upper bits hold light samples
     /// 0-2. A negative `shade` is -(1 + factor index + 4 * sample 3 + 8192 * the tile's ninth
-    /// bit), to which a chunk's packing adds 1024 times the way the face looks (`face_way`,
+    /// and tenth bits), to which a chunk's packing adds 1024 times the way the face looks (`face_way`,
     /// 0 to 6): bits the game's own shaders shift out.
     /// Returns `(shade, tile)`; samples are block << 4 | sky.
     pub(crate) fn gpu_lit(factor: f32, samples: [u8; 4], tile: u32) -> (f32, u32) {
@@ -67,7 +67,7 @@ impl Vertex {
     pub fn atlas_tile(&self) -> u32 {
         if self.shade < 0. {
             let code = (-self.shade) as u32 - 1;
-            self.tile & 255 | (code >> TILE_BIT & 1) << 8
+            self.tile & 255 | (code >> TILE_BIT & 3) << 8
         } else {
             self.tile
         }
@@ -143,12 +143,13 @@ impl ChunkIndices {
 }
 
 /// Atlas tiles whose texels all pass the alpha test and that nothing animates,
-/// as a 256-bit set. Empty until the client loads an atlas, which keeps every
+/// one bit each. Empty until the client loads an atlas, which keeps every
 /// face on the alpha-tested path.
-static OPAQUE_TILES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static OPAQUE_TILES: [AtomicU64; ATLAS_TILES as usize / 64] =
+    [const { AtomicU64::new(0) }; ATLAS_TILES as usize / 64];
 
 /// Sets the tiles that may skip the alpha test. Callers remesh afterwards.
-pub fn set_opaque_tiles(tiles: [u64; 8]) {
+pub fn set_opaque_tiles(tiles: OpaqueTiles) {
     for (slot, bits) in OPAQUE_TILES.iter().zip(tiles) {
         slot.store(bits, Ordering::Relaxed);
     }
@@ -345,7 +346,7 @@ fn light_colors() -> Option<Arc<LightColors>> {
 }
 
 /// RenderBlocks' position hash, as Better Leaves and tall grass take their variety from it.
-fn position_hash(pos: IVec3) -> i64 {
+pub(crate) fn position_hash(pos: IVec3) -> i64 {
     let hash = i64::from(pos.x.wrapping_mul(3129871))
         ^ i64::from(pos.z).wrapping_mul(116129781)
         ^ i64::from(pos.y);
@@ -382,7 +383,7 @@ pub(crate) fn item_grass_tint() -> [f32; 3] {
 }
 
 /// Plain atlas faces (modes 0-2) on opaque tiles never discard a fragment.
-fn skips_alpha_test(vertex: &Vertex, opaque: &[u64; 8]) -> bool {
+fn skips_alpha_test(vertex: &Vertex, opaque: &OpaqueTiles) -> bool {
     if vertex.mode == 2. {
         return true;
     }
@@ -422,7 +423,7 @@ impl PackedChunk {
             &OPAQUE_TILES.each_ref().map(|t| t.load(Ordering::Relaxed)),
         )
     }
-    pub fn with_opaque_tiles(mesh: &Mesh, opaque: &[u64; 8]) -> Self {
+    pub fn with_opaque_tiles(mesh: &Mesh, opaque: &OpaqueTiles) -> Self {
         let origin = mesh
             .vertices
             .iter()
@@ -628,7 +629,7 @@ pub(crate) fn face_uv(normal: IVec3, p: glam::Vec3) -> [f32; 2] {
 
 /// Climate noise for the columns of the chunk being meshed. Leaf and grass
 /// faces in one column share the same tint, and the noise dominates their cost.
-struct ColumnClimate(
+pub(crate) struct ColumnClimate(
     [Option<(f64, f64)>; 256],
     /// The colours of the lights near the blocks being meshed, when there are any.
     Option<Arc<LightColors>>,
@@ -639,7 +640,7 @@ impl Default for ColumnClimate {
     }
 }
 impl ColumnClimate {
-    fn at(&mut self, terrain: &Terrain, pos: IVec3) -> (f64, f64) {
+    pub(crate) fn at(&mut self, terrain: &Terrain, pos: IVec3) -> (f64, f64) {
         let column = (pos.x.rem_euclid(16) * 16 + pos.z.rem_euclid(16)) as usize;
         *self.0[column].get_or_insert_with(|| terrain.vegetation_climate(pos))
     }
@@ -803,6 +804,10 @@ pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u16, [f32; 3], f32) {
         block::COBBLESTONE_STAIR => (16, white, 0.),
         block::GLASS => (49, white, 0.),
         block::BRICK => (7, white, 0.),
+        // The kinds of slab Release 1.0 has more of.
+        block::SLAB | block::DOUBLE_SLAB if state & 12 != 0 && crate::late::known() => {
+            (crate::late_blocks::slab_tile(state), white, 0.)
+        }
         block::SLAB | block::DOUBLE_SLAB => match state & 3 {
             1 => material(block::SANDSTONE, 0, face),
             2 => (4, white, 0.),
@@ -949,6 +954,16 @@ fn face_material(
             tint = [1.; 3];
             mode = 0.;
         }
+    } else if id == crate::late::MYCELIUM
+        && face.normal.y == 0
+        && matches!(
+            terrain.block(pos + IVec3::Y),
+            block::SNOW | block::SNOW_BLOCK
+        )
+        && crate::late::one(id)
+    {
+        // BlockMycelium.getBlockTexture: its sides under snow are a grass block's.
+        tile = 68;
     }
     Some((tile, tint, mode))
 }
@@ -1186,7 +1201,9 @@ impl Mesh {
                         mesh.shaped_block(terrain, climate, pos, (id, state), shape);
                     } else if let Some(model) = modelled(id) {
                         mesh.modelled_block(terrain, climate, pos, id, state, model);
-                    } else if !crate::special_blocks::append(mesh, terrain, pos, id, state) {
+                    } else if !crate::late_blocks::append(mesh, terrain, climate, pos, id, state)
+                        && !crate::special_blocks::append(mesh, terrain, pos, id, state)
+                    {
                         if matches!(id, 63 | 68) {
                             crate::object_mesh::sign(mesh, terrain, pos, id, state);
                         } else if let Some((tile, mut tint)) = plant(id, state) {
@@ -1492,7 +1509,7 @@ impl Mesh {
                 .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
-    fn block_box(
+    pub(crate) fn block_box(
         &mut self,
         terrain: &Terrain,
         climate: &mut ColumnClimate,
@@ -1505,9 +1522,9 @@ impl Mesh {
     }
 
     /// `block_box` with every face on `tile`, if one is given, and its texture turned by
-    /// `turns` quarter turns.
+    /// `turns` quarter turns: of its top alone where `turns` has the bit of 4.
     #[allow(clippy::too_many_arguments)]
-    fn styled_box(
+    pub(crate) fn styled_box(
         &mut self,
         terrain: &Terrain,
         climate: &mut ColumnClimate,
@@ -1549,7 +1566,7 @@ impl Mesh {
                 if flip {
                     uv[0] = 1. - uv[0];
                 }
-                for _ in 0..turns & 3 {
+                for _ in 0..if turns < 4 || face.normal.y > 0 { turns & 3 } else { 0 } {
                     uv = [uv[1], 1. - uv[0]];
                 }
                 let (mut shade, mut packed) = Vertex::gpu_lit(face.shade, samples, u32::from(tile));

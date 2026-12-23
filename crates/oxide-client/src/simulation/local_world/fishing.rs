@@ -73,6 +73,7 @@ impl LocalWorld {
                 id: 349,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             };
             self.new_item(hook.position, fish, Some(pull(toward)), 0);
             self.fish_caught += 1;

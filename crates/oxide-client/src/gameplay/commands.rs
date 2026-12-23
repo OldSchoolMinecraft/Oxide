@@ -363,6 +363,12 @@ pub const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "<rain|lightning|thunder|sun>",
         "rain",
     ),
+    (
+        "xp",
+        "Gives the player experience, in a world that has it",
+        "<AMOUNT>",
+        "100",
+    ),
 ];
 const GIVE: &str =
     "Gives player item, if quantity isn\u{2019}t specified maximum amount of that item";
@@ -1010,6 +1016,7 @@ impl Spc {
                 id,
                 count: count.clamp(0, i64::from(MAX_COUNT)) as u8,
                 damage: damage.clamp(0, 32767) as u16,
+                enchants: Default::default(),
             })
         };
         if args.len() == 1 {
@@ -1789,6 +1796,7 @@ fn base_item_name(id: u16) -> String {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             })
             .unwrap_or("")
             .trim()

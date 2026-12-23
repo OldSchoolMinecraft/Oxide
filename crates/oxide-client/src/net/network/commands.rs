@@ -298,6 +298,22 @@ impl Session {
                 self.with_world(|_, world| world.heal_by(amount));
                 spc.say("Player healed");
             }
+            // Release 1.3's CommandXP.
+            "xp" => {
+                if split.len() < 2 {
+                    spc.error(PARAM);
+                    return;
+                }
+                let Ok(amount) = split[1].parse::<i32>() else {
+                    spc.error(PARSE);
+                    return;
+                };
+                if self.with_world(|_, world| world.give_experience(amount)) == Some(true) {
+                    spc.say(&format!("Given {} experience", amount.clamp(0, 100_000)));
+                } else {
+                    spc.error("This world's rules have no experience.");
+                }
+            }
             "time" => self.time_command(spc, split, line),
             // Release 1.6.4's CommandGameMode, by name, first letter or number.
             "gamemode" => {

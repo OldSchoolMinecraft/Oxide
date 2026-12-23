@@ -16,6 +16,7 @@ impl Entity {
         if self.living().expect("a mob").species == Species::Wolf {
             return self.wolf_hurt(by, amount, world);
         }
+        self.late_hit(by);
         // EntityPigZombie.attackEntityFrom: the player angers it and every zombie pigman
         // within 32 blocks.
         if self.living().expect("a mob").species == Species::PigZombie
@@ -29,6 +30,7 @@ impl Entity {
             }
             self.living_mut().anger_at_player();
         }
+        self.startle(world);
         let hit = self.hurt_mob(by, amount, world);
         // EntityMob.attackEntityFrom: never its own rider or mount.
         let (rider, mount) = (self.rider, self.riding.map(Target::Entity));
@@ -56,6 +58,7 @@ impl Entity {
         world: &mut impl Surroundings,
     ) -> bool {
         self.living_mut().flags &= !1;
+        self.startle(world);
         let who = by.and_then(|b| b.who);
         if by.is_some() && who != Some(Target::Player) {
             amount = (amount + 1) / 2;
@@ -130,20 +133,27 @@ impl Entity {
             return false;
         }
         l.limb_amount = 1.5;
+        // EntityLiving.attackEntityFrom of Beta 1.8: the player's hit, or a tame wolf's.
+        let players = (by.and_then(|b| b.who)).is_some_and(|who| world.by_the_player(who));
         let fresh = if l.hearts as f32 > 10. {
             if amount <= l.last_damage {
                 return false;
             }
-            l.health -= amount - l.last_damage;
+            let through = l.blocked(amount - l.last_damage);
+            l.health -= l.resisted(through);
             l.last_damage = amount;
             false
         } else {
             l.last_damage = amount;
             l.hearts = 20;
-            l.health -= amount;
+            let through = l.blocked(amount);
+            l.health -= l.resisted(through);
             l.hurt_time = 10;
             true
         };
+        if players {
+            l.hit_by_player = 60;
+        }
         if fresh {
             if let Some(attacker) = from {
                 let (mut dx, mut dz) = (attacker.x - position.x, attacker.z - position.z);
@@ -170,12 +180,17 @@ impl Entity {
         if l.health <= 0 {
             // The pitch is drawn even for a mob with no sound.
             if fresh {
-                let pitch = (l.rand.float() - l.rand.float()) * 0.2 + 1.;
+                let pitch = (l.rand.float() - l.rand.float()) * 0.2 + l.voice();
                 if let Some(sound) = species.death_sound() {
-                    say(world, sound, species.volume(), pitch, position);
+                    say(world, sound, l.volume(), pitch, position);
                 }
             }
-            self.drop_loot(world);
+            let looting = if by.and_then(|b| b.who) == Some(Target::Player) {
+                world.looting()
+            } else {
+                0
+            };
+            self.drop_loot(world, looting);
             // EntityCreeper.onDeath: shot by a skeleton, it leaves a record.
             let killer = by
                 .and_then(|b| b.who)
@@ -187,21 +202,54 @@ impl Entity {
                     id: 2256 + l.rand.int(2) as u16,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 world.drop_item(position, record);
             }
         } else if fresh {
             let l = self.living_mut();
-            let pitch = (l.rand.float() - l.rand.float()) * 0.2 + 1.;
+            let pitch = (l.rand.float() - l.rand.float()) * 0.2 + l.voice();
             if let Some(sound) = species.hurt_sound() {
-                say(world, sound, species.volume(), pitch, position);
+                say(world, sound, l.volume(), pitch, position);
             }
         }
         true
     }
 
+    /// EntityLiving.func_36001_a of Release 1.0 and its kinds': what a mob is worth.
+    pub(super) fn leave_experience(&mut self, world: &mut impl Surroundings) {
+        // Nor are the young worth any (EntityLiving.onDeathUpdate).
+        if !world.rules().mechanics.experience || self.living().expect("a mob").young() {
+            return;
+        }
+        let position = self.position;
+        let l = self.living_mut();
+        // By EntityList's names, so that a kind that comes later is told from the rest.
+        let amount = match l.species.name() {
+            // EntitySlime.setSlimeSize: as much as it is big.
+            "Slime" | "LavaSlime" => i32::from(l.flags),
+            "Blaze" => 10,
+            "Ghast" => 5,
+            // EntityDragon leaves its own, and these are no EntityAnimal.
+            "EnderDragon" | "SnowMan" | "Villager" => 0,
+            _ if l.species.hostile() => 5,
+            // EntityAnimal and EntityWaterMob: 1 to 3.
+            _ => 1 + world.world_rand(3) as i32,
+        };
+        world.drop_experience(position, amount);
+    }
+
     /// EntityLiving.dropFewItems: up to two of its drop, or the sheep's wool if it has any.
-    fn drop_loot(&mut self, world: &mut impl Surroundings) {
+    /// `looting` is the level of that enchantment on the killer's sword: up to one more of
+    /// each a level, as Release 1.0's have it. The young leave nothing.
+    fn drop_loot(&mut self, world: &mut impl Surroundings, looting: u8) {
+        let looting = u32::from(looting);
+        if self.living().expect("a mob").young()
+            || self.monster_loot(looting, world)
+            || self.late_loot(looting, world)
+        {
+            return;
+        }
         let fire = self.fire;
         let position = self.position;
         let l = self.living_mut();
@@ -212,6 +260,7 @@ impl Entity {
                         id: block::WOOL.into(),
                         count: 1,
                         damage: (l.flags & 15).into(),
+                        enchants: Default::default(),
                     };
                     world.drop_item(position, wool);
                 }
@@ -228,11 +277,12 @@ impl Entity {
             // EntityWolf.getDropItemId is -1: nothing, and no roll.
             Species::Wolf => return,
             Species::Squid => {
-                for _ in 0..l.rand.int(3) + 1 {
+                for _ in 0..l.rand.int(3 + looting) + 1 {
                     let ink = ItemStack {
                         id: 351,
                         count: 1,
                         damage: 0,
+                        enchants: Default::default(),
                     };
                     world.drop_item(position, ink);
                 }
@@ -241,14 +291,19 @@ impl Entity {
             Species::Spider => 287,
             Species::Creeper | Species::Ghast => 289,
             Species::PigZombie => 320,
+            // `late_loot` has seen to these.
+            Species::Enderman | Species::Silverfish | Species::CaveSpider => return,
+            Species::Mooshroom | Species::SnowGolem | Species::Villager => return,
+            Species::Blaze | Species::MagmaCube => return,
             // EntitySkeleton.dropFewItems: up to two arrows, then up to two bones.
             Species::Skeleton => {
                 for item in [262, 352] {
-                    for _ in 0..l.rand.int(3) {
+                    for _ in 0..l.rand.int(3 + looting) {
                         let stack = ItemStack {
                             id: item,
                             count: 1,
                             damage: 0,
+                            enchants: Default::default(),
                         };
                         world.drop_item(position, stack);
                     }
@@ -256,11 +311,16 @@ impl Entity {
                 return;
             }
         };
-        for _ in 0..l.rand.int(3) {
+        let mut count = l.rand.int(3);
+        if looting > 0 {
+            count += l.rand.int(looting + 1);
+        }
+        for _ in 0..count {
             let stack = ItemStack {
                 id: item,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             };
             world.drop_item(position, stack);
         }

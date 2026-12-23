@@ -155,6 +155,8 @@ pub struct Terrain {
     /// Singleplayer's spawners, as their tile entities have them. A spawner block with none
     /// here (every one in multiplayer) is drawn as Beta's client assumes: a pig.
     pub spawners: BTreeMap<(i32, i32, i32), crate::spawners::Caged>,
+    /// The books over the enchantment tables about a singleplayer world's player.
+    pub books: BTreeMap<(i32, i32, i32), crate::enchanting_table::Book>,
     signs: BTreeMap<ChunkPos, BTreeMap<SignPos, [String; 4]>>,
     pub sign_revisions: BTreeMap<ChunkPos, u64>,
     pub(crate) sign_revision: u64,
@@ -169,6 +171,7 @@ impl Terrain {
         Self {
             pistons: BTreeMap::new(),
             spawners: BTreeMap::new(),
+            books: BTreeMap::new(),
             signs: BTreeMap::new(),
             sign_revisions: BTreeMap::new(),
             sign_revision: 0,
@@ -218,6 +221,7 @@ impl Terrain {
         Self {
             pistons: BTreeMap::new(),
             spawners: BTreeMap::new(),
+            books: BTreeMap::new(),
             signs: BTreeMap::new(),
             sign_revisions: BTreeMap::new(),
             sign_revision: 0,
@@ -261,6 +265,18 @@ impl Terrain {
         )
     }
 
+    /// What a player points at of the block at a place: `shapes::selection`, and of a block
+    /// that joins what is beside it all it reaches.
+    pub fn selection(&self, pos: IVec3) -> Option<crate::geometry::BoundingBox> {
+        let (id, meta) = self.block_state(pos);
+        if crate::late_shapes::joining(id) {
+            let joins = crate::late_shapes::joins(self, pos, id);
+            let bounds = crate::late_shapes::bounds(id, meta, joins);
+            return Some(bounds.offset(pos.as_dvec3()));
+        }
+        crate::shapes::selection(pos, id, meta)
+    }
+
     pub fn collision(&self, pos: IVec3) -> impl Iterator<Item = crate::geometry::BoundingBox> {
         let looked = self.look(pos).map(|look| {
             if look.solid {
@@ -288,7 +304,9 @@ impl Terrain {
             (id, meta) = (m.block, m.metadata);
         }
         let shaped = looked.is_none().then(|| {
-            crate::shapes::collision(pos, id, meta).map(move |bounds| bounds.offset(offset))
+            let joins = crate::late_shapes::joins(self, pos, id);
+            crate::shapes::joined_collision(pos, id, meta, joins)
+                .map(move |bounds| bounds.offset(offset))
         });
         looked
             .into_iter()

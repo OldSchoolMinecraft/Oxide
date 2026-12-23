@@ -128,7 +128,7 @@ fn set_saved(level: &mut impl Level, kind: Kind, p: IVec3, light: u8) {
 /// one of the last five boxes of the same kind can take it.
 pub fn schedule(level: &mut impl Level, kind: Kind, min: IVec3, max: IVec3) {
     // World.scheduleLightingUpdate_do: no sky light in the Nether.
-    if kind == Kind::Sky && level.hell() {
+    if kind == Kind::Sky && level.no_sky() {
         return;
     }
     // Java's integer division truncates toward zero, as Rust's does.
@@ -293,7 +293,7 @@ fn neighbour(level: &mut impl Level, kind: Kind, p: IVec3, mut light: u8) {
 /// queue the part whose light is now stale.
 pub fn relight(level: &mut impl Level, p: IVec3, old: i32) {
     // Chunk.setBlockIDWithMetadata leaves the sky alone in the Nether.
-    if level.hell() {
+    if level.no_sky() {
         return;
     }
     let column = |y| IVec3::new(p.x, y, p.z);
@@ -381,7 +381,7 @@ pub fn block_changed(level: &mut impl Level, p: IVec3, id: u8, old: i32) {
 /// loaded first.
 pub fn added(level: &mut impl Level, (cx, cz): ChunkKey) {
     // ChunkProviderHell never generates a sky light map.
-    if level.hell() || !level.loaded((cx, cz)) {
+    if level.no_sky() || !level.loaded((cx, cz)) {
         return;
     }
     let origin = IVec3::new(cx * 16, 0, cz * 16);

@@ -92,6 +92,7 @@ fn registry() -> &'static Registry {
                 id: out["id"].as_u64().unwrap() as u16,
                 count: out["count"].as_u64().unwrap() as u8,
                 damage: out["damage"].as_u64().unwrap() as u16,
+                enchants: Default::default(),
             };
             r.smelting.insert(input, output);
             r.smelting_list.push((input, output));
@@ -144,6 +145,31 @@ pub fn set_food_stacking(stacks: bool) {
     FOOD_STACKS.store(stacks, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether armour and bows wear as Release 1.0's do, in the singleplayer world that is open
+/// (`mechanics.durability`). Never on a server. Each test has its own, on its own thread:
+/// others beside it ask what Beta 1.7.3's armour lasts.
+#[cfg(not(test))]
+static LATE_WEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static LATE_WEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set as a singleplayer world opens, by its rules, and unset when there is none.
+pub fn set_late_wear(late: bool) {
+    #[cfg(not(test))]
+    LATE_WEAR.store(late, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    LATE_WEAR.set(late);
+}
+
+pub fn late_wear() -> bool {
+    #[cfg(not(test))]
+    return LATE_WEAR.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    return LATE_WEAR.get();
+}
+
 pub fn max_stack(id: u16) -> u8 {
     // Item.maxStackSize of Beta 1.8, which ItemFood leaves at 64; ItemSoup keeps its 1.
     if matches!(id, 260 | 297 | 319 | 320 | 322 | 349 | 350 | 357)
@@ -156,6 +182,11 @@ pub fn max_stack(id: u16) -> u8 {
         .unwrap_or(64)
 }
 pub fn max_damage(id: u16) -> u16 {
+    if late_wear()
+        && let Some(uses) = crate::late::durability(id)
+    {
+        return uses;
+    }
     (registry().max_damage.get(&id).copied())
         .or_else(|| crate::content::item(id).map(|item| item.max_damage))
         .unwrap_or(0)
@@ -168,6 +199,11 @@ pub fn harvest(tool: u16, id: u8) -> bool {
     block(id).is_some_and(|b| b.harvest_by_hand || tool_on(tool, id).is_some_and(|t| t.1))
 }
 pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
+    strength_with(tool, id, in_water, on_ground, 0.)
+}
+/// `strength`, with what efficiency adds to a tool that can harvest the block
+/// (`enchanting::efficiency`).
+pub fn strength_with(tool: u16, id: u8, in_water: bool, on_ground: bool, more: f32) -> f32 {
     let Some(b) = block(id) else {
         return 0.;
     };
@@ -177,7 +213,7 @@ pub fn strength(tool: u16, id: u8, in_water: bool, on_ground: bool) -> f32 {
     if !harvest(tool, id) {
         return 1. / b.hardness / 100.;
     }
-    let mut speed = tool_on(tool, id).map_or(1., |t| t.0);
+    let mut speed = tool_on(tool, id).map_or(1., |t| t.0) + more;
     if in_water {
         speed /= 5.;
     }

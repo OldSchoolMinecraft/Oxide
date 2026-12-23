@@ -2,11 +2,13 @@
 use crate::{
     block::*,
     inventory::ItemStack,
+    local_world::late_blocks,
     registry, shapes,
     targeting::{BlockHit, delta},
     terrain::Terrain,
 };
 use glam::{DVec3, IVec3};
+mod late;
 #[derive(Debug, PartialEq)]
 pub struct Placement {
     pub blocks: Vec<(IVec3, u8, u8)>,
@@ -30,10 +32,14 @@ pub fn activated(id: u8) -> bool {
             | REPEATER
             | REPEATER_LIT
             | TRAPDOOR
-    )
+    ) || late::activated(id)
+        || late_blocks::activated(id)
 }
 pub fn activates(state: (u8, u8)) -> bool {
     activated(state.0) && (state.0 != JUKEBOX || state.1 > 0)
+        || crate::late::is(state.0, crate::late::ENCHANTMENT_TABLE)
+        || crate::late::is(state.0, crate::late::BREWING_STAND)
+        || crate::late::is(state.0, crate::late::CAULDRON)
 }
 pub fn item_use_swings(terrain: &Terrain, hit: BlockHit, held: Option<ItemStack>) -> bool {
     let Some(stack) = held.filter(|s| s.count > 0) else {
@@ -49,7 +55,11 @@ pub fn item_use_swings(terrain: &Terrain, hit: BlockHit, held: Option<ItemStack>
         }
         321 => hit.face >= 2,
         328 | 342 | 343 => matches!(hit.state.0, RAIL | POWERED_RAIL | DETECTOR_RAIL),
-        351 => stack.damage == 15 && matches!(hit.state.0, SAPLING | WHEAT | GRASS),
+        351 => {
+            stack.damage == 15
+                && (matches!(hit.state.0, SAPLING | WHEAT | GRASS)
+                    || late_blocks::fertile(hit.state.0))
+        }
         2256..=2266 => hit.state.0 == JUKEBOX && hit.state.1 == 0,
         _ => false,
     }
@@ -65,7 +75,7 @@ fn holds(t: &Terrain, id: u8, p: IVec3, side: u8) -> bool {
     normal(t, q)
         || side == 1
             && (matches!(id, TORCH | REDSTONE_TORCH_LIT) || crate::content::torch(id))
-            && t.block(q) == FENCE
+            && crate::block_update::fence(t.block(q))
 }
 fn solid(t: &Terrain, p: IVec3) -> bool {
     registry::block(t.block(p)).is_some_and(|b| b.solid)
@@ -74,7 +84,7 @@ fn replaceable(t: &Terrain, p: IVec3) -> bool {
     matches!(
         t.block(p),
         AIR | WATER_MOVING | WATER_STILL | LAVA_MOVING | LAVA_STILL | FIRE
-    )
+    ) || late::replaceable(t.block(p))
 }
 pub fn block_item(id: u16) -> Option<u8> {
     match id {
@@ -106,7 +116,8 @@ pub fn plan(
     }
     let mut id = block_item(stack.id)?;
     let f = if hit.state.0 == SNOW { 0 } else { hit.face };
-    let mut p = if hit.state.0 == SNOW {
+    // ItemBlock of Beta 1.8: a vine gives way to what is put on it.
+    let mut p = if hit.state.0 == SNOW || late::replaceable(hit.state.0) {
         hit.pos
     } else {
         hit.pos + delta(f)
@@ -117,10 +128,19 @@ pub fn plan(
         }
         p = hit.pos + IVec3::Y;
     }
+    let planted = late_blocks::planted_in(stack.id);
+    if let Some(soil) = planted {
+        if hit.face != 1 || hit.state.0 != soil {
+            return None;
+        }
+        p = hit.pos + IVec3::Y;
+    }
     let q = ((yaw * 4. / 360. + 0.5).floor() as i32 & 3) as u8;
     let mut m = match id {
         WOOL => stack.damage as u8 & 15,
         LOG | SAPLING => stack.damage as u8 & 3,
+        // Release 1.0's slabs of brick (4) and of stone brick (5).
+        SLAB if crate::late::known() => stack.damage as u8 & 7,
         SLAB => stack.damage as u8 & 3,
         _ => match (crate::content::kind(id), crate::content::item(stack.id)) {
             (_, Some(item)) => item.places.map_or(0, |(_, metadata)| metadata),
@@ -139,7 +159,9 @@ pub fn plan(
         return None;
     }
     // ItemRedstone and ItemSeeds place only into air (dust also over a clicked snow layer).
-    if (id == REDSTONE && hit.state.0 != SNOW || id == WHEAT) && t.block(p) != AIR {
+    if (id == REDSTONE && hit.state.0 != SNOW || id == WHEAT || planted.is_some())
+        && t.block(p) != AIR
+    {
         return None;
     }
     let below = p - IVec3::Y;
@@ -189,11 +211,13 @@ pub fn plan(
             [5, 4, 3, 2, 1].iter().any(|&side| holds(t, id, p, side))
         }
         // A mod's block that must stand on something.
-        _ => crate::content::kind(id).is_none_or(|kind| {
-            kind.stands_on.is_empty() || kind.stands_on.contains(&t.block(below))
+        _ => late::held(t, id, stack.id, hit, p, f).unwrap_or_else(|| {
+            crate::content::kind(id).is_none_or(|kind| {
+                kind.stands_on.is_empty() || kind.stands_on.contains(&t.block(below))
+            })
         }),
     };
-    if !support {
+    if !support || !late_blocks::may_place(t, p, id, f) {
         return None;
     }
     match id {
@@ -275,7 +299,7 @@ pub fn plan(
                 [2, 5, 3, 4][q as usize]
             };
         }
-        _ => {}
+        _ => m = late::facing(id, f, q).unwrap_or(m),
     }
     let mut blocks = vec![(p, id, m)];
     if id == BED {

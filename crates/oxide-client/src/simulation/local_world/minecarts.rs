@@ -142,6 +142,7 @@ impl LocalWorld {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         };
         self.new_item(cart.position, drop(328), None, 10);
         match cart_type(cart) {

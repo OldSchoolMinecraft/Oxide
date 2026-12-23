@@ -8,6 +8,7 @@ use crate::{
     generation::Biome,
     geometry::BoundingBox,
     inventory::ItemStack,
+    late_growth,
     light_queue::{self, column_height},
     nbt::Tag,
     registry,
@@ -26,6 +27,13 @@ pub trait Level {
     fn hell(&self) -> bool {
         false
     }
+    /// WorldProvider.hasNoSky: no light comes from above. The Nether, and the End.
+    fn no_sky(&self) -> bool {
+        self.hell()
+    }
+    /// World.entityJoinedWorld for what the End is made with (`worldgen::end`). Only native
+    /// singleplayer has entities.
+    fn spawn_end(&mut self, _what: crate::end::Made, _at: DVec3, _yaw: f32) {}
     /// ChunkProvider.provideChunk. A chunk that isn't loaded is generated while the spawn area
     /// is prepared (initWorld, and the decoration tests), and reads as empty during play.
     fn chunk(&mut self, key: ChunkKey) -> &Chunk;
@@ -100,6 +108,8 @@ pub trait Level {
         _fleece: u8,
     ) {
     }
+    /// World.entityJoinedWorld for the snow golem of a pumpkin that was at `p`, and its snow.
+    fn raise_golem(&mut self, _p: IVec3) {}
     /// BlockContainer.onBlockAdded: a new, empty container tile entity. Dungeon chests
     /// replace theirs through `add_tile_entity`.
     fn new_tile_entity(&mut self, _p: IVec3, _id: u8) {}
@@ -134,6 +144,8 @@ pub trait Level {
     /// A dispenser's EntityArrow (which the player can pick up), EntityEgg or EntitySnowball
     /// for `item`, at `at`.
     fn fire(&mut self, _at: DVec3, _heading: DVec3, _item: u16) {}
+    /// A dispenser's EntityPotion, of Release 1.0.
+    fn fire_potion(&mut self, _at: DVec3, _heading: DVec3, _damage: u16) {}
     /// World.getBlockTileEntity for a TileEntityPiston.
     fn piston(&mut self, _p: IVec3) -> Option<crate::world_tiles::Piston> {
         None
@@ -299,6 +311,11 @@ pub(crate) fn normal(id: u8) -> bool {
         // A mod's block that gives redstone power is not one, as World.isBlockNormalCube has
         // it from 1.5 on (`!canProvidePower()`), or no wire beside it could take its power.
         && !crate::content::kind(id).is_some_and(|kind| kind.redstone)
+}
+
+/// The fences a torch stands on: Beta's, and Release 1.0's of nether brick.
+pub(crate) fn fence(id: u8) -> bool {
+    id == block::FENCE || crate::late::is(id, crate::late::NETHER_FENCE)
 }
 
 pub(crate) fn key(p: IVec3) -> ChunkKey {
@@ -644,6 +661,8 @@ impl<L: Level> Blocks<'_, L> {
                 self.plate_check(p, id);
             }
             block::DETECTOR_RAIL if self.meta(p) & 8 != 0 => self.detector_check(p),
+            // BlockDragonEgg.updateTick falls as sand does.
+            id if crate::late::is(id, crate::late::DRAGON_EGG) => self.fall(p, id),
             _ => {}
         }
     }
@@ -761,6 +780,18 @@ impl<L: Level> Blocks<'_, L> {
                     self.set_with_meta_notify(below, block::DOUBLE_SLAB, meta);
                 }
             }
+            id if crate::late::is(id, crate::late::DRAGON_EGG) => self.schedule_egg(p),
+            // BlockPumpkin.onBlockAdded, the lit one too: on two blocks of snow, a snow golem.
+            block::PUMPKIN | block::PUMPKIN_LIT
+                if self.level.rules().mobs.late.snow_golem
+                    && self.id(p - IVec3::Y) == block::SNOW_BLOCK
+                    && self.id(p - IVec3::Y * 2) == block::SNOW_BLOCK =>
+            {
+                for down in 0..3 {
+                    self.set_notify(p - IVec3::Y * down, block::AIR);
+                }
+                self.level.raise_golem(p);
+            }
             _ => {}
         }
     }
@@ -801,6 +832,11 @@ impl<L: Level> Blocks<'_, L> {
                 if id == block::JUKEBOX {
                     self.throw_record(p);
                 }
+                self.level.remove_tile_entity(p);
+                return;
+            }
+            // BlockBrewingStand.onBlockRemoval.
+            _ if crate::late::is(id, crate::late::BREWING_STAND) => {
                 self.level.remove_tile_entity(p);
                 return;
             }
@@ -905,6 +941,7 @@ impl<L: Level> Blocks<'_, L> {
                 self.break_off(p);
             }
             block::RAIL | block::POWERED_RAIL => self.rail_changed(p, id, from),
+            id if late_growth::ours(id) => self.late_changed(p, id),
             // A mod's block that has lost what it stood on.
             _ if crate::content::kind(id).is_some() && !self.can_stay(p, id) => {
                 self.break_off(p);
@@ -929,6 +966,10 @@ impl<L: Level> Blocks<'_, L> {
         if id == block::BED && meta & 8 != 0 {
             return;
         }
+        if late_growth::ours(id) {
+            self.late_drops(p, id, meta, chance, 0);
+            return;
+        }
         // A mod's block leaves what the mod said it does.
         if let Some(kind) = crate::content::kind(id) {
             let random = &mut self.world_random;
@@ -948,6 +989,7 @@ impl<L: Level> Blocks<'_, L> {
                         id: item as u16,
                         count: 1,
                         damage: damage_dropped(id, meta),
+                        enchants: Default::default(),
                     };
                     self.drop_stack(p, stack);
                 }
@@ -955,25 +997,98 @@ impl<L: Level> Blocks<'_, L> {
         }
         // BlockCrops: up to three seeds, likelier the older the crop.
         if id == block::WHEAT {
-            for _ in 0..3 {
-                if self.world_random.int(15) <= usize::from(meta) {
-                    let r = &mut self.world_random;
-                    let mut at = || r.float() * 0.7 + (1. - 0.7_f32) * 0.5;
-                    let (x, y, z) = (at(), at(), at());
-                    let at = DVec3::new(
-                        f64::from(p.x as f32 + x),
-                        f64::from(p.y as f32 + y),
-                        f64::from(p.z as f32 + z),
-                    );
-                    let seeds = ItemStack {
-                        id: 295,
-                        count: 1,
-                        damage: 0,
-                    };
-                    self.level.spawn_item(at, seeds, None, 10);
-                }
+            self.drop_seeds(p, meta, 3);
+        }
+    }
+    /// BlockCrops.dropBlockAsItemWithChance's `tries` at a seed.
+    fn drop_seeds(&mut self, p: IVec3, meta: u8, tries: u32) {
+        for _ in 0..tries {
+            if self.world_random.int(15) <= usize::from(meta) {
+                let r = &mut self.world_random;
+                let mut at = || r.float() * 0.7 + (1. - 0.7_f32) * 0.5;
+                let (x, y, z) = (at(), at(), at());
+                let at = DVec3::new(
+                    f64::from(p.x as f32 + x),
+                    f64::from(p.y as f32 + y),
+                    f64::from(p.z as f32 + z),
+                );
+                let seeds = ItemStack {
+                    id: 295,
+                    count: 1,
+                    damage: 0,
+                    enchants: Default::default(),
+                };
+                self.level.spawn_item(at, seeds, None, 10);
             }
         }
+    }
+    /// Block.dropBlockAsItem of Release 1.0 with `fortune` levels of it on the tool (each
+    /// block's func_40198_a). Returns false for a block that leaves what it ever does.
+    pub(crate) fn drop_with_fortune(&mut self, p: IVec3, id: u8, meta: u8, fortune: u32) -> bool {
+        use crate::late;
+        let r = &mut self.world_random;
+        let count = match id {
+            // BlockOre: as many times over, where it leaves other than itself.
+            block::COAL_ORE | block::DIAMOND_ORE | block::LAPIS_ORE => {
+                let times = r.int(fortune + 2).max(1) as i32;
+                quantity_dropped(id, r) * times
+            }
+            block::REDSTONE_ORE | block::REDSTONE_ORE_LIT => {
+                quantity_dropped(id, r) + r.int(fortune + 1) as i32
+            }
+            block::GLOWSTONE => {
+                (quantity_dropped(id, r) + r.int(fortune + 1) as i32).clamp(1, 4)
+            }
+            block::TALL_GRASS => 1 + r.int(fortune * 2 + 1) as i32,
+            // BlockGravel.idDropped: flint one time in 10, 7, 4 and then always.
+            block::GRAVEL => {
+                r.float();
+                let flint = r.int(10_u32.saturating_sub(fortune * 3).max(1)) == 0;
+                self.drop_one(p, if flint { 318 } else { block::GRAVEL.into() }, 0);
+                return true;
+            }
+            block::WHEAT => {
+                r.float();
+                if meta == 7 {
+                    self.drop_one(p, 296, 0);
+                }
+                self.drop_seeds(p, meta, 3 + fortune);
+                return true;
+            }
+            _ if late::is(id, late::MELON_BLOCK) => {
+                let count = (3 + r.int(5) + r.int(fortune + 1)).min(9);
+                for _ in 0..count {
+                    self.world_random.float();
+                    self.drop_one(p, late::MELON, 0);
+                }
+                return true;
+            }
+            _ if late::is(id, late::NETHER_WART) && meta >= 3 => {
+                let count = 2 + r.int(3) + r.int(fortune + 1);
+                for _ in 0..count {
+                    self.drop_one(p, late::NETHER_WART_ITEM, 0);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        for _ in 0..count {
+            self.world_random.float();
+            let item = id_dropped(id, meta, &mut self.world_random);
+            if item > 0 {
+                self.drop_one(p, item as u16, damage_dropped(id, meta));
+            }
+        }
+        true
+    }
+    fn drop_one(&mut self, p: IVec3, id: u16, damage: u16) {
+        let stack = ItemStack {
+            id,
+            count: 1,
+            damage,
+            enchants: Default::default(),
+        };
+        self.drop_stack(p, stack);
     }
     /// Block.dropBlockAsItem_do: somewhere in the middle 70% of the block, picked up after
     /// 10 ticks.
@@ -1001,6 +1116,7 @@ impl<L: Level> Blocks<'_, L> {
             id: record as u16,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         };
         self.level
             .spawn_item(p.as_dvec3() + DVec3::new(x, y, z), stack, None, 10);
@@ -1018,11 +1134,14 @@ impl<L: Level> Blocks<'_, L> {
     /// Whether a block still has what holds it up, as each block's onNeighborBlockChange checks
     /// it (canBlockStay, or canPlaceBlockAt and the side its metadata faces).
     pub(crate) fn can_stay(&mut self, p: IVec3, id: u8) -> bool {
+        if late_growth::ours(id) {
+            return self.late_can_stay(p, id);
+        }
         let below = self.id(p - IVec3::Y);
         if let Some(kind) = crate::content::kind(id) {
             // A mod's torch holds on as BlockTorch does.
             if kind.shape == crate::content::Shape::Torch {
-                let floor = normal(below) || below == block::FENCE;
+                let floor = normal(below) || fence(below);
                 let walls = SIDES.map(|s| self.normal(p + s));
                 return (walls.contains(&true) || floor)
                     && match self.meta(p) {
@@ -1035,7 +1154,7 @@ impl<L: Level> Blocks<'_, L> {
         }
         match id {
             block::TORCH | block::REDSTONE_TORCH | block::REDSTONE_TORCH_LIT => {
-                let floor = normal(below) || below == block::FENCE;
+                let floor = normal(below) || fence(below);
                 let walls = SIDES.map(|s| self.normal(p + s));
                 (walls.contains(&true) || floor)
                     && match self.meta(p) {
@@ -1100,11 +1219,15 @@ impl<L: Level> Blocks<'_, L> {
                 self.normal(p + side)
             }
             block::BROWN_MUSHROOM | block::RED_MUSHROOM => {
-                in_height(p) && self.full_light(p) < 13 && opaque(below)
+                in_height(p)
+                    && (crate::late::is(below, crate::late::MYCELIUM)
+                        || self.full_light(p) < 13 && opaque(below))
             }
             block::SUGAR_CANES => {
                 below == id
-                    || matches!(below, block::GRASS | block::DIRT)
+                    // On sand from Beta 1.8 on, where the land grows them.
+                    || (matches!(below, block::GRASS | block::DIRT)
+                        || below == block::SAND && crate::late::known())
                         && SIDES.iter().any(|&s| water(self.id(p - IVec3::Y + s)))
             }
             block::CACTUS => {

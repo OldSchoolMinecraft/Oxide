@@ -11,7 +11,6 @@
 use super::{ColumnClimate, FACES, Face, Mesh, Vertex, face_material, face_uv, flipped_u};
 use crate::{block, chunk::CHUNK_HEIGHT, terrain::Terrain};
 use glam::{IVec3, Vec3};
-use std::sync::OnceLock;
 
 /// Cubes drawn as six unit faces whose look depends only on the block, its
 /// metadata and the face (grass under snow aside, which `face_material` reads),
@@ -58,10 +57,14 @@ const CANDIDATES: [u8; 37] = [
 
 /// Whether `id` is meshed here rather than block by block.
 pub(super) fn mergeable(id: u8) -> bool {
-    static TABLE: OnceLock<[bool; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| {
+    static TABLE: crate::content::Table<[bool; 256]> = crate::content::Table::new();
+    TABLE.get(|| {
         let mut table = [false; 256];
         for id in CANDIDATES {
+            table[usize::from(id)] = block::material::is_opaque_cube(id);
+        }
+        // The whole cubes of the game's own newer blocks.
+        for id in (block::TRAPDOOR + 1..=255).filter(|&id| crate::late::one(id)) {
             table[usize::from(id)] = block::material::is_opaque_cube(id);
         }
         table

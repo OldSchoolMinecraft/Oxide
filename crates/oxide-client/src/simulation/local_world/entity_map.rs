@@ -29,9 +29,9 @@ pub(super) fn solid(kind: &Kind) -> bool {
             | Kind::Minecart(_)
             | Kind::Falling { .. }
             | Kind::Tnt { .. }
-            | Kind::Fireball { .. }
+            | Kind::Fireball { small: false, .. }
             | Kind::Painting { .. }
-    )
+    ) || matches!(kind, Kind::End(thing) if thing.solid())
 }
 
 /// The cells a box covers across the ground, both ends included.

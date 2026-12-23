@@ -134,7 +134,7 @@ fn sheet_uv(mode: f32, tile: u32, [u, v]: [f32; 2], skin_side: u32) -> Option<(S
                 return None;
             }
             (
-                Sheet::Skin(tile & 31),
+                Sheet::Skin(tile & 31 | tile >> 29 << 5),
                 [
                     (origin[0] + u * size[0]) / 64.,
                     (origin[1] + v * size[1]) / 64.,

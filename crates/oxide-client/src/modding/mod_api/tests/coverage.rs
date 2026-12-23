@@ -70,6 +70,7 @@ fn world() -> HostView {
         id: 50,
         count: 3,
         damage: 0,
+        enchants: Default::default(),
     });
     HostView {
         now: 12.5,

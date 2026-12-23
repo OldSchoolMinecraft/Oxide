@@ -4,6 +4,9 @@ use super::*;
 
 impl App {
     pub(super) fn left_pressed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.win.is_some() {
+            return;
+        }
         if self.gui.screen == gui::Screen::EmoteEditor {
             self.emote_editor_button(false, true);
             return;
@@ -50,10 +53,14 @@ impl App {
             self.emote_wheel_button(true);
         } else if self.captured {
             self.attacking = true;
-            if self.hand.left_click(self.target.is_none()) {
-                self.swing_arm();
+            // Minecraft.runTick of Beta 1.8: a click made while an item is in use is lost.
+            let using = (self.remote.as_ref()).is_some_and(|s| s.using_item().is_some());
+            if !using {
+                if self.hand.left_click(self.target.is_none()) {
+                    self.swing_arm();
+                }
+                self.interaction.press_attack();
             }
-            self.interaction.press_attack();
             if let Err(error) = self.update_interactions() {
                 eprintln!("Attack input failed: {error:#}");
             }
@@ -103,6 +110,7 @@ impl App {
 
     pub(super) fn cursor_moved(&mut self, position: winit::dpi::PhysicalPosition<f64>) {
         self.cursor = [position.x as f32, position.y as f32];
+        self.gui.rules.leave_keys();
         if self.gui.screen == gui::Screen::EmoteEditor {
             self.emote_editor_moved();
             return;
@@ -381,6 +389,13 @@ impl App {
         repeat: bool,
         event_loop: &ActiveEventLoop,
     ) -> bool {
+        // GuiWinGame.keyTyped: nothing but Escape, which has seen enough.
+        if self.win.is_some() {
+            if key == KeyCode::Escape {
+                self.end_win();
+            }
+            return true;
+        }
         // HowManyItems over a container or its viewer: the search box, its keys, then
         // the game's.
         if self.creative_screen_active() {

@@ -41,6 +41,7 @@ fn every_block_and_item_is_covered() {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             },
             0.,
             0.,

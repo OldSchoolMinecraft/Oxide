@@ -308,6 +308,7 @@ fn seus_terrain_renders_chunks() -> Result<()> {
         id: 287,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     for _ in 0..12 {
         hand.advance(0.05, Vec3::ZERO, false, Some(stack));

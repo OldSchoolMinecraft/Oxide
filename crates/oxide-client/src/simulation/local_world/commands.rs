@@ -89,23 +89,38 @@ const CLASSES: &[(&str, i32, Class)] = &[
     ("Chicken", 93, Class::Species(Species::Chicken)),
     ("Squid", 94, Class::Species(Species::Squid)),
     ("Wolf", 95, Class::Species(Species::Wolf)),
+    ("Enderman", 58, Class::Species(Species::Enderman)),
+    ("CaveSpider", 59, Class::Species(Species::CaveSpider)),
+    ("Silverfish", 60, Class::Species(Species::Silverfish)),
+    ("MushroomCow", 96, Class::Species(Species::Mooshroom)),
+    ("SnowMan", 97, Class::Species(Species::SnowGolem)),
+    ("Villager", 120, Class::Species(Species::Villager)),
+    ("Blaze", 61, Class::Species(Species::Blaze)),
+    ("LavaSlime", 62, Class::Species(Species::MagmaCube)),
 ];
+
+/// The classes there are: those of what came after Beta 1.7.3 (`Species::late`) only in a
+/// world that knows it.
+fn classes() -> impl Iterator<Item = &'static (&'static str, i32, Class)> {
+    let known = crate::late::known();
+    (CLASSES.iter()).filter(move |c| known || !matches!(c.2, Class::Species(s) if s.late()))
+}
 
 impl Class {
     /// PlayerHelper.getEntity, ignoring case.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        CLASSES
-            .iter()
+        classes()
             .find(|c| c.0.eq_ignore_ascii_case(name))
             .map(|c| c.2)
     }
     /// EntityList's ID mapping.
     pub(crate) fn by_id(id: i32) -> Option<Self> {
-        CLASSES.iter().find(|c| c.1 == id).map(|c| c.2)
+        classes().find(|c| c.1 == id).map(|c| c.2)
     }
-    /// The mobs spawn can make, with their names and IDs, in ID order.
+    /// The mobs spawn can make, with their names and IDs: Beta's in ID order, then, in a
+    /// world that knows what came after, the later ones.
     pub(crate) fn spawnable() -> impl Iterator<Item = (&'static str, i32, Species)> {
-        CLASSES.iter().filter_map(|&(name, id, class)| match class {
+        classes().filter_map(|&(name, id, class)| match class {
             Class::Species(s) => Some((name, id, s)),
             _ => None,
         })
@@ -131,6 +146,13 @@ impl Class {
             // EntityPigZombie extends EntityZombie.
             Class::Species(Species::Zombie) => {
                 matches!(species, Some(Species::Zombie | Species::PigZombie))
+            }
+            // EntityCaveSpider extends EntitySpider, and EntityMooshroom EntityCow.
+            Class::Species(Species::Spider) => {
+                matches!(species, Some(Species::Spider | Species::CaveSpider))
+            }
+            Class::Species(Species::Cow) => {
+                matches!(species, Some(Species::Cow | Species::Mooshroom))
             }
             Class::Species(s) => species == Some(s),
             Class::Giant => false,
@@ -302,7 +324,12 @@ impl LocalWorld {
                 Npcs::Living => true,
                 Npcs::Animals => matches!(
                     l.species,
-                    Species::Pig | Species::Sheep | Species::Cow | Species::Chicken | Species::Wolf
+                    Species::Pig
+                        | Species::Sheep
+                        | Species::Cow
+                        | Species::Chicken
+                        | Species::Wolf
+                        | Species::Mooshroom
                 ),
                 Npcs::Monsters => l.species.hostile(),
             };
@@ -356,6 +383,7 @@ impl LocalWorld {
                 id: block::TNT.into(),
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             };
             self.new_item(at, tnt, None, 0);
         }
@@ -401,6 +429,9 @@ impl LocalWorld {
     pub(crate) fn biome_name(&self) -> &'static str {
         if self.in_nether() {
             return "Hell";
+        }
+        if self.in_end() {
+            return "Sky";
         }
         let eyes = self.eyes();
         let climate = &self.terrain.lighting.climate;

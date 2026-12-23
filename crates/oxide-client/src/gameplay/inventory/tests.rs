@@ -13,6 +13,7 @@ fn crafting_results_survive_updates() {
                 id: 264,
                 count: 3,
                 damage: 0,
+                enchants: Default::default(),
             });
             let mut slots = vec![None; inv.window.as_ref().unwrap().slots.len()];
             slots[0] = custom;
@@ -20,6 +21,7 @@ fn crafting_results_survive_updates() {
                 id: 17,
                 count: 2,
                 damage: 0,
+                enchants: Default::default(),
             });
             inv.set_items(id, &slots);
             assert_eq!(inv.window.as_ref().unwrap().slots[0], custom);
@@ -33,6 +35,7 @@ fn crafting_results_survive_updates() {
                 id: 266,
                 count: 2,
                 damage: 0,
+                enchants: Default::default(),
             });
             inv.set_slot(id, 0, correction);
             inv.transaction(id, 2, false);
@@ -51,12 +54,14 @@ fn empty_and_closed_results_preserved() {
             id: 17,
             count: 2,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     let custom = Some(ItemStack {
         id: 264,
         count: 3,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.set_slot(0, 0, custom);
     inv.open_player();
@@ -71,6 +76,7 @@ fn empty_and_closed_results_preserved() {
             id: 1,
             count: 8,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     assert_eq!(inv.window.as_ref().unwrap().slots[0], None);
@@ -82,6 +88,7 @@ fn empty_and_closed_results_preserved() {
             id: 17,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     assert_eq!(inv.window.as_ref().unwrap().slots[0].unwrap().id, 5);
@@ -96,6 +103,7 @@ fn bulk_sync_reaches_shared_slots() {
         id: 264,
         count: 3,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.set_items(0, &slots);
     assert_eq!(inv.window.as_ref().unwrap().slots[54], slots[36]);
@@ -114,6 +122,7 @@ fn odd_chests_keep_whole_rows() {
         id: 264,
         count: 3,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.set_items(7, &stacks);
     assert_eq!(inv.hotbar()[0], stacks[63]);
@@ -132,6 +141,7 @@ fn double_click_gathers_stacks() {
                 id: 1,
                 count,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }
@@ -163,6 +173,7 @@ fn double_click_respects_metadata_and_timing() {
                 id: 35,
                 count: first,
                 damage: 14,
+                enchants: Default::default(),
             }),
         );
         inv.set_slot(
@@ -172,6 +183,7 @@ fn double_click_respects_metadata_and_timing() {
                 id: 35,
                 count: 20,
                 damage: 3,
+                enchants: Default::default(),
             }),
         );
         inv.set_slot(
@@ -181,6 +193,7 @@ fn double_click_respects_metadata_and_timing() {
                 id: 35,
                 count: 3,
                 damage: 14,
+                enchants: Default::default(),
             }),
         );
         inv.pointer_down_at(9, 0, false, now);
@@ -199,6 +212,7 @@ fn java_stack(value: &serde_json::Value) -> Option<ItemStack> {
         id: v[0].as_u64().unwrap() as u16,
         count: v[1].as_u64().unwrap() as u8,
         damage: v[2].as_u64().unwrap() as u16,
+        enchants: Default::default(),
     })
 }
 #[test]
@@ -230,6 +244,7 @@ fn predicted_clicks_match_java() {
                         id: 1,
                         count: 64,
                         damage: 0,
+                        enchants: Default::default(),
                     }),
                 );
             }
@@ -262,6 +277,7 @@ fn predicted_clicks_match_java() {
                     id: item_id as u16,
                     count: packet[10],
                     damage: u16::from_be_bytes([packet[11], packet[12]]),
+                    enchants: Default::default(),
                 });
                 assert_eq!(
                     result,
@@ -283,6 +299,7 @@ fn pipelined_rejection_restores_dependents() {
         id: 1,
         count: 8,
         damage: 0,
+        enchants: Default::default(),
     });
     for slot in 9..12 {
         inv.click(slot, 1, false).unwrap();
@@ -318,7 +335,8 @@ fn furnace_slots_match_java() {
                 Some(ItemStack {
                     id,
                     count: 1,
-                    damage: 0
+                    damage: 0,
+                    enchants: Default::default(),
                 })
             ),
             sample[2].as_bool().unwrap()
@@ -335,6 +353,7 @@ fn furnace_slots_match_java() {
                 id: 264,
                 count: 5,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
         assert!(inv.click(slot, 0, true).is_some());
@@ -358,6 +377,7 @@ fn pickup_pop_follows_count_increases() {
         id: 1,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     inv.set_slot_at(0, 36, Some(stack), now);
     assert_eq!(inv.pickup_remaining(0, now), 5.);
@@ -388,6 +408,7 @@ fn rapid_clicks_predict_without_acks() {
         id: 1,
         count: 9,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.open_player();
     inv.pointer_down(36, 1, false);
@@ -410,6 +431,7 @@ fn right_drag_places_one_per_slot() {
         id: 1,
         count: 11,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.pointer_down(9, 0, false);
     inv.pointer_move(10);
@@ -427,6 +449,7 @@ fn right_drag_places_one_per_slot() {
         id: 1,
         count: 2,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.pointer_down(12, 1, false);
     inv.pointer_move(13);
@@ -447,6 +470,7 @@ fn drag_limits_cancel_placements() {
         id: 1,
         count: 8,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.set_slot(
         0,
@@ -455,6 +479,7 @@ fn drag_limits_cancel_placements() {
             id: 1,
             count: 63,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     inv.pointer_down(9, 1, false);
@@ -479,6 +504,7 @@ fn crafting_and_armor_keep_vanilla_slots() {
         id: 17,
         count: 2,
         damage: 2,
+        enchants: Default::default(),
     });
     inv.open_player();
     inv.click(36, 0, false).unwrap();
@@ -490,7 +516,8 @@ fn crafting_and_armor_keep_vanilla_slots() {
         Some(ItemStack {
             id: 5,
             count: 4,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
     );
     inv.click(36, 0, false).unwrap();
@@ -502,7 +529,8 @@ fn crafting_and_armor_keep_vanilla_slots() {
         Some(ItemStack {
             id: 5,
             count: 4,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
     );
     assert_eq!(inv.window.as_ref().unwrap().slots[1], None);
@@ -519,6 +547,7 @@ fn crafting_and_armor_keep_vanilla_slots() {
             id: 310,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     inv.click(38, 0, false).unwrap();
@@ -540,6 +569,7 @@ fn accepted_commits_rejected_restores() {
         id: 1,
         count: 32,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.set_slot(7, 27, stone);
     let packet = inv.click(27, 0, false).unwrap();
@@ -559,6 +589,7 @@ fn accepted_commits_rejected_restores() {
         id: 264,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.set_slot(7, 1, corrected);
     inv.set_slot(255, -1, None);
@@ -578,6 +609,7 @@ fn shift_click_respects_limits() {
             id: 1,
             count: 50,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     inv.set_slot(
@@ -587,6 +619,7 @@ fn shift_click_respects_limits() {
             id: 1,
             count: 60,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     inv.click(27, 0, true).unwrap();
@@ -603,6 +636,7 @@ fn window_selection_and_cursor_separate() {
         id: 264,
         count: 32,
         damage: 0,
+        enchants: Default::default(),
     });
     inventory.set_slot(0, 36, stack);
     inventory.set_slot(1, 36, None);
@@ -629,6 +663,7 @@ fn armor_icons_follow_wear() {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }
@@ -655,6 +690,7 @@ fn shift_click_crafting_grid_fills_from_start() {
             id: 4,
             count: 5,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     assert!(inv.click(1, 0, true).is_some());
@@ -676,6 +712,7 @@ fn alpha_clicks_and_durability() {
             id: 17,
             count: 1,
             damage,
+            enchants: Default::default(),
         })
     };
     inv.set_slot(0, 9, log(0));
@@ -709,6 +746,7 @@ fn stack(id: u16, count: u8) -> Option<ItemStack> {
         id,
         count,
         damage: 0,
+        enchants: Default::default(),
     })
 }
 /// Sends everything queued, accepting each click; the slots and shift flags sent.

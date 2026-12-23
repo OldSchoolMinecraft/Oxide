@@ -941,6 +941,7 @@ impl Stats {
                     id: rows[row].id,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 },
                 x + 42.,
                 y + 2.,
@@ -962,6 +963,7 @@ impl Stats {
                     id: rows[row].id,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 label(b, crate::item_names::name(stack).unwrap_or_default(), mouse);
             }
@@ -1175,6 +1177,7 @@ impl Map {
                     id: icon,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 },
                 x + 3.,
                 y + 3.,

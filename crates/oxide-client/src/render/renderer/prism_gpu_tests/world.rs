@@ -2661,6 +2661,7 @@ fn seus_hand_uses_pack_program() -> Result<()> {
         id: 280,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     for _ in 0..16 {
         holding.advance(0.05, Vec3::ZERO, false, Some(stick));
@@ -2671,6 +2672,7 @@ fn seus_hand_uses_pack_program() -> Result<()> {
         id: u16::from(crate::block::GRASS),
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     for _ in 0..16 {
         holding_grass.advance(0.05, Vec3::ZERO, false, Some(grass));

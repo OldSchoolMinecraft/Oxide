@@ -5,8 +5,57 @@
 //! blocks by that version's ids, and every block it writes, every item it puts in a chest and
 //! every mob it gives a spawner goes through here, the one table. Metadata that turns with a
 //! piece (stairs, doors, rails, torches, ladders) is turned before it gets here.
+//!
+//! A world whose rules build structures of their own blocks (`WorldGen::own_blocks`) has them all
+//! (`world::late`), and nothing is swapped: `Swap` is asked, and answers by the world's rules.
 
 use crate::block;
+
+/// What a world of these rules writes for what Beta 1.7.3 lacks.
+#[derive(Clone, Copy)]
+pub(crate) struct Swap {
+    /// The world has the things themselves.
+    pub(crate) own: bool,
+    /// The world has the End, whose portal frames are always themselves.
+    end: bool,
+}
+
+impl Swap {
+    pub(crate) fn of(rules: &crate::rules::WorldGen) -> Self {
+        Self {
+            own: rules.own_blocks,
+            end: rules.end,
+        }
+    }
+
+    pub(crate) fn block(self, id: u8, meta: u8) -> (u8, u8) {
+        if self.own {
+            (id, meta)
+        } else {
+            block_for(id, meta, self.end)
+        }
+    }
+
+    pub(crate) fn item(self, id: i32, damage: i32) -> Option<(i16, i16)> {
+        if self.own {
+            return Some((id as i16, damage as i16));
+        }
+        item(id, damage)
+    }
+
+    /// The mob a spawner is of. With the structures' own blocks it is Java's name for it whether
+    /// or not the world's rules have that mob: those may be changed in a world that exists, and
+    /// what a spawner is of is written once. One whose mob the rules leave out makes the one Beta
+    /// has in its place (`LocalWorld::caged_mob`).
+    pub(crate) fn spawner_mob(self, name: &str) -> &'static str {
+        match name {
+            "CaveSpider" if self.own => "CaveSpider",
+            "Silverfish" if self.own => "Silverfish",
+            "Blaze" if self.own => "Blaze",
+            _ => spawner_mob(name),
+        }
+    }
+}
 
 /// Nothing is written for a block that comes out as this: `block` gives it for what has no
 /// stand-in, and a caller leaves the place as it was.
@@ -44,6 +93,15 @@ pub(crate) fn block(id: u8, meta: u8) -> (u8, u8) {
     }
 }
 
+/// `block`, but for the frames of the End's portal in a world that has the End: they are its
+/// only way in, so they are themselves whatever the rest of the stronghold is built of.
+pub(crate) fn block_for(id: u8, meta: u8, end: bool) -> (u8, u8) {
+    if end && id == crate::late::END_PORTAL_FRAME {
+        return (id, meta);
+    }
+    block(id, meta)
+}
+
 /// The item to put in a chest for a Beta 1.9 pre6 item and its damage, or `None` for one
 /// Oxide lacks, which is dropped from the loot.
 pub(crate) fn item(id: i32, damage: i32) -> Option<(i16, i16)> {
@@ -57,6 +115,17 @@ pub(crate) fn item(id: i32, damage: i32) -> Option<(i16, i16)> {
         _ => false,
     };
     known.then_some((id as i16, damage as i16))
+}
+
+/// The mob a spawner makes in a world that has some of the mobs these stand in for: such a
+/// one is itself.
+pub(crate) fn spawner_mob_among(name: &str, late: &crate::rules::LateMobs) -> &'static str {
+    match name {
+        "CaveSpider" if late.cave_spider => "CaveSpider",
+        "Silverfish" if late.silverfish => "Silverfish",
+        "Enderman" if late.enderman => "Enderman",
+        _ => spawner_mob(name),
+    }
 }
 
 /// The mob a spawner makes, for the name Beta 1.9 pre6 gives it.

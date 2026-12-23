@@ -27,6 +27,7 @@ fn grass_icons_share_side_overlay() {
             id: 2,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         },
         0.,
         0.,
@@ -140,6 +141,7 @@ fn block_icons_use_gui_lighting() {
         id: 1,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     b.item(stone, 0., 0.);
     let mut shades: Vec<_> = b
@@ -179,6 +181,7 @@ fn special_icons_use_flat_sprites() {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             },
             0.,
             0.,
@@ -201,6 +204,7 @@ fn inventory_player_draws_armour() {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
     }
     let pose = crate::entity_mesh::PortraitPose::from_cursor(-30., 10.);
@@ -375,7 +379,8 @@ fn health_and_hotbar_layout() {
         item_tile(ItemStack {
             id: 257,
             count: 1,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         }),
         Some(98)
     );
@@ -383,7 +388,8 @@ fn health_and_hotbar_layout() {
         item_tile(ItemStack {
             id: 351,
             count: 1,
-            damage: 15
+            damage: 15,
+            enchants: Default::default(),
         }),
         Some(191)
     );
@@ -392,7 +398,8 @@ fn health_and_hotbar_layout() {
         item_tile(ItemStack {
             id: 263,
             count: 1,
-            damage: 1
+            damage: 1,
+            enchants: Default::default(),
         }),
         Some(7)
     );
@@ -425,6 +432,7 @@ fn item_name_is_drawn_in_the_tooltip_style_chosen() {
         id: 1,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     inv.open_player();
     let window = inv.window.as_ref().unwrap();
@@ -545,6 +553,7 @@ fn a_mods_item_is_drawn_from_the_sheet_or_the_terrain_atlas() {
         id,
         count: 1,
         damage,
+        enchants: Default::default(),
     };
     assert_eq!(item_tile(stack(5000, 0)), Some(12));
     assert_eq!(item_picture(stack(5000, 0)), Some((12, false)));
@@ -554,4 +563,71 @@ fn a_mods_item_is_drawn_from_the_sheet_or_the_terrain_atlas() {
     assert_eq!(item_picture(stack(5001, 0)), Some((300, true)));
     assert_eq!(item_picture(stack(257, 0)), Some((98, false)));
     assert_eq!(item_picture(stack(1, 0)), Some((1, true)));
+}
+
+/// GuiIngame.renderGameOverlay of Release 1.0: the food shakes only with no saturation left,
+/// one tick in three for each point of it and one more, and the hearts from two down.
+#[test]
+fn late_hunger_shakes_as_release_1_0_shakes_it() {
+    let still = ([0; 10], [1; 10]);
+    for tick in 0..200 {
+        assert_eq!(shakes(tick, 20, (20, 5.)), still);
+        assert_eq!(shakes(tick, 5, (3, 0.1)), still);
+        let (hearts, food) = shakes(tick, 20, (3, 0.));
+        assert_eq!(hearts, [0; 10]);
+        assert!(tick % 10 == 0 || food == [1; 10], "tick {tick}");
+        assert!(food.iter().all(|down| *down < 3));
+    }
+    let moved = |level| (0..610).filter(move |t| shakes(*t, 20, (level, 0.)).1 != [1; 10]);
+    assert_eq!(moved(3).count(), 61);
+    assert!(moved(0).count() > 600);
+    // One random for both, the hearts' ten first.
+    let mut random = crate::biome::JavaRandom::new(i64::from(30_i32.wrapping_mul(312871)));
+    let hearts: [u32; 10] = std::array::from_fn(|_| random.int(2) as u32);
+    let food: [u32; 10] = std::array::from_fn(|_| random.int(3) as u32);
+    assert_eq!(shakes(30, 4, (3, 0.)), (hearts, food));
+}
+
+/// With a food bar the armour stands over the hearts and the air over the food; without one
+/// both are where Beta 1.7.3 has them.
+#[test]
+fn late_bars_make_room_for_the_food() {
+    let mut inventory = Inventory::default();
+    inventory.slots[6] = Some(ItemStack {
+        id: 307,
+        count: 1,
+        damage: 0,
+        enchants: Default::default(),
+    });
+    // Where the icons drawn from `row` of icons.png are, in GUI pixels from the hotbar's left
+    // and up from the bottom.
+    let places = |food, row: f32| -> Vec<(i32, i32)> {
+        let mut hud = Hud::new(20);
+        hud.air = Some(300);
+        hud.food = food;
+        hud.food_icons = true;
+        let (mesh, _) = hud.build(&inventory, (320, 240), &[6; 256], None);
+        let corners = mesh.vertices.as_chunks::<4>().0.iter();
+        let icons = corners.filter(|quad| {
+            let top = quad.iter().map(|v| v.uv[1]).fold(f32::MAX, f32::min);
+            quad[0].mode == 5. && (top * 256. - row).abs() < 0.1
+        });
+        icons
+            .map(|quad| {
+                let at = |axis: usize| {
+                    let all = quad.iter().map(|v| v.position[axis]);
+                    all.fold(f32::MAX, f32::min) as i32
+                };
+                (at(0) - 69, 240 - at(1))
+            })
+            .collect()
+    };
+    let (armour, air, food) = (9., 18., 27.);
+    assert_eq!(places(None, food), []);
+    assert_eq!(places(None, armour)[0], (173, 32));
+    assert_eq!(places(None, air)[0], (0, 41));
+    let fed = Some((20, 5.));
+    assert_eq!(places(fed, food)[0], (173, 32));
+    assert_eq!(places(fed, armour)[0], (0, 41));
+    assert_eq!(places(fed, air)[0], (173, 41));
 }

@@ -8,18 +8,63 @@
 //! starts with `*`.
 
 use super::{layout::Add, *};
+use crate::assets::late_textures::JAR_NAME;
 use crate::rules::{Category, Entry, Kind, Note, RuleSet, catalog, preset, store};
 use serde_json::{Map, Value, json};
+use winit::keyboard::KeyCode;
 
 /// The category tabs, in `Category::ALL`'s order, and how wide each is.
-const TABS: [(&str, f32); 6] = [
-    ("Mechanics", 56.),
-    ("Terrain", 44.),
-    ("Structures", 62.),
-    ("Ores", 30.),
-    ("Mobs", 36.),
-    ("Vegetation", 58.),
+const TABS: [(&str, f32); 7] = [
+    ("Mechanics", 55.),
+    ("Items", 31.),
+    ("Terrain", 43.),
+    ("Structures", 61.),
+    ("Ores", 29.),
+    ("Mobs", 28.),
+    ("Vegetation", 57.),
 ];
+/// What a button calls an option whose name, with its value, there is no room for: the parts
+/// of the name on the left are said as those on the right. The hint has the whole of it.
+const SHORT: [(&str, &str); 25] = [
+    (": smallest group", " pack min"),
+    (": largest group", " pack max"),
+    ("Attack cooldown: not in Oxide yet", "Attack cooldown: not yet"),
+    ("Armour and bow wear", "Wear"),
+    ("Brick stairs and slabs", "Brick stairs"),
+    ("Glass panes and iron bars", "Panes and bars"),
+    ("Beef, chicken and rotten flesh", "More meats"),
+    ("Huge mushrooms from bone meal", "Huge mushrooms"),
+    ("Mushroom stew in any order", "Stew any order"),
+    ("Monster drops for brewing", "Monster drops"),
+    ("Ender pearls and eyes of ender", "Ender items"),
+    ("End stone and the dragon egg", "End blocks"),
+    ("Terrain generator", "Terrain"),
+    ("Zombie pigmen", "Pigmen"),
+    ("Magma cubes", "Magma"),
+    ("Mooshrooms", "Shrooms"),
+    ("Lapis lazuli", "Lapis"),
+    ("Structures of their own blocks", "Own blocks"),
+    ("Item and recipe browser", "Item browser"),
+    ("Animals with new chunks", "Chunk animals"),
+    ("Animal spawn interval", "Animal interval"),
+    ("Abandoned mineshafts", "Mineshafts"),
+    ("Health regeneration", "Regeneration"),
+    ("Dungeon attempts", "Dungeon tries"),
+    ("Water lake rarity", "Water lakes 1 in"),
+];
+/// The World Rules screen's arrow keys, and the others it takes from the name field.
+pub enum RulesKey {
+    /// Not one of them: the field's, or whoever's it was.
+    Pass,
+    Taken,
+    Does(Action),
+}
+/// One of the places for an option on the screen, two to a row.
+enum Cell {
+    Option(usize, &'static Entry),
+    /// While a mob's biomes are chosen: the biome's place in the catalog's list.
+    Biome(usize),
+}
 /// The top of the options' first row, and how far apart the rows are.
 const GRID_TOP: f32 = 60.;
 const ROW: f32 = 22.;
@@ -68,7 +113,11 @@ fn value_text(value: &Value) -> String {
                 .chain(letters.map(|c| if c == '_' { ' ' } else { c }))
                 .collect()
         }
-        Value::Array(names) => format!("{} biomes", names.len()),
+        Value::Array(names) => match names.len() {
+            0 => "None".into(),
+            1 => "1 biome".into(),
+            many => format!("{many} biomes"),
+        },
         other => other.to_string(),
     }
 }
@@ -86,6 +135,26 @@ fn fit_valued(label: &str, b: &Builder<'_>, width: f32) -> String {
         }
         None => fit(label, b, width),
     }
+}
+
+/// `fit_valued`, with the option's shorter name where the whole of it has no room.
+fn fit_label(label: &str, b: &Builder<'_>, width: f32) -> String {
+    let mut short = label.to_owned();
+    for (long, said) in SHORT {
+        if b.width(&short) <= width {
+            break;
+        }
+        short = short.replace(long, said);
+    }
+    fit_valued(&short, b, width)
+}
+
+/// The biomes of a mob the Nether has: ones of the Overworld it spawns in besides.
+fn of_the_nether(entry: &Entry) -> bool {
+    matches!(
+        entry.key.as_str(),
+        "mobs.ghast.biomes" | "mobs.zombie_pigman.biomes"
+    )
 }
 
 /// What the World Rules screens show: the rule set being chosen, and where the screen is.
@@ -110,6 +179,12 @@ pub struct RulesPanel {
     presets: Vec<store::UserPreset>,
     preset_selected: Option<usize>,
     preset_page: usize,
+    /// The option whose biomes are being chosen, by its place in the catalog.
+    biomes: Option<usize>,
+    /// The place on the page the arrow keys have come to, until the pointer moves.
+    keyed: Option<usize>,
+    /// No Release 1.0 jar was found to take the newer blocks' pictures from.
+    pub(crate) no_jar: bool,
     /// What `set` asks of every option, by key, and what it does not get.
     values: Map<String, Value>,
     notes: Vec<Note>,
@@ -130,6 +205,9 @@ impl Default for RulesPanel {
             presets: Vec::new(),
             preset_selected: None,
             preset_page: 0,
+            biomes: None,
+            keyed: None,
+            no_jar: false,
             values: Map::new(),
             notes: Vec::new(),
         };
@@ -189,6 +267,8 @@ impl RulesPanel {
     fn opened(&mut self) {
         self.category = 0;
         self.page = 0;
+        (self.biomes, self.keyed) = (None, None);
+        self.no_jar = crate::assets::late_textures::sheets().is_none();
         self.notice.0.clear();
         self.refresh();
     }
@@ -317,13 +397,12 @@ impl RulesPanel {
             return false;
         }
         match &entry.kind {
-            Kind::Bool | Kind::Int { .. } | Kind::Float { .. } => true,
+            Kind::Bool | Kind::Int { .. } | Kind::Float { .. } | Kind::Biomes => true,
             // A choice of one is none.
             Kind::Choice(names) => {
                 let possible = |name: &&String| entry.can_be(&Value::String((*name).clone()));
                 names.iter().filter(possible).count() > 1
             }
-            Kind::Biomes => false,
         }
     }
 
@@ -352,8 +431,13 @@ impl RulesPanel {
     }
 
     /// A click on an option's button: a switch turns, a choice goes to its next name that
-    /// Oxide can do.
+    /// Oxide can do, and a mob's biomes are opened to choose from.
     pub fn change(&mut self, index: usize) {
+        self.turn(index, true);
+    }
+
+    /// `change`, or a choice's name before in place of its next.
+    fn turn(&mut self, index: usize, forward: bool) {
         let Some(entry) = catalog().entries().get(index) else {
             return;
         };
@@ -367,18 +451,75 @@ impl RulesPanel {
             Kind::Bool => Value::Bool(now.as_bool() != Some(true)),
             Kind::Choice(names) => {
                 let at = names.iter().position(|name| now.as_str() == Some(name));
-                let after = at.map_or(0, |at| at + 1);
-                let next = (0..names.len())
-                    .map(|step| Value::String(names[(after + step) % names.len()].clone()))
+                let at = at.unwrap_or(names.len() - 1);
+                let next = (1..=names.len())
+                    .map(|step| if forward { step } else { names.len() - step })
+                    .map(|step| Value::String(names[(at + step) % names.len()].clone()))
                     .find(|name| entry.can_be(name));
                 match next {
                     Some(next) => next,
                     None => return,
                 }
             }
+            Kind::Biomes => {
+                (self.biomes, self.keyed, self.page) = (Some(index), None, 0);
+                return;
+            }
             _ => return,
         };
         self.put(entry, next);
+    }
+
+    /// The option whose biomes are being chosen.
+    fn choosing(&self) -> Option<&'static Entry> {
+        catalog().entries().get(self.biomes?)
+    }
+
+    /// Whether the mob being chosen for spawns in a biome. One that is not limited spawns in
+    /// all of them, but for the Nether's, which are then in none.
+    fn in_biome(&self, entry: &Entry, biome: usize) -> bool {
+        match self.values.get(&entry.key) {
+            Some(Value::Array(names)) => {
+                let name = catalog().biomes.get(biome);
+                names.iter().any(|n| n.as_str() == name.map(String::as_str))
+            }
+            _ => !of_the_nether(entry),
+        }
+    }
+
+    /// A biome's button: the mob spawns there, or no more. `None` is every biome's: the mob
+    /// is limited to none.
+    pub fn toggle_biome(&mut self, biome: Option<usize>) {
+        let Some(entry) = self.choosing() else {
+            return;
+        };
+        let all = &catalog().biomes;
+        let names: Vec<&String> = (all.iter().enumerate())
+            .filter(|(at, _)| self.in_biome(entry, *at) != (biome == Some(*at)))
+            .map(|(_, name)| name)
+            .collect();
+        // What is no limit is written as none.
+        let whole = if of_the_nether(entry) { 0 } else { all.len() };
+        let value = if biome.is_none() || names.len() == whole {
+            json!("default")
+        } else {
+            json!(names)
+        };
+        self.put(entry, value);
+    }
+
+    /// Back from a mob's biomes to the options, at the page it is on.
+    pub fn leave_biomes(&mut self, size: (u32, u32)) {
+        let was = self.biomes.take();
+        self.keyed = None;
+        let (_, (_, h)) = gui_size(size);
+        let at = self.entries().iter().position(|(at, _)| Some(*at) == was);
+        self.page = at.unwrap_or(0) / (grid_rows(h) * 2);
+    }
+
+    /// The pointer was moved: it, and not the arrow keys, says what is pointed at.
+    pub fn leave_keys(&mut self) {
+        self.keyed = None;
     }
 
     /// A number's - or + button: a step of the catalog's down or up, ten of them with
@@ -497,6 +638,19 @@ impl RulesPanel {
     pub fn show_category(&mut self, category: usize) {
         self.category = category.min(Category::ALL.len() - 1);
         self.page = 0;
+        (self.biomes, self.keyed) = (None, None);
+    }
+
+    /// What is on the page shown, two to a row.
+    fn cells(&self, rows: usize) -> Vec<Cell> {
+        let page = self.page.min(self.pages(rows) - 1);
+        let all: Vec<Cell> = if self.choosing().is_some() {
+            (0..catalog().biomes.len()).map(Cell::Biome).collect()
+        } else {
+            let entries = self.entries().into_iter();
+            entries.map(|(at, entry)| Cell::Option(at, entry)).collect()
+        };
+        all.into_iter().skip(page * rows * 2).take(rows * 2).collect()
     }
 
     /// The options of the category shown, each with its place in the catalog.
@@ -509,7 +663,11 @@ impl RulesPanel {
 
     /// How many pages the category takes, `rows` rows of two to a page.
     fn pages(&self, rows: usize) -> usize {
-        self.entries().len().div_ceil(rows * 2).max(1)
+        let listed = match self.choosing() {
+            Some(_) => catalog().biomes.len(),
+            None => self.entries().len(),
+        };
+        listed.div_ceil(rows * 2).max(1)
     }
 
     fn turn_page(&mut self, forward: bool, rows: usize) {
@@ -520,6 +678,7 @@ impl RulesPanel {
         } else {
             page.saturating_sub(1)
         };
+        self.keyed = None;
     }
 
     /// Save Preset: the rule set, under its name, among the player's presets.
@@ -636,6 +795,12 @@ impl RulesPanel {
             lines.push(("Fixed when the world was created".into(), false));
         }
         lines.extend(self.notes.iter().map(|note| (note.text.clone(), false)));
+        if self.no_jar {
+            lines.push((
+                format!("Newer blocks' pictures: put {JAR_NAME} in assets"),
+                false,
+            ));
+        }
         lines
     }
 
@@ -669,6 +834,7 @@ impl RulesPanel {
         if let Some(note) = self.notes.iter().find(|note| note.key == entry.key) {
             lines.push(note.text.clone());
         }
+        lines.extend(crate::rules::idle::why(&entry.key, &self.values));
         lines.push(entry.hint.clone());
         if self.set.overrides.contains_key(&entry.key)
             && let Some(own) = self.default_value(entry)
@@ -682,7 +848,7 @@ impl RulesPanel {
         if self.locked(entry) {
             lines.push("Fixed when the world was created.".into());
         } else if entry.kind == Kind::Biomes {
-            lines.push("For now this is changed in the world's rules file only.".into());
+            lines.push("A click opens the biomes to choose from.".into());
         } else if matches!(entry.kind, Kind::Int { .. } | Kind::Float { .. }) {
             lines.push("Hold Shift to go ten steps at a time.".into());
         }
@@ -725,34 +891,64 @@ pub(super) fn rules_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         !panel.live(),
         Action::RulesTerrain,
     );
-    // The tab shown is the one that can't be pressed.
-    let mut x = middle - 148.;
-    for (i, (name, width)) in TABS.into_iter().enumerate() {
+    // The tab shown is the one that can't be pressed. A mob's biomes are in their place.
+    let choosing = panel.choosing();
+    if let Some(entry) = choosing {
+        let limited = matches!(panel.values.get(&entry.key), Some(Value::Array(_)));
+        let every = if of_the_nether(entry) {
+            "The Nether alone"
+        } else {
+            "Every biome"
+        };
+        add([left, 36., 150., 20.], every, limited, Action::RuleBiome(None));
+        add([right, 36., 150., 20.], "Back", true, Action::RuleBiomesDone);
+    }
+    let mut x = middle - 155.;
+    let tabs = TABS.into_iter().enumerate();
+    for (i, (name, width)) in tabs.filter(|_| choosing.is_none()) {
         add(
             [x, 36., width, 20.],
             name,
             i != panel.category,
             Action::RulesCategory(i as u8),
         );
-        x += width + 2.;
+        x += width + 1.;
     }
     let rows = grid_rows(h);
     let pages = panel.pages(rows);
     let page = panel.page.min(pages - 1);
-    let shown = panel.entries().into_iter().skip(page * rows * 2);
-    for (cell, (index, entry)) in shown.take(rows * 2).enumerate() {
-        let x = if cell % 2 == 0 { left } else { right };
-        let y = GRID_TOP + (cell / 2) as f32 * ROW;
+    for (at, cell) in panel.cells(rows).into_iter().enumerate() {
+        let x = if at % 2 == 0 { left } else { right };
+        let y = GRID_TOP + (at / 2) as f32 * ROW;
+        let (index, entry) = match cell {
+            Cell::Option(index, entry) => (index, entry),
+            Cell::Biome(biome) => {
+                if let Some(entry) = choosing {
+                    let label = format!(
+                        "{}: {}",
+                        value_text(&json!(catalog().biomes[biome])),
+                        value_text(&json!(panel.in_biome(entry, biome)))
+                    );
+                    add(
+                        [x, y, 150., 20.],
+                        &label,
+                        true,
+                        Action::RuleBiome(Some(biome as u8)),
+                    );
+                }
+                continue;
+            }
+        };
         let id = index as u16;
         let label = panel.label(entry);
         let editable = panel.editable(entry);
         if editable && matches!(entry.kind, Kind::Int { .. } | Kind::Float { .. }) {
             // A number: its value between a button down and a button up.
             let (least, most) = panel.at_ends(entry);
-            add([x, y, 14., 20.], "-", !least, Action::RuleStep(id, false));
-            add([x + 15., y, 120., 20.], &label, false, Action::RuleShow(id));
+            add([x, y, 12., 20.], "-", !least, Action::RuleStep(id, false));
+            add([x + 13., y, 124., 20.], &label, false, Action::RuleShow(id));
             add(
-                [x + 136., y, 14., 20.],
+                [x + 138., y, 12., 20.],
                 "+",
                 !most,
                 Action::RuleStep(id, true),
@@ -869,7 +1065,7 @@ pub(super) fn rule_presets_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32)
 /// dark field between its two buttons.
 pub(super) fn draw_rule_button(b: &mut Builder<'_>, button: &Button, mouse: [f32; 2]) {
     let [x, y, width, _] = button.rect;
-    let label = fit_valued(&button.label, b, width - 6.);
+    let label = fit_label(&button.label, b, width - 4.);
     if matches!(button.action, Action::RuleShow(_)) {
         b.solid(button.rect, [0.; 3]);
         b.center(&label, x + width / 2., y + 6., [224. / 255.; 3]);
@@ -921,6 +1117,7 @@ pub(super) fn rules_hint(gui: &Gui, w: f32, h: f32, mouse: [f32; 2]) -> Option<S
             }
             Action::RulesReset => Some("Puts every option back to its version's value.".into()),
             Action::RulePresetPick(index) => panel.preset_hint(index),
+            Action::RuleBiome(_) => Some(panel.entry_hint(panel.choosing()?)),
             _ => None,
         };
     }
@@ -930,11 +1127,21 @@ pub(super) fn rules_hint(gui: &Gui, w: f32, h: f32, mouse: [f32; 2]) -> Option<S
     }
     let (top, room) = note_lines(h);
     let lines = panel.lines();
-    if lines.len() <= room || !inside(mouse, [0., top, w, room as f32 * 10.]) {
+    if lines.len() <= room && !panel.no_jar || !inside(mouse, [0., top, w, room as f32 * 10.]) {
         return None;
     }
     let most = ((h - 8.) / 20.).floor().max(1.) as usize;
     let mut all: Vec<_> = lines.into_iter().map(|(line, _)| line).collect();
+    if panel.no_jar {
+        // The last line is the jar's: here with the whole of where it goes.
+        all.pop();
+        let assets = crate::settings::root().join("assets");
+        all.push(format!(
+            "The pictures of what came after Beta 1.7.3 are painted from Beta's: no Release 1.0 \
+             client jar was found. Put one at {} and start Oxide again.",
+            assets.join(JAR_NAME).display()
+        ));
+    }
     if all.len() > most {
         let more = all.len() - most + 1;
         all.truncate(most - 1);
@@ -959,6 +1166,92 @@ impl Gui {
             self.screen = Screen::CreateWorld;
             self.focus(true);
         }
+    }
+
+    /// A key on the World Rules screen. The arrows and Tab go over the options, on to the
+    /// next page and back; on one, Left and Right change it (Shift by ten steps) and Enter or
+    /// Space clicks it. Page Up and Page Down turn the page, and Control with Tab goes to the
+    /// next category. Any other key is the name field's.
+    pub fn rules_key(&mut self, key: KeyCode, ctrl: bool, shift: bool, size: (u32, u32)) -> RulesKey {
+        let (_, (_, h)) = gui_size(size);
+        let rows = grid_rows(h);
+        let panel = &mut self.rules;
+        let count = panel.cells(rows).len();
+        let pages = panel.pages(rows);
+        let page = panel.page.min(pages - 1);
+        let on = panel.keyed.filter(|at| *at < count);
+        // From one place to the next by `step`, over the pages' ends.
+        let walk = |panel: &mut RulesPanel, step: isize| {
+            let Some(at) = on else {
+                panel.keyed = Some(if step > 0 { 0 } else { count.saturating_sub(1) });
+                return;
+            };
+            let to = at as isize + step;
+            if to >= 0 && (to as usize) < count {
+                panel.keyed = Some(to as usize);
+            } else if to >= 0 && page + 1 < pages {
+                panel.page = page + 1;
+                let last = panel.cells(rows).len() - 1;
+                panel.keyed = Some((to as usize - count).min(last));
+            } else if to < 0 && page > 0 {
+                panel.page = page - 1;
+                panel.keyed = Some((rows as isize * 2 + to) as usize);
+            }
+        };
+        match key {
+            KeyCode::Escape if panel.biomes.is_some() => {
+                return RulesKey::Does(Action::RuleBiomesDone);
+            }
+            KeyCode::Tab if ctrl => {
+                let all = Category::ALL.len();
+                let next = panel.category + if shift { all - 1 } else { 1 };
+                panel.show_category(next % all);
+            }
+            KeyCode::Tab => walk(panel, if shift { -1 } else { 1 }),
+            KeyCode::ArrowDown => walk(panel, if on.is_some() { 2 } else { 1 }),
+            KeyCode::ArrowUp => walk(panel, if on.is_some() { -2 } else { -1 }),
+            KeyCode::PageUp => panel.turn_page(false, rows),
+            KeyCode::PageDown => panel.turn_page(true, rows),
+            KeyCode::ArrowLeft
+            | KeyCode::ArrowRight
+            | KeyCode::Enter
+            | KeyCode::NumpadEnter
+            | KeyCode::Space => {
+                let Some(at) = on else {
+                    return RulesKey::Pass;
+                };
+                let arrow = matches!(key, KeyCode::ArrowLeft | KeyCode::ArrowRight);
+                let forward = key != KeyCode::ArrowLeft;
+                match panel.cells(rows).get(at) {
+                    Some(Cell::Biome(biome)) => {
+                        return RulesKey::Does(Action::RuleBiome(Some(*biome as u8)));
+                    }
+                    Some(Cell::Option(index, entry)) => match entry.kind {
+                        Kind::Int { .. } | Kind::Float { .. } if arrow => {
+                            panel.step(*index, forward, shift);
+                        }
+                        Kind::Int { .. } | Kind::Float { .. } => {}
+                        Kind::Biomes if arrow => {}
+                        _ => panel.turn(*index, forward),
+                    },
+                    None => {}
+                }
+            }
+            _ => {
+                // What is typed goes in the name, which the arrows are then the field's in.
+                panel.keyed = None;
+                return RulesKey::Pass;
+            }
+        }
+        RulesKey::Taken
+    }
+
+    /// Where the arrow keys have the pointer on the World Rules screen, in GUI pixels.
+    pub(super) fn rules_pointer(&self, w: f32) -> Option<[f32; 2]> {
+        let at = (self.rules.keyed).filter(|_| self.screen == Screen::WorldRules)?;
+        let middle = (w / 2.).floor();
+        let x = if at % 2 == 0 { middle - 80. } else { middle + 80. };
+        Some([x, GRID_TOP + (at / 2) as f32 * ROW + 10.])
     }
 
     /// The wheel on the rules' options and presets, which are in pages: a whole notch turns
@@ -1011,10 +1304,11 @@ impl Gui {
         let panel = &self.rules;
         let middle = (w / 2.).floor();
         let pages = panel.pages(grid_rows(h));
+        let title = panel.choosing().map_or("World Rules", |entry| &entry.label);
         let title = if pages > 1 {
-            format!("World Rules ({}/{pages})", panel.page.min(pages - 1) + 1)
+            format!("{title} ({}/{pages})", panel.page.min(pages - 1) + 1)
         } else {
-            "World Rules".to_owned()
+            title.to_owned()
         };
         b.center(&title, middle, 3., [1.; 3]);
         // The preset's name: a GuiTextField, less wide.
@@ -1074,3 +1368,6 @@ impl Gui {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

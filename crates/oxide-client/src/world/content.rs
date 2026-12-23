@@ -114,6 +114,16 @@ pub struct Drop {
     pub damage: Option<u16>,
 }
 
+/// What the game's own newer blocks (`late`) have that a mod's is not asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fixed {
+    /// Block.isOpaqueCube, which its shape does not tell.
+    pub opaque: bool,
+    pub bounds: BoundingBox,
+    pub volume: f32,
+    pub pitch: f32,
+}
+
 /// A block of a mod's own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockKind {
@@ -168,6 +178,8 @@ pub struct BlockKind {
     /// The boxes its item is drawn as, in the hand, in a slot, dropped and worn, where it
     /// stands as a model of its own (`oxide.tiles.look`); a cube of its tiles where empty.
     pub item_shape: crate::mesh::BlockShape,
+    /// It is one of the game's own (`late`), with this of its own.
+    pub fixed: Option<Fixed>,
 }
 
 impl Default for BlockKind {
@@ -197,6 +209,7 @@ impl Default for BlockKind {
             lets_place: false,
             redstone: false,
             item_shape: crate::mesh::BlockShape::default(),
+            fixed: None,
         }
     }
 }
@@ -214,6 +227,21 @@ impl BlockKind {
             // BlockFlower's box.
             BoundingBox::new(0.3, 0., 0.3, 0.7, 0.6, 0.7)
         };
+        if let Some(fixed) = &self.fixed {
+            return registry::Block {
+                hardness: self.hardness,
+                resistance: self.resistance,
+                harvest_by_hand: !self.needs_tool,
+                opaque: fixed.opaque,
+                solid: self.solid,
+                bounds: [fixed.bounds; 16],
+                pickable: [true; 16],
+                textures: self.tiles.map(|faces| faces.map(|tile| tile as i16)),
+                sound: self.sound.clone(),
+                volume: fixed.volume,
+                pitch: fixed.pitch,
+            };
+        }
         registry::Block {
             hardness: self.hardness,
             resistance: self.resistance,
@@ -249,6 +277,7 @@ impl BlockKind {
                 id: id.into(),
                 count: 1,
                 damage: if self.subtypes { metadata.into() } else { 0 },
+                enchants: Default::default(),
             });
         };
         let (least, most) = drop.count;
@@ -257,6 +286,7 @@ impl BlockKind {
             id: drop.item,
             count,
             damage: drop.damage.unwrap_or(metadata.into()),
+            enchants: Default::default(),
         })
     }
 
@@ -581,6 +611,12 @@ pub struct Content {
     pub owners: BTreeMap<u16, String>,
     /// The mods' liquids by the id of their flowing block; the still one is the next.
     pub liquids: BTreeMap<u8, LiquidKind>,
+    /// How fast a tool digs a block and whether it harvests it, given outright: the game's
+    /// own newer blocks', which are not told by a kind of tool and a level.
+    pub tools: BTreeMap<(u16, u8), (f32, bool)>,
+    /// Blocks and items that are known and in no list of what there is to have: those of the
+    /// game's own that the world's rules leave out (`late`).
+    pub hidden: std::collections::BTreeSet<u16>,
 }
 
 impl Content {
@@ -598,6 +634,8 @@ impl Content {
 /// The piece installed, with what is worked out of it once.
 pub struct Installed {
     pub content: Content,
+    /// The game's own newer content is part of it.
+    native: bool,
     blocks: Vec<Option<registry::Block>>,
     kinds: Vec<Option<BlockKind>>,
     /// How fast a tool digs a block and whether it harvests it, where a mod's block or a
@@ -613,7 +651,7 @@ impl Installed {
             blocks[usize::from(id)] = Some(kind.registered());
             kinds[usize::from(id)] = Some(kind.clone());
         }
-        let mut tools = BTreeMap::new();
+        let mut tools = content.tools.clone();
         // Beta's tools on the mods' blocks, and the mods' tools on them.
         for (&id, kind) in &content.blocks {
             let Some((tool, level)) = kind.tool else {
@@ -648,6 +686,7 @@ impl Installed {
         }
         Self {
             content,
+            native: false,
             blocks,
             kinds,
             tools,
@@ -680,15 +719,89 @@ pub fn known_block(id: u8) -> bool {
     registry::block(id).is_some() || CLAIMED[usize::from(id)].load(Ordering::Relaxed)
 }
 
-/// Puts the mods' content in place of what was installed before.
+/// The two layers the content installed is made of.
+struct Layers {
+    mods: Option<Content>,
+    /// The game's own newer blocks and items, while a world that has them is open (`late`).
+    native: Option<Content>,
+}
+static LAYERS: std::sync::Mutex<Layers> = std::sync::Mutex::new(Layers {
+    mods: None,
+    native: None,
+});
+
+/// Puts the mods' content in place of what they had installed before.
 pub fn install(content: Content) {
+    let mut layers = LAYERS.lock().unwrap_or_else(|held| held.into_inner());
+    layers.mods = Some(content);
+    compose(&layers);
+}
+
+/// Puts the game's own newer content in, or takes it out. Nothing is done if it is the same.
+pub fn set_native(content: Option<Content>) {
+    let mut layers = LAYERS.lock().unwrap_or_else(|held| held.into_inner());
+    if layers.native != content {
+        layers.native = content;
+        compose(&layers);
+    }
+}
+
+/// Whether the game's own newer content is in.
+pub fn has_native() -> bool {
+    installed().is_some_and(|installed| installed.native)
+}
+
+/// The ids of the blocks and items mods added that `wanted` holds of, with the mod's id.
+pub fn mods_ids(wanted: impl Fn(u16) -> bool) -> Vec<(u16, Option<String>)> {
+    let layers = LAYERS.lock().unwrap_or_else(|held| held.into_inner());
+    let Some(mods) = &layers.mods else {
+        return Vec::new();
+    };
+    let ids = (mods.blocks.keys().map(|&id| u16::from(id))).chain(mods.items.keys().copied());
+    ids.filter(|&id| wanted(id))
+        .map(|id| (id, mods.owners.get(&id).cloned()))
+        .collect()
+}
+
+/// Whether a block or an item is known and in no list of what there is to have.
+pub fn hidden(id: u16) -> bool {
+    current().is_some_and(|content| content.hidden.contains(&id))
+}
+
+/// Makes one piece of the two layers. A mod's own is over the game's wherever both have one.
+fn compose(layers: &Layers) {
+    let mods = layers.mods.clone().unwrap_or_default();
+    let Some(native) = layers.native.clone() else {
+        place(mods, false);
+        return;
+    };
+    let mut both = native;
+    for id in (mods.blocks.keys().map(|&id| u16::from(id))).chain(mods.items.keys().copied()) {
+        both.hidden.remove(&id);
+    }
+    both.tools.retain(|(_, block), _| !mods.blocks.contains_key(block));
+    both.blocks.extend(mods.blocks);
+    both.items.extend(mods.items);
+    both.recipes.splice(0..0, mods.recipes);
+    both.smelting.extend(mods.smelting);
+    both.dimensions.extend(mods.dimensions);
+    both.claims = mods.claims;
+    both.owners = mods.owners;
+    both.liquids = mods.liquids;
+    place(both, true);
+}
+
+fn place(content: Content, native: bool) {
     for (id, claimed) in CLAIMED.iter().enumerate() {
         claimed.store(content.blocks.contains_key(&(id as u8)), Ordering::Relaxed);
     }
     let next = if content.is_empty() {
         std::ptr::null_mut()
     } else {
-        Box::into_raw(Box::new(Installed::new(content)))
+        Box::into_raw(Box::new(Installed {
+            native,
+            ..Installed::new(content)
+        }))
     };
     CURRENT.store(next, Ordering::Release);
     EPOCH.fetch_add(1, Ordering::Release);
@@ -834,6 +947,7 @@ impl Installing {
 #[cfg(test)]
 impl std::ops::Drop for Installing {
     fn drop(&mut self) {
+        set_native(None);
         install(Content::default());
     }
 }

@@ -261,6 +261,7 @@ fn requested_feature_parity_captures() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
         let mut hand = FirstPerson::default();
         for _ in 0..20 {
@@ -721,6 +722,7 @@ fn water_fire_and_pickup_effects_render() -> Result<()> {
         id: 264,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     inventory.set_items(0, &slots);
     let mut hud = crate::hud::Hud::new(20);
@@ -736,6 +738,7 @@ fn water_fire_and_pickup_effects_render() -> Result<()> {
             id: 264,
             count: 2,
             damage: 0,
+            enchants: Default::default(),
         }),
     );
     renderer.update_overlay(&hud, &inventory, &hand, &atlas.ui.glyph_widths, None, true);
@@ -825,6 +828,7 @@ fn lava_and_furnace_render() -> Result<()> {
                 id,
                 count,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }

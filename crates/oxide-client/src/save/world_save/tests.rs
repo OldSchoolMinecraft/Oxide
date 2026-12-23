@@ -100,16 +100,19 @@ fn worlds_round_trip() -> Result<()> {
         id: 1,
         count: 64,
         damage: 0,
+        enchants: Default::default(),
     });
     player.slots[5] = Some(ItemStack {
         id: 310,
         count: 1,
         damage: 7,
+        enchants: Default::default(),
     });
     player.slots[20] = Some(ItemStack {
         id: 35,
         count: 3,
         damage: 14,
+        enchants: Default::default(),
     });
     (player.fall_distance, player.air) = (7.5, 120);
     (player.motion, player.on_ground) = (DVec3::new(0.1, -0.9, 11.), true);

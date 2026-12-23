@@ -19,6 +19,7 @@ fn cobble(x: f64, z: f64) -> Entity {
         id: 4,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     Entity::item(
         at(x, z),

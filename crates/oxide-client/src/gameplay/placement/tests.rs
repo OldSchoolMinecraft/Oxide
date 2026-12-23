@@ -25,6 +25,7 @@ fn fills_gap_through_diagonal_edges() {
                 id: STONE as u16,
                 count: 64,
                 damage: 0,
+                enchants: Default::default(),
             },
             eye - DVec3::Y * 1.62,
             0.,
@@ -68,6 +69,7 @@ fn enclosed_cell_fills_from_any_angle() {
                     id: STONE as u16,
                     count: 64,
                     damage: 0,
+                    enchants: Default::default(),
                 },
                 DVec3::new(3., 64., 3.),
                 0.,
@@ -95,6 +97,7 @@ fn swing_needs_successful_use() {
         id: 278,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     assert!(!item_use_swings(&terrain, hit, None));
     assert!(!item_use_swings(&terrain, hit, Some(tool)));
@@ -167,6 +170,7 @@ fn support_facing_and_collision() {
         id: WOOD_STAIR as u16,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     assert_eq!(plan(&t, h, s, feet, 0.).unwrap().blocks[0].2, 2);
     assert!(plan(&t, h, s, DVec3::new(8.5, 1., 8.5), 0.).is_none());
@@ -192,6 +196,7 @@ fn pumpkin_piston_and_dust_rules() {
         id,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     // BlockPumpkin.onBlockPlacedBy: looking south (yaw 0), the face is on the north side.
     let placed = plan(

@@ -1,7 +1,7 @@
 //! World.updateEntities: adding entities and ticking them, riders and seats, falling blocks, mobs,
 //! lightning bolts, TNT and explosions.
 
-use super::*;
+use super::{life::Source, *};
 
 impl LocalWorld {
     /// World.entityJoinedWorld: an entity joins only in a loaded chunk.
@@ -11,8 +11,9 @@ impl LocalWorld {
             .chunks
             .contains_key(&chunk_of(entity.position.floor().as_ivec3()));
         loaded.then(|| {
+            let id = self.next_entity;
             self.join(entity);
-            self.next_entity - 1
+            id
         })
     }
 
@@ -21,8 +22,9 @@ impl LocalWorld {
         if matches!(entity.kind, Kind::Boat(_)) {
             self.boat_ids = None;
         }
+        let ids = entity.ids();
         self.entities.insert(self.next_entity, entity);
-        self.next_entity += 1;
+        self.next_entity += ids;
     }
 
     pub(super) fn seed_entity(&mut self) -> u64 {
@@ -183,22 +185,31 @@ impl LocalWorld {
         let (mount, dead) = (entity.riding, entity.dead);
         let tick: fn(&mut Self, i32) = match entity.kind {
             Kind::Item { .. } => Self::tick_item,
+            Kind::Orb { .. } => Self::tick_orb,
             Kind::Falling { .. } => Self::tick_falling,
             Kind::Tnt { .. } => Self::tick_tnt,
             Kind::Mob(_) => Self::tick_mob,
             Kind::Arrow(_) => Self::tick_arrow,
             Kind::Thrown { .. } => Self::tick_thrown,
+            Kind::Fireball { small: true, .. } => Self::tick_small_fireball,
             Kind::Fireball { .. } => Self::tick_fireball,
+            Kind::Potion { .. } => Self::tick_potion,
             Kind::Painting { .. } => Self::tick_painting,
             Kind::Boat(_) => Self::tick_boat,
             Kind::Minecart(_) => Self::tick_minecart,
             Kind::Fish { .. } => Self::tick_hook,
+            Kind::End(_) => Self::tick_end_thing,
         };
         // Arrows, snowballs, eggs and fireballs move without Entity.moveEntity, and
         // paintings don't move, so they press nothing.
         let flies = matches!(
             entity.kind,
-            Kind::Arrow(_) | Kind::Thrown { .. } | Kind::Fireball { .. } | Kind::Painting { .. }
+            Kind::Arrow(_)
+                | Kind::Thrown { .. }
+                | Kind::Potion { .. }
+                | Kind::Fireball { .. }
+                | Kind::Painting { .. }
+                | Kind::End(_)
         );
         let loaded = self.loaded_around(p);
         let gone = mount.is_some_and(|v| self.entities.get(&v).is_none_or(|v| v.dead));
@@ -313,7 +324,8 @@ impl LocalWorld {
                 other != id
                     && !e.dead
                     && matches!(e.kind, Kind::Item { stack: s, .. }
-                        if s.id == stack.id && s.damage == stack.damage)
+                        if s.id == stack.id && s.damage == stack.damage
+                            && s.enchants == stack.enchants)
                     && e.bounds().intersects(area)
             })
         });
@@ -416,7 +428,7 @@ impl LocalWorld {
             let free = matches!(
                 self.terrain.block(cell),
                 block::AIR | block::WATER_MOVING..=block::LAVA_STILL | block::FIRE | block::SNOW
-            );
+            ) || crate::late::is(self.terrain.block(cell), crate::late::VINE);
             let below = self.terrain.block(cell - IVec3::Y);
             !(free
                 && !block_update::can_fall_below(below)
@@ -439,6 +451,7 @@ impl LocalWorld {
                 id: block.into(),
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             };
             self.new_item(at, stack, None, 10);
         }
@@ -449,8 +462,12 @@ impl LocalWorld {
     fn tick_mob(&mut self, id: i32) {
         let mut mob = self.entities.remove(&id).expect("ticked by ID");
         self.ticking = mob.living().map(|l| (id, l.species));
+        self.experience.wolf = (mob.living())
+            .filter(|l| l.species == crate::world_mobs::Species::Wolf && l.flags & 4 != 0)
+            .map(|_| id);
         let walked = mob.tick_mob(id, self);
         self.ticking = None;
+        self.experience.wolf = None;
         let (bounds, position, riding) = (mob.bounds(), mob.position, mob.riding);
         self.entities.insert(id, mob);
         if let Some((id, p)) = walked.0 {
@@ -581,7 +598,7 @@ impl LocalWorld {
                 }
                 Some(species) => {
                     if !species.fireproof() {
-                        entity.attack_mob(None, 5, self);
+                        entity.burn(5, self);
                     }
                     if species == Species::Creeper {
                         entity.living_mut().powered = true;
@@ -602,7 +619,9 @@ impl LocalWorld {
             self.entities.insert(id, entity);
         }
         if self.player_box().intersects(bb) {
-            self.attack_by(None, 5, false);
+            if !self.resists_fire() {
+                self.attack_from(None, 5, false, Source::Fire);
+            }
             self.player.fire += 1;
             if self.player.fire == 0 {
                 self.player.fire = 300;
@@ -698,8 +717,15 @@ impl LocalWorld {
         };
         let ids: Vec<i32> = self.entities.keys().copied().collect();
         for id in ids {
-            let entity = &self.entities[&id];
+            // One that went up with another crystal is there no more.
+            let Some(entity) = self.entities.get(&id) else {
+                continue;
+            };
             if !touches(entity.bounds()) {
+                continue;
+            }
+            if matches!(entity.kind, Kind::End(_)) {
+                self.blast_the_end(id, &blast);
                 continue;
             }
             if let Some((damage, push)) = blast(&self.terrain, entity.position, entity.bounds()) {
@@ -724,7 +750,7 @@ impl LocalWorld {
             && let Some((damage, push)) = blast(&self.terrain, eyes, body)
         {
             // Only a creeper passes itself as the exploder: an EntityMob.
-            self.attack_by(by, damage, by.is_some());
+            self.attack_from(by, damage, by.is_some(), Source::Blast);
             self.push += push;
         }
         let pitch = (1. + (self.random.float() - self.random.float()) * 0.2) * 0.7;

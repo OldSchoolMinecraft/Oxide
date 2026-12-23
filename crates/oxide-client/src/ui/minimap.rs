@@ -135,10 +135,11 @@ impl Access {
     fn entity_color(self, kind: &Kind) -> Option<[f32; 3]> {
         let (flag, color) = match kind {
             Kind::Player(_) => (RADAR_PLAYER, [0., 1., 1.]),
-            Kind::Mob(90..=93 | 95) => (RADAR_ANIMAL, [1.; 3]),
+            Kind::Mob(90..=93 | 95 | 96 | 97 | 120) => (RADAR_ANIMAL, [1.; 3]),
             Kind::Mob(94) => (RADAR_SQUID, [0., 0.25, 0.5]),
             Kind::Mob(55) => (RADAR_SLIME, [0.37, 0.63, 0.37]),
-            Kind::Mob(48..=54 | 56..=57) => (RADAR_MOB, [1., 0., 0.]),
+            Kind::Mob(62) => (RADAR_SLIME, [0.6, 0.2, 0.1]),
+            Kind::Mob(48..=54 | 56..=61) => (RADAR_MOB, [1., 0., 0.]),
             _ => return None,
         };
         (self.0 & flag != 0).then_some(color)

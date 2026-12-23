@@ -127,13 +127,71 @@ const BLOCKS: [(u16, u16); 94] = [
     (96, 0),
 ];
 
+/// ContainerCreative's blocks that came after Beta 1.7.3, which follow this one of `BLOCKS`:
+/// those the world's rules give.
+fn late_after(before: (u16, u16)) -> Vec<(u16, u16)> {
+    use crate::late;
+    let next: &[(u16, u16, u8)] = match before {
+        (73, 0) => &[
+            (98, 0, late::STONE_BRICK),
+            (98, 1, late::STONE_BRICK),
+            (98, 2, late::STONE_BRICK),
+        ],
+        (44, 3) => &[(44, 4, late::BRICK_STAIR), (44, 5, late::STONE_BRICK)],
+        (81, 0) => &[(103, 0, late::MELON_BLOCK)],
+        (91, 0) => &[
+            (106, 0, late::VINE),
+            (101, 0, late::IRON_BARS),
+            (102, 0, late::GLASS_PANE),
+            (112, 0, late::NETHER_BRICK),
+            (113, 0, late::NETHER_FENCE),
+            (114, 0, late::NETHER_BRICK_STAIR),
+            (121, 0, late::END_STONE),
+            (110, 0, late::MYCELIUM),
+            (111, 0, late::LILY_PAD),
+        ],
+        (85, 0) => &[(107, 0, late::FENCE_GATE)],
+        (67, 0) => &[
+            (108, 0, late::BRICK_STAIR),
+            (109, 0, late::STONE_BRICK_STAIR),
+        ],
+        (96, 0) => &[(116, 0, late::ENCHANTMENT_TABLE)],
+        _ => &[],
+    };
+    (next.iter())
+        .filter(|(.., of)| crate::late_growth::given(*of))
+        .map(|&(id, damage, _)| (id, damage))
+        .collect()
+}
+
+/// Release 1.0's items after Beta's that the world's rules give, but for the potion, which its
+/// list leaves out.
+fn late_items() -> Vec<u16> {
+    let Some(content) = crate::content::current().filter(|_| crate::late::known()) else {
+        return Vec::new();
+    };
+    (content.items.keys().copied())
+        .filter(|&id| id != crate::late::POTION && crate::late::group_of(id).is_some())
+        .filter(|&id| !crate::content::hidden(id))
+        .collect()
+}
+
 /// What the list holds (ContainerCreative's constructor): the blocks, then every item from
 /// 256 up by its ID, the records among them, then the fifteen dyes after the ink sac.
 pub fn items() -> Vec<ItemStack> {
+    let (records, items): (Vec<u16>, Vec<u16>) =
+        (late_items().into_iter()).partition(|&id| id > 2257);
     BLOCKS
         .iter()
-        .map(|&(id, damage)| stack(id, damage))
-        .chain((256..=359).chain([2256, 2257]).map(|id| stack(id, 0)))
+        .flat_map(|&block| std::iter::once(block).chain(late_after(block)))
+        .map(|(id, damage)| stack(id, damage))
+        .chain(
+            (256..=359)
+                .chain(items)
+                .chain([2256, 2257])
+                .chain(records)
+                .map(|id| stack(id, 0)),
+        )
         .chain((1..16).map(|damage| stack(351, damage)))
         .collect()
 }

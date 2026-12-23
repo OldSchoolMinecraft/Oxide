@@ -367,7 +367,8 @@ fn a_singleplayer_world_is_asked_and_a_server_is_not() {
             stack: ItemStack {
                 id: 280,
                 count: 2,
-                damage: 0
+                damage: 0,
+                ..
             },
             motion: Some([0., 0.25, -0.5]),
             delay: 0,
@@ -410,6 +411,7 @@ fn a_singleplayer_world_is_asked_and_a_server_is_not() {
         id: 280,
         count: 5,
         damage: 0,
+        enchants: Default::default(),
     };
     for event in [
         WorldEvent::Ticked {
@@ -508,6 +510,7 @@ impl crate::modding::mod_live::LiveWorld for FakeWorld {
                 id: 4,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }]
         })
     }
@@ -568,6 +571,7 @@ fn a_lent_world_answers_a_script_at_once() {
             id: 264,
             count: 3,
             damage: 0,
+            enchants: Default::default(),
         }),
         ..FakeWorld::default()
     };
@@ -575,6 +579,7 @@ fn a_lent_world_answers_a_script_at_once() {
         id: 1,
         count: 5,
         damage: 0,
+        enchants: Default::default(),
     });
     let mut errors = Vec::new();
     {
@@ -601,7 +606,8 @@ fn a_lent_world_answers_a_script_at_once() {
         Some(ItemStack {
             id: 4,
             count: 9,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
     );
     assert_eq!(world.powered, [(glam::IVec3::new(3, 4, 5), true)]);

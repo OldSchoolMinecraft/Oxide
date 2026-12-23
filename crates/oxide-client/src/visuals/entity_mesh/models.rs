@@ -64,6 +64,11 @@ pub(super) fn biped_pose(
     if classic && !zombie && entity.riding.is_none() && entity.byte(0) & 2 == 0 {
         let (phase, amount) = entity.limb_pose(now);
         let mut pose = classic_pose(angles, phase, amount, progress);
+        let raised = entity.item_use.raised();
+        if raised != 1. {
+            pose.arms[0][0] = pose.arms[0][0] * 0.5 - std::f32::consts::PI * 0.1 * raised;
+        }
+        entity.item_use.aim(pose.head, &mut pose.arms);
         classic_idle(
             &mut pose,
             amount,
@@ -103,7 +108,8 @@ pub(super) fn biped_pose(
         ];
     }
     if matches!(entity.kind, Kind::Player(_)) && entity.equipment[0].is_some() {
-        pose.arms[0][0] = pose.arms[0][0] * 0.5 - std::f32::consts::PI * 0.1;
+        pose.arms[0][0] =
+            pose.arms[0][0] * 0.5 - std::f32::consts::PI * 0.1 * entity.item_use.raised();
     }
     let mut ease = 1. - progress;
     ease *= ease;
@@ -128,6 +134,7 @@ pub(super) fn biped_pose(
             leg[2] = CROUCH_LEGS[1];
         }
     }
+    entity.item_use.aim(pose.head, &mut pose.arms);
     let age = now.saturating_duration_since(entity.created).as_secs_f32() * 20.;
     for (i, side) in [1., -1.].into_iter().enumerate() {
         pose.arms[i][0] += animation_sin(age * 0.067) * 0.05 * side;

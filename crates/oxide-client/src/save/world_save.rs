@@ -73,6 +73,8 @@ impl Default for Food {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UseAction {
     Eat,
+    /// Release 1.0's milk, and its potions.
+    Drink,
     Bow,
     Block,
 }
@@ -87,6 +89,15 @@ pub struct ItemUse {
     pub slot: u8,
     /// The ticks it has been used for.
     pub ticks: i32,
+}
+
+/// EntityPlayer's playerLevel, currentXP and totalXP of Release 1.0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Experience {
+    pub level: i32,
+    /// How far to the next level, from 0 to 1.
+    pub progress: f32,
+    pub total: i32,
 }
 
 pub struct PlayerData {
@@ -113,6 +124,10 @@ pub struct PlayerData {
     /// FoodStats, under B's names in the save (foodLevel, foodTickTimer,
     /// foodSaturationLevel, foodExhaustionLevel); a player saved without them is full.
     pub food: Food,
+    /// EntityLiving.activePotionsMap, saved as Release 1.0's `ActiveEffects`.
+    pub effects: crate::gameplay::effects::Effects,
+    /// Saved as Release 1.0 names it (XpLevel, XpP, XpTotal); a player without them has none.
+    pub experience: Experience,
     /// The item in use, whether the movement code has the player sprinting, and whether a
     /// hit has just ended the sprint. None is saved.
     pub using: Option<ItemUse>,
@@ -556,6 +571,7 @@ impl<T> Save<T> {
                     id: id as u16,
                     count: count as u8,
                     damage: item.short("Damage") as u16,
+                    enchants: crate::enchanting::read(item),
                 });
             }
         }
@@ -597,6 +613,14 @@ impl<T> Save<T> {
                 }
             } else {
                 Food::default()
+            },
+            effects: crate::gameplay::effects::Effects::read(&raw),
+            experience: Experience {
+                level: raw.int("XpLevel").max(0),
+                progress: Some(raw.float("XpP"))
+                    .filter(|part| (0. ..1.).contains(part))
+                    .unwrap_or(0.),
+                total: raw.int("XpTotal").max(0),
             },
             using: None,
             sprinting: false,
@@ -664,6 +688,16 @@ impl<T> Save<T> {
             tag.set("foodSaturationLevel", Tag::Float(player.food.saturation));
             tag.set("foodExhaustionLevel", Tag::Float(player.food.exhaustion));
         }
+        match player.effects.tag() {
+            Some(effects) => tag.set("ActiveEffects", effects),
+            None => tag.remove("ActiveEffects"),
+        }
+        // EntityPlayer.writeEntityToNBT of Release 1.0, once there is some to keep.
+        if player.experience != Experience::default() || tag.get("XpLevel").is_some() {
+            tag.set("XpP", Tag::Float(player.experience.progress));
+            tag.set("XpLevel", Tag::Int(player.experience.level));
+            tag.set("XpTotal", Tag::Int(player.experience.total));
+        }
         if tag.get("HurtTime").is_none() {
             // EntityLiving.writeEntityToNBT always writes these.
             for name in ["HurtTime", "DeathTime", "AttackTime"] {
@@ -679,12 +713,14 @@ impl<T> Save<T> {
                     _ => return None,
                 };
                 let s = player.slots[i]?;
-                Some(Tag::Compound(vec![
+                let mut fields = vec![
                     ("id".into(), Tag::Short(s.id as i16)),
                     ("Count".into(), Tag::Byte(s.count as i8)),
                     ("Damage".into(), Tag::Short(s.damage as i16)),
                     ("Slot".into(), Tag::Byte(slot as i8)),
-                ]))
+                ];
+                crate::enchanting::write(s, &mut fields);
+                Some(Tag::Compound(fields))
             })
             .collect();
         tag.set("Inventory", Tag::List(10, inventory));
@@ -723,6 +759,8 @@ impl Save {
             motion: DVec3::ZERO,
             on_ground: false,
             food: Food::default(),
+            effects: Default::default(),
+            experience: Experience::default(),
             using: None,
             sprinting: false,
             sprint_ended: false,

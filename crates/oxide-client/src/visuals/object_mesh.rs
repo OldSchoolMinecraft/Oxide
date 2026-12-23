@@ -444,7 +444,14 @@ pub fn append_entity(
     if entity.drop_motion.landed && matches!(entity.kind, Kind::Object { kind: 70 | 71 }) {
         return true;
     }
+    let drawn = mesh.vertices.len();
     match &entity.kind {
+        Kind::Object { kind: 2 } => {
+            // Its picture, and the turn of its colours, which the world counts.
+            let (which, ticks, _) = entity.rock;
+            let ticks = ticks as f32 + entity.partial_tick(now);
+            crate::enchanting_table::orb(mesh, pos, view, (which, ticks), brightness);
+        }
         Kind::Painting {
             title, direction, ..
         } => {
@@ -520,6 +527,29 @@ pub fn append_entity(
             }
         }
         Kind::Object {
+            kind: kind @ (14 | 15),
+            ..
+        } => {
+            // RenderSnowball of a thrown ender pearl or an eye of ender.
+            let stack = crate::inventory::ItemStack {
+                id: if *kind == 14 {
+                    crate::late::ENDER_PEARL
+                } else {
+                    crate::late::EYE_OF_ENDER
+                },
+                damage: 0,
+                count: 1,
+                enchants: Default::default(),
+            };
+            if let Some(tile) = crate::hud::terrain_item_tile(stack) {
+                let [u, v] = crate::assets::atlas_uv(tile, 0., 0.);
+                let source = [u, v, 1. / 16., 1. / crate::assets::ATLAS_ROWS as f32];
+                // EntityEnderEye.getEntityBrightness: an eye shines by itself.
+                let light = if *kind == 15 { 1. } else { brightness };
+                sprite(mesh, pos, view, 0.5, -0.25, source, 16., 0, light);
+            }
+        }
+        Kind::Object {
             kind: kind @ (61..=63),
             ..
         } => {
@@ -527,6 +557,7 @@ pub fn append_entity(
                 id: if *kind == 62 { 344 } else { 332 },
                 damage: 0,
                 count: 1,
+                enchants: Default::default(),
             })
             .unwrap();
             sprite(
@@ -545,6 +576,19 @@ pub fn append_entity(
                 0,
                 brightness,
             );
+        }
+        // RenderFireball at 0.5, of Release 1.0's own picture of a fireball.
+        Kind::Object { kind: 64, .. } => {
+            let [u, v] = crate::assets::atlas_uv(u32::from(crate::assets::late_textures::ITEM_PAGE) + 46, 0., 0.);
+            let uv = [u, v, 1. / 16., 1. / crate::assets::ATLAS_ROWS as f32];
+            sprite(mesh, pos, view, 0.5, -0.25, uv, 16., 0, brightness)
+        }
+        // RenderSnowball, of a potion: the bottle and its liquid are one picture here.
+        Kind::Potion(damage) => {
+            let tile = u32::from(crate::potions::icon(*damage));
+            let [u, v] = crate::assets::atlas_uv(tile, 0., 0.);
+            let rect = [u, v, 1. / 16., 1. / crate::assets::ATLAS_ROWS as f32];
+            sprite(mesh, pos, view, 0.5, -0.25, rect, 16., 0, brightness);
         }
         Kind::Object { kind: 90, .. } => sprite(
             mesh,
@@ -607,9 +651,11 @@ pub fn append_entity(
                 id: *id as u16,
                 damage: *damage as u16,
                 count,
+                enchants: Default::default(),
             })
             .unwrap_or((0, *id < 256));
             if thick {
+                let start = mesh.vertices.len();
                 // The model is half a block across, standing on the entity's feet: Beta's
                 // EntityItem is drawn from the middle of its quarter-block box, an eighth up.
                 // Its copies are 0.09375 apart at that scale, the pile centred on the item.
@@ -635,8 +681,13 @@ pub fn append_entity(
                         brightness,
                     );
                 }
+                crate::equipment::tint_item(mesh, start, *id as u16);
+                if let Some(stack) = entity.equipment[0] {
+                    crate::enchanting_table::glint(mesh, drawn, stack);
+                }
                 return true;
             }
+            let start = mesh.vertices.len();
             for copy in 0..copies {
                 let mut center = pos + Vec3::Y * bob;
                 if copy > 0 {
@@ -704,9 +755,16 @@ pub fn append_entity(
                     );
                 }
             }
+            crate::equipment::tint_item(mesh, start, *id as u16);
         }
         Kind::Object { .. } => {}
         Kind::Player(_) | Kind::Mob(_) => return false,
+    }
+    // Release 1.0's own drops have no glint; they have the held item's here.
+    if matches!(entity.kind, Kind::Item { .. })
+        && let Some(stack) = entity.equipment[0]
+    {
+        crate::enchanting_table::glint(mesh, drawn, stack);
     }
     true
 }

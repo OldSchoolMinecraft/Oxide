@@ -4,7 +4,12 @@ pub struct ItemStack {
     pub id: u16,
     pub count: u8,
     pub damage: u16,
+    /// What Release 1.0's enchantment table put on it; nothing on any of Beta's.
+    pub enchants: crate::enchants::Enchants,
 }
+
+/// The brewing stand's kind of window: Release 1.0's number for it.
+pub const BREWING: u8 = 5;
 
 #[derive(Debug)]
 pub struct Window {
@@ -15,6 +20,9 @@ pub struct Window {
     pub slots: Vec<Option<ItemStack>>,
     pub pending: Option<i16>,
     pub progress: [i16; 3],
+    /// ContainerEnchantment.nameSeed: what the enchantment table's offers are written in.
+    /// Their levels are its `progress`.
+    pub names: i64,
     // A server result (including an empty result) wins until this grid changes.
     server_crafting_grid: Option<Vec<Option<ItemStack>>>,
     alpha: bool,
@@ -116,6 +124,7 @@ impl Inventory {
             slots: self.slots.to_vec(),
             pending: None,
             progress: [0; 3],
+            names: 0,
             server_crafting_grid: self.player_server_crafting_grid.clone(),
             alpha: self.alpha(),
             mods: self.alpha_crafting.is_some(),
@@ -136,6 +145,7 @@ impl Inventory {
             1 => 10,
             2 => 3,
             3 => 9,
+            BREWING => 4,
             _ => slots,
         };
         self.cursor = None;
@@ -148,6 +158,7 @@ impl Inventory {
             slots: vec![None; usize::from(slots) + 36],
             pending: None,
             progress: [0; 3],
+            names: 0,
             server_crafting_grid: None,
             alpha: self.alpha(),
             mods: self.alpha_crafting.is_some(),
@@ -375,6 +386,7 @@ impl Inventory {
         let target = match kind {
             2 if slot >= 3 => self.furnace_target(slot as usize),
             4 if slot >= 9 => self.armor_target(slot as usize),
+            BREWING if slot >= 4 => self.stand_target(slot as usize),
             _ => None,
         };
         if let Some(target) = target {
@@ -425,6 +437,25 @@ impl Inventory {
         } else {
             None
         }
+    }
+    /// Release 1.6.4's ContainerBrewingStand.transferStackInSlot for one of the player's slots:
+    /// an ingredient goes in at the top, and a bottle to the first place that has none. Release
+    /// 1.0's own shift-click, which None is, only moves between the storage and the hotbar.
+    fn stand_target(&self, slot: usize) -> Option<usize> {
+        let slots = &self.window.as_ref()?.slots;
+        let stack = slots.get(slot).copied().flatten()?;
+        // As in a furnace, it is carried over on the cursor.
+        if self.cursor.is_some() || stack.count > 64 {
+            return None;
+        }
+        (0..4).find(|&target| {
+            crate::potions::slot_takes(target, stack.id)
+                && slots[target].is_none_or(|there| {
+                    target == crate::potions::INGREDIENT_SLOT
+                        && crate::item_names::same_kind(there, stack)
+                        && there.count < crate::registry::max_stack(stack.id)
+                })
+        })
     }
     /// Release 1.6.4's ContainerPlayer.transferStackInSlot for one of the player's slots: a
     /// piece of armour goes on where nothing is worn yet. Anything else, a pumpkin too, moves
@@ -535,12 +566,13 @@ impl Inventory {
                 } else {
                     original
                 }
-            } else if shift && w.kind == 3 {
-                // ContainerDispenser inherits Beta's no-op shift transfer.
+            } else if shift && (w.kind == 3 || w.kind == crate::enchanting::WINDOW && index > 0) {
+                // ContainerDispenser inherits Beta's no-op shift transfer, and
+                // ContainerEnchantment's moves only what is in the table.
                 original
             } else if shift {
                 let mut moving = original?;
-                let range = if matches!(w.kind, 1 | 2 | 4) && index >= w.top_slots {
+                let range = if matches!(w.kind, 1 | 2 | 4 | BREWING) && index >= w.top_slots {
                     if index < w.top_slots + 27 {
                         w.top_slots + 27..w.top_slots + 36
                     } else {
@@ -561,7 +593,7 @@ impl Inventory {
                 }
                 merge_into(&mut after, &mut moving, indices);
                 if moving.count == original.unwrap().count {
-                    if matches!(w.kind, 1 | 2 | 4) {
+                    if matches!(w.kind, 1 | 2 | 4 | BREWING) {
                         None
                     } else {
                         original
@@ -959,7 +991,24 @@ fn player_slots_from(slots: &mut [Option<ItemStack>; 45], w: &Window) {
         }
     }
 }
+///
+/// Release 1.0's (`mechanics.durability`) is each piece's own, by its material, worn or not
+/// (EnumArmorMaterial.func_40574_b).
 pub fn armor(slots: &[Option<ItemStack>; 45]) -> u8 {
+    if crate::registry::late_wear() {
+        const POINTS: [[u8; 4]; 5] = [
+            [1, 3, 2, 1],
+            [2, 5, 4, 1],
+            [2, 6, 5, 2],
+            [3, 8, 6, 3],
+            [2, 5, 3, 1],
+        ];
+        return (slots[5..9].iter().flatten())
+            .filter(|stack| ARMOR.contains(&stack.id))
+            .map(|stack| usize::from(stack.id - ARMOR.start()))
+            .map(|index| POINTS[index / 4][index % 4])
+            .sum();
+    }
     let (mut points, mut remaining, mut maximum) = (0_u32, 0_u32, 0_u32);
     for stack in slots[5..9].iter().flatten() {
         if !ARMOR.contains(&stack.id) {
@@ -988,7 +1037,11 @@ fn armor_slot(id: u16) -> Option<usize> {
 /// Slot.getSlotStackLimit: the inventory's limit, whatever the item's own is. A stack a
 /// server made larger than its item allows goes whole into an empty slot.
 fn slot_limit(kind: u8, slot: usize) -> u8 {
-    if kind == 4 && (5..9).contains(&slot) {
+    // SlotEnchantmentTable and a stand's bottles too: one thing at a time.
+    if kind == 4 && (5..9).contains(&slot)
+        || kind == crate::enchanting::WINDOW && slot == 0
+        || kind == BREWING && slot < crate::potions::INGREDIENT_SLOT
+    {
         1
     } else {
         64
@@ -1033,6 +1086,7 @@ fn consume_recipe(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool, mods: 
                     id: 325,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 });
             } else {
                 s.count -= 1;
@@ -1073,6 +1127,9 @@ fn slot_accepts(kind: u8, slot: usize, stack: Option<ItemStack>) -> bool {
     }
     if matches!(kind, 1 | 4) && slot == 0 || kind == 2 && slot == 2 {
         return false;
+    }
+    if kind == BREWING && slot <= crate::potions::INGREDIENT_SLOT {
+        return stack.is_none_or(|s| crate::potions::slot_takes(slot, s.id));
     }
     // Beta uses an unrestricted Slot for furnace input and fuel; only the
     // output SlotFurnace rejects placement. The server decides what can burn.

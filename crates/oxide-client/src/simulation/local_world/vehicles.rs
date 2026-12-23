@@ -121,6 +121,7 @@ impl LocalWorld {
                     id,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 self.new_item(boat.position, stack, None, 10);
             }

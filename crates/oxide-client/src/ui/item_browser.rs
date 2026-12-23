@@ -43,6 +43,7 @@ fn stack(id: u16, damage: u16) -> ItemStack {
         id,
         count: 1,
         damage,
+        enchants: Default::default(),
     }
 }
 
@@ -384,7 +385,12 @@ pub fn all_items() -> &'static [ItemStack] {
     LIST.get(|| {
         item_names::ids()
             .flat_map(|id| {
-                own_variants(id).unwrap_or_else(|| (0..variants(id)).map(|d| (id, d)).collect())
+                let mut kinds = own_variants(id)
+                    .unwrap_or_else(|| (0..variants(id)).map(|d| (id, d)).collect());
+                if id == 44 {
+                    kinds.extend(crate::late::slabs().map(|kind| (id, kind)));
+                }
+                kinds
             })
             .map(|(id, damage)| stack(id, damage))
             .collect()

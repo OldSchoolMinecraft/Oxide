@@ -60,6 +60,7 @@ pub fn recipes() -> &'static [Recipe] {
                     id: r["output"]["id"].as_u64().unwrap() as u16,
                     count: r["output"]["count"].as_u64().unwrap() as u8,
                     damage: r["output"]["damage"].as_u64().unwrap_or(0) as u16,
+                    enchants: Default::default(),
                 },
             })
             .collect()
@@ -135,6 +136,7 @@ fn matching(recipes: &[Value], grid: &[Option<ItemStack>], size: usize) -> Optio
                 id: r["output"]["id"].as_u64().unwrap() as u16,
                 count: r["output"]["count"].as_u64().unwrap() as u8,
                 damage: r["output"]["damage"].as_u64().unwrap_or(0) as u16,
+                enchants: Default::default(),
             });
         }
     }

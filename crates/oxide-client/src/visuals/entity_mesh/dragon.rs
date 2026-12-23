@@ -1,4 +1,5 @@
-//! Release 1.6.4's ModelDragon and RenderDragon, for the pet dragons (`pet::dragon`).
+//! Release 1.6.4's ModelDragon and RenderDragon, for the pet dragons (`pet::dragon`) and, with
+//! the same model, for Release 1.0's own (`end`).
 //!
 //! The model is built in ModelDragon's own space, Java's model pixels with Y down, where each
 //! ModelRenderer is a matrix: `joint` is its rotation point and its turns, and a child's
@@ -97,7 +98,7 @@ fn layers(
 
 /// The head's boxes under `frame`, and the jaw that hangs from it. `inflation` lifts the eyes'
 /// glow off the head it is drawn over.
-fn head(b: &mut Builder<'_>, frame: Mat4, jaw: f32, inflation: f32) {
+pub(super) fn head(b: &mut Builder<'_>, frame: Mat4, jaw: f32, inflation: f32) {
     b.root = Some(java_mirror() * frame * java_mirror());
     for (min, size, uv) in HEAD {
         b.add(Part::java([0.; 3], min, size, uv).inflate(inflation));
@@ -117,7 +118,7 @@ fn head(b: &mut Builder<'_>, frame: Mat4, jaw: f32, inflation: f32) {
 /// A pet dragon, the red one or the ender dragon. `None` when a texture has no layer to be
 /// drawn from this frame.
 pub(super) fn dragon(b: &mut Builder<'_>, entity: &Entity, red: bool, now: Instant) -> Option<()> {
-    use std::f32::consts::{PI, TAU};
+    use std::f32::consts::TAU;
     let sheets = crate::pet::dragon::sheets(red);
     let skin_layers = layers(&sheets.skin)?;
     let eye_layers = layers(&sheets.eyes)?;
@@ -128,6 +129,10 @@ pub(super) fn dragon(b: &mut Builder<'_>, entity: &Entity, red: bool, now: Insta
     };
     let partial = entity.partial_tick(now);
     let trail = entity.mob_animation.dragon();
+    b.material = Material::Tiles {
+        layers: skin_layers,
+        unlit: false,
+    };
     // EntityDragon.getMovementOffsets: its heading in degrees, and its height in blocks of its
     // own size. One that has not ticked yet has only where it is.
     let here = (b.angles.body_yaw.to_degrees(), entity.transform(now).0.y);
@@ -137,7 +142,35 @@ pub(super) fn dragon(b: &mut Builder<'_>, entity: &Entity, red: bool, now: Insta
     };
     // prevAnimTime and animTime.
     let beat = trail.map_or(0., |trail| trail.beat(partial)) * TAU;
+    b.scale *= scale;
+    let (_, head_frame, jaw) = model(b, &offsets, beat);
 
+    // RenderDragon.renderGlow: the eyes' texture over the model again, unlit. Only the head
+    // has anything of it.
+    if eye_layers.iter().any(Option::is_some) {
+        let lit = b.tint;
+        b.tint = [1.; 3];
+        b.material = Material::Tiles {
+            layers: eye_layers,
+            unlit: true,
+        };
+        head(b, head_frame, jaw, 0.02);
+        b.tint = lit;
+    }
+    b.root = None;
+    Some(())
+}
+
+/// RenderDragon.rotateCorpse and ModelDragon.render in the builder's material and at its scale:
+/// the dragon that was, so many ticks ago, at the heading (degrees) and the height (in blocks
+/// of its own size) `offsets` gives, and whose wings are `beat` (radians) into a beat. Gives
+/// back the frame the dragon stands in, its head's, and how far its jaw is open.
+pub(super) fn model(
+    b: &mut Builder<'_>,
+    offsets: &dyn Fn(usize) -> (f32, f32),
+    beat: f32,
+) -> (Mat4, Mat4, f32) {
+    use std::f32::consts::PI;
     // RenderDragon.rotateCorpse: it faces where it did seven ticks ago, and tips up or down by
     // how far it has climbed.
     b.rotation = Quat::from_rotation_y(PI - offsets(7).0.to_radians());
@@ -148,16 +181,12 @@ pub(super) fn dragon(b: &mut Builder<'_>, entity: &Entity, red: bool, now: Insta
     let bob = (bob * bob + bob * 2.) * 0.05;
     // In model pixels: the tip about its feet and RenderDragon's block backward, then the
     // model's own two blocks up and three forward, and its nod.
-    let frame = Mat4::from_translation(Vec3::new(0., 24., 0.))
+    let stand = Mat4::from_translation(Vec3::new(0., 24., 0.))
         * Mat4::from_rotation_x(-climb)
-        * Mat4::from_translation(Vec3::new(0., -24., 16.))
+        * Mat4::from_translation(Vec3::new(0., -24., 16.));
+    let frame = stand
         * Mat4::from_translation(Vec3::new(0., (bob - 2.) * 16., -48.))
         * Mat4::from_rotation_x((bob * 2.).to_radians());
-    b.scale *= scale;
-    b.material = Material::Tiles {
-        layers: skin_layers,
-        unlit: false,
-    };
 
     let reach = 1.5_f32;
     let middle = offsets(6);
@@ -242,19 +271,5 @@ pub(super) fn dragon(b: &mut Builder<'_>, entity: &Entity, red: bool, now: Insta
         z -= angles[1].cos() * angles[0].cos() * 10.;
         x -= angles[1].sin() * angles[0].cos() * 10.;
     }
-
-    // RenderDragon.renderGlow: the eyes' texture over the model again, unlit. Only the head
-    // has anything of it.
-    if eye_layers.iter().any(Option::is_some) {
-        let lit = b.tint;
-        b.tint = [1.; 3];
-        b.material = Material::Tiles {
-            layers: eye_layers,
-            unlit: true,
-        };
-        head(b, head_frame, jaw, 0.02);
-        b.tint = lit;
-    }
-    b.root = None;
-    Some(())
+    (stand, head_frame, jaw)
 }

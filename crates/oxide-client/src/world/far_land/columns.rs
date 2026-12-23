@@ -178,8 +178,8 @@ struct Look {
 /// Every block's look, by its id and metadata: the tiles are the mesher's own
 /// (`mesh::material`), so the far land is textured as the chunks are.
 fn looks() -> &'static [Look] {
-    static LOOKS: std::sync::OnceLock<Vec<Look>> = std::sync::OnceLock::new();
-    LOOKS.get_or_init(|| {
+    static LOOKS: crate::content::Table<Vec<Look>> = crate::content::Table::new();
+    LOOKS.get(|| {
         use crate::{block, mesh};
         let face = |normal: IVec3| {
             mesh::FACES
@@ -191,7 +191,8 @@ fn looks() -> &'static [Look] {
         (0..=255_u8)
             .flat_map(|id| (0..16_u8).map(move |state| (id, state)))
             .map(|(id, state)| {
-                if let Some((tile, _)) = mesh::plant(id, state) {
+                let late = crate::late::one(id);
+                if !late && let Some((tile, _)) = mesh::plant(id, state) {
                     let tile = tile as u8;
                     return Look {
                         kind: Kind::Plant,
@@ -210,13 +211,19 @@ fn looks() -> &'static [Look] {
                     | block::COBBLESTONE_STAIR
                     | block::CACTUS
                     | block::FARMLAND => Kind::Solid,
-                    id if block::material::is_opaque_cube(id) => Kind::Solid,
+                    id if block::material::is_opaque_cube(id) || crate::late::stair(id) => {
+                        Kind::Solid
+                    }
                     _ => Kind::Hidden,
                 };
                 // A vertex of the far land has a byte for its tile: one of a mod's in the
                 // atlas's lower rows is drawn there as stone.
                 let tile = |face: &mesh::Face| {
-                    u8::try_from(mesh::material(id, state, face).0).unwrap_or(tiles::STONE)
+                    let tile = mesh::material(id, state, face).0;
+                    if late || matches!(id, block::SLAB | block::DOUBLE_SLAB) {
+                        return crate::late_blocks::far_tile(tile);
+                    }
+                    u8::try_from(tile).unwrap_or(tiles::STONE)
                 };
                 let (top, side) = match (kind, id) {
                     (_, block::ICE) => (tiles::ICE, tiles::ICE),

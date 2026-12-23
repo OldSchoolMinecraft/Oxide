@@ -32,7 +32,7 @@ fn another(entry: &Entry, now: &Value) -> Option<Value> {
 #[test]
 fn catalog_is_whole() {
     let catalog = catalog();
-    assert_eq!(catalog.entries().len(), 174);
+    assert_eq!(catalog.entries().len(), 210);
     for entry in catalog.entries() {
         let key = &entry.key;
         assert!(
@@ -68,18 +68,11 @@ fn catalog_is_whole() {
     for biome in &catalog.biomes {
         assert_eq!(biome_named(biome).map(biome_id), Some(biome.as_str()));
     }
-    assert_eq!(catalog.of(Category::Mechanics).count(), 19);
+    assert_eq!(catalog.of(Category::Mechanics).count(), 23);
     // The options the brief names as outside Oxide.
     for key in [
         "mechanics.attack_cooldown",
-        "mechanics.experience",
-        "structures.end",
         "ores.emerald.enabled",
-        "vegetation.big_mushrooms",
-        "vegetation.lily_pads",
-        "vegetation.vines",
-        "mobs.enderman.enabled",
-        "mobs.ender_dragon.enabled",
     ] {
         let entry = catalog.get(key).unwrap();
         assert!(!entry.implemented && !entry.can_be(&json!(true)) && entry.can_be(&json!(false)));
@@ -339,52 +332,27 @@ fn overrides_are_over_the_terrain_version_over_the_base() {
 
 #[test]
 fn what_oxide_has_not_falls_back_and_is_noted() {
+    // Beta 1.8.1 and Release 1.0 ask for nothing that Oxide lacks.
     for id in ["b1.8.1", "1.0"] {
         let rules = Rules::resolve(&RuleSet::of(id)).unwrap();
-        let noted = |key: &str| rules.notes().iter().any(|note| note.key == key);
-        for key in ["mechanics.experience", "mobs.enderman.enabled"] {
-            assert!(noted(key), "{id}: {key}");
-        }
-        assert_eq!(noted("structures.end"), id == "1.0");
-        assert!(!noted("mechanics.hunger") && !noted("terrain.ravines"));
-        // The layered land and its structures are Oxide's: they resolve as the version
-        // had them, with nothing to note.
+        assert_eq!(rules.notes(), [], "{id}");
         let land = &rules.worldgen;
-        assert_eq!(land.generator, TerrainKind::Layered, "{id}");
+        let family = match id {
+            "1.0" => TerrainKind::Layered,
+            _ => TerrainKind::Adventure,
+        };
+        assert_eq!(land.generator, family, "{id}");
         assert!(land.villages && land.strongholds && land.mineshafts, "{id}");
-        assert_eq!(land.nether_fortresses, id == "1.0");
-        assert!(rules.mobs.spawn_with_chunks, "{id}");
-        for key in [
-            "terrain.generator",
-            "structures.villages",
-            "structures.strongholds",
-            "structures.mineshafts",
-            "structures.nether_fortresses",
-            "mobs.spawn_with_chunks",
-        ] {
-            assert!(!noted(key), "{id}: {key}");
-        }
-        let note = rules.notes().iter().find(|n| n.key == "mobs.enderman.enabled");
-        assert!(note.unwrap().text.contains("stays off"));
+        assert!(land.own_blocks && land.vines, "{id}");
+        assert!(rules.mechanics.experience && rules.mobs.late.enderman, "{id}");
+        assert!(rules.mobs.spawn_with_chunks && rules.late().is_some(), "{id}");
+        let release = id == "1.0";
+        assert_eq!(
+            (land.nether_fortresses, land.end, land.lily_pads),
+            (release, release, release)
+        );
+        assert_eq!(rules.mobs.late.ender_dragon, release);
     }
-    // The preset keeps what the version had; only the resolved value falls back.
-    assert_eq!(
-        preset::find("1.0").unwrap().values["structures.end"],
-        true
-    );
-    assert_eq!(
-        preset::find("1.0").unwrap().values["mobs.enderman.enabled"],
-        true
-    );
-    let values = resolve_values(&RuleSet::of("1.0")).unwrap().values;
-    assert_eq!(
-        (&values["structures.end"], &values["mobs.enderman.enabled"]),
-        (&json!(false), &json!(false))
-    );
-    assert_eq!(
-        (&values["terrain.generator"], &values["structures.villages"]),
-        (&json!("layered"), &json!(true))
-    );
     // Asked for by hand, it is the same.
     let set = overridden("b1.7.3", &[("mechanics.attack_cooldown", json!(true))]);
     let rules = Rules::resolve(&set).unwrap();
@@ -669,13 +637,15 @@ fn a_world_s_land_is_fixed_by_its_file() -> Result<()> {
     let pins = file["worldgen"].as_object().expect("the fixed values");
     let made = Rules::resolve(&set)?;
     // Every option fixed at a world's making, as it resolved: and no other.
-    assert_eq!(pins.len(), frozen.len());
+    // With them, that the world knows the newer blocks, which is no option.
+    assert_eq!(pins.len(), frozen.len() + 1);
+    assert_eq!(pins[KNOWS_LATE], json!(true));
     let resolved = resolve_values(&set)?;
     for entry in &frozen {
         assert_eq!(pins.get(&entry.key), resolved.values.get(&entry.key), "{}", entry.key);
     }
     assert_eq!(pins["terrain.sea_level"], json!(70));
-    // The End is not in Oxide: what was made without it is what is kept.
+    // Beta 1.8.1 had no End.
     assert_eq!(pins["structures.end"], json!(false));
     assert_eq!((&file["base"], &file["terrain"]), (&json!("1.0"), &json!("b1.8.1")));
     assert_eq!(file["overrides"], json!({"terrain.sea_level": 70}));
@@ -707,18 +677,18 @@ fn a_world_s_land_is_fixed_by_its_file() -> Result<()> {
     assert_eq!(before, Rules::resolve(&overridden("b1.8.1", &[("ores.coal.size", json!(20))]))?);
     store::save(&folder, &loaded)?;
     let saved = store::load(&folder)?.unwrap();
-    assert_eq!(saved.worldgen.as_ref().map(|pins| pins.len()), Some(frozen.len()));
+    assert_eq!(saved.worldgen.as_ref().map(|pins| pins.len()), Some(frozen.len() + 1));
     assert_eq!(store::rules(&folder)?.worldgen, before.worldgen);
 
     // A fixed value this version of Oxide can't do is an error that says so: never other land.
     let mut text = file.clone();
-    text["worldgen"]["structures.end"] = json!(true);
+    text["worldgen"]["ores.emerald.enabled"] = json!(true);
     std::fs::write(store::world_file(&folder), text.to_string())?;
     let error = format!("{:#}", store::rules(&folder).unwrap_err());
-    assert!(error.contains("structures.end") && error.contains("can't do"), "{error}");
+    assert!(error.contains("ores.emerald.enabled") && error.contains("can't do"), "{error}");
     assert!(error.contains("oxide-rules.json"), "{error}");
     // The same value in the overrides of a set is only noted.
-    assert!(Rules::resolve(&overridden("b1.7.3", &[("structures.end", json!(true))])).is_ok());
+    assert!(Rules::resolve(&overridden("b1.7.3", &[("ores.emerald.enabled", json!(true))])).is_ok());
     // So is one of the wrong kind, and a block that is no object.
     let mut text = file.clone();
     text["worldgen"]["terrain.sea_level"] = json!("high");
@@ -744,7 +714,7 @@ fn a_world_s_land_is_fixed_by_its_file() -> Result<()> {
     let pins = store::load(&folder)?.unwrap().worldgen.unwrap();
     assert_eq!(pins["terrain.ravines"], json!(false));
     assert_eq!(pins["terrain.of_a_newer_build"], json!(3));
-    assert_eq!(pins.len(), frozen.len() + 1);
+    assert_eq!(pins.len(), frozen.len() + 2);
 
     // A preset is a start and what was changed from it: it holds no world's values.
     let root = folder.join("rulesets");
@@ -785,5 +755,33 @@ fn presets_keep_to_files_of_their_own() -> Result<()> {
         assert_eq!(file.file_name().unwrap().to_string_lossy(), format!("{name}.json"));
     }
     std::fs::remove_dir_all(root.parent().unwrap())?;
+    Ok(())
+}
+
+/// A world made before there were newer blocks keeps its land, and one that has had them
+/// knows them whatever its rules say later.
+#[test]
+fn a_world_knows_newer_blocks_from_when_it_has_them() -> Result<()> {
+    let folder = scratch("knows-late");
+    assert!(Rules::default().late().is_none());
+    assert!(Rules::resolve(&RuleSet::of("a1.2.6"))?.late().is_none());
+    // A file as Oxide wrote it before: no word of the options that came since.
+    let mut set = pinned(&RuleSet::of("1.0"))?;
+    let pins = set.worldgen.as_mut().unwrap();
+    for key in [KNOWS_LATE, "structures.own_blocks", "vegetation.vines", "vegetation.lily_pads"] {
+        pins.remove(key);
+    }
+    for key in ["structures.end", "vegetation.big_mushrooms"] {
+        pins.insert(key.into(), json!(false));
+    }
+    let land = Rules::resolve(&set)?.worldgen;
+    assert!(!land.own_blocks && !land.vines && !land.end);
+    // Turned back to Beta 1.7.3 after it had them.
+    store::save(&folder, &set)?;
+    let mut kept = store::load(&folder)?.unwrap();
+    kept.base = "b1.7.3".into();
+    let rules = Rules::resolve(&kept)?;
+    assert_eq!(rules.late(), Some(crate::late::Groups::default()));
+    assert_eq!(rules.worldgen, land);
     Ok(())
 }

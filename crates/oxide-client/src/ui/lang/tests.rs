@@ -133,6 +133,7 @@ fn every_indexed_string_names_a_key() {
                 id,
                 count: 1,
                 damage,
+                enchants: Default::default(),
             };
             if id == 43 {
                 // Oxide supplies this name. There is no double slab key in 1.6.4.

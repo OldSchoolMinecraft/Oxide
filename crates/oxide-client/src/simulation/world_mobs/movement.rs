@@ -4,6 +4,17 @@
 use super::*;
 
 impl Entity {
+    /// EntityLiving.landMovementFactor: twice Beta's for a magma cube, and for an animal
+    /// that flees (EntityCreature.func_35166_t_).
+    fn land_factor(&self) -> f32 {
+        let l = self.living().expect("a mob");
+        if l.species == Species::MagmaCube || l.growth.flee > 0 {
+            0.2
+        } else {
+            0.1
+        }
+    }
+
     /// Entity.moveFlying.
     pub(super) fn move_flying(&mut self, strafe: f32, forward: f32, speed: f32) {
         let length = (strafe * strafe + forward * forward).sqrt();
@@ -65,7 +76,9 @@ impl Entity {
             };
             let friction = grip(self, world.terrain());
             let speed = if self.motion.grounded {
-                0.1 * (0.162_771_36 / (friction * friction * friction))
+                // EntityLiving.onLivingUpdate: landMovementFactor by speed and slowness.
+                let walking = self.living().expect("a mob").effects.walking();
+                self.land_factor() * walking * (0.162_771_36 / (friction * friction * friction))
             } else {
                 0.02
             };
@@ -107,7 +120,7 @@ impl Entity {
     fn on_ladder(&self, terrain: &Terrain) -> bool {
         // EntitySpider.isOnLadder: any wall it walks into.
         let l = self.living().expect("a mob");
-        if l.species == Species::Spider {
+        if matches!(l.species, Species::Spider | Species::CaveSpider) {
             return l.collided_horizontally;
         }
         let bb = self.mob_bounds();
@@ -149,11 +162,14 @@ impl Entity {
         let (mut bb, mut moved) = crate::player::clip(original, delta, &boxes);
         let stepping = self.motion.grounded || wanted.y != moved.y && wanted.y < 0.;
         if stepping && y_size < 0.05 && (wanted.x != moved.x || wanted.z != moved.z) {
-            let up = DVec3::new(wanted.x, 0.5, wanted.z);
+            // Entity.stepHeight: an enderman's is a whole block.
+            let enderman = self.living().expect("a mob").species == Species::Enderman;
+            let step_height = if enderman { 1. } else { 0.5 };
+            let up = DVec3::new(wanted.x, step_height, wanted.z);
             let mut boxes = colliders(terrain, original.expand(up));
             boxes.extend(world.vehicles(original.expand(up)));
             let (raised, step) = crate::player::clip(original, up, &boxes);
-            let mut down = -0.5;
+            let mut down = -step_height;
             for b in &boxes {
                 down = b.calc_y_delta(raised, down);
             }
@@ -202,7 +218,11 @@ impl Entity {
         let (dx, dz) = (self.position.x - start.x, self.position.z - start.z);
         let riding = self.riding.is_some();
         let l = self.living_mut();
-        if !matches!(l.species, Species::Spider | Species::Wolf) && !riding {
+        let quiet = matches!(
+            l.species,
+            Species::Spider | Species::Wolf | Species::CaveSpider | Species::Silverfish
+        );
+        if !quiet && !riding {
             l.walked =
                 (f64::from(l.walked) + f64::from((dx * dx + dz * dz).sqrt() as f32) * 0.6) as f32;
         }
@@ -220,7 +240,7 @@ impl Entity {
         let snow = terrain.block(feet + IVec3::Y) == block::SNOW;
         let l = self.living_mut();
         // EntitySpider.canTriggerWalking is false: no steps, and nothing trampled.
-        let steps = !matches!(l.species, Species::Spider | Species::Wolf) && !riding;
+        let steps = !quiet && !riding;
         if steps && l.walked > l.next_step as f32 && id > 0 {
             l.next_step += 1;
             let shown = if snow { block::SNOW } else { id };
@@ -240,6 +260,9 @@ impl Entity {
         let cells: Vec<IVec3> = environment::blocks(touching).collect();
         for &p in &cells {
             match world.terrain().block(p) {
+                // EntitySpider.setInWeb of Release 1.0: webs do not hold a cave spider.
+                block::COBWEB
+                    if self.living().is_some_and(|l| l.species == Species::CaveSpider) => {}
                 block::COBWEB => self.motion.in_web = true,
                 block::SOULSAND => {
                     self.motion.velocity.x *= 0.4;
@@ -261,7 +284,7 @@ impl Entity {
         if burning {
             // Entity.dealFireDamage.
             if !self.living().expect("a mob").species.fireproof() {
-                self.attack_mob(None, 1, world);
+                self.burn(1, world);
             }
             if !wet {
                 self.fire += 1;
@@ -287,7 +310,7 @@ impl Entity {
         // EntityChicken and EntityFlying.fall.
         if matches!(
             self.living().expect("a mob").species,
-            Species::Chicken | Species::Ghast
+            Species::Chicken | Species::Ghast | Species::SnowGolem | Species::Blaze | Species::MagmaCube
         ) {
             return;
         }

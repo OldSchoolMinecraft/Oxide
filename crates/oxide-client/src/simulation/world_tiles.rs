@@ -18,6 +18,8 @@ pub(crate) enum Tile {
     Piston(Piston),
     /// TileEntityMobSpawner, saved as "MobSpawner".
     Spawner(Spawner),
+    /// TileEntityBrewingStand, which Release 1.0 saves as "Cauldron".
+    Brewing(Box<crate::potions::Stand>),
 }
 
 /// TileEntityMobSpawner: the mob it makes, by its EntityList name, and the ticks until the next.
@@ -176,6 +178,7 @@ pub(crate) fn read_items(tag: &Tag, size: usize) -> Vec<Option<ItemStack>> {
                 id: item.short("id") as u16,
                 count: count as u8,
                 damage: item.short("Damage") as u16,
+                enchants: crate::enchanting::read(item),
             });
         }
     }
@@ -188,12 +191,14 @@ pub(crate) fn write_items(items: &[Option<ItemStack>]) -> Tag {
         .enumerate()
         .filter_map(|(slot, stack)| {
             stack.map(|s| {
-                Tag::Compound(vec![
+                let mut fields = vec![
                     ("Slot".into(), Tag::Byte(slot as i8)),
                     ("id".into(), Tag::Short(s.id as i16)),
                     ("Count".into(), Tag::Byte(s.count as i8)),
                     ("Damage".into(), Tag::Short(s.damage as i16)),
-                ])
+                ];
+                crate::enchanting::write(s, &mut fields);
+                Tag::Compound(fields)
             })
         })
         .collect();
@@ -210,6 +215,9 @@ impl Tile {
             block::NOTE_BLOCK => Some(Self::Note(0, false)),
             block::JUKEBOX => Some(Self::Record(0)),
             block::SPAWNER => Some(Self::Spawner(Spawner::default())),
+            id if crate::late::is(id, crate::late::BREWING_STAND) => {
+                Some(Self::Brewing(Box::default()))
+            }
             _ => None,
         }
     }
@@ -219,6 +227,13 @@ impl Tile {
         let tile = match tag.string("id") {
             "Chest" => Self::Chest(read_items(tag, 27)),
             "Trap" => Self::Dispenser(read_items(tag, 9)),
+            // In a world without brewing it waits in the save, as any unknown one does.
+            "Cauldron" if crate::late::known() => {
+                let items = read_items(tag, 4);
+                let items = [items[0], items[1], items[2], items[3]];
+                let left = tag.short("BrewTime").into();
+                Self::Brewing(Box::new(crate::potions::Stand::saved(items, left)))
+            }
             "Music" => Self::Note(tag.byte("note").clamp(0, 24) as u8, false),
             "RecordPlayer" => Self::Record(tag.int("Record")),
             "MobSpawner" => Self::Spawner(Spawner {
@@ -263,6 +278,7 @@ impl Tile {
             Self::Record(_) => "RecordPlayer",
             Self::Piston(_) => "Piston",
             Self::Spawner(_) => "MobSpawner",
+            Self::Brewing(_) => "Cauldron",
         };
         let mut fields = vec![
             ("id".into(), Tag::String(name.into())),
@@ -274,6 +290,9 @@ impl Tile {
             Self::Furnace(f) => {
                 fields.push(("BurnTime".into(), Tag::Short(f.burn as i16)));
                 fields.push(("CookTime".into(), Tag::Short(f.cook as i16)));
+            }
+            Self::Brewing(stand) => {
+                fields.push(("BrewTime".into(), Tag::Short(stand.left as i16)));
             }
             Self::Note(note, _) => {
                 fields.push(("note".into(), Tag::Byte(*note as i8)));
@@ -307,6 +326,7 @@ impl Tile {
         match self {
             Self::Chest(items) | Self::Dispenser(items) => items,
             Self::Furnace(f) => &f.items,
+            Self::Brewing(stand) => &stand.items,
             Self::Note(..) | Self::Record(_) | Self::Piston(_) | Self::Spawner(_) => &[],
         }
     }
@@ -314,6 +334,7 @@ impl Tile {
         match self {
             Self::Chest(items) | Self::Dispenser(items) => items,
             Self::Furnace(f) => &mut f.items,
+            Self::Brewing(stand) => &mut stand.items,
             Self::Note(..) | Self::Record(_) | Self::Piston(_) | Self::Spawner(_) => &mut [],
         }
     }

@@ -534,13 +534,13 @@ impl App {
                 let (kind, name) = match &entity.kind {
                     Kind::Player(name) => ("player", name.clone()),
                     // EntityAnimal: pig, sheep, cow, chicken and wolf.
-                    Kind::Mob(90..=93 | 95) => ("animal", String::new()),
+                    Kind::Mob(90..=93 | 95 | 96) => ("animal", String::new()),
                     Kind::Mob(94) => ("squid", String::new()),
-                    Kind::Mob(55) => ("slime", String::new()),
+                    Kind::Mob(55 | 62) => ("slime", String::new()),
                     Kind::Mob(_) => ("mob", String::new()),
                     Kind::Item { .. } => ("item", String::new()),
                     Kind::Painting { .. } => ("painting", String::new()),
-                    Kind::Object { .. } => ("object", String::new()),
+                    Kind::Object { .. } | Kind::Potion(_) => ("object", String::new()),
                 };
                 mod_events::EntityView {
                     id: *id,

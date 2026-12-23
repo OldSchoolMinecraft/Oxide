@@ -18,6 +18,12 @@ pub(crate) struct Area<'a> {
     pub weather: Weather,
     /// Items block code dropped, with where they appeared.
     pub drops: Vec<(DVec3, ItemStack)>,
+    /// What the End was made with, and where.
+    pub made: Vec<(crate::end::Made, DVec3, f32)>,
+    /// What the world plays by, where that is not Beta 1.7.3, and the animals that came with
+    /// its chunks.
+    pub rules: crate::rules::Rules,
+    pub animals: Vec<crate::world_mobs::Species>,
     lights: light_queue::Queue,
     ticks: Ticks,
 }
@@ -31,6 +37,9 @@ impl<'a> Area<'a> {
             time: 0,
             weather: Weather::default(),
             drops: Vec::new(),
+            made: Vec::new(),
+            rules: crate::rules::Rules::default(),
+            animals: Vec::new(),
             lights: light_queue::Queue::default(),
             ticks: Ticks::default(),
         }
@@ -55,6 +64,12 @@ impl Level for Area<'_> {
     }
     fn hell(&self) -> bool {
         self.generator.hell.is_some()
+    }
+    fn no_sky(&self) -> bool {
+        self.generator.hell.is_some() || self.generator.end.is_some()
+    }
+    fn spawn_end(&mut self, what: crate::end::Made, at: DVec3, yaw: f32) {
+        self.made.push((what, at, yaw));
     }
     fn chunk(&mut self, key: ChunkKey) -> &Chunk {
         if !self.chunks.contains_key(&key) {
@@ -99,6 +114,19 @@ impl Level for Area<'_> {
     }
     fn spawn_item(&mut self, at: DVec3, stack: ItemStack, _: Option<DVec3>, _: i32) {
         self.drops.push((at, stack));
+    }
+    fn rules(&self) -> &crate::rules::Rules {
+        &self.rules
+    }
+    fn spawn_animal(
+        &mut self,
+        species: crate::world_mobs::Species,
+        _at: DVec3,
+        _yaw: f32,
+        _seed: u64,
+        _fleece: u8,
+    ) {
+        self.animals.push(species);
     }
 }
 

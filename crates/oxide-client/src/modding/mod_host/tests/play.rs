@@ -487,6 +487,7 @@ fn the_players_things_and_the_worlds_shape_are_read() {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     let mut view = playing();

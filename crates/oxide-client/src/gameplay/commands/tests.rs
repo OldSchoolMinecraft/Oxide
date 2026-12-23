@@ -39,7 +39,7 @@ fn run(spc: &mut Spc, line: &str) -> Vec<String> {
 }
 
 fn stack(id: u16, count: u8, damage: u16) -> ItemStack {
-    ItemStack { id, count, damage }
+    ItemStack { id, count, damage, enchants: Default::default() }
 }
 
 #[test]

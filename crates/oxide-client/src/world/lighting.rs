@@ -66,7 +66,11 @@ pub fn properties(id: u8) -> Properties {
                 table[usize::from(id)] = Properties {
                     opacity: kind.opacity,
                     emission: kind.emission,
-                    ao_transparent: kind.shape != crate::content::Shape::Cube,
+                    ao_transparent: match kind.fixed {
+                        // Material.getCanBlockGrass, which of these is the solid ones'.
+                        Some(_) => !kind.solid,
+                        None => kind.shape != crate::content::Shape::Cube,
+                    },
                 };
             }
         }
@@ -75,6 +79,11 @@ pub fn properties(id: u8) -> Properties {
 }
 
 pub fn brightness(level: u8, dimension: i8) -> f32 {
+    // The End is lit by blocks alone, and is as light as this where they do not reach. Its
+    // greenish cast is the shader's (`end_cast`).
+    if crate::end::is(dimension) {
+        return crate::end::lightmap(level).iter().sum::<f32>() / 3.;
+    }
     let floor = if dimension == -1 { 0.1 } else { 0.05 };
     let dark = 1. - f32::from(level.min(15)) / 15.;
     (1. - dark) / (dark * 3. + 1.) * (1. - floor) + floor
@@ -132,6 +141,13 @@ pub fn entity_brightness(terrain: &Terrain, entity: &crate::entities::Entity) ->
                 .as_ivec3(),
             0,
         );
+    }
+    // EntityBlaze, EntityMagmaCube and EntitySmallFireball are their own light.
+    if matches!(
+        entity.kind,
+        crate::entities::Kind::Mob(61 | 62) | crate::entities::Kind::Object { kind: 64 }
+    ) {
+        return 1.;
     }
     // Entity.getEntityBrightness ignores render partial ticks and samples the
     // simulation position once for the complete model, including outer layers.
@@ -303,7 +319,8 @@ impl Terrain {
         if matches!(
             self.block(pos),
             block::SLAB | block::FARMLAND | block::WOOD_STAIR | block::COBBLESTONE_STAIR
-        ) {
+        ) || crate::late::stair(self.block(pos))
+        {
             [IVec3::Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
                 .into_iter()
                 .map(|d| self.raw_sample(pos + d))
@@ -446,7 +463,8 @@ impl Terrain {
         let light = if matches!(
             id,
             block::SLAB | block::FARMLAND | block::WOOD_STAIR | block::COBBLESTONE_STAIR
-        ) {
+        ) || crate::late::stair(id)
+        {
             self.light_sample(p)
         } else {
             light_sample(chunk.block_light.get(index), chunk.sky_light.get(index))

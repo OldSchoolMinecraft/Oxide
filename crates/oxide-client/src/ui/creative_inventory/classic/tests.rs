@@ -25,7 +25,7 @@ fn list_screen() -> Creative {
 }
 
 fn one(id: u16, damage: u16, count: u8) -> ItemStack {
-    ItemStack { id, count, damage }
+    ItemStack { id, count, damage, enchants: Default::default() }
 }
 
 #[test]
@@ -81,6 +81,7 @@ fn list_is_release_ones_holding_only_what_beta_has() {
 
 #[test]
 fn list_hands_out_items_as_release_one_does() {
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let slots = [None; 45];
     let mut screen = list_screen();
     let at = origin(SIZE);
@@ -189,6 +190,7 @@ fn list_hands_out_items_as_release_one_does() {
 
 #[test]
 fn list_scrolls_by_rows_to_its_end() {
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let slots = [None; 45];
     let mut screen = list_screen();
     let at = origin(SIZE);
@@ -243,6 +245,7 @@ fn list_scrolls_by_rows_to_its_end() {
 
 #[test]
 fn list_has_no_keys_but_the_one_that_shuts_it() {
+    let _beta = crate::content::Installing::new(crate::content::Content::default());
     let slots = [None; 45];
     let mut screen = list_screen();
     let at = origin(SIZE);

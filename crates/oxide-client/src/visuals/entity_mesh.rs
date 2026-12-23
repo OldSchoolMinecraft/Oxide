@@ -18,7 +18,9 @@ pub fn skin_rectangle(skin: Skin, rect: [u8; 4]) -> u32 {
             && u16::from(u) + u16::from(w) <= 64
             && u16::from(v) + u16::from(h) <= 64
     );
-    skin as u32
+    // The layer's five low bits, and the rest of it above the rectangle.
+    skin as u32 & 31
+        | (skin as u32 >> 5) << 29
         | (u32::from(u) << 5)
         | (u32::from(v) << 11)
         | (u32::from(w) << 17)
@@ -170,6 +172,10 @@ enum Material {
     /// A texture layer beside the players' skins holding a sheet twice as wide as it is high
     /// (64 by 32), stretched to the square layer: a pet's.
     Wide(u32),
+    /// A skin drawn from the whole of its layer, which a face's rectangle is `side` pixels
+    /// across of: a dragon's sheet has 256, four times what `skin_rectangle` can name. The
+    /// shader is given `tile` and `mode` as they are (`end`).
+    Sheet { tile: u32, mode: f32, side: f32 },
     /// A sheet smaller than such a layer, as it is, with its corner at `origin` of the
     /// layer's pixels: a pet rabbit's, two furs to a layer one over the other (`pet::rabbit`),
     /// the enderman's over its eyes, which `glow` draws unlit, and a parrot's, four to a
@@ -352,6 +358,7 @@ impl Builder<'_> {
             Material::Power(_) => (Skin::Power as u32, 45.),
             Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
             Material::Color => (0, 2.),
+            Material::Sheet { tile, mode, .. } => (tile, mode),
             Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
             // Mode 15 is a model's texture lit, 44 the same unlit.
             Material::Region { layer, glow, .. } => (layer, if glow { 44. } else { 15. }),
@@ -371,6 +378,10 @@ impl Builder<'_> {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 let [left, top] = origin.map(f32::from);
                 uv = [(left + u + uv[0] * w) / 64., (top + v + uv[1] * h) / 64.];
+            }
+            if let Material::Sheet { side, .. } = material {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                uv = [(u + uv[0] * w) / side, (v + uv[1] * h) / side];
             }
             if let Material::Power(scroll) = material {
                 let [u, v, w, h] = face.rect.map(f32::from);
@@ -730,7 +741,9 @@ fn visibility_bounds(
     let radius = match entity.kind {
         Kind::Mob(56) => 8.,
         Kind::Mob(53) => 16.,
-        Kind::Mob(55) => f32::from(entity.byte(16).max(1)) * 0.6 + 3.,
+        // EntityDragon.ignoreFrustumCheck: the beam that heals it may be in view when it is not.
+        Kind::Mob(63) => 1000.,
+        Kind::Mob(55 | 62) => f32::from(entity.byte(16).max(1)) * 0.6 + 3.,
         _ => 6.,
     };
     let center = (entity.sleeping.map_or_else(
@@ -756,17 +769,21 @@ fn in_render_range(
     let size = match crate::targeting::entity_bounds(&entity.kind, entity.byte(16), position) {
         Some(bounds) => bounds.size(),
         None => match entity.kind {
-            Kind::Item { .. } | Kind::Object { kind: 61 | 62 | 90 } => glam::DVec3::splat(0.25),
-            Kind::Object { kind: 60 } => glam::DVec3::splat(0.5),
+            Kind::Item { .. } | Kind::Potion(_) | Kind::Object { kind: 61 | 62 | 90 } => {
+                glam::DVec3::splat(0.25)
+            }
+            Kind::Object { kind: 2 | 60 } => glam::DVec3::splat(0.5),
             Kind::Object { kind: 63 } => glam::DVec3::ONE,
+            Kind::Object { kind: 64 } => glam::DVec3::splat(0.3125),
             _ => return true,
         },
     };
     let weight = match entity.kind {
         Kind::Player(_) => 10.,
         Kind::Object {
-            kind: 61 | 62 | 63 | 90,
-        } => 4.,
+            kind: 61 | 62 | 63 | 64 | 90,
+        }
+        | Kind::Potion(_) => 4.,
         _ => 1.,
     };
     let range = (size.x + size.y + size.z) / 3. * 64. * weight * times;
@@ -814,6 +831,7 @@ pub fn build_visible_world(
     append_pickups(&mut mesh, entities, now, terrain, origin, camera.forward());
     if let Some(terrain) = terrain {
         crate::spawners::append(&mut mesh, terrain, now, origin);
+        crate::enchanting_table::append(&mut mesh, terrain, now, origin);
     }
     if let Some(terrain) = terrain {
         crate::pistons::append(&mut mesh, terrain, now, origin);
@@ -828,7 +846,7 @@ const CROWD: usize = 32;
 /// changed for it, so it can be built on any thread. A player's look, a pet's texture layer, an
 /// emote's models and an arrow's kept shape are all looked up or kept, and are not.
 fn plain(entity: &Entity) -> bool {
-    matches!(entity.kind, Kind::Mob(50..=57 | 90..=95)) && entity.emote.is_none()
+    matches!(entity.kind, Kind::Mob(50..=57 | 61 | 62 | 90..=95)) && entity.emote.is_none()
 }
 
 /// The entities a thread of the crew is given, which are `plain`.
@@ -907,6 +925,7 @@ fn build_crowd(
 }
 
 mod crew;
+mod nether;
 
 thread_local! {
     /// The buffers of the last world's worth of entities drawn, emptied (`recycle`).
@@ -1002,6 +1021,8 @@ fn build_filtered_into<'a>(
                 // charge: a patted one is a happy ghast, and never an angry one.
                 156 => Skin::Ghast,
                 57 => Skin::PigZombie,
+                61 => Skin::Blaze,
+                62 => Skin::MagmaCube,
                 90 => Skin::Pig,
                 91 => Skin::Sheep,
                 92 => Skin::Cow,
@@ -1016,6 +1037,7 @@ fn build_filtered_into<'a>(
                         Skin::Wolf
                     }
                 }
+                58..=60 | 96 | 97 | 120 => late::skin(*id, entity.byte(16)),
                 _ => Skin::Player,
             },
             _ => Skin::Player,
@@ -1149,6 +1171,8 @@ fn build_filtered_into<'a>(
             Kind::Mob(52) => spider(&mut b, entity, now),
             Kind::Mob(93) => chicken(&mut b, entity, swing, time),
             Kind::Mob(95) => wolf(&mut b, entity, swing, now),
+            Kind::Mob(61) => nether::blaze(&mut b, entity, now),
+            Kind::Mob(62) => nether::magma_cube(&mut b, entity, now),
             Kind::Mob(crate::pet::CAT) => {
                 // Every texture layer is taken this frame: the cat waits for one.
                 let coat = crate::pet::Coat::from_index(entity.byte(18));
@@ -1296,7 +1320,13 @@ fn build_filtered_into<'a>(
                     );
                 }
             }
-            Kind::Item { .. } | Kind::Painting { .. } | Kind::Object { .. } => {}
+            Kind::Mob(63) => end::dragon(&mut b, entity, now),
+            Kind::Object { kind: 200 } => end::crystal(&mut b, entity, now),
+            Kind::Mob(id @ (58..=60 | 96 | 97 | 120)) => late::mob(&mut b, entity, *id, swing, now),
+            Kind::Item { .. }
+            | Kind::Painting { .. }
+            | Kind::Object { .. }
+            | Kind::Potion(_) => {}
             Kind::Mob(_) => {
                 b.material = Material::Color;
                 b.tint = [0.8, 0.3, 0.8];
@@ -1334,7 +1364,10 @@ fn build_filtered_into<'a>(
         let hurt = entity.hurt(now);
         if hurt || white > 0 {
             for vertex in &mut mesh.vertices[start..] {
-                if vertex.mode == 3. || (vertex.mode == 15. && skin_layer(vertex.tile)) {
+                if vertex.mode % crate::enchanting_table::GLINT == 3.
+                    || vertex.mode == end::SHEET
+                    || (vertex.mode == 15. && skin_layer(vertex.tile))
+                {
                     if hurt {
                         vertex.mode += 64.;
                     }
@@ -1387,6 +1420,12 @@ fn append_fire(mesh: &mut Mesh, entity: &Entity, now: Instant, origin: glam::DVe
         return;
     }
     let feet = entity.transform(now).0;
+    // A blaze's fireball can't be hit, so it has no box to be asked for.
+    if matches!(entity.kind, Kind::Object { kind: 64 }) {
+        let at = (feet - origin).as_vec3();
+        crate::visual_effects::entity_fire(mesh, at, 0.3125, 0.3125, view);
+        return;
+    }
     if let Some(bounds) = crate::targeting::entity_bounds(&entity.kind, entity.byte(16), feet) {
         crate::visual_effects::entity_fire(
             mesh,
@@ -1452,10 +1491,13 @@ fn held_equipment(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
             * elbow
             * Mat4::from_scale(scale)
             * Mat4::from_scale(Vec3::splat(16.));
-        crate::equipment::append(
+        let player = matches!(entity.kind, Kind::Player(_));
+        let held = entity.item_use;
+        crate::equipment::append_drawn(
             b.mesh,
             stack,
-            arm * crate::equipment::hand_transform(stack, matches!(entity.kind, Kind::Player(_))),
+            held.picture(stack),
+            arm * crate::equipment::hand_transform_using(stack, player, held),
             b.tint[0],
         );
     }
@@ -1550,6 +1592,7 @@ fn armor(
         if !(298..=317).contains(&stack.id) {
             continue;
         }
+        let start = b.mesh.vertices.len();
         b.material = Material::Skin(Skin::armor(stack.id, slot == 2));
         let inflation = if slot == 2 { 0.5 } else { 1. };
         if slot == 0 {
@@ -1607,6 +1650,7 @@ fn armor(
                 b.add(part);
             }
         }
+        crate::enchanting_table::glint(b.mesh, start, *stack);
     }
 }
 
@@ -1923,7 +1967,7 @@ pub fn portrait_with_fire(
     // RenderLiving's hurt overlay.
     if entity.hurt(now) {
         for vertex in &mut mesh.vertices {
-            if vertex.mode == 3. || (vertex.mode == 15. && skin_layer(vertex.tile)) {
+            if vertex.mode % crate::enchanting_table::GLINT == 3. || (vertex.mode == 15. && skin_layer(vertex.tile)) {
                 vertex.mode += 64.;
             }
         }
@@ -2267,7 +2311,10 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
 
 mod dog;
 mod dragon;
+mod end;
+pub(crate) use end::{BARE, CLEAR};
 mod ghast;
+mod late;
 mod models;
 mod parrot;
 mod props;
@@ -2280,3 +2327,5 @@ use models::{classic_idle, classic_pose};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod late_use_tests;

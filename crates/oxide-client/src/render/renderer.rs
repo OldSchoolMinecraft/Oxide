@@ -36,12 +36,14 @@ mod lod;
 mod mod_draw;
 mod scene_scale;
 mod setup;
+mod sight;
 mod stereo;
 mod vulkan_startup;
 use chunk_pages::ChunkPages;
 #[cfg(not(target_arch = "wasm32"))]
 pub use glow::GlowLook;
 use scene_scale::ScaledScene;
+pub use sight::Sight;
 use vulkan_startup::VulkanStartup;
 
 fn backend_order(windows: bool, allowed: wgpu::Backends) -> Vec<wgpu::Backends> {
@@ -546,8 +548,11 @@ pub struct Renderer {
     /// Where a mod has the fog over the land begin and be whole, as shares of the far
     /// plane (`oxide.fog.set`); EntityRenderer.setupFog's own are 0.25 and 1.
     mod_fog: Option<(f32, f32)>,
+    sight: Sight,
     /// The Nether, where setupFog starts the fog at the eye and no sky is drawn.
     nether: bool,
+    /// Release 1.0's End, whose sky is a box about the eye and whose fog starts there.
+    the_end: bool,
     /// EntityRenderer.fogColor1, easing toward the light at the eye, and when it last moved.
     fog_light: (f32, web_time::Instant),
     hand_brightness: f32,
@@ -962,6 +967,10 @@ impl Renderer {
     pub fn set_mod_fog(&mut self, fog: Option<(f32, f32)>) {
         self.mod_fog = fog;
     }
+    /// What the player's potion effects do to the fog from the next frame on.
+    pub fn set_sight(&mut self, sight: Sight) {
+        self.sight = sight;
+    }
     /// What the next `set_environment` draws besides rain: thunder and the fog's reach.
     pub fn set_storm(&mut self, thunder: f32, render_distance: u8) {
         self.storm = (thunder, render_distance.min(3));
@@ -1022,6 +1031,7 @@ impl Renderer {
         // Nether's fog (WorldProviderHell.func_4096_a) takes the same share of its sky,
         // which is black, so it is darker the farther it reaches; no weather falls there.
         self.nether = lighting.dimension == -1;
+        self.the_end = crate::end::is(lighting.dimension);
         let blend = 1. - (1. / f32::from(4 - distance)).powf(0.25);
         let mut fog =
             (own.and_then(|dimension| dimension.fog)).unwrap_or([192. / 255., 216. / 255., 1.]);
@@ -1031,6 +1041,11 @@ impl Renderer {
         let (fog_rain, fog_thunder) = if self.nether {
             sky = [0.; 3];
             fog = [0.2, 0.03, 0.03];
+            (0., 0.)
+        } else if self.the_end {
+            // BiomeGenEnd.getSkyColorByTemp is black too.
+            sky = [0.; 3];
+            fog = crate::end::FOG;
             (0., 0.)
         } else {
             (rain, thunder)
@@ -1078,7 +1093,7 @@ impl Renderer {
         }
         self.sky_color = [sky[0], sky[1], sky[2], 1.];
         self.fog_color = [fog[0], fog[1], fog[2], 1.];
-        self.atmosphere.enabled = lighting.dimension != -1;
+        self.atmosphere.enabled = lighting.dimension != -1 && !self.the_end;
         self.atmosphere.fancy = lighting.fancy;
         self.atmosphere.fancy_clouds = lighting.fancy;
         // A shader pack's `clouds=fast` or `clouds=fancy` decides instead.

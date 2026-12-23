@@ -15,6 +15,9 @@ mod game;
 pub(crate) mod gamepad;
 mod input;
 mod items;
+/// For the rules' evidence: the item browser is there, or left out by `recipe_book`.
+#[cfg(test)]
+pub(crate) use items::context as item_browser_context;
 mod languages;
 mod menu;
 pub(crate) mod mods;
@@ -24,6 +27,7 @@ mod presence;
 pub(crate) mod touch;
 #[cfg(not(target_arch = "wasm32"))]
 mod voice_chat;
+mod win;
 
 impl App {
     #[cfg(debug_assertions)]

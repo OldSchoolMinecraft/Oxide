@@ -31,6 +31,8 @@ fn properties(entity: &Entity) -> Option<(f32, f32, f32)> {
     Some(match entity.kind {
         Kind::Player(_) => (0.5, 1., 0.), // EntityOtherPlayerMP override
         Kind::Item { .. } => (0.15, 0.75, 0.125),
+        // RenderXPOrb.
+        Kind::Object { kind: 2 } => (0.15, 0.75, 0.25),
         Kind::Object {
             kind: 1 | 10..=12 | 50 | 70 | 71,
         } => (0.5, 1., 0.),
@@ -45,6 +47,12 @@ fn properties(entity: &Entity) -> Option<(f32, f32, f32)> {
             93 => (0.3, 1., 0.2),
             94 => (0.7, 1., 0.475),
             95 => (0.5, 1., 0.4),
+            // The enderman, cave spider, silverfish, mooshroom, snow golem and villager.
+            58 => (0.5, 1., 1.45),
+            59 => (1., 1., 0.25),
+            60 => (0.3, 1., 0.35),
+            96 => (0.7, 1., 0.65),
+            97 | 120 => (0.5, 1., 0.9),
             // RenderOcelot's 0.4, under a tamed cat's 0.8 scale; a kitten's is half of it.
             98 => (if entity.byte(12) != 0 { 0.16 } else { 0.32 }, 1., 0.4),
             // A player's and an enderman's 0.5, at half the size: the mini Herobrine and the

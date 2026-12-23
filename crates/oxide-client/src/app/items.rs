@@ -4,7 +4,7 @@ use super::*;
 use item_browser::Effect;
 
 /// What the item browser reads of the session, or none without a world.
-pub(super) fn context<'a>(
+pub(crate) fn context<'a>(
     session: Option<&'a network::Session>,
     username: &'a str,
     shift: bool,

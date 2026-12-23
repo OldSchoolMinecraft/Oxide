@@ -31,12 +31,21 @@ pub(crate) enum Species {
     Squid,
     Ghast,
     PigZombie,
+    Enderman,
+    Silverfish,
+    CaveSpider,
+    Mooshroom,
+    SnowGolem,
+    Villager,
+    // The Nether's of Release 1.0 (`nether`).
+    Blaze,
+    MagmaCube,
 }
 
 impl Species {
     /// IMob: counted against the monster cap.
     pub(crate) fn hostile(self) -> bool {
-        self.monster() || matches!(self, Self::Slime | Self::Ghast)
+        self.monster() || matches!(self, Self::Slime | Self::Ghast | Self::MagmaCube)
     }
     /// EntityMob: hunts, ages in the light, its hits scale with the difficulty, and it's
     /// gone in Peaceful.
@@ -44,11 +53,13 @@ impl Species {
         matches!(
             self,
             Self::Zombie | Self::Skeleton | Self::Spider | Self::Creeper | Self::PigZombie
+                | Self::Enderman | Self::Silverfish | Self::CaveSpider | Self::Blaze
         )
     }
     /// Entity.isImmuneToFire.
     pub(crate) fn fireproof(self) -> bool {
         matches!(self, Self::Ghast | Self::PigZombie)
+            || matches!(self, Self::Blaze | Self::MagmaCube)
     }
     /// EntityLiving.moveSpeed.
     fn speed(self) -> f32 {
@@ -56,15 +67,20 @@ impl Species {
             Self::Zombie | Self::PigZombie => 0.5,
             Self::Spider => 0.8,
             Self::Wolf => 1.1,
+            Self::Silverfish => 0.6,
+            Self::CaveSpider => 0.8,
+            Self::Villager => 0.5,
             _ => 0.7,
         }
     }
     /// EntityMob.attackStrength.
     fn strength(self) -> i32 {
-        if matches!(self, Self::Zombie | Self::PigZombie) {
-            5
-        } else {
-            2
+        match self {
+            Self::Zombie | Self::PigZombie => 5,
+            Self::Enderman => 7,
+            Self::Blaze => 6,
+            Self::Silverfish => 1,
+            _ => 2,
         }
     }
     /// setSize: width and height.
@@ -79,6 +95,14 @@ impl Species {
             Self::Slime => (0.6, 0.6),
             Self::Squid => (0.95, 0.95),
             Self::Wolf => (0.8, 0.8),
+            Self::Enderman => (0.6, 2.9),
+            Self::Silverfish => (0.3, 0.7),
+            Self::CaveSpider => (0.7, 0.5),
+            Self::Mooshroom => (0.9, 1.3),
+            Self::SnowGolem => (0.4, 1.8),
+            Self::Villager => (0.6, 1.8),
+            Self::Blaze => (0.6, 1.8),
+            Self::MagmaCube => (0.6, 0.6),
         }
     }
     /// The mob type in Packet24MobSpawn, which the renderer knows them by.
@@ -97,6 +121,14 @@ impl Species {
             Self::Wolf => 95,
             Self::Ghast => 56,
             Self::PigZombie => 57,
+            Self::Enderman => 58,
+            Self::Silverfish => 60,
+            Self::CaveSpider => 59,
+            Self::Mooshroom => 96,
+            Self::SnowGolem => 97,
+            Self::Villager => 120,
+            Self::Blaze => 61,
+            Self::MagmaCube => 62,
         }
     }
     /// EntityList's name, the save's "id".
@@ -115,6 +147,14 @@ impl Species {
             Self::Wolf => "Wolf",
             Self::Ghast => "Ghast",
             Self::PigZombie => "PigZombie",
+            Self::Enderman => "Enderman",
+            Self::Silverfish => "Silverfish",
+            Self::CaveSpider => "CaveSpider",
+            Self::Mooshroom => "MushroomCow",
+            Self::SnowGolem => "SnowMan",
+            Self::Villager => "Villager",
+            Self::Blaze => "Blaze",
+            Self::MagmaCube => "LavaSlime",
         }
     }
     pub(crate) fn from_name(name: &str) -> Option<Self> {
@@ -132,6 +172,16 @@ impl Species {
             "Wolf" => Self::Wolf,
             "Ghast" => Self::Ghast,
             "PigZombie" => Self::PigZombie,
+            // Only a world that knows what came after Beta 1.7.3 has these.
+            _ if !crate::late::known() => return None,
+            "Enderman" => Self::Enderman,
+            "Silverfish" => Self::Silverfish,
+            "CaveSpider" => Self::CaveSpider,
+            "MushroomCow" => Self::Mooshroom,
+            "SnowMan" => Self::SnowGolem,
+            "Villager" => Self::Villager,
+            "Blaze" => Self::Blaze,
+            "LavaSlime" => Self::MagmaCube,
             _ => return None,
         })
     }
@@ -146,7 +196,15 @@ impl Species {
             Self::Spider => "mob.spider",
             Self::Ghast => "mob.ghast.moan",
             Self::PigZombie => "mob.zombiepig.zpig",
+            Self::Blaze => "mob.blaze.breathe",
+            Self::MagmaCube => return None,
             Self::Creeper | Self::Slime | Self::Squid | Self::Wolf => return None,
+            Self::Enderman => "mob.endermen.idle",
+            Self::Silverfish => "mob.silverfish.say",
+            Self::CaveSpider => "mob.spider",
+            Self::Mooshroom => "mob.cow",
+            Self::SnowGolem => return None,
+            Self::Villager => "mob.villager.default",
         })
     }
     fn hurt_sound(self) -> Option<&'static str> {
@@ -163,7 +221,15 @@ impl Species {
             Self::Wolf => "mob.wolf.hurt",
             Self::Ghast => "mob.ghast.scream",
             Self::PigZombie => "mob.zombiepig.zpighurt",
+            Self::Blaze => "mob.blaze.hit",
+            Self::MagmaCube => "mob.slime",
             Self::Squid => return None,
+            Self::Enderman => "mob.endermen.hit",
+            Self::Silverfish => "mob.silverfish.hit",
+            Self::CaveSpider => "mob.spider",
+            Self::Mooshroom => "mob.cowhurt",
+            Self::SnowGolem => return None,
+            Self::Villager => "mob.villager.defaulthurt",
         })
     }
     fn death_sound(self) -> Option<&'static str> {
@@ -180,12 +246,20 @@ impl Species {
             Self::Wolf => "mob.wolf.death",
             Self::Ghast => "mob.ghast.death",
             Self::PigZombie => "mob.zombiepig.zpigdeath",
+            Self::Blaze => "mob.blaze.death",
+            Self::MagmaCube => "mob.slime",
             Self::Squid => return None,
+            Self::Enderman => "mob.endermen.death",
+            Self::Silverfish => "mob.silverfish.kill",
+            Self::CaveSpider => "mob.spiderdeath",
+            Self::Mooshroom => "mob.cowhurt",
+            Self::SnowGolem => return None,
+            Self::Villager => "mob.villager.defaultdeath",
         })
     }
     fn volume(self) -> f32 {
         match self {
-            Self::Cow | Self::Squid | Self::Wolf => 0.4,
+            Self::Cow | Self::Squid | Self::Wolf | Self::Mooshroom => 0.4,
             Self::Slime => 0.6,
             Self::Ghast => 10.,
             _ => 1.,
@@ -219,7 +293,7 @@ pub(crate) struct Attacker {
 }
 
 /// What a mob needs from the world while it ticks.
-pub(crate) trait Surroundings {
+pub(crate) trait Surroundings: late::LateWorld {
     fn terrain(&self) -> &Terrain;
     /// World.getLightBrightness.
     fn brightness(&mut self, p: IVec3) -> f32;
@@ -265,6 +339,17 @@ pub(crate) trait Surroundings {
     fn difficulty(&self) -> u8;
     /// What the world plays by.
     fn rules(&self) -> &crate::rules::Rules;
+    /// EnchantmentHelper.getLootingModifier: how much more the player's weapon has a mob it
+    /// kills leave.
+    fn looting(&self) -> u8 {
+        0
+    }
+    /// Whether a hit is the player's or a tame wolf's.
+    fn by_the_player(&self, _by: Target) -> bool {
+        false
+    }
+    /// Experience orbs where a mob died, worth `amount` together; nothing without the rule.
+    fn drop_experience(&mut self, _at: DVec3, _amount: i32) {}
     /// Entity.fall passing a fall on to the rider.
     fn rider_fall(&mut self, rider: Target, distance: f32);
 }
@@ -278,6 +363,9 @@ pub(crate) struct Living {
     pub(crate) hurt_time: i32,
     pub(crate) death_time: i32,
     pub(crate) attack_time: i32,
+    /// field_34905_c of Beta 1.8: ticks since the player or a tame wolf hit it, down from 60.
+    /// Only one that dies meanwhile leaves experience.
+    pub(crate) hit_by_player: i32,
     /// heartsLife and field_9346_af: the invulnerability after a fresh hit, and that hit.
     hearts: i32,
     last_damage: i32,
@@ -342,6 +430,14 @@ pub(crate) struct Living {
     pub(crate) anger: i32,
     angry_sound: i32,
     fast: bool,
+    /// EntityLiving.activePotionsMap, and the twenty-fifths resistance left over.
+    pub(crate) effects: crate::gameplay::effects::Effects,
+    remainder: i32,
+    /// What the mobs after Beta 1.7.3 keep.
+    pub(crate) late: late::Late,
+    /// The Nether's mobs of Release 1.0, and an animal's young and loves.
+    pub(crate) nether: nether::State,
+    pub(crate) growth: breeding::State,
 }
 
 /// EntitySquid's swimming and the angles it's drawn with.
@@ -378,7 +474,7 @@ impl Living {
     }
     /// setSize, which for a slime follows its size.
     fn size(&self) -> (f32, f32) {
-        if self.species == Species::Slime {
+        if self.species.slimy() {
             let side = 0.6 * f32::from(self.flags);
             (side, side)
         } else {
@@ -421,12 +517,14 @@ pub(crate) fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity 
             Species::Wolf => 8,
             // EntityGhast keeps EntityLiving's 10.
             Species::Ghast => 10,
+            s if s.late() => s.late_health().unwrap_or(10),
             s if s.hostile() => 20,
             _ => 10,
         },
         hurt_time: 0,
         death_time: 0,
         attack_time: 0,
+        hit_by_player: 0,
         hearts: 0,
         last_damage: 0,
         age: 0,
@@ -477,11 +575,16 @@ pub(crate) fn mob(species: Species, feet: DVec3, yaw: f32, seed: u64) -> Entity 
         anger: 0,
         angry_sound: 0,
         fast: false,
+        effects: Default::default(),
+        remainder: 0,
+        late: late::Late::default(),
+        nether: Default::default(),
+        growth: Default::default(),
     };
     let mut living = living;
     match species {
         // The EntitySlime constructor: 1, 2 or 4 across, and a first jump in 10 to 29 ticks.
-        Species::Slime => {
+        Species::Slime | Species::MagmaCube => {
             let size = 1 << living.rand.int(3);
             living.jump_delay = living.rand.int(20) as i32 + 10;
             living.set_slime_size(size);
@@ -581,7 +684,8 @@ impl Entity {
         ) {
             return -f64::from(0.3_f32);
         }
-        let spider = self.living().is_some_and(|l| l.species == Species::Spider);
+        let spider = (self.living())
+            .is_some_and(|l| matches!(l.species, Species::Spider | Species::CaveSpider));
         f64::from(self.size().1) * 0.75 - if spider { 0.5 } else { 0. }
     }
     /// EntityLiving.isEntityAlive.
@@ -607,6 +711,11 @@ impl Entity {
             }
         }
         l.previous_squish = l.squish;
+        let species = l.species;
+        self.late_start();
+        if species == Species::MagmaCube {
+            self.magma_squish();
+        }
         let size = self.size();
         let (yaw, pitch) = (self.yaw, self.pitch);
         let l = self.living_mut();
@@ -644,13 +753,13 @@ impl Entity {
                 self.fire = (self.fire - 4).max(0);
             } else {
                 if self.fire % 20 == 0 {
-                    self.attack_mob(None, 1, world);
+                    self.burn(1, world);
                 }
                 self.fire -= 1;
             }
         }
         if !fireproof && environment::in_lava(world.terrain(), self.mob_bounds()) {
-            self.attack_mob(None, 4, world);
+            self.burn(4, world);
             self.fire = 600;
         }
         // EntityLiving.onEntityUpdate: the fire-immune never stay lit.
@@ -659,7 +768,7 @@ impl Entity {
         }
         if self.position.y < -64. {
             // EntityLiving.kill.
-            self.attack_mob(None, 4, world);
+            self.attack_piercing(4, world);
         }
         self.living_mut().first_update = false;
         // EntityLiving.onEntityUpdate.
@@ -669,16 +778,17 @@ impl Entity {
         l.talk += 1;
         if (l.rand.int(1000) as i32) < talk {
             // getTalkInterval: EntityAnimal's 120, otherwise 80.
-            l.talk = if species.hostile() { -80 } else { -120 };
+            l.talk = if species.hostile() || species == Species::Villager { -80 } else { -120 };
             self.talk(world);
         }
         if self.alive() && self.inside_opaque(world.terrain()) {
-            self.attack_mob(None, 1, world);
+            self.attack_piercing(1, world);
         }
         let eyes = self.position + DVec3::Y * f64::from(self.eye_height());
         // EntityWaterMob.canBreatheUnderwater.
         if self.alive()
             && species != Species::Squid
+            && !(self.living().expect("a mob").effects).has(crate::gameplay::effects::Effect::WaterBreathing)
             && crate::interactions::eyes_in_water(world.terrain(), eyes)
         {
             self.air -= 1;
@@ -688,7 +798,7 @@ impl Entity {
                 for _ in 0..48 {
                     l.rand.float();
                 }
-                self.attack_mob(None, 2, world);
+                self.attack_piercing(2, world);
             }
             self.fire = 0;
         } else {
@@ -706,6 +816,11 @@ impl Entity {
         }
         if l.health <= 0 {
             l.death_time += 1;
+            // EntityLiving.func_40120_m_ of Release 1.0.
+            if l.death_time == 20 && l.hit_by_player > 0 {
+                self.leave_experience(world);
+            }
+            let l = self.living_mut();
             if l.death_time > 20 {
                 self.dead = true;
                 self.split(world);
@@ -721,7 +836,9 @@ impl Entity {
                 }
             }
         }
+        self.tick_effects(world);
         let l = self.living_mut();
+        l.hit_by_player = (l.hit_by_player - 1).max(0);
         l.previous_body_yaw = l.body_yaw;
         // EntityZombie and EntitySkeleton.onLivingUpdate: they catch fire in the sun.
         if matches!(
@@ -737,6 +854,12 @@ impl Entity {
             {
                 self.fire = 300;
             }
+        }
+        if species == Species::Enderman {
+            self.enderman_living(world);
+        }
+        if species == Species::Blaze {
+            self.blaze_living(world);
         }
         // EntityMob.onLivingUpdate: in the light they age faster.
         if species.monster() && self.brightness(world) > 0.5 {
@@ -763,12 +886,20 @@ impl Entity {
         } else {
             self.living().expect("a mob").in_water
         };
-        let in_lava = environment::in_lava(world.terrain(), self.mob_bounds());
+        // EntityMagmaCube.handleLavaMovement: it goes through lava as through air.
+        let in_lava = species != Species::MagmaCube
+            && environment::in_lava(world.terrain(), self.mob_bounds());
         if self.living().expect("a mob").jumping {
             if in_water || in_lava {
                 self.motion.velocity.y += f64::from(0.04_f32);
             } else if self.motion.grounded {
-                self.motion.velocity.y = f64::from(0.42_f32);
+                let leap = self.living().expect("a mob").effects.leap();
+                let mut up = 0.42_f32;
+                // EntityMagmaCube.jump: the higher the bigger it is.
+                if species == Species::MagmaCube {
+                    up += f32::from(self.living().expect("a mob").flags) * 0.1;
+                }
+                self.motion.velocity.y = f64::from(up) + f64::from(leap);
             }
         }
         let l = self.living_mut();
@@ -787,8 +918,14 @@ impl Entity {
         } else {
             self.move_with_heading(strafe, forward, in_water, in_lava, world)
         };
+        if species.breeds() {
+            self.grow(world);
+        }
         if species == Species::Wolf {
             self.wolf_living(world);
+        }
+        if species == Species::SnowGolem {
+            self.golem_living(world);
         }
         // EntityChicken.onLivingUpdate: it flutters down and lays.
         if species == Species::Chicken {
@@ -796,7 +933,10 @@ impl Entity {
                 self.motion.velocity.y *= 0.6;
             }
             let l = self.living_mut();
-            l.egg_time -= 1;
+            // A young one of Release 1.0's lays nothing.
+            if !l.young() {
+                l.egg_time -= 1;
+            }
             if l.egg_time <= 0 {
                 let pitch = (l.rand.float() - l.rand.float()) * 0.2 + 1.;
                 l.egg_time = l.rand.int(6000) as i32 + 6000;
@@ -805,6 +945,7 @@ impl Entity {
                     id: 344,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 world.drop_item(self.position, egg);
             }
@@ -844,6 +985,9 @@ impl Entity {
         }
         if species == Species::Wolf {
             self.wolf_update(world);
+        }
+        if species == Species::MagmaCube {
+            self.magma_update(self.motion.grounded && !grounded, world);
         }
         // EntitySlime.onUpdate: landing splats (louder for big ones) and squashes it.
         if species == Species::Slime {
@@ -934,6 +1078,9 @@ impl Entity {
     /// four half its size.
     fn split(&mut self, world: &mut impl Surroundings) {
         let l = self.living().expect("a mob");
+        if l.species == Species::MagmaCube {
+            return self.magma_split(world);
+        }
         if l.species != Species::Slime || l.flags <= 1 || l.health != 0 {
             return;
         }
@@ -972,6 +1119,11 @@ impl Entity {
         };
         if ready {
             l.jump_delay = l.rand.int(20) as i32 + 10;
+            // EntityMagmaCube.func_40131_af.
+            let magma = l.species == Species::MagmaCube;
+            if magma {
+                l.jump_delay *= 4;
+            }
             if near.is_some() {
                 l.jump_delay /= 3;
             }
@@ -979,10 +1131,18 @@ impl Entity {
             let size = l.flags;
             if size > 1 {
                 let pitch = ((l.rand.float() - l.rand.float()) * 0.2 + 1.) * 0.8;
-                say(world, "mob.slime", 0.6, pitch, position);
+                if magma {
+                    say(world, l.magma_sound(), l.volume(), pitch, position);
+                } else {
+                    say(world, "mob.slime", 0.6, pitch, position);
+                }
             }
             let l = self.living_mut();
-            l.squish = 1.;
+            if magma {
+                l.nether.squish_to = 1.;
+            } else {
+                l.squish = 1.;
+            }
             l.strafe = 1. - l.rand.float() * 2.;
             l.forward = f32::from(l.flags);
         } else {
@@ -1012,11 +1172,14 @@ impl Entity {
     pub(crate) fn touch_player(&mut self, world: &mut impl Surroundings) {
         let l = self.living().expect("a mob");
         let (size, id) = (l.flags, l.id);
+        // EntityMagmaCube.func_40137_ah and func_40130_ai: of any size, and by two more.
+        let magma = l.species == Species::MagmaCube;
+        let damage = i32::from(size) + if magma { 2 } else { 0 };
         let Some(body) = world.body(Target::Player) else {
             return;
         };
-        if l.species != Species::Slime
-            || size <= 1
+        if !l.species.slimy()
+            || size <= 1 && !magma
             || !self.sees(&body, world)
             || f64::from(self.distance_to(&body)) >= 0.6 * f64::from(size)
         {
@@ -1026,7 +1189,7 @@ impl Entity {
             at: self.position,
             who: Some(Target::Entity(id)),
         };
-        if world.hit(Target::Player, Some(by), size.into(), false) {
+        if world.hit(Target::Player, Some(by), damage, false) {
             let l = self.living_mut();
             let pitch = (l.rand.float() - l.rand.float()) * 0.2 + 1.;
             say(world, "mob.slimeattack", 1., pitch, self.position);
@@ -1043,8 +1206,9 @@ impl Entity {
         let stays = world.rules().mobs.animals_persist
             && matches!(
                 self.living().expect("a mob").species,
-                Species::Pig | Species::Sheep | Species::Cow | Species::Chicken
-            );
+                Species::Pig | Species::Sheep | Species::Cow | Species::Chicken | Species::Mooshroom
+            )
+            || late::stays(self.living().expect("a mob").species);
         // EntityWolf.canDespawn: not once tamed.
         let l = self.living().expect("a mob");
         if l.species == Species::Wolf && l.flags & 4 != 0 {
@@ -1061,6 +1225,11 @@ impl Entity {
             } else if !stays {
                 self.dead = true;
             }
+        }
+        // Release 1.0's despawnEntity: near the player it is always young.
+        let l = self.living_mut();
+        if l.species.late() && distance < 1024. {
+            l.age = 0;
         }
     }
 
@@ -1093,14 +1262,26 @@ impl Entity {
                 fields.push(("Color", Tag::Byte((l.flags & 15) as i8)));
             }
             Species::Creeper if l.powered => fields.push(("powered", Tag::Byte(1))),
-            Species::Slime => fields.push(("Size", Tag::Int(i32::from(l.flags) - 1))),
+            Species::Slime | Species::MagmaCube => {
+                fields.push(("Size", Tag::Int(i32::from(l.flags) - 1)));
+            }
             Species::PigZombie => fields.push(("Anger", Tag::Short(l.anger as i16))),
             Species::Wolf => fields.extend([
                 ("Angry", Tag::Byte(i8::from(l.flags & 2 != 0))),
                 ("Sitting", Tag::Byte(i8::from(l.flags & 1 != 0))),
                 ("Owner", Tag::String(l.owner.clone())),
             ]),
+            species if species.late() => l.late_nbt(fields),
             _ => {}
+        }
+        if let Some(effects) = l.effects.tag() {
+            fields.push(("ActiveEffects", effects));
+        }
+        // EntityAnimal.writeEntityToNBT of Release 1.0. Nothing is written of an animal of
+        // Beta's, for which both are 0.
+        if l.growth.age != 0 || l.growth.love != 0 {
+            fields.push(("Age", Tag::Int(l.growth.age)));
+            fields.push(("InLove", Tag::Int(l.growth.love)));
         }
     }
 }
@@ -1123,6 +1304,7 @@ pub(crate) fn mob_from_nbt(
     l.hurt_time = tag.short("HurtTime").into();
     l.death_time = tag.short("DeathTime").into();
     l.attack_time = tag.short("AttackTime").into();
+    l.effects = crate::gameplay::effects::Effects::read(tag);
     l.flags = match species {
         Species::Pig => u8::from(tag.byte("Saddle") != 0),
         Species::Sheep => {
@@ -1143,8 +1325,13 @@ pub(crate) fn mob_from_nbt(
             l.owner = owner.to_owned();
         }
     }
+    l.read_late(tag);
+    if species.breeds() {
+        l.growth.age = tag.int("Age").clamp(-24000, 24000);
+        l.growth.love = tag.int("InLove").clamp(0, 24000);
+    }
     // EntitySlime.readEntityFromNBT sets the size after the health, and so the health too.
-    if species == Species::Slime {
+    if species.slimy() {
         let size = tag.int("Size").saturating_add(1).clamp(1, 127) as u8;
         l.set_slime_size(size);
     }
@@ -1165,7 +1352,14 @@ pub(crate) fn slime_chunk(seed: i64, x: i32, z: i32) -> bool {
 /// getBlockPathWeight. EntityMob: the darker the better. EntityAnimal: grass beneath is best,
 /// otherwise the light.
 fn path_weight(world: &mut impl Surroundings, species: Species, p: IVec3) -> f32 {
-    if species.monster() {
+    if late::stays(species) {
+        // EntityCreature's own: one place is as good as another.
+        0.
+    } else if species == Species::Silverfish
+        && world.terrain().block(p - IVec3::Y) == block::STONE
+    {
+        10.
+    } else if species.monster() {
         0.5 - world.brightness(p)
     } else if world.terrain().block(p - IVec3::Y) == block::GRASS {
         10.
@@ -1187,5 +1381,10 @@ pub(crate) fn fleece(random: &mut JavaRandom) -> u8 {
 }
 
 mod ai;
+mod breeding;
 mod damage;
+pub(crate) mod late;
 mod movement;
+mod status;
+pub(crate) use status::at_once;
+mod nether;

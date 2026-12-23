@@ -81,6 +81,7 @@ fn a_mods_block_is_dug_lit_and_named_as_betas_are_and_gone_with_the_mod() {
             id,
             count: 1,
             damage,
+            enchants: Default::default(),
         };
         assert_eq!(crate::item_names::name(stack(200, 0)), Some("Holystone"));
         assert_eq!(
@@ -111,7 +112,8 @@ fn a_mods_block_is_dug_lit_and_named_as_betas_are_and_gone_with_the_mod() {
         crate::item_names::name(crate::inventory::ItemStack {
             id: 200,
             count: 1,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         }),
         None
     );
@@ -123,6 +125,7 @@ fn a_mods_recipes_are_crafted_and_smelted() {
         id,
         count,
         damage: 0,
+        enchants: Default::default(),
     };
     let mut content = Content::default();
     // Three across over two sticks: a pickaxe.

@@ -22,3 +22,4 @@ packed as `b x y z id meta n`, standing for `B x y z id meta` at y, y + 1, ... y
 | stronghold | MapGenStronghold and its pieces | the first stronghold of seed 173 |
 | village | MapGenVillage and its pieces | one village of seed 0 on rolling ground |
 | fortress | MapGenNetherBridge and its pieces | 32 by 32 chunks, lava flow included |
+| end | ChunkProviderEnd, BiomeEndDecorator, WorldGenSpikes | 83 chunks of three worlds after their decoration, run-length (`idxcount`), and the crystals and the dragon it left. World.rand, which Java does not seed, was given `(cx * 341873128712 + cz * 132897987541) ^ seed` before each populate. From release 1.0 itself |

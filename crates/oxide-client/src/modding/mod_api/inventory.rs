@@ -107,6 +107,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 id,
                 count: 1,
                 damage,
+                enchants: Default::default(),
             };
             let row = stack(lua, held)?;
             row.raw_set("count", Value::Nil)?;

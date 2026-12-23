@@ -5,12 +5,21 @@ mod blocks;
 mod device;
 mod entities;
 mod glow;
+mod late_effects;
+mod late_blocks;
+mod late_mobs;
+mod late_item_use;
+mod late_enchanting;
+mod late_brewing;
 mod lod;
 mod mod_world;
+mod nether_mobs;
 mod night_sky;
+mod rules_screen;
 mod sky;
 mod terrain;
 mod texture_packs;
+mod the_end;
 mod ui;
 
 fn upload_baked_clouds(renderer: &mut Renderer, mesh: &Mesh) {

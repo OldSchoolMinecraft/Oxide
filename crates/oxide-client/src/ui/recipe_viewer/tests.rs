@@ -210,6 +210,7 @@ fn a_mods_items_and_recipes_are_listed_with_betas() {
             id: 3001,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         },
     });
     content.smelting.insert(3001, stack(265, 0));

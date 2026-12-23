@@ -93,6 +93,8 @@ enum Kind {
     Zoom,
     /// GenLayerIsland.
     Island,
+    /// GenLayerIsland of Beta 1.8.1, which knows only land and sea.
+    OldIsland,
     /// GenLayerSnow.
     Snow,
     /// GenLayerMushroomIsland.
@@ -105,6 +107,8 @@ enum Kind {
     Smooth,
     /// GenLayerVillageLandscape.
     Landscape,
+    /// GenLayerVillageLandscape of Beta 1.8.1: any land is one of the six biomes.
+    OldLandscape,
     /// GenLayerTemperature.
     Temperature,
     /// GenLayerDownfall.
@@ -193,15 +197,43 @@ impl Layers {
         layer = b.layer(Kind::Zoom, 2003, Some(&layer));
         layer = b.layer(Kind::Island, 4, Some(&layer));
         let continents = b.layer(Kind::Mushroom, 5, Some(&layer));
+        Self::over(&b, &continents, false)
+    }
 
+    /// GenLayer.func_35497_a of Beta 1.8.1: one zoom more, and no snow, mushroom islands or
+    /// shores.
+    pub fn adventure(seed: i64) -> Self {
+        let b = Builder { seed };
+        let mut layer = b.layer(Kind::Base, 1, None);
+        layer = b.layer(Kind::ZoomFuzzy, 2000, Some(&layer));
+        for (zoom, island) in [(None, 1), (Some(2001), 2), (Some(2002), 3), (Some(2003), 3), (Some(2004), 3)] {
+            if let Some(id) = zoom {
+                layer = b.layer(Kind::Zoom, id, Some(&layer));
+            }
+            layer = b.layer(Kind::OldIsland, island, Some(&layer));
+        }
+        Self::over(&b, &layer, true)
+    }
+
+    /// The layers a world of these rules has.
+    pub fn of(kind: crate::rules::TerrainKind, seed: i64) -> Self {
+        match kind {
+            crate::rules::TerrainKind::Adventure => Self::adventure(seed),
+            _ => Self::new(seed),
+        }
+    }
+
+    /// The rest of the stack, over the map of land and sea. `old`: Beta 1.8.1's.
+    fn over(b: &Builder, continents: &Arc<Layer>, old: bool) -> Self {
         // Rivers: func_35515_a(1000L, var16, 0) adds no layer.
-        let mut river = b.layer(Kind::RiverInit, 100, Some(&continents));
+        let mut river = b.layer(Kind::RiverInit, 100, Some(continents));
         river = b.zooms(1000, &river, 6);
         river = b.layer(Kind::River, 1, Some(&river));
         river = b.layer(Kind::Smooth, 1000, Some(&river));
 
         // Biomes.
-        let mut biomes = b.layer(Kind::Landscape, 200, Some(&continents));
+        let landscape = if old { Kind::OldLandscape } else { Kind::Landscape };
+        let mut biomes = b.layer(landscape, 200, Some(continents));
         biomes = b.zooms(1000, &biomes, 2);
         // GenLayerTemperature and GenLayerDownfall draw no random numbers.
         let mut temperature = b.unseeded(Kind::Temperature, &biomes);
@@ -209,8 +241,11 @@ impl Layers {
         for i in 0..4_i32 {
             biomes = b.layer(Kind::Zoom, 1000 + i64::from(i), Some(&biomes));
             if i == 0 {
-                biomes = b.layer(Kind::Island, 3, Some(&biomes));
-                biomes = b.layer(Kind::Shore, 1000, Some(&biomes));
+                let island = if old { Kind::OldIsland } else { Kind::Island };
+                biomes = b.layer(island, 3, Some(&biomes));
+                if !old {
+                    biomes = b.layer(Kind::Shore, 1000, Some(&biomes));
+                }
             }
             // GenLayerTemperatureMix and GenLayerDownfallMix do not override func_35496_b, and
             // their `parent` is the biome layer, so the smooth zooms made here are never seeded:
@@ -416,12 +451,14 @@ impl Layer {
             Kind::ZoomFuzzy => self.zoom(x, z, w, h, true),
             Kind::Zoom => self.zoom(x, z, w, h, false),
             Kind::Island => self.island(x, z, w, h),
+            Kind::OldIsland => self.old_island(x, z, w, h),
             Kind::Snow => self.snow(x, z, w, h),
             Kind::Mushroom => self.mushroom(x, z, w, h),
             Kind::RiverInit => self.river_init(x, z, w, h),
             Kind::River => self.river(x, z, w, h),
             Kind::Smooth => self.smooth(x, z, w, h),
             Kind::Landscape => self.landscape(x, z, w, h),
+            Kind::OldLandscape => self.old_landscape(x, z, w, h),
             Kind::Temperature => self.climate(x, z, w, h, true),
             Kind::Downfall => self.climate(x, z, w, h, false),
             Kind::SmoothZoom => self.smooth_zoom(x, z, w, h),
@@ -536,6 +573,29 @@ impl Layer {
                     }
                 }
                 out[at(dx, dz, w)] = value;
+            }
+        }
+        out
+    }
+
+    /// GenLayerIsland.func_35500_a of Beta 1.8.1: a coast of land goes under one time in
+    /// five, and a sea cell with land at a corner comes up one time in three.
+    fn old_island(&self, x: i32, z: i32, w: i32, h: i32) -> Vec<i32> {
+        let pw = w + 2;
+        let parent = self.parent(x.wrapping_sub(1), z.wrapping_sub(1), pw, h + 2);
+        let mut out = vec![0; (w * h) as usize];
+        for dz in 0..h {
+            for dx in 0..w {
+                let corners = [(0, 0), (2, 0), (0, 2), (2, 2)].map(|(i, j)| parent[at(dx + i, dz + j, pw)]);
+                let centre = parent[at(dx + 1, dz + 1, pw)];
+                let mut random = self.random(dx.wrapping_add(x), dz.wrapping_add(z));
+                out[at(dx, dz, w)] = if centre == 0 && corners != [0; 4] {
+                    random.next_int(3) / 2
+                } else if centre == 1 && corners != [1; 4] {
+                    1 - random.next_int(5) / 4
+                } else {
+                    centre
+                };
             }
         }
         out
@@ -672,6 +732,23 @@ impl Layer {
                     LAND_BIOMES[random.next_int(LAND_BIOMES.len() as i32) as usize]
                 } else {
                     ICE_PLAINS
+                };
+            }
+        }
+        out
+    }
+
+    /// GenLayerVillageLandscape.func_35500_a of Beta 1.8.1.
+    fn old_landscape(&self, x: i32, z: i32, w: i32, h: i32) -> Vec<i32> {
+        let mut out = self.parent(x, z, w, h);
+        for dz in 0..h {
+            for dx in 0..w {
+                let mut random = self.random(dx.wrapping_add(x), dz.wrapping_add(z));
+                let value = &mut out[at(dx, dz, w)];
+                *value = if *value > 0 {
+                    LAND_BIOMES[random.next_int(LAND_BIOMES.len() as i32) as usize]
+                } else {
+                    0
                 };
             }
         }

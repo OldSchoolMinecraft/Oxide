@@ -82,7 +82,7 @@ impl App {
                     },
                     1,
                 );
-                if matches!(kind, entities::Kind::Mob(50..=59)) {
+                if matches!(kind, entities::Kind::Mob(50..=62)) {
                     self.statistics.unlock(13);
                 }
             }
@@ -157,6 +157,10 @@ impl App {
                 if let Some(name) = crate::audio_assets::record_name(data) {
                     self.hud.now_playing(name);
                 }
+            }
+            if id == 2002 && crate::late::known() && self.gui.options.particles != 2 {
+                self.ambient
+                    .potion_broken(pos, data as u16, session.dimension);
             }
             if id == 2001 {
                 let block = (data & 255) as u8;
@@ -354,6 +358,19 @@ impl App {
             .as_ref()
             .is_none_or(|s| s.creative() || s.food().is_none_or(|(level, _)| level > 6));
         self.player.using_item = (self.remote.as_ref()).is_some_and(|s| s.using_item().is_some());
+        let effects = self.remote.as_ref().and_then(|s| s.effects());
+        self.player.status = effects.map_or_else(Default::default, player::Status::of);
+        self.hand.set_drag(effects.map_or(0, |own| own.swing()));
+        // Beta 1.7.3's view never widens: only a sprint and a bow of the world's rules do it.
+        let drawn = (self.remote.as_ref())
+            .and_then(|s| s.using_item())
+            .filter(|using| using.action == world_save::UseAction::Bow)
+            .map(|using| using.ticks);
+        let sprinting = self.player.sprint_rule
+            && self.player.sprinting
+            && self.remote.as_ref().is_some_and(|s| s.vehicle.is_none());
+        let width = item_use::view_width(sprinting, drawn);
+        self.player.view_width.advance(dt, width);
         // EntityPlayer.attackTargetEntityWithCurrentItem of Beta 1.8, after a sprinter's hit:
         // motionX and motionZ times 0.6, and setSprinting(false).
         if self.remote.as_mut().is_some_and(|s| s.take_sprint_ended()) {
@@ -377,7 +394,7 @@ impl App {
             .remote
             .as_ref()
             .is_some_and(|s| s.rules().mechanics.movement == crate::rules::Style::Alpha);
-        if self.options.entity_preview {
+        if self.options.entity_preview || self.win.is_some() {
             return;
         }
         if self.remote.as_ref().is_some_and(|s| {
@@ -555,31 +572,35 @@ impl App {
             .then(|| self.pet_under_hand(terrain, reach.entity, now))
             .flatten();
         let mut patted = false;
-        // Minecraft.runTick of Beta 1.8: while an item is in use no click is made, and the use
-        // ends when the button is let go (or a screen takes it).
         let using = self
             .remote
             .as_ref()
             .is_some_and(|s| s.using_item().is_some());
-        // The letting go is looked for only while no screen is up, as there: what is eaten
-        // behind an inventory is eaten, and a bow drawn behind one is still drawn.
-        let stopped = using && allowed && !self.using_item;
+        let on_block = matches!(self.target, Some(crate::targeting::Target::Block(_)));
+        let item_use::Buttons {
+            attack,
+            use_item,
+            stopped,
+        } = item_use::buttons(allowed, self.attacking, self.using_item, using, on_block);
         let input = interactions::InteractionInput {
-            // A held button goes on breaking a block (sendClickBlockToController is not
-            // stopped by the use); only the clicks are not made.
-            attack: allowed
-                && self.attacking
-                && self.hand.can_mine()
-                && !(using && !matches!(self.target, Some(crate::targeting::Target::Block(_)))),
-            use_item: allowed && self.using_item && !using,
+            attack: attack && self.hand.can_mine(),
+            use_item,
             pat: pat.is_some(),
             target: self.target,
             held: inventory.held(),
-            in_water: interactions::eyes_in_water(
-                terrain,
-                self.player.feet + glam::DVec3::Y * player::MATERIAL_EYE_HEIGHT,
-            ),
+            // Aqua affinity: water is no hindrance to digging.
+            in_water: crate::enchanting::worn(
+                &inventory.slots,
+                crate::enchanting::AQUA_AFFINITY,
+            ) == 0
+                && interactions::eyes_in_water(
+                    terrain,
+                    self.player.feet + glam::DVec3::Y * player::MATERIAL_EYE_HEIGHT,
+                ),
             on_ground: self.player.on_ground,
+            digging: (self.remote.as_ref())
+                .and_then(|s| s.effects())
+                .map_or_else(Default::default, |own| own.digging()),
         };
         self.interaction.local = self.remote.as_ref().is_some_and(|s| s.is_local());
         self.interaction.creative = creative;
@@ -728,8 +749,14 @@ impl App {
                             .activate(terrain, hit.pos, self.camera.precise_position());
                     }
                     let held = input.held.map_or(0, |s| s.id);
-                    let strength =
-                        registry::strength(held, hit.state.0, input.in_water, input.on_ground);
+                    let strength = interactions::strength(
+                        self.interaction.alpha,
+                        held,
+                        hit.state.0,
+                        input.in_water,
+                        input.on_ground,
+                        crate::enchanting::efficiency(input.held),
+                    ) * input.digging.on(held, hit.state.0);
                     let fire = hit.pos + targeting::delta(hit.face.min(5));
                     if interactions::breaks_now(
                         self.interaction.creative,
@@ -836,6 +863,10 @@ impl App {
             && let Some(w) = &s.inventory.window
         {
             let size = self.window_size;
+            if let Some(offer) = crate::enchanting_screen::offer_at(w, self.cursor, size) {
+                s.enchant(offer);
+                return;
+            }
             let slot = hud::window_slot(w, self.cursor, size);
             s.inventory.pointer_down(slot, button, shift && slot >= 0);
             if let Err(e) = s.send_inventory_clicks() {

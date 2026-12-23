@@ -192,7 +192,7 @@ pub fn record_name(item: i32) -> Option<&'static str> {
     match item {
         2256 => Some("13"),
         2257 => Some("cat"),
-        _ => None,
+        _ => (u16::try_from(item).ok()).and_then(crate::local_world::late_blocks::record),
     }
 }
 

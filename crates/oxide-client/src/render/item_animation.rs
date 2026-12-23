@@ -166,12 +166,14 @@ impl Instruments {
                 - (f64::from(spawn.z) - feet.z).atan2(f64::from(spawn.x) - feet.x);
             let clock =
                 -f64::from(crate::lighting::celestial_angle(time, 0)) * std::f64::consts::TAU;
-            self.compass.tick(if dimension == -1 {
+            // Nor do they know the way or the hour in the End.
+            let lost = dimension == -1 || crate::end::is(dimension);
+            self.compass.tick(if lost {
                 self.random.double() * std::f64::consts::TAU
             } else {
                 target
             });
-            self.clock.tick(if dimension == -1 {
+            self.clock.tick(if lost {
                 self.random.double() * std::f64::consts::TAU
             } else {
                 clock

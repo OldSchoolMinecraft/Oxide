@@ -56,6 +56,7 @@ fn held_sprites_match_quad_by_quad() {
         id,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     // A bow, a sword, an arrow, and a sapling, which is a block drawn as a sprite.
     let items = [261, 267, 262, 6];

@@ -98,7 +98,44 @@ impl Default for Movement {
     }
 }
 
+/// What Release 1.0's potion effects change in how the player moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Status {
+    /// EntityLiving.func_35166_t_: the speed on the ground.
+    pub walking: f32,
+    /// EntityLiving.jump: added to a jump.
+    pub leap: f32,
+    /// EntityLiving.onEntityUpdate: no air is used under water.
+    pub breathing: bool,
+    /// EntityPlayerSP.onLivingUpdate: the blind start no sprint.
+    pub blind: bool,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            walking: 1.,
+            leap: 0.,
+            breathing: false,
+            blind: false,
+        }
+    }
+}
+
+impl Status {
+    pub fn of(effects: &crate::gameplay::effects::Effects) -> Self {
+        use crate::gameplay::effects::Effect;
+        Self {
+            walking: effects.walking(),
+            leap: effects.leap(),
+            breathing: effects.has(Effect::WaterBreathing),
+            blind: effects.has(Effect::Blindness),
+        }
+    }
+}
+
 pub struct Player {
+    pub status: Status,
     pub feet: DVec3,
     /// A dead singleplayer body, which moves in EntityPlayer.onDeath's 0.2 block box.
     pub dead: bool,
@@ -123,6 +160,9 @@ pub struct Player {
     /// EntityPlayer.isUsingItem of Beta 1.8: eating, drawing a bow or holding a sword up,
     /// which slows the player to a fifth and stops a sprint.
     pub using_item: bool,
+    /// How much wider or narrower the view is for a sprint and a drawn bow, where the
+    /// world's rules have them.
+    pub view_width: crate::item_use::ViewWidth,
     /// EntityPlayerSP.sprintToggleTimer, whether forward was held on the last tick, and
     /// the sprint the two started.
     sprint_toggle: u8,
@@ -144,6 +184,9 @@ pub struct Player {
     pub on_ground: bool,
     pub waiting_for_chunks: bool,
     pub air: i16,
+    /// The level of respiration worn (Release 1.0), and the random numbers it goes by.
+    pub respiration: u8,
+    pub breath: crate::biome::JavaRandom,
     pub submerged: bool,
     in_web: bool,
     accumulator: f64,
@@ -212,6 +255,7 @@ pub(crate) fn clip(
 impl Player {
     pub fn new(feet: DVec3) -> Self {
         Self {
+            status: Status::default(),
             feet,
             dead: false,
             flight_speed: None,
@@ -224,6 +268,7 @@ impl Player {
             sprint_key: false,
             can_sprint: true,
             using_item: false,
+            view_width: Default::default(),
             sprint_toggle: 0,
             was_forward: false,
             sprint_started: false,
@@ -237,6 +282,8 @@ impl Player {
             on_ground: false,
             waiting_for_chunks: false,
             air: 300,
+            respiration: 0,
+            breath: crate::biome::JavaRandom::new(5),
             submerged: false,
             in_web: false,
             accumulator: 0.,
@@ -370,7 +417,7 @@ impl Player {
         }
         // MovementInputFromOptions: sneaking has already brought moveForward to 0.3.
         let forward = input.forward * if input.sneak { 0.3 } else { 1. } >= 0.8;
-        let may = self.can_sprint && !self.using_item;
+        let may = self.can_sprint && !self.using_item && !self.status.blind;
         if self.on_ground && forward && !self.sprint_started && may {
             if self.sprint_key {
                 self.sprint_started = true;
@@ -590,12 +637,17 @@ impl Player {
             terrain,
             self.feet + DVec3::Y * (MATERIAL_EYE_HEIGHT - f64::from(self.y_size)),
         );
-        self.air = if self.submerged {
+        self.air = if self.submerged && !self.status.breathing {
             if self.air <= -19 {
                 if self.harm.len() < 64 {
                     self.harm.push((2, false));
                 }
                 0
+            } else if self.respiration > 0
+                && self.breath.int(u32::from(self.respiration) + 1) > 0
+            {
+                // EntityPlayer.func_40116_f: a breath held.
+                self.air
             } else {
                 self.air - 1
             }
@@ -626,7 +678,7 @@ impl Player {
             if in_fluid {
                 self.velocity.y += f64::from(0.04_f32);
             } else if self.on_ground {
-                self.velocity.y = cheats.jump() * changed.jump;
+                self.velocity.y = cheats.jump() * changed.jump + f64::from(self.status.leap);
                 // EntityPlayer.jump of Beta 1.8.
                 self.exertion += if self.sprinting { 0.8 } else { 0.2 };
                 // EntityLivingBase.jump: a sprinter leaps forward.
@@ -660,6 +712,12 @@ impl Player {
                     changed.speed * f64::from(1.3_f32)
                 } else {
                     changed.speed
+                }
+                // EntityLiving.onLivingUpdate: landMovementFactor by speed and slowness.
+                * if self.on_ground && !in_fluid && !flying && self.flight_speed.is_none() {
+                    f64::from(self.status.walking)
+                } else {
+                    1.
                 };
             self.velocity.x += f64::from(strafe * cos - forward * sin) * boost;
             self.velocity.z += f64::from(forward * cos + strafe * sin) * boost;

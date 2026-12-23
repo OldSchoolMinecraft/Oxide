@@ -39,6 +39,10 @@ impl Session {
         let mechanics = &self.rules.mechanics;
         self.inventory.alpha_crafting = Some(mechanics.crafting == crate::rules::Style::Alpha);
         crate::registry::set_food_stacking(mechanics.food_stacking);
+        crate::registry::set_late_wear(mechanics.durability == crate::rules::Age::Modern);
+        // A test holds what it needs of these itself: worlds of others are open beside it.
+        #[cfg(not(test))]
+        crate::late::open(self.rules.late());
     }
     /// The singleplayer world's loading screen after a portal: its title and percentage.
     pub fn travelling(&self) -> Option<(&'static str, u8)> {
@@ -182,7 +186,9 @@ impl Session {
                     .apply(crate::entities::Update::Remove(id), ticked);
                 continue;
             }
-            if let Some(entity) = self.entities.tracked.get(&id) {
+            // An orb is taken with its own sound, by the world.
+            let orb = crate::entities::Kind::Object { kind: 2 };
+            if let Some(entity) = (self.entities.tracked.get(&id)).filter(|e| e.kind != orb) {
                 let pitch =
                     ((self.sound_random.float() - self.sound_random.float()) * 0.7 + 1.) * 2.;
                 let at = entity.current_position();
@@ -337,6 +343,7 @@ impl Session {
             return;
         };
         rules.worldgen = world.rules.worldgen.clone();
+        rules.keep_late(&world.rules);
         world.rules = rules.clone();
         self.rules = rules;
         self.apply_mechanics();
@@ -469,10 +476,37 @@ impl Session {
             .then_some((food.level, food.saturation))
     }
 
+    /// Native singleplayer: the potion effects on the player. A server's world has none.
+    pub fn effects(&self) -> Option<&crate::gameplay::effects::Effects> {
+        self.local.as_ref().map(|world| &world.player.effects)
+    }
+
+    /// Native singleplayer, in a world with experience: the player's level, and how far to the
+    /// next.
+    pub fn experience(&self) -> Option<(i32, f32)> {
+        let world = self.local.as_ref()?;
+        let own = world.player.experience;
+        (world.rules.mechanics.experience).then_some((own.level, own.progress))
+    }
+
+    /// Native singleplayer: the click on the enchantment table's `row`th offer.
+    pub fn enchant(&mut self, row: usize) {
+        self.with_world(|session, world| world.enchant(row, &mut session.inventory));
+    }
+
     /// Native singleplayer: the item the use button is held on (EntityPlayer.isUsingItem of
     /// Beta 1.8), and for how many ticks.
     pub fn using_item(&self) -> Option<crate::world_save::ItemUse> {
         self.local.as_ref()?.player.using
+    }
+
+    /// `using_item` as it is drawn at `now`, between the world's ticks.
+    pub fn shown_item_use(&self, now: Instant) -> Option<crate::item_use::Shown> {
+        let to_come = self.next_tick.saturating_duration_since(now).as_secs_f32();
+        self.using_item().map(|item| crate::item_use::Shown {
+            item,
+            partial: (1. - to_come / 0.05).clamp(0., 1.),
+        })
     }
 
     /// Native singleplayer: the use button was let go with an item in use
@@ -553,9 +587,46 @@ impl Session {
     }
 }
 
+/// What the End's own show besides where they are: a dragon's trail, its parts, its death and
+/// what heals it, and how far a crystal has turned.
+fn mirror_end(
+    store: &mut crate::entities::Entities,
+    world: &LocalWorld,
+    id: i32,
+    entity: &crate::world_entities::Entity,
+) {
+    use crate::{world_end::Thing, world_entities::Kind};
+    let Some(e) = store.tracked.get_mut(&id) else {
+        return;
+    };
+    match &entity.kind {
+        Kind::End(Thing::Dragon(dragon)) => {
+            let crystal = (dragon.crystal).and_then(|crystal| world.entities.get(&crystal));
+            let look = crate::mob_animation::DragonLook {
+                parts: std::array::from_fn(|part| dragon.part_box(part)),
+                health: dragon.health.max(0),
+                ticks: dragon.ticks,
+                dying: dragon.dying,
+                crystal: crystal.and_then(|crystal| match crystal.kind {
+                    Kind::End(Thing::Crystal(spin)) => Some((crystal.position, spin)),
+                    _ => None,
+                }),
+            };
+            e.mob_animation.mirror_dragon(
+                &dragon.remembered(),
+                (dragon.previous_beat, dragon.beat),
+                look,
+            );
+            e.set_hurt(dragon.hurt_time.clamp(0, 255) as u8);
+        }
+        Kind::End(Thing::Crystal(spin)) => e.spin = *spin,
+        _ => {}
+    }
+}
+
 /// The local world's entities into the entity store as its last tick left them, each drawn
 /// between its last two ticks: burning, where it is and how it is posed, and what it rides.
-fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ticked: Instant) {
+pub(crate) fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ticked: Instant) {
     for (&id, entity) in &world.entities {
         let at = (entity.previous, entity.position);
         if let crate::world_entities::Kind::Arrow(a) = &entity.kind {
@@ -563,6 +634,11 @@ fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ti
             let pitch = (a.previous_pitch.to_radians(), entity.pitch.to_radians());
             store.mirror(id, entity.shown(), at, yaw.1, ticked);
             store.aim(id, yaw, pitch);
+            continue;
+        }
+        if let crate::world_entities::Kind::End(_) = &entity.kind {
+            store.mirror(id, entity.shown(), at, entity.yaw.to_radians(), ticked);
+            mirror_end(store, world, id, entity);
             continue;
         }
         let Some(l) = entity.living() else {
@@ -582,10 +658,18 @@ fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ti
             let rock = match &entity.kind {
                 crate::world_entities::Kind::Boat(b) => (b.since_hit, b.damage, b.rock),
                 crate::world_entities::Kind::Minecart(m) => (m.since_hit, m.damage, m.rock),
+                // An orb's picture and the turn of its colours (`experience_orb`).
+                crate::world_entities::Kind::Orb { value, color, .. } => {
+                    (crate::local_world::experience::picture(*value), *color, 1)
+                }
                 _ => (0, 0, 1),
             };
             if let Some(e) = store.tracked.get_mut(&id) {
                 e.rock = rock;
+                // A dropped item's stack, where it has more to show than its kind says.
+                if let crate::world_entities::Kind::Item { stack, .. } = entity.kind {
+                    e.equipment[0] = Some(stack).filter(|s| !s.enchants.is_empty());
+                }
             }
             continue;
         };
@@ -610,13 +694,24 @@ fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ti
                 powered: l.powered,
             },
         );
+        if l.species.late()
+            && let Some(e) = store.tracked.get_mut(&id)
+        {
+            e.metadata.extend(l.late_bytes());
+        }
     }
     // Entity.isBurning, which DataWatcher 0's first bit carries in multiplayer: set once the
     // entity is in the store, so a new one burns from the first frame it is drawn.
     for (&id, entity) in &world.entities {
         if let Some(e) = store.tracked.get_mut(&id) {
             let flags = e.metadata.entry(0).or_default();
-            *flags = (*flags & !1) | u8::from(entity.fire > 0);
+            *flags = (*flags & !1) | u8::from(entity.burning());
+            // An animal not yet grown is drawn as one; 2 has its legs go as Release 1.0's.
+            if entity.living().is_some_and(|l| l.young()) {
+                e.metadata.insert(12, 2);
+            } else if entity.living().is_some() {
+                e.metadata.remove(&12);
+            }
         }
     }
     // Riders sit on their mounts, the player too.

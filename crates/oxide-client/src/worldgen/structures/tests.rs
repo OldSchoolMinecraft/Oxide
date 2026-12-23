@@ -683,3 +683,27 @@ fn fortress_window(first: &str) -> Vec<String> {
     dump_world(&blocks, &tiles, true, &mut out);
     out
 }
+
+/// With the End on, a stronghold of any terrain has its portal room; without, Beta 1.9 pre6's
+/// has one by luck and Beta 1.8.1's never.
+#[test]
+fn late_every_stronghold_leads_to_the_end_where_there_is_one() {
+    use super::Edition;
+    let rooms = |edition, portal| {
+        (0..60)
+            .filter(|&seed| {
+                let mut kind = StrongholdKind::new(layer(0));
+                (kind.edition, kind.portal) = (edition, portal);
+                let start = kind.get_structure_start(seed, &mut JavaRandom::new(seed), 50, 3);
+                let mut classes = start.components.iter().map(|piece| piece.class_name());
+                classes.any(|name| name == "ComponentStrongholdPortalRoom")
+            })
+            .count()
+    };
+    for edition in [Edition::Pre6, Edition::Adventure, Edition::Release] {
+        assert_eq!(rooms(edition, true), 60);
+    }
+    let lucky = rooms(Edition::Pre6, false);
+    assert!(lucky > 0 && lucky < 60, "{lucky}");
+    assert_eq!(rooms(Edition::Adventure, false), 0);
+}

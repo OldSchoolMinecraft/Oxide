@@ -14,6 +14,11 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod catalog;
+#[cfg(test)]
+mod combinations;
+#[cfg(test)]
+mod evidence;
+pub mod idle;
 pub mod preset;
 pub mod store;
 #[cfg(test)]
@@ -79,7 +84,7 @@ choice! {
     SwordDamage {
         /// ItemSword of Beta 1.7.3: 4 + 2 a material tier.
         Classic = "classic",
-        /// ItemSword of Beta 1.8: 4 + 1 a tier.
+        /// ItemSword of Release 1.0: 4 + 1 a tier.
         Modern = "modern",
     }
 }
@@ -96,9 +101,13 @@ choice! {
 choice! {
     /// `mechanics.critical_hits`.
     CriticalHits {
-        /// EntityPlayer.attackTargetEntityWithCurrentItem of Beta 1.7.3: one more while falling.
+        /// EntityPlayer.attackTargetEntityWithCurrentItem of Alpha 1.2.6: the item's, and no more.
+        None = "none",
+        /// Beta 1.7.3's: one more while falling.
         Classic = "classic",
-        /// Beta 1.8's: a random bonus while falling through the air.
+        /// Beta 1.8.1's: half as much again and one, while falling through the air.
+        Strong = "strong",
+        /// Release 1.0's: a random bonus while falling through the air.
         Modern = "modern",
     }
 }
@@ -107,7 +116,14 @@ choice! {
     EasyDamage {
         /// EntityPlayer.attackEntityFrom of Beta 1.7.3: a third and one on Easy.
         Classic = "classic",
-        /// Beta 1.8's: a half and one.
+        /// Release 1.0's: a half and one.
+        Modern = "modern",
+    }
+}
+choice! {
+    /// `mechanics.golden_apple` and `mechanics.durability`: Beta 1.7.3's way or Release 1.0's.
+    Age {
+        Classic = "classic",
         Modern = "modern",
     }
 }
@@ -121,11 +137,24 @@ choice! {
 choice! {
     /// `terrain.generator`.
     TerrainKind {
-        /// ChunkProviderGenerate of Alpha and Beta: land shaped by temperature and humidity.
+        /// ChunkProviderGenerate of Beta 1.7.3: land shaped by temperature and humidity.
         Climate = "climate",
+        /// The same family as Alpha 1.2.6 has it, whose shores, veins, lakes and trees come
+        /// out otherwise from the same seed.
+        Alpha = "alpha",
+        /// Beta 1.8.1's own GenLayer stack: no snow, no mushroom islands and no shores, and
+        /// its strongholds and mineshafts (`structures::Edition`).
+        Adventure = "adventure",
         /// Beta 1.8's GenLayer biomes and biome heights, as Beta 1.9 pre6 has them
         /// (`worldgen::layered`).
         Layered = "layered",
+    }
+}
+
+impl TerrainKind {
+    /// Beta 1.8's family, whose biomes come from layers (`worldgen::layered`).
+    pub fn is_layered(self) -> bool {
+        matches!(self, Self::Adventure | Self::Layered)
     }
 }
 
@@ -149,6 +178,12 @@ pub struct Mechanics {
     pub recipe_book: bool,
     pub beds: bool,
     pub weather: bool,
+    pub experience: bool,
+    pub golden_apple: Age,
+    pub durability: Age,
+    /// What of Beta 1.8's and Release 1.0's blocks and items there is to have, enchanting
+    /// and brewing among them.
+    pub late: crate::late::Groups,
 }
 
 impl Default for Mechanics {
@@ -172,6 +207,10 @@ impl Default for Mechanics {
             recipe_book: true,
             beds: true,
             weather: true,
+            experience: false,
+            golden_apple: Age::Classic,
+            durability: Age::Classic,
+            late: crate::late::Groups::default(),
         }
     }
 }
@@ -228,6 +267,13 @@ pub struct WorldGen {
     pub mineshafts: bool,
     /// Release 1.0's MapGenNetherBridge, in the Nether.
     pub nether_fortresses: bool,
+    /// The structures are built of their own blocks (`late`), not of Beta 1.7.3's.
+    pub own_blocks: bool,
+    /// Release 1.0's End, and the way into it from a stronghold.
+    pub end: bool,
+    pub vines: bool,
+    pub lily_pads: bool,
+    pub big_mushrooms: bool,
     pub dirt: Ore,
     pub gravel: Ore,
     pub coal: Ore,
@@ -278,6 +324,11 @@ impl Default for WorldGen {
             strongholds: false,
             mineshafts: false,
             nether_fortresses: false,
+            own_blocks: false,
+            end: false,
+            vines: false,
+            lily_pads: false,
+            big_mushrooms: false,
             dirt: ore(20, 32, 128),
             gravel: ore(10, 32, 128),
             coal: ore(20, 16, 128),
@@ -310,6 +361,11 @@ impl WorldGen {
         SHARED.get_or_init(Arc::default).clone()
     }
 
+    /// The land knows mycelium: mushroom islands are of it, and not of grass.
+    pub fn mycelium(&self) -> bool {
+        self.own_blocks || self.big_mushrooms
+    }
+
     fn ores(&self) -> [(&'static str, &Ore); 9] {
         [
             ("dirt", &self.dirt),
@@ -321,6 +377,17 @@ impl WorldGen {
             ("diamond", &self.diamond),
             ("lapis", &self.lapis),
             ("clay", &self.clay),
+        ]
+    }
+
+    /// The options added after worlds were made without them, all of them off before.
+    fn added(&self) -> [(&'static str, bool); 5] {
+        [
+            ("structures.own_blocks", self.own_blocks),
+            ("structures.end", self.end),
+            ("vegetation.vines", self.vines),
+            ("vegetation.lily_pads", self.lily_pads),
+            ("vegetation.big_mushrooms", self.big_mushrooms),
         ]
     }
 
@@ -368,6 +435,7 @@ impl WorldGen {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
+        values.extend(self.added().map(|(key, on)| (key.to_owned(), json!(on))));
         for (name, ore) in self.ores() {
             values.extend([
                 (format!("ores.{name}.enabled"), json!(ore.enabled)),
@@ -384,6 +452,10 @@ impl WorldGen {
     /// generator go by it.
     pub fn fingerprint(&self) -> u64 {
         let mut values = self.values();
+        // One that is off leaves the land as it was before there was the option: its
+        // fingerprint is the one it had, and the far land saved under it is kept.
+        let off = self.added().map(|(key, on)| if on { "" } else { key });
+        values.retain(|(key, _)| !off.contains(&key.as_str()));
         values.sort_by(|a, b| a.0.cmp(&b.0));
         let mut hash = 0xCBF2_9CE4_8422_2325_u64;
         let mut feed = |bytes: &[u8]| {
@@ -437,6 +509,11 @@ impl WorldGen {
             strongholds: values.bool("structures.strongholds")?,
             mineshafts: values.bool("structures.mineshafts")?,
             nether_fortresses: values.bool("structures.nether_fortresses")?,
+            own_blocks: values.bool("structures.own_blocks")?,
+            end: values.bool("structures.end")?,
+            vines: values.bool("vegetation.vines")?,
+            lily_pads: values.bool("vegetation.lily_pads")?,
+            big_mushrooms: values.bool("vegetation.big_mushrooms")?,
             dirt: ore("dirt")?,
             gravel: ore("gravel")?,
             coal: ore("coal")?,
@@ -538,6 +615,20 @@ fn mob(weight: i32) -> Mob {
     }
 }
 
+/// The mobs that came after Beta 1.7.3, and whether the world has each (`LATE_MOBS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LateMobs {
+    pub enderman: bool,
+    pub silverfish: bool,
+    pub cave_spider: bool,
+    pub blaze: bool,
+    pub magma_cube: bool,
+    pub mooshroom: bool,
+    pub snow_golem: bool,
+    pub villager: bool,
+    pub ender_dragon: bool,
+}
+
 /// What spawns by itself, and how much of it. These may be changed in a world that exists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mobs {
@@ -554,6 +645,10 @@ pub struct Mobs {
     pub slime: Mob,
     pub ghast: Mob,
     pub zombie_pigman: Mob,
+    pub enderman: Mob,
+    pub mooshroom: Mob,
+    /// Release 1.0's, in the Nether's list where `late.magma_cube` has it.
+    pub magma_cube: Mob,
     /// EnumCreatureType.maxNumberOfCreature, for monsters, creatures and water creatures.
     pub cap_monster: i32,
     pub cap_creature: i32,
@@ -565,6 +660,11 @@ pub struct Mobs {
     /// SpawnerAnimals.func_35957_a of Beta 1.8: animals are made with each new chunk of the
     /// layered terrain, from its biome's list.
     pub spawn_with_chunks: bool,
+    /// EntityAnimal of Release 1.0: animals fed wheat have young.
+    pub breeding: bool,
+    /// EntityAnimal.attackEntityFrom of Beta 1.8: a hurt animal runs.
+    pub animals_flee: bool,
+    pub late: LateMobs,
 }
 
 impl Default for Mobs {
@@ -588,12 +688,30 @@ impl Default for Mobs {
             slime: mob(10),
             ghast: mob(10),
             zombie_pigman: mob(10),
+            // Release 1.0's entries, of mobs that are not there.
+            enderman: Mob {
+                enabled: false,
+                group_min: 1,
+                ..mob(1)
+            },
+            mooshroom: Mob {
+                enabled: false,
+                group_max: 8,
+                ..mob(8)
+            },
+            magma_cube: Mob {
+                enabled: false,
+                ..mob(1)
+            },
             cap_monster: 70,
             cap_creature: 15,
             cap_water: 5,
             animals_persist: false,
             animal_spawn_interval: 1,
             spawn_with_chunks: false,
+            breeding: false,
+            animals_flee: false,
+            late: LateMobs::default(),
         }
     }
 }
@@ -610,7 +728,11 @@ impl Mobs {
                 weight: values.int(&format!("mobs.{name}.weight"))?,
                 group_min: values.int(&least)?,
                 group_max: values.int(&most)?,
-                biomes: values.biomes(&format!("mobs.{name}.biomes"))?,
+                // The magma cube is only in the Nether's list, which has no biomes.
+                biomes: match name {
+                    "magma_cube" => Biomes::Default,
+                    _ => values.biomes(&format!("mobs.{name}.biomes"))?,
+                },
             };
             ensure!(
                 mob.group_min <= mob.group_max,
@@ -632,12 +754,28 @@ impl Mobs {
             slime: mob("slime")?,
             ghast: mob("ghast")?,
             zombie_pigman: mob("zombie_pigman")?,
+            enderman: mob("enderman")?,
+            mooshroom: mob("mooshroom")?,
+            magma_cube: mob("magma_cube")?,
             cap_monster: values.int("mobs.cap.monster")?,
             cap_creature: values.int("mobs.cap.creature")?,
             cap_water: values.int("mobs.cap.water")?,
             animals_persist: values.bool("mobs.animals_persist")?,
             animal_spawn_interval: values.int("mobs.animal_spawn_interval")?,
             spawn_with_chunks: values.bool("mobs.spawn_with_chunks")?,
+            breeding: values.bool("mobs.breeding")?,
+            animals_flee: values.bool("mobs.animals_flee")?,
+            late: LateMobs {
+                enderman: values.bool("mobs.enderman.enabled")?,
+                silverfish: values.bool("mobs.silverfish.enabled")?,
+                cave_spider: values.bool("mobs.cave_spider.enabled")?,
+                blaze: values.bool("mobs.blaze.enabled")?,
+                magma_cube: values.bool("mobs.magma_cube.enabled")?,
+                mooshroom: values.bool("mobs.mooshroom.enabled")?,
+                snow_golem: values.bool("mobs.snow_golem.enabled")?,
+                villager: values.bool("mobs.villager.enabled")?,
+                ender_dragon: values.bool("mobs.ender_dragon.enabled")?,
+            },
         })
     }
 }
@@ -662,6 +800,18 @@ impl Mechanics {
             recipe_book: values.bool("mechanics.recipe_book")?,
             beds: values.bool("mechanics.beds")?,
             weather: values.bool("mechanics.weather")?,
+            experience: values.bool("mechanics.experience")?,
+            golden_apple: values.choice("mechanics.golden_apple")?,
+            durability: values.choice("mechanics.durability")?,
+            late: {
+                let mut groups = crate::late::Groups::default();
+                for group in crate::late::Group::ALL {
+                    if values.bool(group.key())? {
+                        groups = groups.with(*group);
+                    }
+                }
+                groups
+            },
         })
     }
 }
@@ -834,10 +984,46 @@ pub fn pinned(set: &RuleSet) -> Result<RuleSet> {
             pins.insert(entry.key.clone(), value.clone());
         }
     }
+    // Once a world has had newer blocks and items it knows them for good: it may hold some.
+    if needs_late(&resolved.values) {
+        pins.insert(KNOWS_LATE.into(), Value::Bool(true));
+    }
     let mut set = set.clone();
     set.worldgen = Some(pins);
     Ok(set)
 }
+
+/// Among a world's fixed values, though no option: it has had the blocks and items of `late`,
+/// so they are known in it whatever its rules say now.
+const KNOWS_LATE: &str = "late.known";
+
+/// Whether these values have anything that needs the blocks and items of `late`.
+fn needs_late(values: &Map<String, Value>) -> bool {
+    let on = |key: &str| values.get(key) == Some(&Value::Bool(true));
+    let land = [
+        "structures.own_blocks",
+        "structures.end",
+        "vegetation.vines",
+        "vegetation.lily_pads",
+        "vegetation.big_mushrooms",
+    ];
+    land.into_iter().any(on)
+        || crate::late::Group::ALL.iter().any(|group| on(group.key()))
+        || LATE_MOBS.iter().any(|mob| on(&format!("mobs.{mob}.enabled")))
+}
+
+/// The mobs that came after Beta 1.7.3, by their names in the catalog.
+pub const LATE_MOBS: [&str; 9] = [
+    "enderman",
+    "silverfish",
+    "cave_spider",
+    "blaze",
+    "magma_cube",
+    "mooshroom",
+    "snow_golem",
+    "villager",
+    "ender_dragon",
+];
 
 /// What a world plays by.
 #[derive(Clone, Debug, PartialEq)]
@@ -845,6 +1031,8 @@ pub struct Rules {
     pub mechanics: Mechanics,
     pub worldgen: Arc<WorldGen>,
     pub mobs: Mobs,
+    /// The world knows the blocks and items of `late`, or has had them.
+    knows_late: bool,
     notes: Vec<Note>,
 }
 
@@ -855,6 +1043,7 @@ impl Default for Rules {
             mechanics: Mechanics::default(),
             worldgen: WorldGen::shared(),
             mobs: Mobs::default(),
+            knows_late: false,
             notes: Vec::new(),
         }
     }
@@ -894,8 +1083,20 @@ impl Rules {
                 Arc::new(worldgen)
             },
             mobs: Mobs::read(&values)?,
+            knows_late: needs_late(&resolved.values)
+                || (set.worldgen.as_ref()).is_some_and(|pins| pins.contains_key(KNOWS_LATE)),
             notes: resolved.notes,
         })
+    }
+
+    /// These rules take the place of `before` in a world that is open: what it knew it knows.
+    pub fn keep_late(&mut self, before: &Self) {
+        self.knows_late |= before.knows_late;
+    }
+
+    /// The blocks and items of `late` the world has: `None` for a world that knows none.
+    pub fn late(&self) -> Option<crate::late::Groups> {
+        self.knows_late.then_some(self.mechanics.late)
     }
 
     /// What the rule set asked for and did not get: each value Oxide can't do, and what

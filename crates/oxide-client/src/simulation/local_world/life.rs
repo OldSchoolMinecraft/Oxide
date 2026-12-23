@@ -18,6 +18,27 @@ pub(crate) enum Source {
     Within,
     /// DamageSource.starve: Within, and past the armour too.
     Starve,
+    /// DamageSource.magic and indirectMagic of Release 1.0: past the armour as well.
+    Magic,
+    /// Blows that Release 1.0's protections tell apart: inFire and lava, an explosion, an
+    /// arrow.
+    Fire,
+    Blast,
+    Shot,
+    /// Within, likewise: the body on fire, a fall, and the void, which nothing wards off.
+    Burn,
+    Fall,
+    Void,
+}
+
+impl Source {
+    /// DamageSource.unblockable.
+    fn within(self) -> bool {
+        matches!(
+            self,
+            Self::Within | Self::Starve | Self::Magic | Self::Burn | Self::Fall | Self::Void
+        )
+    }
 }
 
 impl LocalWorld {
@@ -81,6 +102,12 @@ impl LocalWorld {
                 self.sound(travel);
                 self.travelling = true;
             }
+        } else if (self.player.effects.left(crate::gameplay::effects::Effect::Nausea))
+            .is_some_and(|left| left > 60)
+        {
+            // EntityPlayerSP.onLivingUpdate of Release 1.0: nausea sways the view as a portal
+            // does, and lets go in its last three seconds.
+            self.portal_time.1 = (self.portal_time.1 + 0.006_666_667).min(1.);
         } else {
             if self.portal_time.1 > 0. {
                 self.portal_time.1 -= 0.05;
@@ -251,14 +278,14 @@ impl LocalWorld {
         if self.player.health <= 0 {
             return;
         }
-        // EntitySlime.onCollideWithPlayer.
+        // EntitySlime.onCollideWithPlayer, a magma cube's too.
         let reach = self.player_box().inflate(DVec3::new(1., 0., 1.));
         let slimes: Vec<i32> = self
             .entities
             .iter()
             .filter(|(_, e)| {
                 e.living()
-                    .is_some_and(|l| l.species == crate::world_mobs::Species::Slime)
+                    .is_some_and(|l| l.species.slimy())
                     && !e.dead
                     && e.bounds().intersects(reach)
             })
@@ -271,6 +298,9 @@ impl LocalWorld {
             }
         }
         let reach = self.player_box().inflate(DVec3::new(1., 0., 1.));
+        if self.rules.mechanics.experience {
+            self.take_orbs(reach);
+        }
         let touching: Vec<i32> = self
             .entities
             .iter()
@@ -291,6 +321,7 @@ impl LocalWorld {
                     id: 262,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 if give(&mut self.player.slots, &mut arrow) {
                     // The pop's pitch; the session plays the pop for every pickup.
@@ -408,8 +439,8 @@ impl LocalWorld {
             if self.cheats.fire_immune {
                 self.player.fire = (self.player.fire - 4).max(0);
             } else {
-                if self.player.fire % 20 == 0 {
-                    self.attack_from(None, 1, false, Source::Within);
+                if self.player.fire % 20 == 0 && !self.resists_fire() {
+                    self.attack_from(None, 1, false, Source::Burn);
                 }
                 self.player.fire -= 1;
             }
@@ -419,7 +450,9 @@ impl LocalWorld {
             && !self.cheats.fire_immune
             && crate::movement_environment::in_lava(&self.terrain, body)
         {
-            self.attack(4);
+            if !self.resists_fire() {
+                self.attack_from(None, 4, false, Source::Fire);
+            }
             self.player.fire = 600;
         }
         // EntityLiving.kill, once posY (the eyes) is below -64.
@@ -440,7 +473,11 @@ impl LocalWorld {
         self.life.hearts = (self.life.hearts - 1).max(0);
         if self.player.health <= 0 {
             self.life.death_time += 1;
+            if self.life.death_time == 20 {
+                self.leave_own_experience();
+            }
         }
+        self.tick_player_effects();
         if self.rules.mechanics.regeneration != Regeneration::None
             && self.difficulty == 0
             && self.player.health < 20
@@ -450,7 +487,7 @@ impl LocalWorld {
         }
         // Entity.moveEntity: updateFallState, then burning and block collisions.
         for amount in std::mem::take(&mut self.life.falls) {
-            self.attack_from(None, amount, false, Source::Within);
+            self.attack_from(None, amount, false, Source::Fall);
         }
         // Entity.moveEntity: fire or lava touching the body burns; water or rain puts it out.
         let inside = body.inflate(DVec3::splat(-0.001));
@@ -463,8 +500,8 @@ impl LocalWorld {
         let wet = in_water || self.blocks(|b| b.rained_on(eyes));
         if burning {
             // Entity.dealFireDamage spares the fireproof.
-            if !self.cheats.fire_immune {
-                self.attack(1);
+            if !self.cheats.fire_immune && !self.resists_fire() {
+                self.attack_from(None, 1, false, Source::Fire);
             }
             if !wet {
                 self.player.fire += 1;
@@ -498,6 +535,7 @@ impl LocalWorld {
                 self.in_portal = true;
             }
         }
+        self.touch_end_portal(&blocks);
         self.press_plates(inside);
     }
 
@@ -537,7 +575,7 @@ impl LocalWorld {
     /// A hit that Creative mode does not stop: the void's, and the kill command's.
     pub(super) fn attack_unstoppably(&mut self, by: Option<Attacker>, amount: i32) -> bool {
         let before = std::mem::replace(&mut self.harms_creative, true);
-        let hit = self.attack_from(by, amount, false, Source::Within);
+        let hit = self.attack_from(by, amount, false, Source::Void);
         self.harms_creative = before;
         hit
     }
@@ -652,16 +690,21 @@ impl LocalWorld {
     ///
     /// Beta 1.8's first halves a blow met with a raised sword (rounding up), and every blow
     /// that lands tires the player by 0.3.
+    ///
+    /// Release 1.0's armour (`mechanics.durability`) is no help against what is `Within`, and
+    /// wears by a quarter of the hit (InventoryPlayer.damageArmor). Resistance comes last.
     fn damage(&mut self, mut amount: i32, source: Source) {
         // SinglePlayerCommands' damage off: EntityPlayerSP.damageEntity does nothing.
         if !self.cheats.damage {
             return;
         }
-        if source == Source::Starve {
-            self.player.health -= amount as i16;
+        let late = self.rules.mechanics.durability == crate::rules::Age::Modern;
+        let bare = matches!(source, Source::Starve | Source::Magic) || late && source.within();
+        if bare {
+            self.lose(amount, source);
             return;
         }
-        if source == Source::Blow {
+        if !source.within() {
             if self.blocking() {
                 amount = (1 + amount) >> 1;
             }
@@ -669,13 +712,25 @@ impl LocalWorld {
         }
         let total = amount * (25 - i32::from(crate::inventory::armor(&self.player.slots)))
             + self.life.remainder;
+        // ItemStack.damageItem of Release 1.0 asks the item in the hand, not the armour.
+        let held = self.player.slots[36 + usize::from(self.selected).min(8)];
         for slot in &mut self.player.slots[5..9] {
-            if slot.is_some_and(|s| (298..=317).contains(&s.id)) {
-                damage_item(slot, amount as u16);
+            if slot.is_some_and(|s| (298..=317).contains(&s.id))
+                && !enchanting::spared(held, &mut self.random)
+            {
+                damage_item(slot, if late { (amount / 4).max(1) } else { amount } as u16);
             }
         }
         self.life.remainder = total % 25;
-        self.player.health -= (total / 25) as i16;
+        self.lose(total / 25, source);
+    }
+
+    /// EntityLiving.func_40128_b and EntityPlayer's over it: what resistance leaves of a hurt,
+    /// and then what the protections worn leave of that.
+    fn lose(&mut self, amount: i32, source: Source) {
+        let effects = &self.player.effects;
+        let amount = effects.resist(amount, &mut self.life.remainder);
+        self.player.health -= self.warded(amount, source) as i16;
     }
 
     /// EntityPlayer.onDeath: everything carried is flung about (InventoryPlayer.dropAllItems,
@@ -683,6 +738,7 @@ impl LocalWorld {
     /// The body hops 0.1 up and, killed by something, 0.1 away from it (`attacked_at`).
     fn die(&mut self, fresh: bool, attacked_at: Option<f32>) {
         self.player.using = None;
+        self.player.effects.clear();
         if fresh {
             self.player_events.push(PlayerEvent::Died);
         }
@@ -787,9 +843,9 @@ impl LocalWorld {
     }
 
     /// The start of Beta 1.8's EntityPlayer.onUpdate: an item in use is let go of when
-    /// another is in the hand; food is eaten when its 32 ticks are up, with the sound of
-    /// eating every fourth tick of the last 25.
-    fn tick_item_use(&mut self) {
+    /// another is in the hand; food is eaten when its 32 ticks are up, with the sound and
+    /// the crumbs of eating every fourth tick of the last 25.
+    pub(super) fn tick_item_use(&mut self) {
         use crate::world_save::UseAction;
         let Some(mut using) = self.player.using else {
             return;
@@ -807,19 +863,28 @@ impl LocalWorld {
         let before = EATING_TICKS - using.ticks;
         using.ticks += 1;
         self.player.using = Some(using);
-        if using.action != UseAction::Eat {
+        if !matches!(using.action, UseAction::Eat | UseAction::Drink) {
             return;
         }
         let left = EATING_TICKS - using.ticks;
         if left > 0 && before <= 25 && before % 4 == 0 {
-            self.eating_sound();
+            self.chew(using, 5);
         }
         if left <= 0 {
-            self.eating_sound();
+            self.chew(using, 16);
             let mut slots = self.player.slots;
             let index = 36 + usize::from(self.selected);
             // Release 1.6.4's Creative: the stack in the hand is not used up.
-            let eaten = self.eat(&mut slots[index]);
+            let eaten = match using.action {
+                UseAction::Drink if using.id == crate::late::POTION => {
+                    self.drink_potion(&mut slots, index)
+                }
+                UseAction::Drink => self.drink(&mut slots[index]),
+                _ => self.eat(&mut slots[index]),
+            };
+            if eaten && using.action == UseAction::Eat {
+                self.burp();
+            }
             if !self.creative || !eaten {
                 self.player.slots = slots;
             }
@@ -827,25 +892,14 @@ impl LocalWorld {
         }
     }
 
-    /// EntityPlayer.func_35201_a's sound. B asks for "mob.eat"; the eating sound of the
-    /// releases is "random.eat", which is the one asked for here (unchecked against a Beta
-    /// 1.8 jar). Beta 1.7.3's own sounds have neither, and then nothing plays.
-    fn eating_sound(&mut self) {
-        let r = &mut self.player_random;
-        let volume = 0.5 + 0.5 * r.int(2) as f32;
-        let pitch = (r.float() - r.float()) * 0.2 + 1.;
-        let feet = self.player.feet;
-        self.sound(crate::sound_rules::Sound::new(
-            "random.eat",
-            volume,
-            pitch,
-            feet,
-        ));
-    }
-
     /// Minecraft.respawn without a bed: World.setSpawnLocation walks the spawn to solid
     /// ground, then a new player starts above it, and the terrain around is built.
     pub(crate) fn respawn(&mut self) -> Result<()> {
+        // Back before the body was gone: what it leaves, it leaves now.
+        if self.player.health <= 0 && self.life.death_time < 20 {
+            self.leave_own_experience();
+        }
+        let experience = self.player.experience;
         // WorldProviderHell.canRespawnHere is false: back to the Overworld first, its terrain
         // built round where the player comes out ("Leaving the Nether").
         if self.in_nether() {
@@ -858,12 +912,17 @@ impl LocalWorld {
                 arrive: Arrival::Stay,
             });
         } else if self.player.dimension != 0 {
-            // Nor can one respawn in a dimension a mod added.
+            // Nor can one respawn in the End, or in a dimension a mod added.
+            let title = if self.in_end() {
+                "Leaving the End"
+            } else {
+                "Loading level"
+            };
             let centre = self.player.feet;
             self.leave_to(0, centre)?;
             self.building.push(Building {
                 next: 0,
-                title: "Loading level",
+                title,
                 centre,
                 arrive: Arrival::Stay,
             });
@@ -919,7 +978,10 @@ impl LocalWorld {
             centre: feet,
             arrive: Arrival::Stay,
         });
-        self.player = self.new_player(feet);
+        let mut new = self.new_player(feet);
+        new.experience = experience;
+        let before = std::mem::replace(&mut self.player, new);
+        self.keep_from_the_end(before);
         if at_bed.is_some() {
             self.player.feet = feet;
             self.player.spawn_bed = home;
@@ -951,8 +1013,9 @@ impl LocalWorld {
             }
             meta = self.terrain.block_state(p).1;
         }
-        // BlockBed.blockActivated: there's no sleeping in the Nether; the bed blows up.
-        if self.in_nether() {
+        // BlockBed.blockActivated: there's no sleeping in the Nether, nor in the End; the bed
+        // blows up.
+        if self.in_nether() || self.in_end() {
             self.set_block(p, block::AIR, 0);
             // Beta steps on from the head, not back to the foot (which goes with the head).
             let past = p + bed_step(meta);

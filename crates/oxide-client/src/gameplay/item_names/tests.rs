@@ -5,6 +5,7 @@ fn names_include_metadata_not_wear() {
         id,
         count: 1,
         damage,
+        enchants: Default::default(),
     };
     assert_eq!(name(stack(35, 14)), Some("Red Wool"));
     assert_eq!(name(stack(263, 1)), Some("Charcoal"));

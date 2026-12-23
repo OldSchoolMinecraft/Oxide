@@ -100,12 +100,31 @@ impl Renderer {
         let reach = self.render_distance * self.weather_fog;
         let (near, far) = self.mod_fog.unwrap_or((0.25, 1.));
         let fog_end = land * self.weather_fog * far;
-        let fog_start = if self.nether {
+        let fog_start = if self.nether || self.the_end {
             0.
         } else {
             land * self.weather_fog * near
         };
-        let sky_fog_end = if self.sky_drawn() { reach * 0.8 } else { 0. };
+        // Below zero for the End: -1 where its own sky is drawn, -2 where none is.
+        let sky_fog_end = if self.the_end {
+            if self.storm.1 < 2 { -1. } else { -2. }
+        } else if self.sky_drawn() {
+            reach * 0.8
+        } else {
+            0.
+        };
+        // EntityRenderer.setupFog and updateFogColor of Release 1.0: the blind see 5 blocks
+        // into black fog, liquid or not, which draws off in the last second.
+        let blind = self.sight.blind(land, camera.position.y);
+        let (fog_start, fog_end, sky_fog_end) = blind.map_or(
+            (fog_start, fog_end, sky_fog_end),
+            |(reach, _)| (reach * 0.25, reach, sky_fog_end.min(reach * 0.8)),
+        );
+        let fog_light = self.fog_light.0 * blind.map_or(1., |(_, light)| light);
+        let thickness = match blind {
+            Some(_) => 1.,
+            None => self.sight.thickness(self.fog_color[3]),
+        };
         let value = CameraUniform {
             inverse_matrix: camera
                 .sky_matrix(self.size.0 as f32 / self.size.1 as f32)
@@ -115,7 +134,13 @@ impl Renderer {
             matrix: camera
                 .matrix(self.size.0 as f32 / self.size.1 as f32)
                 .to_cols_array_2d(),
-            position: [camera.position.x, camera.position.y, camera.position.z, 1.],
+            // The clock of the glint on what is enchanted goes with it.
+            position: [
+                camera.position.x,
+                camera.position.y,
+                camera.position.z,
+                crate::enchanting_table::glint_clock(),
+            ],
             position_low: camera.position_low().extend(sky_fog_end).to_array(),
             viewport: [self.size.0 as f32, self.size.1 as f32, fog_start, fog_end],
             sky: [
@@ -125,10 +150,10 @@ impl Renderer {
                 camera.hand_fov_degrees(),
             ],
             fog: [
-                self.fog_color[0] * self.fog_light.0,
-                self.fog_color[1] * self.fog_light.0,
-                self.fog_color[2] * self.fog_light.0,
-                self.fog_color[3],
+                self.fog_color[0] * fog_light,
+                self.fog_color[1] * fog_light,
+                self.fog_color[2] * fog_light,
+                thickness,
             ],
             entity_offset: [offset.x, offset.y, offset.z, f32::from(self.sky_subtracted)],
         };

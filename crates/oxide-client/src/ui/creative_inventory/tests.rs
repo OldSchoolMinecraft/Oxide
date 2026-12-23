@@ -160,6 +160,7 @@ fn list_hands_out_items_and_takes_them_back() {
             id: 1,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     // An empty hand takes one, and each left click after it one more.
@@ -201,7 +202,8 @@ fn list_hands_out_items_and_takes_them_back() {
         [Action::Cursor(Some(ItemStack {
             id: 256,
             count: 1,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         }))]
     );
 }
@@ -213,12 +215,14 @@ fn hotbar_and_inventory_slots_are_the_players() {
         id: 276,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     slots[36] = sword;
     slots[38] = Some(ItemStack {
         id: 4,
         count: 20,
         damage: 0,
+        enchants: Default::default(),
     });
     let mut screen = Creative::default();
     screen.show();
@@ -251,7 +255,8 @@ fn hotbar_and_inventory_slots_are_the_players() {
             Some(ItemStack {
                 id: 1,
                 count: 64,
-                damage: 0
+                damage: 0,
+                enchants: Default::default(),
             })
         )]
     );
@@ -424,6 +429,7 @@ fn screen_draws_and_names_what_is_under_the_pointer() {
         id: 276,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     let widths = [6_u8; 256];
     let build = |screen: &Creative, ctx: &Context<'_>| {

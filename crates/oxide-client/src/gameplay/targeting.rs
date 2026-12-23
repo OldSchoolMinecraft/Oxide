@@ -84,6 +84,7 @@ pub fn ray_box(origin: DVec3, direction: DVec3, bb: BoundingBox, reach: f64) -> 
     nearest
 }
 
+#[cfg(test)]
 pub fn selection(pos: IVec3, id: u8, meta: u8) -> Option<BoundingBox> {
     crate::shapes::selection(pos, id, meta)
 }
@@ -121,10 +122,10 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
     let (width, height) = match kind {
         Kind::Player(_) => (0.6, 1.8),
         Kind::Mob(id) => match id {
-            48 | 49 | 50 | 51 | 54 | 57 => (0.6, 1.8),
+            48 | 49 | 50 | 51 | 54 | 57 | 61 => (0.6, 1.8),
             52 => (1.4, 0.9),
             53 => (3.6, 10.8),
-            55 => {
+            55 | 62 => {
                 let s = f64::from(meta_size.max(1)) * 0.6;
                 (s, s)
             }
@@ -134,10 +135,18 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             93 => (0.3, 0.4),
             94 => (0.95, 0.95),
             95 => (0.8, 0.8),
+            // The enderman, cave spider, silverfish, mooshroom, snow golem and villager.
+            58 => (0.6, 2.9),
+            59 => (0.7, 0.5),
+            60 => (0.3, 0.7),
+            96 => (0.9, 1.3),
+            97 => (0.4, 1.8),
+            120 => (0.6, 1.8),
             // EntityOcelot, a pet (`pet::CAT`).
             98 => (0.6, 0.8),
             // EntityRabbit, a pet too (`pet::RABBIT`).
             101 => (0.6, 0.7),
+            63 => (16., 8.),
             // EntityParrot, another (`pet::PARROT`).
             105 => (0.5, 0.6),
             // The mini ghast, a pet too (`pet::MINI_GHAST`).
@@ -164,12 +173,15 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             kind: 50 | 70 | 71, ..
         } => (0.98, 0.98),
         Kind::Object { kind: 63, .. } => (1., 1.),
+        // EntityEnderCrystal and EntityDragon. A dragon is pointed at by its parts.
+        Kind::Object { kind: 200, .. } => (2., 2.),
         _ => return None,
     };
     // Boats and minecarts sit their posY half their height up the box (yOffset).
     let low = match kind {
         Kind::Object { kind: 1, .. } => f64::from(0.6_f32 / 2.),
         Kind::Object { kind: 10..=12, .. } => f64::from(0.7_f32 / 2.),
+        Kind::Object { kind: 200, .. } => 1.,
         _ => 0.,
     };
     Some(
@@ -196,7 +208,7 @@ pub fn trace(terrain: &Terrain, origin: DVec3, end: DVec3, liquids: bool) -> Opt
         if source {
             Some(BoundingBox::new(0., 0., 0., 1., 1., 1.).offset(cell.as_dvec3()))
         } else {
-            selection(cell, state.0, state.1)
+            terrain.selection(cell)
         }
     })
 }
@@ -230,9 +242,9 @@ pub fn item_ray(
 /// World.func_28105_a with its last flag, as EntityArrow flies: blocks without a collision box
 /// (flowers, torches, open doors' gaps) let it through.
 pub fn trace_solid(terrain: &Terrain, origin: DVec3, end: DVec3) -> Option<BlockHit> {
-    trace_by(terrain, origin, end, |cell, state| {
+    trace_by(terrain, origin, end, |cell, _| {
         terrain.collision(cell).next()?;
-        selection(cell, state.0, state.1)
+        terrain.selection(cell)
     })
 }
 fn trace_by(
@@ -348,6 +360,20 @@ pub fn pick_within(
                 continue;
             }
             if entities.own_id == Some(id) {
+                continue;
+            }
+            // DragonPart.canBeCollidedWith, and not EntityDragon's: the parts have the IDs
+            // after its own.
+            if let Some(look) = entity.mob_animation.dragon_look() {
+                for (part, bb) in look.parts.iter().enumerate() {
+                    if let Some((distance, _)) =
+                        ray_box(origin, direction, bb.inflate(DVec3::splat(0.1)), reach.entity)
+                        && distance < nearest
+                    {
+                        nearest = distance;
+                        target = Some(Target::Entity(id + 1 + part as i32));
+                    }
+                }
                 continue;
             }
             // Entity.getCollisionBorderSize: 0.1, or 1 for a fireball.

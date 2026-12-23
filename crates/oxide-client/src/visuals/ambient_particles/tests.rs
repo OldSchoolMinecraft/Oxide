@@ -29,6 +29,7 @@ fn snowball_poofs_use_icon() {
         id: 332,
         damage: 0,
         count: 1,
+        enchants: Default::default(),
     });
     assert!(
         fx.particles
@@ -502,4 +503,43 @@ fn display_ticks_of_watched_blocks_are_kept_for_the_mods() {
     assert_eq!(fx.display_hits.len(), MAX_DISPLAY_HITS);
     fx.watch_blocks(None);
     assert!(fx.take_display_hits().is_empty());
+}
+#[test]
+fn late_stands_smoke_and_potions_break_in_their_colour() {
+    use super::*;
+    use crate::late::{Groups, Opened};
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    let pos = IVec3::new(8, 64, 8);
+    terrain.set_remote_block(pos, crate::late::BREWING_STAND, 0);
+    let mut fx = Ambient::default();
+    // Where no late world is open the block is a mod's, and does nothing.
+    (0..50).for_each(|_| fx.display_tick(&terrain, pos));
+    assert_eq!(fx.count(), 0);
+    let _late = Opened::new(Groups::all());
+    fx.display_tick(&terrain, pos);
+    let wisp = &fx.particles[0];
+    assert!(wisp.kind == Kind::Smoke && fx.count() == 1);
+    let local = wisp.position - pos.as_dvec3();
+    assert!((0.7..1.).contains(&local.y) && (0.4..0.6).contains(&local.x));
+    fx.clear();
+    for (damage, first) in [(16386, 128), (16389, 144)] {
+        fx.clear();
+        fx.potion_broken(pos, damage, 0);
+        let glass = fx.particles.iter().filter(|p| p.kind == Kind::Debris);
+        assert!(glass.count() == 8 && fx.count() == 108);
+        let color = crate::potions::color(damage);
+        let red = (color >> 16) as f32 / 255.;
+        for swirl in fx.particles.iter().filter(|p| p.kind == Kind::Spell) {
+            assert_eq!(swirl.sprite, first);
+            assert!(swirl.tint[0] <= red && swirl.tint[0] >= red * 0.749);
+        }
+    }
+    let mesh = fx.build(&terrain, pos.as_dvec3() - DVec3::Z * 4., Vec3::Z);
+    assert_eq!(mesh.vertices.len(), 108 * 4);
+    // Too far off to be seen.
+    fx.clear();
+    fx.viewer = Some(pos.as_dvec3() + DVec3::X * 20.);
+    fx.potion_broken(pos, 16386, 0);
+    assert_eq!(fx.count(), 0);
 }

@@ -11,7 +11,7 @@ const FLOOR: i32 = 64;
 const G: i32 = FLOOR + 1;
 
 fn stack(id: u16, count: u8, damage: u16) -> Option<ItemStack> {
-    Some(ItemStack { id, count, damage })
+    Some(ItemStack { id, count, damage, enchants: Default::default() })
 }
 
 struct Builder {

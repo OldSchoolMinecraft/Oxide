@@ -290,18 +290,18 @@ fn opaque_pipeline_matches_alpha_test() -> Result<()> {
         (Vec3::new(4., 2.5, 0.), Vec3::new(4., 1.5, 4.)),
         (Vec3::new(0., 6., -6.), Vec3::new(8., 0., 10.)),
     ];
-    let mut capture = |opaque: [u64; 8]| -> Result<Vec<image::RgbaImage>> {
+    let mut capture = |opaque: crate::mesh::OpaqueTiles| -> Result<Vec<image::RgbaImage>> {
         crate::mesh::set_opaque_tiles(opaque);
         for &key in terrain.chunks.keys() {
             renderer.replace_chunk(key, &Mesh::build_chunk(&terrain, key));
         }
-        crate::mesh::set_opaque_tiles([0; 8]);
+        crate::mesh::set_opaque_tiles(Default::default());
         let split = renderer
             .chunks
             .values()
             .filter(|gpu| gpu.cutout_start > 0 && gpu.cutout_start < gpu.count)
             .count();
-        assert_eq!(split > 0, opaque != [0; 8], "{split} split chunks");
+        assert_eq!(split > 0, opaque != crate::mesh::OpaqueTiles::default(), "{split} split chunks");
         views
             .iter()
             .map(|&(eye, target)| {
@@ -315,7 +315,7 @@ fn opaque_pipeline_matches_alpha_test() -> Result<()> {
             })
             .collect()
     };
-    let tested = capture([0; 8])?;
+    let tested = capture(Default::default())?;
     let split = capture(atlas.opaque_tiles())?;
     for (view, (a, b)) in tested.iter().zip(&split).enumerate() {
         let differing = a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count();

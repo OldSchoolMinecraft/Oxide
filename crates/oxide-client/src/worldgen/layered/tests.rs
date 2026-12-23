@@ -211,6 +211,9 @@ fn terrain_is_java_s() {
     let uncarved = WorldGen {
         caves: false,
         ravines: false,
+        // The land of the worlds without the newer blocks, whose mycelium is grass.
+        own_blocks: false,
+        big_mushrooms: false,
         ..(*rules).clone()
     };
     let mut lines = text.iter().peekable();

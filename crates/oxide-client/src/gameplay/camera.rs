@@ -259,8 +259,7 @@ impl Camera {
                     for y in min.y.max(0)..=max.y.min(127) {
                         for z in min.z..=max.z {
                             let pos = glam::IVec3::new(x, y, z);
-                            let (id, meta) = terrain.block_state(pos);
-                            if let Some(bounds) = crate::targeting::selection(pos, id, meta)
+                            if let Some(bounds) = terrain.selection(pos)
                                 && let Some((hit, _)) =
                                     crate::targeting::ray_box(start, ray / length, bounds, length)
                                 && hit < nearest
@@ -390,7 +389,9 @@ impl Camera {
     }
 
     pub fn set_player_effects(&mut self, player: &crate::player::Player, active: bool) {
-        self.fov = self.base_fov - if active && player.submerged { 10. } else { 0. };
+        // EntityRenderer.getFOVModifier: the hand's own view is never widened.
+        let width = if active { player.view_width.now() } else { 1. };
+        self.fov = self.base_fov * width - if active && player.submerged { 10. } else { 0. };
         self.hand_fov = self.base_hand_fov - if active && player.submerged { 10. } else { 0. };
         self.view_effect = if active {
             player.view_bobbing()

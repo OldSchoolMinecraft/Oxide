@@ -266,7 +266,8 @@ impl ApplicationHandler for App {
                     | gui::Screen::Death
                     | gui::Screen::Respawning
                     | gui::Screen::Sleep
-            );
+            )
+            || self.win.is_some();
         if let Some(server) = &mut self.local_server
             && let Err(e) = server.check().and_then(|_| server.set_paused(paused))
         {
@@ -371,13 +372,32 @@ impl ApplicationHandler for App {
             .filter(|s| s.is_local())
             .map(|s| &s.rules().mechanics);
         crate::registry::set_food_stacking(mechanics.is_some_and(|m| m.food_stacking));
+        crate::registry::set_late_wear(
+            mechanics.is_some_and(|m| m.durability == crate::rules::Age::Modern),
+        );
         if self.recipe_book_off() {
             self.items.viewer = None;
         }
+        self.hud.effects = (self.remote.as_ref())
+            .and_then(|s| s.effects().cloned())
+            .unwrap_or_default();
         self.hud.food = self.remote.as_ref().and_then(|s| s.food());
         if self.hud.food.is_some() {
             self.hud.food_icons = food_icons(&self.atlas.ui.layers[1]);
         }
+        let eye = self.camera.precise_position();
+        self.hud.boss = (self.remote.as_ref()).and_then(|s| boss_bar::health(&s.entities, eye));
+        if self.hud.boss.is_some() {
+            self.hud.boss_icons = boss_bar::has_icons(&self.atlas.ui.layers[1]);
+        }
+        self.update_win();
+        self.hud.experience = self.remote.as_ref().and_then(|s| s.experience());
+        if self.hud.experience.is_some() {
+            self.hud.experience_bar = drawn(&self.atlas.ui.layers[1], [0, 64], [182, 5]);
+        }
+        let table = (self.remote.as_ref()).and_then(|s| s.inventory.window.as_ref());
+        let letters = self.atlas.ui.layers.get(assets::ALTERNATE_LAYER as usize);
+        self.hud.enchanting.advance(table, letters);
         let sneaking = self.sneaking();
         if !paused && let Some(session) = &mut self.remote {
             let mut pose = self.camera.network_pose();
@@ -435,6 +455,16 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Whether anything is drawn in a part of a 256 pixel sheet.
+fn drawn(sheet: &image::RgbaImage, [x, y]: [u32; 2], [w, h]: [u32; 2]) -> bool {
+    let scale = sheet.width() / 256;
+    scale > 0
+        && (0..w * h).any(|i| {
+            let at = ((x + i % w) * scale, (y + i / w) * scale);
+            sheet.get_pixel_checked(at.0, at.1).is_some_and(|p| !assets::late_textures::unused(*p))
+        })
+}
+
 /// Whether an icons.png has Beta 1.8's food icons: anything drawn where the full one is, at
 /// 52, 27 of 256, nine across. Beta 1.7.3's sheet is empty there.
 fn food_icons(sheet: &image::RgbaImage) -> bool {
@@ -442,6 +472,6 @@ fn food_icons(sheet: &image::RgbaImage) -> bool {
     (0..81).any(|i| {
         let x = ((52.5 + (i % 9) as f32) * scale) as u32;
         let y = ((27.5 + (i / 9) as f32) * scale) as u32;
-        x < sheet.width() && y < sheet.height() && sheet.get_pixel(x, y).0[3] > 0
+        x < sheet.width() && y < sheet.height() && !assets::late_textures::unused(*sheet.get_pixel(x, y))
     })
 }

@@ -93,6 +93,8 @@ pub struct Chunk {
     pub block: Vec<u8>,
     pub spawners: Vec<IVec3>,
     pub portals: Vec<IVec3>,
+    /// Release 1.0's enchantment tables, or what a mod has for the same number.
+    pub tables: Vec<IVec3>,
     pub metadata: Nibbles,
     pub block_light: Nibbles,
     pub sky_light: Nibbles,
@@ -109,6 +111,7 @@ impl Chunk {
             block: vec![0; 32768],
             spawners: Vec::new(),
             portals: Vec::new(),
+            tables: Vec::new(),
             metadata: Nibbles::new(0),
             block_light: Nibbles::new(0),
             sky_light: Nibbles::new(15),
@@ -149,12 +152,18 @@ impl Chunk {
     pub fn set_block(&mut self, p: IVec3, id: u8, meta: u8) {
         let i = index(p);
         let before = self.block[i];
-        let indexed = |block| matches!(block, crate::block::SPAWNER | crate::block::PORTAL);
+        let indexed = |block| {
+            matches!(
+                block,
+                crate::block::SPAWNER | crate::block::PORTAL | crate::late::ENCHANTMENT_TABLE
+            )
+        };
         if before != id && (indexed(before) || indexed(id)) {
             let local = IVec3::new(p.x.rem_euclid(16), p.y, p.z.rem_euclid(16));
             for (special, positions) in [
                 (crate::block::SPAWNER, &mut self.spawners),
                 (crate::block::PORTAL, &mut self.portals),
+                (crate::late::ENCHANTMENT_TABLE, &mut self.tables),
             ] {
                 if id == special {
                     positions.push(local);
@@ -173,10 +182,12 @@ impl Chunk {
     pub fn rebuild_special_blocks(&mut self) {
         self.spawners.clear();
         self.portals.clear();
+        self.tables.clear();
         for (index, &id) in self.block.iter().enumerate() {
             let positions = match id {
                 crate::block::SPAWNER => &mut self.spawners,
                 crate::block::PORTAL => &mut self.portals,
+                crate::late::ENCHANTMENT_TABLE => &mut self.tables,
                 _ => continue,
             };
             positions.push(IVec3::new(

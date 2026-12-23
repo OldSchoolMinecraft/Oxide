@@ -6,6 +6,7 @@ fn stack(id: u16, count: u8) -> ItemStack {
         id,
         count,
         damage: 0,
+        enchants: Default::default(),
     }
 }
 

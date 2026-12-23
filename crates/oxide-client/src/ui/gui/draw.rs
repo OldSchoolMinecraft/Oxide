@@ -94,7 +94,8 @@ impl Gui {
             scale,
             glyph_widths: widths,
         };
-        let mouse = cursor.map(|v| v / scale);
+        // The arrow keys' place on the World Rules screen, where they have one.
+        let mouse = (self.rules_pointer(w)).unwrap_or(cursor.map(|v| v / scale));
         self.draw_background(&mut b, w, h);
         let pointed = self.draw_screen(&mut b, w, h, mouse);
         self.draw_minimap_panel(&mut b, w, h, local_look);

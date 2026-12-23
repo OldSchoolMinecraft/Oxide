@@ -29,6 +29,9 @@ pub fn item_in_3d(id: u8) -> bool {
     if (0..16).any(|meta| mod_item_boxes(id, meta).is_some()) {
         return true;
     }
+    if let Some(as_block) = crate::late_blocks::item_in_3d(id) {
+        return as_block;
+    }
     if let Some(shape) = crate::content::shape(id) {
         use crate::content::Shape;
         return matches!(shape, Shape::Cube | Shape::Cutout | Shape::Clear);
@@ -40,6 +43,7 @@ pub fn item_in_3d(id: u8) -> bool {
 }
 pub fn normal_render(id: u8) -> bool {
     models().properties[usize::from(id)].normal
+        || crate::late::one(id) && crate::block::material::is_opaque_cube(id)
 }
 fn variants(id: u8) -> usize {
     match id {
@@ -141,7 +145,9 @@ pub(crate) fn variant(terrain: &Terrain, pos: IVec3, id: u8) -> usize {
         85 => {
             for (i, side) in SIDES.iter().enumerate() {
                 // Beta fences connect only to fences, not solid walls (a later feature).
-                if terrain.block(pos + side) == 85 {
+                // A gate is joined in every version that has one.
+                let beside = terrain.block(pos + side);
+                if beside == 85 || crate::late::is(beside, crate::late::FENCE_GATE) {
                     mask |= 1 << i;
                 }
             }
@@ -305,10 +311,10 @@ pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
     }
     if inventory_bounds(id).is_some() {
         // One for each damage value, which picks a slab's texture.
-        static ITEMS: OnceLock<Vec<Mesh>> = OnceLock::new();
+        static ITEMS: crate::content::Table<Vec<Mesh>> = crate::content::Table::new();
         let index = BOUNDED.iter().position(|&i| i == id).unwrap();
         return Some(
-            &ITEMS.get_or_init(|| {
+            &ITEMS.get(|| {
                 BOUNDED
                     .into_iter()
                     .flat_map(|id| (0..16).map(move |meta| (id, meta)))

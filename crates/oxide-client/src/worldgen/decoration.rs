@@ -82,11 +82,16 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
     if let Some(islands) = &generator.islands {
         return islands.populate(level, (cx, cz));
     }
+    if let Some(end) = &generator.end {
+        return end.populate(level, (cx, cz));
+    }
     // The Overworld's, by the family of terrain the world's rules name.
     match generator.rules.generator {
-        TerrainKind::Climate => populate_climate(level, generator, (cx, cz)),
+        TerrainKind::Climate | TerrainKind::Alpha => {
+            populate_climate(level, generator, (cx, cz));
+        }
         // Beta 1.8's: the biome's own decorator, and the structures.
-        TerrainKind::Layered => crate::layered::decorate::populate(level, generator, (cx, cz)),
+        TerrainKind::Adventure | TerrainKind::Layered => crate::layered::decorate::populate(level, generator, (cx, cz)),
     }
 }
 
@@ -94,8 +99,12 @@ pub fn populate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKe
 /// numbers. A feature the rules leave out is skipped whole, with its random draws, so what
 /// comes after it in the chunk moves; but an ore or the clay left out still draws, and only
 /// places nothing, so that the rest stays where it was.
+///
+/// Where Alpha 1.2.6's populate is another (`alpha`), its own way is in `worldgen::alpha`; an
+/// option Alpha had no part of (lapis, birches, tall grass) draws nothing there unless it is on.
 fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): ChunkKey) {
     let rules = &*generator.rules;
+    let alpha = rules.generator == TerrainKind::Alpha;
     let sea = rules.sea_level;
     let seed = generator.seed;
     let (bx, bz) = (cx * 16, cz * 16);
@@ -119,24 +128,28 @@ fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): Chu
         && crate::worldgen::structures::populate(&mut *w.level, generator, (cx, cz), &mut w.random);
     if !village && rules.water_lakes && w.int(bound(rules.water_lake_rarity)) == 0 {
         let p = w.at(base, 8, |w| w.int(128));
-        w.lake(p, block::WATER_STILL);
+        w.lake_of(p, block::WATER_STILL, alpha);
     }
     if !village && rules.lava_lakes && w.int(bound(rules.lava_lake_rarity)) == 0 {
         let p = w.at(base, 8, |w| w.spring_y());
         if p.y < sea || w.int(10) == 0 {
-            w.lake(p, block::LAVA_STILL);
+            w.lake_of(p, block::LAVA_STILL, alpha);
         }
     }
     if rules.dungeons {
         for _ in 0..rules.dungeon_attempts {
             let p = w.at(base, 8, |w| w.int(128));
-            w.dungeon(p);
+            w.dungeon_of(p, alpha);
         }
     }
     let clay = rules.clay;
     for _ in 0..clay.attempts {
         let p = w.at(base, 0, |w| w.int(bound(clay.max_height)));
-        w.clay(p, clay.size.max(1), clay.enabled);
+        if alpha {
+            w.alpha_vein(p, (block::SAND, block::CLAY), clay.size.max(1), clay.enabled);
+        } else {
+            w.clay(p, clay.size.max(1), clay.enabled);
+        }
     }
     for (rule, ore) in [
         (rules.dirt, block::DIRT),
@@ -149,12 +162,17 @@ fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): Chu
     ] {
         for _ in 0..rule.attempts {
             let p = w.at(base, 0, |w| w.int(bound(rule.max_height)));
-            w.ore(p, ore, rule.size.max(1), rule.enabled);
+            if alpha {
+                w.alpha_vein(p, (block::STONE, ore), rule.size.max(1), rule.enabled);
+            } else {
+                w.ore(p, ore, rule.size.max(1), rule.enabled);
+            }
         }
     }
     // Lapis: the sum of two draws, so thickest at its height and none at twice it.
     let lapis = rules.lapis;
-    for _ in 0..lapis.attempts {
+    let attempts = if alpha && !lapis.enabled { 0 } else { lapis.attempts };
+    for _ in 0..attempts {
         let p = w.at(base, 0, |w| {
             let a = w.int(bound(lapis.max_height));
             a + w.int(bound(lapis.max_height))
@@ -174,15 +192,33 @@ fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): Chu
             _ => 0,
         };
         trees += rules.tree_density;
+        // Swamp trees with their vines, as many as BiomeGenSwamp of Release 1.0 has.
+        let swamp = biome == Swampland && rules.vines;
+        if swamp {
+            trees += 2;
+        }
+        let mut one_kind = (alpha && !rules.birch && !rules.spruce)
+            .then(|| crate::worldgen::alpha::Trees::pick(biome, &mut w.random));
         for _ in 0..trees {
             let x = bx + w.int(16) + 8;
             let z = bz + w.int(16) + 8;
+            if swamp {
+                let y = w.height(x, z);
+                crate::layered::trees::swamp_tree(&mut w, x, y, z, true);
+                continue;
+            }
+            if let Some(kind) = &mut one_kind {
+                let y = w.height(x, z);
+                kind.grow(&mut w, rules, IVec3::new(x, y, z));
+                continue;
+            }
             let tree = Tree::pick(biome, &mut w.random).allowed(rules);
             let y = w.height(x, z);
             w.tree(tree, IVec3::new(x, y, z));
         }
     }
     let flowers = match biome {
+        _ if alpha => 2,
         Forest | Taiga => 2,
         SeasonalForest => 4,
         Plains => 3,
@@ -211,6 +247,18 @@ fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): Chu
             w.grass(p, block::DEAD_BUSH, 0, 4);
         }
     }
+    // Lily pads where BiomeDecorator of Release 1.0 has them, with its four tries.
+    if biome == Swampland && rules.lily_pads {
+        for _ in 0..4 {
+            let x = bx + w.int(16) + 8;
+            let z = bz + w.int(16) + 8;
+            let mut y = w.int(128);
+            while y > 0 && w.id(IVec3::new(x, y - 1, z)) == block::AIR {
+                y -= 1;
+            }
+            crate::layered::features::waterlily(&mut w, x, y, z, true);
+        }
+    }
     for (chance, plant, grows) in [
         (2, block::POPPY, rules.flowers),
         (4, block::BROWN_MUSHROOM, rules.mushrooms),
@@ -218,7 +266,11 @@ fn populate_climate(level: &mut impl Level, generator: &Generator, (cx, cz): Chu
     ] {
         if grows && w.int(chance) == 0 {
             let p = w.at(base, 8, |w| w.int(128));
-            w.flowers(p, plant);
+            if alpha && plant != block::POPPY {
+                w.alpha_mushrooms(p, plant);
+            } else {
+                w.flowers(p, plant);
+            }
         }
     }
     if rules.reeds {
@@ -317,6 +369,11 @@ impl Tree {
 impl<L: Level> Blocks<'_, L> {
     /// WorldGenLakes.
     pub(crate) fn lake(&mut self, p: IVec3, liquid_id: u8) {
+        self.lake_of(p, liquid_id, false);
+    }
+    /// WorldGenLakes. Alpha's tells the blocks round it of each one it sets, and lays no stone
+    /// round its lava.
+    pub(crate) fn lake_of(&mut self, p: IVec3, liquid_id: u8, alpha: bool) {
         let (x, mut y, z) = (p.x - 8, p.y, p.z - 8);
         while y > 0 && self.air(IVec3::new(x, y, z)) {
             y -= 1;
@@ -372,7 +429,12 @@ impl<L: Level> Blocks<'_, L> {
             for k in 0..16 {
                 for j in 0..8 {
                     if filled(i, k, j) {
-                        self.set(pos(i, j, k), if j >= 4 { block::AIR } else { liquid_id });
+                        let id = if j >= 4 { block::AIR } else { liquid_id };
+                        if alpha {
+                            self.set_notify(pos(i, j, k), id);
+                        } else {
+                            self.set(pos(i, j, k), id);
+                        }
                     }
                 }
             }
@@ -384,12 +446,16 @@ impl<L: Level> Blocks<'_, L> {
                         && self.id(pos(i, j - 1, k)) == block::DIRT
                         && self.saved_sky(pos(i, j, k)) > 0
                     {
-                        self.set(pos(i, j - 1, k), block::GRASS);
+                        if alpha {
+                            self.set_notify(pos(i, j - 1, k), block::GRASS);
+                        } else {
+                            self.set(pos(i, j - 1, k), block::GRASS);
+                        }
                     }
                 }
             }
         }
-        if lava(liquid_id) {
+        if lava(liquid_id) && !alpha {
             for i in 0..16 {
                 for k in 0..16 {
                     for j in 0..8 {
@@ -407,6 +473,10 @@ impl<L: Level> Blocks<'_, L> {
 
     /// WorldGenDungeons.
     pub(crate) fn dungeon(&mut self, p: IVec3) {
+        self.dungeon_of(p, false);
+    }
+    /// WorldGenDungeons, or Alpha's, whose chests have no cocoa beans.
+    pub(crate) fn dungeon_of(&mut self, p: IVec3, alpha: bool) {
         let (x, y, z) = (p.x, p.y, p.z);
         let hx = self.int(2) + 2;
         let hz = self.int(2) + 2;
@@ -471,7 +541,7 @@ impl<L: Level> Blocks<'_, L> {
                 self.set_notify(c, block::CHEST);
                 let mut slots: [Option<(i16, i8, i16)>; 27] = [None; 27];
                 for _ in 0..8 {
-                    if let Some(item) = self.loot() {
+                    if let Some(item) = self.loot(alpha) {
                         slots[self.int(27) as usize] = Some(item);
                     }
                 }
@@ -503,7 +573,7 @@ impl<L: Level> Blocks<'_, L> {
         self.level.add_tile_entity(key(p), tag);
     }
     /// WorldGenDungeons.pickCheckLootItem: (item, count, damage).
-    fn loot(&mut self) -> Option<(i16, i8, i16)> {
+    fn loot(&mut self, alpha: bool) -> Option<(i16, i8, i16)> {
         Some(match self.int(11) {
             0 => (329, 1, 0),
             1 => (265, self.loot_count(), 0),
@@ -515,13 +585,13 @@ impl<L: Level> Blocks<'_, L> {
             7 if self.int(100) == 0 => (322, 1, 0),
             8 if self.int(2) == 0 => (331, self.loot_count(), 0),
             9 if self.int(10) == 0 => (2256 + self.int(2) as i16, 1, 0),
-            10 => (351, 1, 3),
+            10 if !alpha => (351, 1, 3),
             _ => return None,
         })
     }
 
     /// WorldGenMinable's start and end points: a line of `size` blocks around (x + 8, z + 8).
-    fn line(&mut self, p: IVec3, size: i32) -> ([f64; 3], [f64; 3]) {
+    pub(super) fn line(&mut self, p: IVec3, size: i32) -> ([f64; 3], [f64; 3]) {
         let angle = self.random.float() * PI;
         let n = size as f32;
         let (s, c) = (sin(angle) * n / 8., cos(angle) * n / 8.);
@@ -534,7 +604,7 @@ impl<L: Level> Blocks<'_, L> {
         )
     }
     /// One sphere along the line: its centre and horizontal and vertical radius.
-    fn blob(&mut self, a: [f64; 3], b: [f64; 3], i: i32, size: i32) -> ([f64; 3], f64, f64) {
+    pub(super) fn blob(&mut self, a: [f64; 3], b: [f64; 3], i: i32, size: i32) -> ([f64; 3], f64, f64) {
         let t = |k: usize| a[k] + (b[k] - a[k]) * f64::from(i) / f64::from(size);
         let spread = self.random.double() * f64::from(size) / 16.;
         let bulge = f64::from(sin(i as f32 * PI / size as f32) + 1.);
@@ -824,6 +894,10 @@ impl<L: Level> Blocks<'_, L> {
     }
     /// WorldGenReed: canes two to four high beside water.
     pub(crate) fn reeds(&mut self, p: IVec3) {
+        self.reeds_on(p, false);
+    }
+    /// `reeds`, on `sand` too as from Beta 1.8 on.
+    pub(crate) fn reeds_on(&mut self, p: IVec3, sand: bool) {
         for _ in 0..20 {
             let x = self.spread(p.x, 4);
             let z = self.spread(p.z, 4);
@@ -834,7 +908,13 @@ impl<L: Level> Blocks<'_, L> {
                 let height = 2 + self.int(n);
                 for dy in 0..height {
                     let r = q + IVec3::Y * dy;
-                    if self.can_stay(r, block::SUGAR_CANES) {
+                    // The sand under the first cane has the water that was looked for beside it.
+                    let stays = if self.id(r - IVec3::Y) == block::SAND {
+                        sand && dy == 0
+                    } else {
+                        self.can_stay(r, block::SUGAR_CANES)
+                    };
+                    if stays {
                         self.set(r, block::SUGAR_CANES);
                     }
                 }
@@ -911,7 +991,7 @@ fn tile_entity(id: &str, p: IVec3) -> Tag {
 }
 
 /// WorldGenBigTree with populate's scale of 1: a branching oak up to 16 blocks tall.
-struct BigTree {
+pub(super) struct BigTree {
     random: JavaRandom,
     base: IVec3,
     limit: i32,
@@ -920,14 +1000,29 @@ struct BigTree {
     leaf_distance: i32,
     /// Leaf clusters and the trunk height their branch starts from.
     nodes: Vec<(IVec3, i32)>,
+    /// Alpha's, which rounds towards zero where Beta's rounds down.
+    alpha: bool,
 }
 /// WorldGenBigTree.otherCoordPairs: the two axes other than the given one.
 const OTHER: [usize; 6] = [2, 0, 0, 1, 2, 1];
 
 impl BigTree {
     fn grow<L: Level>(w: &mut Blocks<L>, p: IVec3, leaf_distance: i32) -> bool {
+        Self::grow_kept(w, p, leaf_distance, None)
+    }
+    /// `kept`: WorldGenBigTree.heightLimit of Alpha's one object for a chunk's trees, which the
+    /// first of them draws and one cut short lowers for the rest; 0 before.
+    pub(super) fn grow_kept<L: Level>(
+        w: &mut Blocks<L>,
+        p: IVec3,
+        leaf_distance: i32,
+        kept: Option<&mut i32>,
+    ) -> bool {
         let mut random = JavaRandom::new(w.random.long());
-        let limit = 5 + random.int(12) as i32;
+        let limit = match &kept {
+            Some(limit) if **limit != 0 => **limit,
+            _ => 5 + random.int(12) as i32,
+        };
         let mut tree = BigTree {
             random,
             base: p,
@@ -935,8 +1030,13 @@ impl BigTree {
             height: 0,
             leaf_distance,
             nodes: Vec::new(),
+            alpha: kept.is_some(),
         };
-        if !tree.valid(w) {
+        let valid = tree.valid(w);
+        if let Some(kept) = kept {
+            *kept = tree.limit;
+        }
+        if !valid {
             return false;
         }
         tree.node_list(w);
@@ -966,7 +1066,7 @@ impl BigTree {
         if !matches!(w.id(self.base - IVec3::Y), block::GRASS | block::DIRT) {
             return false;
         }
-        match Self::check(w, self.base, self.base + IVec3::Y * (self.limit - 1)) {
+        match self.check(w, self.base, self.base + IVec3::Y * (self.limit - 1)) {
             None => true,
             Some(n) if n < 6 => false,
             Some(n) => {
@@ -1011,10 +1111,11 @@ impl BigTree {
                     // Java's own 3.14159, not PI.
                     #[allow(clippy::approx_constant)]
                     let angle = f64::from(self.random.float()) * 2. * 3.14159;
+                    let floor = |v: f64| if self.alpha { v as i32 } else { floor(v) };
                     let nx = floor(distance * angle.sin() + f64::from(self.base.x) + 0.5);
                     let nz = floor(distance * angle.cos() + f64::from(self.base.z) + 0.5);
                     let node = IVec3::new(nx, y, nz);
-                    if Self::check(w, node, node + IVec3::Y * self.leaf_distance).is_some() {
+                    if self.check(w, node, node + IVec3::Y * self.leaf_distance).is_some() {
                         continue;
                     }
                     let dx = f64::from((self.base.x - nx).abs());
@@ -1025,7 +1126,7 @@ impl BigTree {
                     } else {
                         (f64::from(y) - drop) as i32
                     };
-                    if Self::check(w, IVec3::new(self.base.x, from, self.base.z), node).is_none() {
+                    if self.check(w, IVec3::new(self.base.x, from, self.base.z), node).is_none() {
                         self.nodes.push((node, from));
                     }
                 }
@@ -1092,7 +1193,8 @@ impl BigTree {
     }
     /// WorldGenBigTree.checkBlockLine: how far the line runs through air and leaves, or None
     /// when it is clear to the end.
-    fn check<L: Level>(w: &mut Blocks<L>, from: IVec3, to: IVec3) -> Option<i32> {
+    fn check<L: Level>(&self, w: &mut Blocks<L>, from: IVec3, to: IVec3) -> Option<i32> {
+        let floor = |v: f64| if self.alpha { v as i32 } else { floor(v) };
         let (major, a, b, length, slope_a, slope_b) = Self::axes(from, to)?;
         let f = from.to_array();
         let step = length.signum();

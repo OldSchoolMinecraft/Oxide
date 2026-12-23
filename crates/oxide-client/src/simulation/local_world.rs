@@ -256,6 +256,10 @@ pub struct LocalWorld {
     /// The hit being dealt is one Creative mode does not stop (DamageSource.
     /// canHarmInCreative).
     harms_creative: bool,
+    /// Release 1.0's End.
+    pub(crate) the_end: the_end::State,
+    experience: experience::State,
+    enchanting: enchanting::State,
 }
 
 /// What happened to the player since the session last looked.
@@ -351,6 +355,8 @@ enum Arrival {
     Stay,
     /// The Teleporter: the nearest Nether portal, or a new one.
     Portal,
+    /// The Teleporter in the End: a platform of obsidian.
+    End,
     /// The top of the land at the player's column, or of the nearest land there is.
     Land,
 }
@@ -528,7 +534,7 @@ fn container(id: u8) -> bool {
             | block::SIGN
             | block::WALL_SIGN
             | block::JUKEBOX
-    )
+    ) || crate::late::is(id, crate::late::BREWING_STAND)
 }
 
 fn tile_key(p: IVec3) -> (i32, i32, i32) {
@@ -696,6 +702,9 @@ impl LocalWorld {
             kept: None,
             creative: save.creative(),
             harms_creative: false,
+            the_end: the_end::State::default(),
+            experience: Default::default(),
+            enchanting: enchanting::State::new(clock ^ 0x7E3A_11C5),
             save,
         };
         // World's constructor: the saved player's dimension picks the world that opens.
@@ -830,7 +839,14 @@ impl LocalWorld {
         // A world whose rules have no beaches has sand in its deserts alone, which may be
         // far: grass will do there.
         let beaches = self.rules.worldgen.beaches;
-        loop {
+        // Nor is there any where the rules drown the land or drain the sea: after a while
+        // the place come to will do, or a new world would never open.
+        let patience = if self.rules.worldgen.is_default() {
+            usize::MAX
+        } else {
+            300
+        };
+        for _ in 0..patience {
             let top = self.first_uncovered(x, z)?;
             if top == block::SAND || !beaches && top == block::GRASS {
                 break;
@@ -1016,6 +1032,7 @@ impl LocalWorld {
                 arrive: Arrival::Portal,
             });
         }
+        self.tick_the_end()?;
         // Out of the bottom of a dimension that has another under it.
         if self.journey.is_none()
             && self.player.health > 0
@@ -1054,12 +1071,13 @@ impl LocalWorld {
             }
             return Ok(());
         }
-        if Generator::of(self.save.seed(), journey.to).is_none() {
+        if Generator::with(self.save.seed(), journey.to, self.rules.worldgen.clone()).is_none() {
             return Ok(());
         }
         let name = |dimension: i8| match dimension {
             0 => None,
             -1 => Some("the Nether".to_owned()),
+            other if crate::end::is(other) => Some("the End".to_owned()),
             other => crate::content::dimension(other)
                 .map(|dimension| dimension.name.clone())
                 .filter(|name| !name.is_empty())
@@ -1183,12 +1201,16 @@ impl LocalWorld {
         match self.player.dimension {
             -1 => false,
             0 => true,
+            other if crate::end::is(other) => false,
             other => crate::content::dimension(other).is_none_or(|dimension| dimension.weather),
         }
     }
 
     /// The time the sky shows: the world's, or the hour a mod's dimension always has.
     pub(crate) fn sky_time(&self) -> i64 {
+        if self.in_end() {
+            return crate::end::HOUR;
+        }
         crate::content::dimension(self.player.dimension)
             .and_then(|dimension| dimension.time)
             .unwrap_or(self.time)
@@ -1234,6 +1256,10 @@ impl LocalWorld {
                     self.arrive(false);
                 }
                 Arrival::Portal => self.arrive(true),
+                Arrival::End => {
+                    self.arrive_in_the_end();
+                    self.arrive(false);
+                }
                 Arrival::Land => {
                     self.land();
                     self.arrive(false);
@@ -1440,6 +1466,7 @@ pub(crate) fn give(slots: &mut [Option<ItemStack>; 45], stack: &mut ItemStack) -
     stack.count == 0
 }
 
+mod brewing;
 mod chunks;
 mod clicks;
 mod commands;
@@ -1447,18 +1474,32 @@ pub(crate) use commands::{Cheats, Class, Npcs};
 mod entity_map;
 pub(crate) use entity_map::EntityMap;
 pub(crate) use live::Live;
+mod enchanting;
 mod entity_ticks;
+pub(crate) mod experience;
 mod fishing;
 mod generating;
+#[cfg(test)]
+mod late_placing;
+pub(crate) mod late_blocks;
+mod late_mobs;
+mod item_use;
 mod level;
 mod life;
 mod live;
 mod minecarts;
+mod nether_mobs;
 mod projectiles;
+#[cfg(test)]
+pub(crate) mod rule_probes;
 mod saving;
 mod spawning;
+mod status;
 #[cfg(test)]
 mod test_world;
+mod the_end;
+#[cfg(test)]
+pub(crate) use the_end::tests::stage as end_for_pictures;
 mod tiles;
 mod vehicles;
 

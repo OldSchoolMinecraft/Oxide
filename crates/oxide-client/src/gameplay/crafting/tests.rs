@@ -10,6 +10,7 @@ fn grids_match_java_recipes() {
             id: v[0],
             count: v[1] as u8,
             damage: v[2],
+            enchants: Default::default(),
         })
     };
     let mut count = 0;
@@ -32,6 +33,7 @@ fn s(id: u16, damage: u16) -> Option<ItemStack> {
         id,
         damage,
         count: 1,
+        enchants: Default::default(),
     })
 }
 #[test]
@@ -49,6 +51,7 @@ fn sized(id: u16, count: u8) -> Option<ItemStack> {
         id,
         count,
         damage: 0,
+        enchants: Default::default(),
     })
 }
 

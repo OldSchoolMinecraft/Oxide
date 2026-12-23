@@ -108,6 +108,7 @@ fn mining_sound_order_matches_java() {
                 id: tool,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
             ..Default::default()
         };
@@ -439,6 +440,7 @@ fn mining_lifecycle_waits_for_server() {
             id: 278,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         }),
         on_ground: true,
         ..Default::default()
@@ -502,6 +504,7 @@ fn mining_time_ignores_frame_rate() {
                 id: 278,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
             on_ground: true,
             ..Default::default()
@@ -642,7 +645,7 @@ fn creative_clicks_break_every_block() {
 #[test]
 fn alpha_tool_strength() {
     use crate::block::{FARMLAND, STONE};
-    let dig = |alpha, tool, block| strength(alpha, tool, block, false, true);
+    let dig = |alpha, tool, block| strength(alpha, tool, block, false, true, 0.);
     assert_eq!(dig(true, 285, STONE), dig(false, 270, STONE));
     assert!(dig(false, 285, STONE) > dig(true, 285, STONE));
     assert_eq!(dig(true, 256, FARMLAND), dig(false, 0, FARMLAND));

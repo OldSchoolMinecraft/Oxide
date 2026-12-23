@@ -332,6 +332,8 @@ pub struct Generator {
     pub(crate) hell: Option<Box<crate::nether::Hell>>,
     /// A dimension of a mod's own, which is made in the Overworld's place.
     pub(crate) islands: Option<Box<crate::dimension::Islands>>,
+    /// ChunkProviderEnd, in a world whose rules have the End.
+    pub(crate) end: Option<Box<crate::end::TheEnd>>,
     /// The villages, strongholds, mineshafts and fortresses found so far, where the rules
     /// have any.
     pub(crate) structures: crate::worldgen::structures::Found,
@@ -350,7 +352,7 @@ impl Generator {
     pub fn ruled(seed: i64, rules: Arc<WorldGen>) -> Self {
         // WorldChunkManager's layers and ChunkProviderGenerate's noise, as Java makes them:
         // neither draws from the random numbers of the octaves below.
-        let land = (rules.generator == TerrainKind::Layered)
+        let land = (rules.generator.is_layered())
             .then(|| Arc::new(crate::layered::Land::new(seed, &rules)));
         let climate = Arc::new(match &land {
             Some(land) => Climate::layered(seed, land.clone()),
@@ -373,12 +375,14 @@ impl Generator {
             trees: octaves(8),
             hell: None,
             islands: None,
+            end: None,
             structures: Default::default(),
         }
     }
 
     /// The generator of a dimension by its number: Beta's own two, or one a mod added.
     /// `None` for a number no running mod knows.
+    #[cfg(test)]
     pub fn of(seed: i64, dimension: i8) -> Option<Self> {
         Self::with(seed, dimension, WorldGen::shared())
     }
@@ -391,6 +395,15 @@ impl Generator {
                 hell: Some(Box::new(crate::nether::Hell::new(seed))),
                 ..Self::ruled(seed, rules)
             },
+            // A mod's own dimension 1 comes before the End: it was there first.
+            crate::end::DIMENSION
+                if rules.end && crate::content::dimension(crate::end::DIMENSION).is_none() =>
+            {
+                Self {
+                    end: Some(Box::new(crate::end::TheEnd::new(seed))),
+                    ..Self::ruled(seed, rules)
+                }
+            }
             other => Self {
                 islands: Some(Box::new(crate::dimension::Islands::new(
                     seed,
@@ -424,6 +437,9 @@ impl Generator {
         }
         if let Some(islands) = &self.islands {
             return islands.chunk(cx, cz);
+        }
+        if let Some(end) = &self.end {
+            return end.chunk(cx, cz);
         }
         // The Overworld's land, by the family of terrain the world's rules name.
         let blocks = match &self.land {
@@ -600,6 +616,11 @@ impl Generator {
             return false;
         }
         let s = 1. / 32.;
+        // Alpha's shores are turned round in each chunk (`surface`).
+        let (x, z) = match self.rules.generator {
+            TerrainKind::Alpha => ((x & !15) + (z & 15), (z & !15) + (x & 15)),
+            _ => (x, z),
+        };
         self.sand_gravel.at(f64::from(x) * s, f64::from(z) * s) > 0.
     }
 
@@ -767,9 +788,14 @@ impl Generator {
         let sand = self
             .sand_gravel
             .generate([x0, z0, 0.], [16, 16, 1], [s, s, 1.]);
-        let gravel = self
-            .sand_gravel
-            .generate([x0, 109.0134, z0], [16, 1, 16], [s, 1., s]);
+        // Alpha's loops are X outer, Z inner, and it reads its noise the other way round: the
+        // column at (x, z) of the chunk has what is at (z, x).
+        let alpha = self.rules.generator == TerrainKind::Alpha;
+        let gravel = self.sand_gravel.generate(
+            if alpha { [z0, 109.0134, x0] } else { [x0, 109.0134, z0] },
+            [16, 1, 16],
+            [s, 1., s],
+        );
         let stone = self
             .stone_depth
             .generate([x0, z0, 0.], [16, 16, 1], [s * 2., s * 2., s * 2.]);
@@ -777,13 +803,15 @@ impl Generator {
         // numbers, so the rest of the chunk's surface is as it was.
         let rules = &*self.rules;
         let sea = rules.sea_level;
-        for z in 0..16 {
-            for x in 0..16 {
+        for outer in 0..16 {
+            for inner in 0..16 {
+                let (x, z) = if alpha { (outer, inner) } else { (inner, outer) };
                 let i = x * 16 + z;
+                let n = if alpha { z * 16 + x } else { i };
                 let biome = Biome::at(temperature[i], humidity[i]);
-                let sandy = sand[i] + random.double() * 0.2 > 0.;
-                let gravelly = gravel[i] + random.double() * 0.2 > 3.;
-                let depth = (stone[i] / 3. + 3. + random.double() * 0.25) as i32;
+                let sandy = sand[n] + random.double() * 0.2 > 0.;
+                let gravelly = gravel[n] + random.double() * 0.2 > 3.;
+                let depth = (stone[n] / 3. + 3. + random.double() * 0.25) as i32;
                 let mut remaining = -1;
                 let (mut top, mut filler) = biome.surface();
                 // Without sandstone the filler stays sand where Java's has become sandstone,
@@ -824,7 +852,8 @@ impl Generator {
                         block::STONE if remaining > 0 => {
                             remaining -= 1;
                             blocks[index] = filler;
-                            if remaining == 0 && filler == block::SAND && !spent {
+                            let sand = filler == block::SAND && (rules.sandstone || !alpha);
+                            if remaining == 0 && sand && !spent {
                                 let under = random.int(4) as i32;
                                 if rules.sandstone {
                                     remaining = under;

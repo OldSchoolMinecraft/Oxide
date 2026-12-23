@@ -61,6 +61,7 @@ fn a_modern_skins_arm_wears_its_sleeve() {
         id: 257,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     for _ in 0..10 {
         holding.advance(0.05, Vec3::ZERO, false, stack);
@@ -118,6 +119,7 @@ fn equip_ticks_match_java() {
                     id: if next == "tool_wear" { 278 } else { 1 },
                     count: 16,
                     damage: 0,
+                    enchants: Default::default(),
                 });
                 hand.equip = 1.;
                 hand.previous_equip = 1.;
@@ -132,6 +134,7 @@ fn equip_ticks_match_java() {
             id: case["held"].as_i64().unwrap() as _,
             count: 16,
             damage: case["damage"].as_i64().unwrap() as _,
+            enchants: Default::default(),
         });
         hand.advance(0.05, Vec3::ZERO, false, held);
         assert_eq!(
@@ -155,6 +158,7 @@ fn identical_stacks_lower_late() {
         id: 3,
         count: 64,
         damage: 0,
+        enchants: Default::default(),
     });
     let mut hand = FirstPerson::default();
     for _ in 0..5 {
@@ -312,6 +316,7 @@ fn hand_ignores_frame_rate() {
         id: 257,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     for _ in 0..10 {
         hand.advance(0.05, Vec3::ZERO, false, stack);

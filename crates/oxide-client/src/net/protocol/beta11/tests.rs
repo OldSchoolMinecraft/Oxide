@@ -7,7 +7,7 @@ fn utf(bytes: &mut Vec<u8>, value: &str) {
 }
 
 fn stack(id: u16, count: u8, damage: u16) -> ItemStack {
-    ItemStack { id, count, damage }
+    ItemStack { id, count, damage, enchants: Default::default() }
 }
 
 #[test]

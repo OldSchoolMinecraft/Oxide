@@ -8,6 +8,8 @@ pub mod content;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod far_land;
 pub mod geometry;
+pub mod late;
+pub mod late_shapes;
 pub mod lighting;
 pub mod registry;
 pub mod shapes;

@@ -287,7 +287,7 @@ fn default_textures_are_complete() -> Result<()> {
     ]
     .iter()
     .chain(UI_FILES.iter())
-    .chain(SKIN_FILES.iter())
+    .chain(SKIN_FILES[..FIRST_LATE_SKIN].iter())
     {
         assert!(
             read_archive_image(&mut archive, name)?.is_some(),
@@ -296,8 +296,8 @@ fn default_textures_are_complete() -> Result<()> {
     }
     let atlas = Atlas::default_pack()?;
     assert!(!atlas.missing_textures);
-    // Beta's 16 rows of tiles over 16 for the mods.
-    assert_eq!(atlas.pixels.dimensions(), (256, 512));
+    // Beta's 16 rows of tiles over 16 for the mods and Release 1.0's two pages.
+    assert_eq!(atlas.pixels.dimensions(), (256, 1024));
     assert!(atlas.source.starts_with("default"));
     assert!(atlas.colors.grass.is_some() && atlas.colors.foliage.is_some());
     assert_ne!(atlas.pixels, Atlas::preview().pixels);
@@ -430,7 +430,7 @@ fn the_atlas_grows_for_a_mods_finer_picture_and_shrinks_back() -> Result<()> {
         let mut drawing = crate::app::mods::Drawing::default();
         drawing.set_tiles(vec![checks(picture)]);
         drawing.paint(&mut atlas, None);
-        assert_eq!(atlas.pixels.dimensions(), (side * 16, side * 32));
+        assert_eq!(atlas.pixels.dimensions(), (side * 16, side * ATLAS_ROWS));
         let scale = side / 16;
         for (x, y, pixel) in atlas.pixels.enumerate_pixels() {
             if (x / side, y / side) == (136 % 16, 136 / 16) {

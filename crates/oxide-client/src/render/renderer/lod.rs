@@ -897,7 +897,7 @@ impl Renderer {
 
     /// How far the land and its fog reach, while there is land beyond the chunks.
     pub(super) fn lod_reach(&self) -> Option<f32> {
-        self.lod.distance.filter(|_| !self.nether)
+        self.lod.distance.filter(|_| !self.nether && !self.the_end)
     }
 
     /// How far the chunks drawn in full can reach then.

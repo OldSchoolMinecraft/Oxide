@@ -314,6 +314,10 @@ pub enum Action {
     RuleChange(u16),
     RuleStep(u16, bool),
     RuleShow(u16),
+    /// While a mob's biomes are chosen: one of them by its place in the catalog's list, or
+    /// none, for every biome; and back to the options.
+    RuleBiome(Option<u8>),
+    RuleBiomesDone,
     RulesReset,
     /// Saves the rules as a preset under the name typed; opens the list of presets.
     RulesSave,
@@ -1762,7 +1766,7 @@ mod server_list;
 use layout::buttons;
 mod voice_menu;
 mod world_rules;
-pub use world_rules::RulesPanel;
+pub use world_rules::{RulesKey, RulesPanel};
 // The browser has no voice chat to fill the screens with.
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub use voice_menu::{PLAYERS_PER_PAGE, PlayerRow, VoicePanel, next_device};

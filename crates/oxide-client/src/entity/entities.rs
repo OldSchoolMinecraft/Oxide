@@ -24,6 +24,8 @@ pub enum Kind {
     Object {
         kind: u8,
     },
+    /// A potion in the air, by its damage value; only native singleplayer has any.
+    Potion(u16),
 }
 
 #[derive(Debug)]
@@ -90,6 +92,8 @@ pub struct Entity {
     pub created: Instant,
     pub airborne: bool,
     pub mob_animation: crate::mob_animation::MobAnimation,
+    /// EntityEnderCrystal.innerRotation.
+    pub spin: i32,
     pub kind: Kind,
     previous_position: DVec3,
     position: DVec3,
@@ -140,6 +144,8 @@ pub struct Entity {
     /// Another player whose voice is being heard now (`audio::voice`); their nameplate shows
     /// it. Set each frame by the game.
     pub talking: bool,
+    /// What this client's own player is using, and how it holds a bow. Set each frame.
+    pub item_use: crate::item_use::Held,
 }
 
 /// Oxide draws dropped items of one kind lying together as one stack, as later releases
@@ -271,6 +277,10 @@ impl Entity {
     pub fn hurt(&self, _now: Instant) -> bool {
         self.hurt_ticks > 0 || self.death_ticks.is_some_and(|ticks| ticks > 0)
     }
+    /// Native singleplayer: the hurtTime of what has no `LivingPose`.
+    pub fn set_hurt(&mut self, ticks: u8) {
+        self.hurt_ticks = ticks;
+    }
     pub fn dying(&self) -> bool {
         self.death_ticks.is_some()
     }
@@ -286,7 +296,7 @@ impl Entity {
             .sqrt()
             .min(1.);
         fraction
-            * if matches!(self.kind, Kind::Mob(52)) {
+            * if matches!(self.kind, Kind::Mob(52 | 59 | 60)) {
                 std::f32::consts::PI
             } else {
                 std::f32::consts::FRAC_PI_2
@@ -309,7 +319,11 @@ impl Entity {
         )
     }
     pub fn swing_pair(&self, now: Instant) -> [f32; 2] {
-        let (phase, amount) = self.limb_pose(now);
+        let (mut phase, amount) = self.limb_pose(now);
+        // RenderLiving of Release 1.0: the short legs of the young go three times as fast.
+        if self.byte(12) == 2 {
+            phase *= 3.;
+        }
         [0., std::f32::consts::PI]
             .map(|offset| animation_cos(phase * 0.6662 + offset) * 1.4 * amount)
     }
@@ -994,11 +1008,13 @@ impl Entities {
                                     id: 261,
                                     count: 1,
                                     damage: 0,
+                                    enchants: Default::default(),
                                 }),
                                 Kind::Mob(57) => Some(crate::inventory::ItemStack {
                                     id: 283,
                                     count: 1,
                                     damage: 0,
+                                    enchants: Default::default(),
                                 }),
                                 _ => None,
                             },
@@ -1017,6 +1033,7 @@ impl Entities {
                         created: now,
                         airborne: false,
                         mob_animation: Default::default(),
+                        spin: 0,
                         kind,
                         previous_position: position,
                         position,
@@ -1054,6 +1071,7 @@ impl Entities {
                         classic_walk: false,
                         oxide_client: false,
                         talking: false,
+                        item_use: Default::default(),
                     },
                 );
             }

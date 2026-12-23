@@ -117,10 +117,17 @@ pub(crate) enum Kind {
         egg: bool,
         flight: Box<Arrow>,
     },
-    /// EntityFireball, pushed on by `accel` (field_9405_b, c and d) every tick.
+    /// EntityPotion of Release 1.0, by the damage value of the bottle thrown.
+    Potion {
+        damage: u16,
+        flight: Box<Arrow>,
+    },
+    /// EntityFireball, pushed on by `accel` (field_9405_b, c and d) every tick; a blaze's
+    /// EntitySmallFireball when `small`.
     Fireball {
         flight: Box<Arrow>,
         accel: DVec3,
+        small: bool,
     },
     /// EntityPainting: which EnumArt, which way it faces (0 north to 3 east, clockwise from
     /// south's opposite), the block it hangs on, and the ticks to its next check
@@ -133,12 +140,23 @@ pub(crate) enum Kind {
     },
     Boat(Box<Boat>),
     Minecart(Box<Minecart>),
+    /// EntityXPOrb of Release 1.0: xpValue, xpOrbAge, xpOrbHealth, xpColor, and how big it is
+    /// (setSize: 0.5, and 0.25 once it has been saved).
+    Orb {
+        value: i32,
+        age: i32,
+        health: i32,
+        color: i32,
+        size: f32,
+    },
     /// EntityFish: its flight, ticksCatchable, and the entity it caught (bobber).
     Fish {
         flight: Box<Arrow>,
         catchable: i32,
         bobber: Option<crate::world_mobs::Target>,
     },
+    /// What Release 1.0's End has, and the way there.
+    End(crate::world_end::Thing),
 }
 
 pub(crate) struct Entity {
@@ -203,6 +221,18 @@ impl Entity {
             health: 5,
         };
         let velocity = motion.unwrap_or(DVec3::new(x, f64::from(0.2_f32), z));
+        Self::new(kind, at, velocity, yaw, seed)
+    }
+
+    /// EntityXPOrb(World, x, y, z, value) with the motion its constructor drew.
+    pub(crate) fn orb(at: DVec3, value: i32, velocity: DVec3, yaw: f32, seed: u64) -> Self {
+        let kind = Kind::Orb {
+            value,
+            age: 0,
+            health: 5,
+            color: 0,
+            size: 0.5,
+        };
         Self::new(kind, at, velocity, yaw, seed)
     }
 
@@ -279,6 +309,45 @@ impl Entity {
         entity
     }
 
+    /// EntityPotion(World, EntityLiving, int) of Release 1.0: from the thrower's eyes as a
+    /// snowball, but at half a block a tick and aimed 20 degrees higher than they look.
+    pub(crate) fn potion(
+        eyes: DVec3,
+        yaw: f32,
+        pitch: f32,
+        thrower: Option<crate::world_mobs::Target>,
+        damage: u16,
+        seed: u64,
+    ) -> Self {
+        let turn = |degrees: f32| degrees / 180. * std::f32::consts::PI;
+        let (y, p) = (turn(yaw), turn(pitch));
+        let at = DVec3::new(
+            eyes.x - f64::from(java_cos(y) * 0.16),
+            eyes.y - f64::from(0.1_f32),
+            eyes.z - f64::from(java_sin(y) * 0.16),
+        );
+        let mut entity = Self::loose_potion(at, damage, seed);
+        if let Kind::Potion { flight, .. } = &mut entity.kind {
+            (flight.owner, flight.owner_at) = (thrower, eyes);
+        }
+        let heading = DVec3::new(
+            f64::from(-java_sin(y) * java_cos(p) * 0.4),
+            f64::from(-java_sin(turn(pitch - 20.)) * 0.4),
+            f64::from(java_cos(y) * java_cos(p) * 0.4),
+        );
+        entity.aim(heading, 0.5, 1.);
+        entity
+    }
+
+    /// EntityPotion(World, x, y, z, int), as a dispenser fires it.
+    pub(crate) fn loose_potion(at: DVec3, damage: u16, seed: u64) -> Self {
+        let mut entity = Self::bare_arrow(at, None, false, at, seed);
+        if let Kind::Arrow(flight) = entity.kind {
+            entity.kind = Kind::Potion { damage, flight };
+        }
+        entity
+    }
+
     /// EntityFish(World, EntityPlayer): from the angler's eyes, as a snowball is thrown.
     pub(crate) fn hook(eyes: DVec3, yaw: f32, pitch: f32, seed: u64) -> Self {
         let player = Some(crate::world_mobs::Target::Player);
@@ -317,7 +386,25 @@ impl Entity {
             entity.kind = Kind::Fireball {
                 flight,
                 accel: d / length * 0.1,
+                small: false,
             };
+        }
+        entity
+    }
+
+    /// EntitySmallFireball(World, EntityLiving, dx, dy, dz).
+    pub(crate) fn small_fireball(
+        at: DVec3,
+        yaw: f32,
+        pitch: f32,
+        shooter: crate::world_mobs::Target,
+        towards: DVec3,
+        seed: u64,
+    ) -> Self {
+        let mut entity = Self::fireball(at, yaw, pitch, shooter, towards, seed);
+        if let Kind::Fireball { small, flight, .. } = &mut entity.kind {
+            *small = true;
+            flight.owner_monster = true;
         }
         entity
     }
@@ -371,7 +458,10 @@ impl Entity {
     /// EntityArrow.setArrowHeading (and the snowball's and egg's): along `heading` at
     /// `speed`, spread by `spread`.
     pub(crate) fn aim(&mut self, heading: DVec3, speed: f32, spread: f32) {
-        let (Kind::Arrow(arrow) | Kind::Thrown { flight: arrow, .. }) = &mut self.kind else {
+        let (Kind::Arrow(arrow)
+        | Kind::Thrown { flight: arrow, .. }
+        | Kind::Potion { flight: arrow, .. }) = &mut self.kind
+        else {
             return;
         };
         let length = f64::from(heading.length() as f32);
@@ -401,6 +491,7 @@ impl Entity {
         match &mut self.kind {
             Kind::Arrow(arrow)
             | Kind::Thrown { flight: arrow, .. }
+            | Kind::Potion { flight: arrow, .. }
             | Kind::Fireball { flight: arrow, .. }
             | Kind::Fish { flight: arrow, .. } => Some(arrow),
             _ => None,
@@ -456,11 +547,15 @@ impl Entity {
         }
     }
 
-    /// EntityList has no name for EntityEgg or EntityFireball, so they aren't saved.
+    /// EntityList has no name for EntityEgg, EntityPotion or EntityFireball, so they aren't
+    /// saved.
     pub(crate) fn saved(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Thrown { egg: true, .. } | Kind::Fireball { .. } | Kind::Fish { .. }
+            Kind::Thrown { egg: true, .. }
+                | Kind::Potion { .. }
+                | Kind::Fireball { .. }
+                | Kind::Fish { .. }
         )
     }
 
@@ -502,6 +597,16 @@ impl Entity {
     /// The entity's box (boundingBox).
     pub(crate) fn bounds(&self) -> BoundingBox {
         match self.kind {
+            Kind::End(ref thing) => match self.as_dragon() {
+                // As far as any of its parts reaches, for whoever looks for what is near.
+                Some(dragon) if dragon.ticks > 0 => (0..crate::world_end::PARTS)
+                    .map(|part| dragon.part_box(part))
+                    .fold(thing.bounds(self.position), |all, part| BoundingBox {
+                        min: all.min.min(part.min),
+                        max: all.max.max(part.max),
+                    }),
+                _ => thing.bounds(self.position),
+            },
             Kind::Mob(_) => self.mob_bounds(),
             Kind::Arrow(_) => {
                 let half = DVec3::new(0.25, 0., 0.25);
@@ -510,11 +615,18 @@ impl Entity {
                     max: self.position + half + DVec3::Y * 0.5,
                 }
             }
-            Kind::Thrown { .. } | Kind::Fish { .. } => {
+            Kind::Thrown { .. } | Kind::Potion { .. } | Kind::Fish { .. } => {
                 let half = DVec3::new(0.125, 0., 0.125);
                 BoundingBox {
                     min: self.position - half,
                     max: self.position + half + DVec3::Y * 0.25,
+                }
+            }
+            Kind::Fireball { small: true, .. } => {
+                let half = DVec3::new(0.15625, 0., 0.15625);
+                BoundingBox {
+                    min: self.position - half,
+                    max: self.position + half + DVec3::Y * 0.3125,
                 }
             }
             Kind::Fireball { .. } => {
@@ -547,6 +659,14 @@ impl Entity {
                     ),
                 }
             }
+            // yOffset is half its height, so it is about its position.
+            Kind::Orb { size, .. } => {
+                let half = DVec3::splat(f64::from(size / 2.));
+                BoundingBox {
+                    min: self.position - half,
+                    max: self.position + half,
+                }
+            }
             _ => drop_physics::bounds(self.position, !matches!(self.kind, Kind::Item { .. })),
         }
     }
@@ -563,12 +683,18 @@ impl Entity {
                 kind: if block == block::GRAVEL { 71 } else { 70 },
             },
             Kind::Tnt { .. } => entities::Kind::Object { kind: 50 },
+            Kind::End(ref thing) => thing.shown(),
             Kind::Mob(ref living) => entities::Kind::Mob(living.species.protocol()),
             Kind::Arrow(_) => entities::Kind::Object { kind: 60 },
-            Kind::Fireball { .. } => entities::Kind::Object { kind: 63 },
+            Kind::Fireball { small, .. } => entities::Kind::Object {
+                kind: if small { 64 } else { 63 },
+            },
+            Kind::Potion { damage, .. } => entities::Kind::Potion(damage),
             Kind::Thrown { egg, .. } => entities::Kind::Object {
                 kind: if egg { 62 } else { 61 },
             },
+            // EntityList's number for an orb, which no object of Beta's has.
+            Kind::Orb { .. } => entities::Kind::Object { kind: 2 },
             Kind::Boat(_) => entities::Kind::Object { kind: 1 },
             Kind::Fish { .. } => entities::Kind::Object { kind: 90 },
             Kind::Minecart(ref m) => entities::Kind::Object { kind: 10 + m.cart },
@@ -586,7 +712,7 @@ impl Entity {
 
     /// EntityItem.attackEntityFrom. Falling blocks and TNT take no damage.
     pub(crate) fn hurt(&mut self, amount: i32) {
-        if let Kind::Item { health, .. } = &mut self.kind {
+        if let Kind::Item { health, .. } | Kind::Orb { health, .. } = &mut self.kind {
             *health -= amount;
             if *health <= 0 {
                 self.dead = true;
@@ -694,12 +820,20 @@ impl Entity {
                         id: item.short("id") as u16,
                         count: item.byte("Count") as u8,
                         damage: item.short("Damage") as u16,
+                        enchants: crate::enchanting::read(item),
                     },
                     age: tag.short("Age").into(),
                     delay: 0,
                     health: i32::from(tag.short("Health") & 255),
                 }
             }
+            "XPOrb" => Kind::Orb {
+                value: tag.short("Value").into(),
+                age: tag.short("Age").into(),
+                health: i32::from(tag.short("Health") & 255),
+                color: 0,
+                size: 0.25,
+            },
             "FallingSand" => Kind::Falling {
                 block: tag.byte("Tile") as u8,
                 time: 0,
@@ -775,9 +909,13 @@ impl Entity {
                 }
             }
             name => {
-                let species = crate::world_mobs::Species::from_name(name)?;
                 let feet = DVec3::new(pos[0], pos[1], pos[2]);
                 let yaw = tag.floats("Rotation").first().copied().unwrap_or(0.);
+                if let Some(mut thing) = crate::world_end::from_nbt(name, tag, feet, yaw, seed) {
+                    thing.read_base(tag);
+                    return Some(thing);
+                }
+                let species = crate::world_mobs::Species::from_name(name)?;
                 let mut mob = crate::world_mobs::mob_from_nbt(species, tag, feet, yaw, seed);
                 mob.read_base(tag);
                 return Some(mob);
@@ -841,11 +979,14 @@ impl Entity {
             Kind::Arrow(_) => "Arrow",
             Kind::Thrown { .. } => "Snowball",
             Kind::Fireball { .. } => "Fireball",
+            Kind::Potion { .. } => "Potion",
             Kind::Painting { .. } => "Painting",
+            Kind::Orb { .. } => "XPOrb",
             Kind::Boat(_) => "Boat",
             Kind::Minecart(_) => "Minecart",
             // EntityList has no name for EntityFish, so it isn't saved.
             Kind::Fish { .. } => "Fish",
+            Kind::End(ref thing) => thing.name(),
         };
         // Entity.writeToNBT: the position with ySize.
         let y_size = self.living().map_or(0., |l| f64::from(l.y_size));
@@ -869,17 +1010,26 @@ impl Entity {
             } => fields.extend([
                 ("Health", Tag::Short(i16::from(health as u8 as i8))),
                 ("Age", Tag::Short(age as i16)),
-                (
-                    "Item",
-                    tag(vec![
-                        ("id", Tag::Short(stack.id as i16)),
-                        ("Count", Tag::Byte(stack.count as i8)),
-                        ("Damage", Tag::Short(stack.damage as i16)),
-                    ]),
-                ),
+                ("Item", {
+                    let mut item = vec![
+                        ("id".into(), Tag::Short(stack.id as i16)),
+                        ("Count".into(), Tag::Byte(stack.count as i8)),
+                        ("Damage".into(), Tag::Short(stack.damage as i16)),
+                    ];
+                    crate::enchanting::write(stack, &mut item);
+                    Tag::Compound(item)
+                }),
+            ]),
+            Kind::Orb {
+                value, age, health, ..
+            } => fields.extend([
+                ("Health", Tag::Short(i16::from(health as u8 as i8))),
+                ("Age", Tag::Short(age as i16)),
+                ("Value", Tag::Short(value as i16)),
             ]),
             Kind::Falling { block, .. } => fields.push(("Tile", Tag::Byte(block as i8))),
             Kind::Tnt { fuse } => fields.push(("Fuse", Tag::Byte(fuse as i8))),
+            Kind::End(ref thing) => thing.to_nbt(&mut fields),
             Kind::Boat(_) => {}
             Kind::Minecart(ref m) => {
                 fields.push(("Type", Tag::Int(m.cart.into())));
@@ -920,6 +1070,7 @@ impl Entity {
                 ("player", Tag::Byte(i8::from(a.player))),
             ]),
             Kind::Thrown { flight: ref a, .. }
+            | Kind::Potion { flight: ref a, .. }
             | Kind::Fireball { flight: ref a, .. }
             | Kind::Fish { flight: ref a, .. } => fields.extend([
                 ("xTile", Tag::Short(a.tile.x as i16)),

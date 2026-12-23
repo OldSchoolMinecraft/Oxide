@@ -1,9 +1,12 @@
 //! Beta HUD in integer-scaled GUI pixels. There is no hunger/XP bar in Beta; a singleplayer
 //! world whose rules have hunger shows Beta 1.8's food bar.
 use crate::{
-    inventory::{Inventory, ItemStack},
+    inventory::{BREWING, Inventory, ItemStack},
     mesh::{self, Mesh, Vertex},
 };
+
+/// The enchantment table's window.
+const TABLE: u8 = crate::enchanting::WINDOW;
 
 /// A letter of the Unicode private use area that text draws as [`OMEGA`], white as an Oxide
 /// player's nameplate has it whatever colour the text is: the mark before an Oxide player's name
@@ -116,7 +119,7 @@ fn far_to_near(doll: &Mesh) -> Vec<u32> {
     let point = |i: u32| glam::Vec3::from_array(doll.vertices[i as usize].position);
     let middle = |q: &[u32; 6]| q.iter().map(|&i| point(i)).sum::<glam::Vec3>() / 6.;
     let normal = |q: &[u32; 6]| (point(q[1]) - point(q[0])).cross(point(q[2]) - point(q[0]));
-    let mode = |q: &[u32; 6]| doll.vertices[q[0] as usize].mode;
+    let mode = |q: &[u32; 6]| doll.vertices[q[0] as usize].mode % crate::enchanting_table::GLINT;
     let flat = |q: &[u32; 6]| matches!(mode(q), 16. | 17.);
     let mut boxes = 0;
     let group: Vec<usize> = quads
@@ -170,6 +173,17 @@ fn far_to_near(doll: &Mesh) -> Vec<u32> {
     keyed.into_iter().flat_map(|(_, q)| *q).collect()
 }
 
+/// GuiIngame of Release 1.0, seeded each tick with updateCounter * 312871: how far down each
+/// heart is with two hearts or less left, then each piece of food (1 is its place) with no
+/// saturation left, which shakes the oftener the emptier the stomach is.
+fn shakes(ticks: i32, health: i16, (level, saturation): (i32, f32)) -> ([u32; 10], [u32; 10]) {
+    let mut random = crate::biome::JavaRandom::new(i64::from(ticks.wrapping_mul(312871)));
+    let hearts = std::array::from_fn(|_| if health <= 4 { random.int(2) as u32 } else { 0 });
+    let hungry = saturation <= 0. && ticks % (level.max(0) * 3 + 1) == 0;
+    let food = std::array::from_fn(|_| if hungry { random.int(3) as u32 } else { 1 });
+    (hearts, food)
+}
+
 pub fn item_tile(stack: ItemStack) -> Option<u32> {
     match stack.id {
         351 => Some(
@@ -189,6 +203,9 @@ pub fn item_tile(stack: ItemStack) -> Option<u32> {
 pub fn terrain_item_tile(stack: ItemStack) -> Option<u32> {
     if stack.id < 256 {
         return None;
+    }
+    if stack.id == crate::late::POTION && crate::late::known() {
+        return Some(u32::from(crate::potions::icon(stack.damage)));
     }
     crate::content::item(stack.id)
         .filter(|item| item.atlas)
@@ -227,6 +244,19 @@ pub struct Hud {
     /// is drawn. `food_icons` says the pack's icons.png has Beta 1.8's food icons.
     pub food: Option<(i32, f32)>,
     pub food_icons: bool,
+    /// The potion effects on the player, in singleplayer: they colour the hearts and the
+    /// food, and are listed beside the inventory.
+    pub effects: crate::gameplay::effects::Effects,
+    /// The ender dragon's health, of 1, while there is one in sight; `boss_icons` says that
+    /// the pack's icons.png has Release 1.0's bar for it.
+    pub boss: Option<f32>,
+    pub boss_icons: bool,
+    /// The player's level and how far to the next, in a singleplayer world with experience.
+    /// `experience_bar` says the icons.png in use has Beta 1.8's bar.
+    pub experience: Option<(i32, f32)>,
+    pub experience_bar: bool,
+    /// The book of the enchantment table's screen.
+    pub enchanting: crate::enchanting_screen::Screen,
     pub show_debug: bool,
     pub flight_speed: Option<u16>,
     /// The tab list, while List Players is held on a server.
@@ -415,12 +445,35 @@ impl Hud {
             [0., 22., 24., 22.],
             4.,
         );
+        if let Some(health) = self.boss {
+            crate::boss_bar::draw(&mut b, w, health, self.boss_icons);
+        }
         let blink = self.flash > 0.5 && ((self.flash * 20.) as u32 / 3) % 2 == 1;
         // Release 1.6.4's PlayerControllerMP.shouldDrawHUD: Creative has no health, air or
         // armour to show.
         let bars = !self.creative;
+        use crate::gameplay::effects::Effect;
+        // GuiIngame.renderGameOverlay of Release 1.0: the poisoned have green hearts, 36
+        // along on the sheet, and a wave runs along the hearts of who regenerates.
+        let on = |effect| self.effects.has(effect);
+        let sick = if on(Effect::Poison) { 36. } else { 0. };
+        let wave = on(Effect::Regeneration).then(|| (self.time * 20.) as u32 % 25);
+        let shaking = self.food.filter(|_| bars).map(|food| {
+            let ticks = (self.time * 20.) as i32;
+            shakes(ticks, self.health, food)
+        });
+        // Beta 1.8's GuiIngame: with an experience bar over the hotbar the rows above it stand
+        // seven pixels higher.
+        let experience = self.experience.filter(|_| bars);
+        let row = h - if experience.is_some() { 39. } else { 32. };
+        let upper = row - if experience.is_some() { 10. } else { 9. };
+        if let Some((_, progress)) = experience {
+            draw_experience_bar(&mut b, [left, h - 29.], progress, self.experience_bar);
+        }
         for heart in (0..10).filter(|_| bars) {
-            let jitter = if self.health <= 4 {
+            let jitter = if let Some((hearts, _)) = &shaking {
+                hearts[heart as usize]
+            } else if self.health <= 4 {
                 (((self.time * 20.) as u32)
                     .wrapping_mul(312871)
                     .wrapping_add(heart * 17)
@@ -429,14 +482,15 @@ impl Hud {
             } else {
                 0
             };
-            let pos = [left + heart as f32 * 8., h - 32. + jitter as f32, 9., 9.];
+            let raised = if wave == Some(heart) { 2. } else { 0. };
+            let pos = [left + heart as f32 * 8., row + jitter as f32 - raised, 9., 9.];
             b.sprite(pos, [if blink { 25. } else { 16. }, 0., 9., 9.], 5.);
             let threshold = (heart * 2 + 1) as i16;
             if blink && self.previous_health >= threshold {
                 b.sprite(
                     pos,
                     [
-                        if self.previous_health == threshold {
+                        sick + if self.previous_health == threshold {
                             79.
                         } else {
                             70.
@@ -449,11 +503,8 @@ impl Hud {
                 );
             }
             if self.health >= threshold {
-                b.sprite(
-                    pos,
-                    [if self.health == threshold { 61. } else { 52. }, 0., 9., 9.],
-                    5.,
-                );
+                let full = if self.health == threshold { 61. } else { 52. };
+                b.sprite(pos, [sick + full, 0., 9., 9.], 5.);
             }
         }
         let armor = if bars { inventory.armor() } else { 0 };
@@ -470,7 +521,7 @@ impl Hud {
                     left + i as f32 * 8.
                 };
                 b.sprite(
-                    [x, h - 41., 9., 9.],
+                    [x, upper, 9., 9.],
                     [if i < full { 16. } else { 25. }, 18., 9., 9.],
                     5.,
                 );
@@ -480,9 +531,9 @@ impl Hud {
             for i in 0..10 {
                 let threshold = i * 2 + 1;
                 let at = if food.is_some() {
-                    [left + i as f32 * 8., h - 41., 9., 9.]
+                    [left + i as f32 * 8., upper, 9., 9.]
                 } else {
-                    [left + 182. - i as f32 * 8. - 9., h - 32., 9., 9.]
+                    [left + 182. - i as f32 * 8. - 9., row, 9., 9.]
                 };
                 b.sprite(
                     at,
@@ -502,32 +553,33 @@ impl Hud {
                 );
             }
         }
-        if let Some((level, saturation)) = food {
+        if let (Some((level, _)), Some((_, shake))) = (food, &shaking) {
+            // Hunger's own food icons: the outline 13 pictures along, the rest 36 pixels.
+            let rotten = on(Effect::Hunger);
+            let (outline, along) = if rotten { (133., 36.) } else { (16., 0.) };
             for i in 0..10_u32 {
-                // With no saturation left the icons shake, the more the emptier.
-                let ticks = (self.time * 20.) as u32;
-                let shake = if saturation <= 0. && ticks % (level.max(0) as u32 * 3 + 1) == 0 {
-                    (ticks.wrapping_mul(312871).wrapping_add(i * 17) >> (i % 8)) % 3
-                } else {
-                    1
-                };
+                let shake = shake[i as usize];
                 let x = left + 182. - i as f32 * 8. - 9.;
-                let y = h - 32. + shake as f32 - 1.;
+                let y = row + shake as f32 - 1.;
                 let threshold = (i * 2 + 1) as i32;
                 if self.food_icons {
                     // icons.png of Beta 1.8: the outline at 16, 27, full at 52 and half at 61.
-                    b.sprite([x, y, 9., 9.], [16., 27., 9., 9.], 5.);
+                    b.sprite([x, y, 9., 9.], [outline, 27., 9., 9.], 5.);
                     if level > threshold {
-                        b.sprite([x, y, 9., 9.], [52., 27., 9., 9.], 5.);
+                        b.sprite([x, y, 9., 9.], [along + 52., 27., 9., 9.], 5.);
                     } else if level == threshold {
-                        b.sprite([x, y, 9., 9.], [61., 27., 9., 9.], 5.);
+                        b.sprite([x, y, 9., 9.], [along + 61., 27., 9., 9.], 5.);
                     }
                 } else {
                     // A sheet of Beta 1.7.3 has no food icons: plain pips, filling from the
                     // right as the icons do.
                     b.solid([x + 1., y + 1., 7., 7.], [0.; 3]);
                     b.solid([x + 2., y + 2., 5., 5.], [0.25, 0.16, 0.08]);
-                    let fill = [0.78, 0.5, 0.2];
+                    let fill = if rotten {
+                        [0.42, 0.5, 0.2]
+                    } else {
+                        [0.78, 0.5, 0.2]
+                    };
                     if level > threshold {
                         b.solid([x + 2., y + 2., 5., 5.], fill);
                     } else if level == threshold {
@@ -554,6 +606,14 @@ impl Hud {
                 }
             }
             b.slot_overlay(*stack, x, y, inventory.max_damage(stack.id));
+        }
+        if let Some((level, _)) = experience.filter(|&(level, _)| level > 0) {
+            let text = level.to_string();
+            let x = ((w - b.width(&text)) / 2.).floor();
+            for [dx, dy] in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
+                b.text_plain(&text, x + dx, h - 35. + dy, [0.; 3]);
+            }
+            b.text_plain(&text, x, h - 35., [128. / 255., 1., 32. / 255.]);
         }
         // GuiIngame: the screen darkens over five seconds asleep and lightens in half a
         // second after waking.
@@ -625,7 +685,23 @@ impl Hud {
                 4 => 6,
                 _ => 7,
             };
-            if matches!(window.kind, 1..=4) {
+            if window.kind == TABLE {
+                // Where nothing is paid with levels, every offer can be had.
+                let level = self.experience.filter(|_| !self.creative).map(|own| own.0);
+                let cursor = self.cursor.map(|v| (v / scale as f32).floor());
+                self.enchanting
+                    .draw(&mut b, window, ([left, top], (w, h)), level, cursor);
+            } else if window.kind == BREWING {
+                for (dest, source) in std::iter::once(([0., 0., 176., 166.], [0.; 2]))
+                    .chain(brewing_progress(window.progress[0]))
+                {
+                    b.layer(
+                        [left + dest[0], top + dest[1], dest[2], dest[3]],
+                        source,
+                        crate::assets::BREWING_LAYER,
+                    );
+                }
+            } else if matches!(window.kind, 1..=4) {
                 b.sprite(
                     [left, top, 176., 166.],
                     [0., 0., 176., 166.],
@@ -645,13 +721,18 @@ impl Hud {
                 },
                 left + match window.kind {
                     1 => 28.,
+                    BREWING => 56.,
                     2 | 3 => 60.,
+                    TABLE => 12.,
                     4 => 86.,
                     _ => 8.,
                 },
                 top + if window.kind == 4 { 16. } else { 6. },
                 [64. / 255.; 3],
             );
+            if window.kind == 4 {
+                crate::effect_list::draw(&mut b, &self.effects, left, top);
+            }
             if window.kind == 2 {
                 for (dest, source) in furnace_progress(window.progress) {
                     b.sprite(
@@ -665,7 +746,7 @@ impl Hud {
                 b.text_plain(
                     "Inventory",
                     left + 8.,
-                    top + if matches!(window.kind, 1..=3) {
+                    top + if matches!(window.kind, 1..=3 | TABLE | BREWING) {
                         72.
                     } else {
                         rows * 18. + 20.
@@ -701,7 +782,7 @@ impl Hud {
                 {
                     // GuiContainer.drawScreen's item name, or release 1.6.4's (`tooltip`).
                     let mouse = self.cursor.map(|v| (v / scale as f32).floor() as i32);
-                    crate::tooltip::name(&mut b, name, mouse, [w as i32, h as i32]);
+                    crate::tooltip::stack(&mut b, stack, name, mouse, [w as i32, h as i32]);
                 }
             }
             cross.mesh = Mesh::default();
@@ -748,20 +829,52 @@ fn hsb(hue: f32, saturation: f32, brightness: f32) -> [f32; 3] {
     };
     rgb.map(|c| (c * 255. + 0.5).floor() / 255.)
 }
+/// GuiIngame's experience bar, 182 pixels wide, filled as far as `progress`. A sheet with none
+/// has a plain one.
+fn draw_experience_bar(b: &mut Builder<'_>, [x, y]: [f32; 2], progress: f32, drawn: bool) {
+    let filled = (progress * 183.).floor().clamp(0., 182.);
+    if drawn {
+        b.sprite([x, y, 182., 5.], [0., 64., 182., 5.], 5.);
+        if filled > 0. {
+            b.sprite([x, y, filled, 5.], [0., 69., filled, 5.], 5.);
+        }
+    } else {
+        b.solid([x, y, 182., 5.], [0.; 3]);
+        b.solid([x + 1., y + 1., 180., 3.], [0.16, 0.24, 0.12]);
+        b.solid([x + 1., y + 1., (filled - 2.).max(0.), 3.], [0.5, 1., 0.125]);
+    }
+}
 /// GuiContainer.ySize: 166, or GuiChest's 114 and its rows.
 fn window_height(window: &crate::inventory::Window) -> f32 {
-    if matches!(window.kind, 1..=4) {
+    if matches!(window.kind, 1..=4 | TABLE | BREWING) {
         166.
     } else {
         window_rows(window) as f32 * 18. + 114.
     }
 }
 fn window_rows(window: &crate::inventory::Window) -> usize {
-    if matches!(window.kind, 1..=4) {
+    if matches!(window.kind, 1..=4 | TABLE | BREWING) {
         3
     } else {
         window.top_slots.div_ceil(9)
     }
+}
+
+/// GuiBrewingStand's arrow and bubbles, with `left` ticks of the brew to go: where each goes on
+/// the window, and where it is on gui/alchemy.png.
+fn brewing_progress(left: i16) -> impl Iterator<Item = ([f32; 4], [f32; 2])> {
+    let (mut arrow, mut bubbles) = (0., 0.);
+    if left > 0 {
+        let whole = crate::potions::BREWING_TICKS as f32;
+        arrow = (28. * (1. - f32::from(left) / whole)).floor();
+        bubbles = [29., 24., 20., 16., 11., 6., 0.][usize::from(left as u16) / 2 % 7];
+    }
+    [
+        ([97., 16., 9., arrow], [176., 0.]),
+        ([65., 43. - bubbles, 12., bubbles], [185., 29. - bubbles]),
+    ]
+    .into_iter()
+    .filter(|(dest, _)| dest[3] > 0.)
 }
 
 fn furnace_progress(progress: [i16; 3]) -> Vec<([f32; 4], [f32; 4])> {
@@ -811,13 +924,16 @@ pub(crate) fn slot_position(
                 1 => (56., 53.),
                 _ => (116., 35.),
             },
+            TABLE => (25., 47.),
+            // ContainerBrewingStand: the three bottles, then the ingredient.
+            BREWING => [(56., 46.), (79., 53.), (102., 46.), (79., 17.)][slot.min(3)],
             3 => (62. + (slot % 3) as f32 * 18., 17. + (slot / 3) as f32 * 18.),
             _ => (8. + (slot % 9) as f32 * 18., 18. + (slot / 9) as f32 * 18.),
         };
         return [left + x, top + y];
     }
     let n = slot - window.top_slots;
-    let storage_y = if matches!(window.kind, 1..=4) {
+    let storage_y = if matches!(window.kind, 1..=4 | TABLE | BREWING) {
         84.
     } else {
         rows as f32 * 18. + 31.
@@ -832,6 +948,7 @@ pub(crate) fn slot_position(
 pub fn slot_centers(window: &crate::inventory::Window, size: (f32, f32)) -> Vec<[f32; 2]> {
     (0..window.slots.len())
         .map(|slot| slot_position(window, slot, size).map(|v| v + 8.))
+        .chain(crate::enchanting_screen::offer_centers(window, size))
         .collect()
 }
 pub fn window_slot(window: &crate::inventory::Window, cursor: [f32; 2], size: (u32, u32)) -> i16 {
@@ -1138,6 +1255,17 @@ impl Builder<'_> {
             [1.; 3],
         );
     }
+    /// A piece of a UI layer that has no mode of its own, from `[u, v]` on its 256 pixels.
+    fn layer(&mut self, [x, y, w, h]: [f32; 4], [u, v]: [f32; 2], layer: u32) {
+        let [u0, v0, u1, v1] = [u, v, u + w, v + h].map(|p| p / 256.);
+        self.quad(
+            [x, y, w, h],
+            [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+            55.,
+            layer,
+            [1.; 3],
+        );
+    }
     pub fn solid(&mut self, rect: [f32; 4], color: [f32; 3]) {
         self.quad(rect, [[0.; 2]; 4], 8., 0, color);
     }
@@ -1271,6 +1399,11 @@ impl Builder<'_> {
         }
     }
     pub fn item(&mut self, stack: ItemStack, x: f32, y: f32) {
+        let start = self.mesh.vertices.len();
+        self.plain_item(stack, x, y);
+        crate::enchanting_table::glint(&mut self.mesh, start, stack);
+    }
+    fn plain_item(&mut self, stack: ItemStack, x: f32, y: f32) {
         if let Some(boxes) = crate::special_blocks::mod_stack_boxes(stack.id, stack.damage) {
             self.boxes_icon(stack, boxes, x, y);
         } else if let Some(tile) = item_tile(stack) {

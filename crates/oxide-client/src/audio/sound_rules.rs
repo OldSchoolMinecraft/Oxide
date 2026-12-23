@@ -156,10 +156,19 @@ fn data() -> &'static serde_json::Value {
 }
 
 pub fn block(id: u8, event: BlockEvent, position: DVec3) -> Option<Sound> {
+    // StepSound.stepSoundDir of the game's newer blocks: glass alone breaks with a sound that
+    // is not its step's.
+    let late = crate::late::one(id).then(|| match id {
+        crate::late::GLASS_PANE | crate::late::END_PORTAL_FRAME => Some("random.glass"),
+        _ => None,
+    });
     let b = data()["blocks"]
         .as_array()?
         .iter()
-        .find(|b| b["id"].as_u64() == Some(u64::from(id)))?;
+        .find(|b| b["id"].as_u64() == Some(u64::from(id)));
+    if b.is_none() && late.is_none() {
+        return None;
+    }
     let registered = crate::registry::block(id)?;
     let volume = registered.volume;
     let pitch = registered.pitch;
@@ -172,8 +181,10 @@ pub fn block(id: u8, event: BlockEvent, position: DVec3) -> Option<Sound> {
     };
     let name = if key == "step" {
         &registered.sound
+    } else if let Some(broken) = late {
+        broken.unwrap_or(&registered.sound)
     } else {
-        b[key].as_str()?
+        b?[key].as_str()?
     };
     let sound = Sound::new(name, volume, pitch, position);
     Some(match event {
@@ -215,7 +226,7 @@ pub fn entity(
     );
     Some(match kind {
         // A giant is hurt with the player's sound.
-        crate::entities::Kind::Mob(50..=57) => sound.of(Category::Hostile),
+        crate::entities::Kind::Mob(50..=57 | 61 | 62) => sound.of(Category::Hostile),
         _ => sound,
     })
 }
@@ -244,7 +255,11 @@ pub fn walking_block(terrain: &Terrain, feet: DVec3) -> u8 {
 pub fn placement(item: u16, id: u8, position: DVec3) -> Option<Sound> {
     // ItemBlock and ItemReed play placement sounds. ItemDoor, ItemBed,
     // ItemSign, ItemSeeds and ItemRedstone do not in Beta 1.7.3.
-    if matches!(item, 1..=255 | 338 | 354 | 356) {
+    // The brewing stand and the cauldron are ItemReeds too.
+    if matches!(item, 1..=255 | 338 | 354 | 356)
+        || crate::late::known()
+            && matches!(item, crate::late::BREWING_STAND_ITEM | crate::late::CAULDRON_ITEM)
+    {
         block(id, BlockEvent::Place, position + DVec3::splat(0.5))
     } else {
         None
@@ -273,6 +288,10 @@ pub fn effect(id: i32, pos: IVec3, random: &mut JavaRandom) -> Option<Sound> {
             2.6 + (random.float() - random.float()) * 0.8,
             center,
         ),
+        // A potion breaking, of Release 1.0. No server of Beta's sends this.
+        2002 if crate::late::known() => {
+            Sound::new("random.glass", 1., random.float() * 0.1 + 0.9, center)
+        }
         _ => return None,
     })
 }

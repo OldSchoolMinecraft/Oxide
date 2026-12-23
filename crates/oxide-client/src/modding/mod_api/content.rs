@@ -101,7 +101,20 @@ fn usable_metadata(spec: &Table) -> mlua::Result<u16> {
 /// A new block's id: past Beta's own.
 fn new_block(value: f64) -> mlua::Result<u8> {
     let first = f64::from(crate::content::FIRST_BLOCK);
-    Ok(whole(value, first, 255., "a new block's id")? as u8)
+    let id = whole(value, first, 255., "a new block's id")? as u8;
+    not_late(id.into())?;
+    Ok(id)
+}
+
+/// The world that is open has blocks and items of Beta 1.8 and Release 1.0 at these ids: a
+/// mod that would take one now is told so, rather than change what the world holds.
+fn not_late(id: u16) -> mlua::Result<()> {
+    match crate::late::group_of(id) {
+        Some(_) if crate::late::known() => fail(format!(
+            "{id} is one of Release 1.0's own in the world that is open (World Rules)"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The id of any block there is or is about to be.
@@ -115,6 +128,7 @@ fn new_item(value: f64) -> mlua::Result<u16> {
     if (2256..=2257).contains(&id) {
         return fail("items 2256 and 2257 are Beta's records");
     }
+    not_late(id)?;
     Ok(id)
 }
 
@@ -164,6 +178,7 @@ pub(super) fn stack(value: Value) -> mlua::Result<ItemStack> {
             id: whole(id, 1., 31999., "an item's id")? as u16,
             count: whole(count, 1., 64., "how many")? as u8,
             damage: whole(damage, 0., 32767., "an item's damage")? as u16,
+            enchants: Default::default(),
         });
     }
     match value {
@@ -173,6 +188,7 @@ pub(super) fn stack(value: Value) -> mlua::Result<ItemStack> {
                 id: whole(id, 1., 31999., "an item's id")? as u16,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             })
         }
         Value::Table(parts) => {
@@ -183,6 +199,7 @@ pub(super) fn stack(value: Value) -> mlua::Result<ItemStack> {
                 id,
                 count: whole(count, 1., 64., "how many")? as u8,
                 damage: whole(damage, 0., 32767., "an item's damage")? as u16,
+                enchants: Default::default(),
             })
         }
         _ => fail("what is made is an item's id, or { id, count, damage }"),
@@ -202,7 +219,7 @@ const FACES: [(&str, &[usize]); 7] = [
 ];
 
 fn tile(value: f64) -> mlua::Result<u16> {
-    let most = f64::from(crate::assets::ATLAS_TILES - 1);
+    let most = f64::from(crate::assets::MOD_TILES - 1);
     Ok(whole(value, 0., most, "a tile")? as u16)
 }
 
@@ -412,6 +429,7 @@ fn block(spec: &Table) -> mlua::Result<BlockKind> {
             Some(table) => super::blocks::item_shape(&table)?,
             None => crate::mesh::BlockShape::default(),
         },
+        fixed: None,
     })
 }
 
@@ -1217,6 +1235,7 @@ fn item_info(lua: &Lua, id: u16, damage: u16) -> mlua::Result<Value> {
         id,
         count: 1,
         damage,
+        enchants: Default::default(),
     };
     let block = u8::try_from(id)
         .ok()

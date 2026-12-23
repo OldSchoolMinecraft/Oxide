@@ -3,10 +3,13 @@
 
 pub mod ambient_particles;
 pub mod effects;
+pub mod enchanting_table;
 pub mod entity_mesh;
 pub mod entity_shadows;
 pub mod equipment;
 pub mod first_person;
+pub mod late_blocks;
+pub mod item_use;
 pub mod lightning;
 pub mod model_box;
 pub mod nameplates;

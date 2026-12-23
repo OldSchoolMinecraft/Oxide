@@ -207,7 +207,8 @@ impl Controller {
                 if terrain.block_state(h.pos) != h.state {
                     return out;
                 }
-                let strength = registry::strength(tool, h.state.0, input.in_water, input.on_ground);
+                let strength = registry::strength(tool, h.state.0, input.in_water, input.on_ground)
+                    * input.digging.on(tool, h.state.0);
                 if self.mining.is_none() {
                     if cooling && !pressed {
                         return out;
@@ -292,7 +293,13 @@ impl Controller {
             return out;
         }
         let tool = input.held.map_or(0, |s| s.id);
-        let strength = registry::strength(tool, h.state.0, input.in_water, input.on_ground);
+        let strength = registry::strength_with(
+            tool,
+            h.state.0,
+            input.in_water,
+            input.on_ground,
+            crate::enchanting::efficiency(input.held),
+        ) * input.digging.on(tool, h.state.0);
         self.advance_mining(h, strength, out)
     }
 
@@ -323,7 +330,10 @@ impl Controller {
                     return out;
                 }
                 let tool = input.held.map_or(0, |s| s.id);
-                let strength = strength(true, tool, h.state.0, input.in_water, input.on_ground);
+                let more = crate::enchanting::efficiency(input.held);
+                let (wet, down) = (input.in_water, input.on_ground);
+                let strength = strength(true, tool, h.state.0, wet, down, more)
+                    * input.digging.on(tool, h.state.0);
                 return self.advance_mining(h, strength, out);
             }
             Some(Target::Entity(id)) if click => {
@@ -397,14 +407,22 @@ pub fn breaks_now(creative: bool, status: u8, held: u16, strength: f32, fire: bo
 
 /// Block.blockStrength. Alpha 1.2.6's gold tools dig like wood, and its shovels are no faster
 /// on farmland or soul sand.
-pub fn strength(alpha: bool, tool: u16, block: u8, in_water: bool, on_ground: bool) -> f32 {
+/// `more` is what efficiency adds (`registry::strength_with`).
+pub fn strength(
+    alpha: bool,
+    tool: u16,
+    block: u8,
+    in_water: bool,
+    on_ground: bool,
+    more: f32,
+) -> f32 {
     use crate::block::{FARMLAND, SOULSAND};
     let tool = match tool {
         256 | 269 | 273 | 277 | 284 if alpha && matches!(block, FARMLAND | SOULSAND) => 0,
         284..=286 if alpha => tool - 15,
         _ => tool,
     };
-    registry::strength(tool, block, in_water, on_ground)
+    registry::strength_with(tool, block, in_water, on_ground, more)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -415,6 +433,8 @@ pub struct InteractionInput {
     pub held: Option<ItemStack>,
     pub in_water: bool,
     pub on_ground: bool,
+    /// Haste and mining fatigue.
+    pub digging: crate::gameplay::effects::Digging,
     /// A pet that can be patted is under the empty hand of a sneaking player, nearer than
     /// `target`: a right click pats it instead of reaching what is behind it.
     pub pat: bool,

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    rules::{Bow, CriticalHits, Eating, SwordDamage},
+    rules::{Age, Bow, CriticalHits, Eating, SwordDamage},
     world_save::{ItemUse, UseAction},
 };
 
@@ -32,7 +32,6 @@ fn meal(id: u16) -> Option<Meal> {
         297 => meal(5, 5, 0.6),
         319 => meal(3, 3, 0.3),
         320 => meal(8, 8, 0.8),
-        // ItemAppleGold: its Regeneration is not Oxide's to give.
         322 => meal(42, 10, 1.2),
         349 => meal(2, 2, 0.3),
         350 => meal(5, 5, 0.6),
@@ -43,7 +42,10 @@ fn meal(id: u16) -> Option<Meal> {
             if heal <= 0 {
                 return None;
             }
-            meal(heal, i32::from(heal), 0.6)
+            // Release 1.0's own foods have a modifier each.
+            let late = crate::late::known().then(|| crate::late::food(id)).flatten();
+            let saturation = late.map_or(0.6, |food| food.saturation);
+            meal(heal, i32::from(heal), saturation)
         }
     })
 }
@@ -93,7 +95,23 @@ impl LocalWorld {
                 // (at the eyes) and off the ground.
                 let eyes = self.player.feet + DVec3::Y * crate::player::MATERIAL_EYE_HEIGHT;
                 let in_water = crate::interactions::eyes_in_water(&self.terrain, eyes);
-                let strength = crate::registry::strength(tool, id, in_water, self.on_ground);
+                // Aqua affinity: water is no hindrance.
+                let in_water = in_water
+                    && crate::enchanting::worn(
+                        &inventory.slots,
+                        crate::enchanting::AQUA_AFFINITY,
+                    ) == 0;
+                let more = crate::enchanting::efficiency(inventory.held());
+                // Alpha's tools, where the rules have its mining: what the mining counted by.
+                let alpha = self.rules.mechanics.mining == crate::rules::Style::Alpha;
+                let strength = crate::interactions::strength(
+                    alpha,
+                    tool,
+                    id,
+                    in_water,
+                    self.on_ground,
+                    more,
+                ) * self.player.effects.digging().on(tool, id);
                 (id != block::AIR && strength >= 1.)
                     .then(|| self.remove(pos, inventory))
                     .flatten()
@@ -128,6 +146,7 @@ impl LocalWorld {
             self.set_block(other, block::AIR, 0);
         }
         self.set_block(pos, block::AIR, 0);
+        self.late_destroyed(pos, id);
         Some((id, meta))
     }
 
@@ -149,6 +168,7 @@ impl LocalWorld {
                     id: block::TNT.into(),
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 self.blocks(|b| b.drop_stack(pos, tnt));
             } else {
@@ -156,11 +176,18 @@ impl LocalWorld {
                 self.prime_tnt(pos);
             }
         }
+        if removed {
+            self.late_destroyed(pos, id);
+        }
         // ItemTool and ItemSword.onBlockDestroyed, ItemShears on leaves and cobweb.
         let amount = match tool {
             267 | 268 | 272 | 276 | 283 => 2,
             256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 1,
-            359 if matches!(id, block::LEAVES | block::COBWEB) => 1,
+            359 if matches!(id, block::LEAVES | block::COBWEB)
+                || crate::late::is(id, crate::late::VINE) =>
+            {
+                1
+            }
             // A mod's tool wears as Beta's of its kind does.
             _ => match crate::content::item(tool).and_then(|item| item.tool) {
                 Some(own) if own.tool == crate::content::Tool::Sword => 2,
@@ -168,7 +195,9 @@ impl LocalWorld {
                 None => 0,
             },
         };
-        damage_item(&mut inventory.slots[index], amount);
+        if !enchanting::spared(inventory.slots[index], &mut self.random) {
+            damage_item(&mut inventory.slots[index], amount);
+        }
         // The mods hear of a block of theirs dug out, and of any dug with a tool of theirs.
         if removed && (crate::content::kind(id).is_some() || crate::content::item(tool).is_some()) {
             self.mod_events.push(crate::content::WorldEvent::Broken {
@@ -178,13 +207,14 @@ impl LocalWorld {
             });
         }
         if removed && harvest {
-            self.harvest(pos, id, meta, inventory.slots[index].map_or(0, |s| s.id));
+            self.harvest(pos, id, meta, inventory.slots[index]);
         }
         Some((id, meta))
     }
 
     /// Block.harvestBlock.
-    fn harvest(&mut self, pos: IVec3, id: u8, meta: u8, tool: u16) {
+    fn harvest(&mut self, pos: IVec3, id: u8, meta: u8, held: Option<ItemStack>) {
+        let tool = held.map_or(0, |s| s.id);
         match id {
             // BlockLeaves.harvestBlock: shears take the leaves themselves.
             block::LEAVES if tool == 359 => {
@@ -192,6 +222,7 @@ impl LocalWorld {
                     id: block::LEAVES.into(),
                     count: 1,
                     damage: (meta & 3).into(),
+                    enchants: Default::default(),
                 };
                 self.blocks(|b| b.drop_stack(pos, leaves));
             }
@@ -201,9 +232,12 @@ impl LocalWorld {
                     id: 332,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 };
                 self.blocks(|b| b.drop_stack(pos, snowball));
             }
+            _ if self.harvest_late(pos, id, tool) => {}
+            _ if self.harvest_enchanted(pos, id, meta, held) => {}
             _ => self.blocks(|b| b.drop_as_item(pos, id, meta)),
         }
         // Block.harvestBlock of Beta 1.8.
@@ -339,6 +373,7 @@ impl LocalWorld {
         let p = hit.pos;
         let (id, meta) = self.terrain.block_state(p);
         match stack.id {
+            crate::late::EYE_OF_ENDER if crate::late::known() => return self.fill_frame(p, slot),
             // ItemFlintAndSteel: fire on air beside the face; it wears either way.
             259 => {
                 let q = p + delta(hit.face);
@@ -369,6 +404,11 @@ impl LocalWorld {
                     // BlockCrops.fertilize.
                     block::WHEAT => self.blocks(|b| b.set_meta_notify(p, 7)),
                     block::GRASS => self.bone_meal_grass(p),
+                    _ if late_blocks::fertile(id) => {
+                        if !self.fertilize_late(p) {
+                            return true;
+                        }
+                    }
                     _ => return false,
                 }
                 stack.count -= 1;
@@ -397,7 +437,7 @@ impl LocalWorld {
                 *slot = (stack.count > 0).then_some(stack);
             }
             // ItemRecord: BlockJukeBox.ejectRecord puts it in, then the music starts.
-            2256 | 2257 => {
+            item if matches!(item, 2256 | 2257) || late_blocks::record(item).is_some() => {
                 if id != block::JUKEBOX || meta != 0 {
                     return false;
                 }
@@ -524,6 +564,7 @@ impl LocalWorld {
                 id: 321,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             };
             self.new_item(painting.position, stack, None, 0);
         }
@@ -572,6 +613,9 @@ impl LocalWorld {
             });
             return;
         }
+        if self.use_ender_item(&mut inventory.slots[index]) {
+            return;
+        }
         if stack.id == 261 {
             match self.rules.mechanics.bow {
                 Bow::Instant => self.shoot(inventory),
@@ -594,6 +638,10 @@ impl LocalWorld {
             self.throw_snowball_or_egg(inventory, stack.id == 344);
             return;
         }
+        if stack.id == u16::from(crate::late::LILY_PAD) && crate::late::known() {
+            self.put_lily_pad(&mut inventory.slots[index]);
+            return;
+        }
         if stack.id == 333 {
             self.launch_boat(inventory);
             return;
@@ -602,11 +650,42 @@ impl LocalWorld {
             self.use_rod(inventory);
             return;
         }
+        // ItemBucketMilk of Release 1.0, where there are effects to be rid of.
+        if stack.id == status::MILK && self.milk_is_drunk() {
+            match self.rules.mechanics.eating {
+                Eating::Instant => self.drink_milk(&mut inventory.slots[index]),
+                Eating::Timed => self.start_using(inventory, UseAction::Drink),
+            }
+            return;
+        }
+        if stack.id == u16::from(crate::late::LILY_PAD) && crate::late::known() {
+            self.float_lily_pad(inventory);
+            return;
+        }
+        if crate::late::known() {
+            match stack.id {
+                crate::late::POTION if crate::potions::splash(stack.damage) => {
+                    self.throw_potion(inventory);
+                    return;
+                }
+                // ItemPotion.onItemRightClick: drunk like food, on any stomach.
+                crate::late::POTION => {
+                    self.start_using(inventory, UseAction::Drink);
+                    return;
+                }
+                crate::late::GLASS_BOTTLE => {
+                    self.fill_bottle(inventory);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let bucket = |id| {
             Some(ItemStack {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             })
         };
         if let Some(meal) = meal(stack.id) {
@@ -623,6 +702,11 @@ impl LocalWorld {
                 }
                 Eating::Timed => self.start_using(inventory, UseAction::Eat),
             }
+            return;
+        }
+        // ItemBucketMilk of Release 1.0: drunk as food is eaten, where Beta 1.7.3 pours it out.
+        if stack.id == item_use::MILK && self.rules.mechanics.eating == Eating::Timed {
+            self.start_using(inventory, UseAction::Drink);
             return;
         }
         inventory.slots[index] = if matches!(stack.id, 325..=327 | 335)
@@ -644,19 +728,34 @@ impl LocalWorld {
         let Some(stack) = *slot else {
             return false;
         };
+        if stack.id == status::MILK {
+            self.drink_milk(slot);
+            return true;
+        }
         let Some(meal) = meal(stack.id) else {
             return false;
         };
-        if self.rules.mechanics.hunger {
+        let hunger = self.rules.mechanics.hunger;
+        if hunger {
             self.feed(meal.points, meal.saturation);
-        } else {
+        }
+        // The golden apple of Beta 1.7.3 heals ten hearts whatever else it does. Release
+        // 1.0's (ItemAppleGold) feeds as any food, and its healing is its regeneration.
+        let golden = stack.id == 322;
+        if golden && self.rules.mechanics.golden_apple == Age::Modern {
+            if !hunger {
+                self.heal(meal.points as i16);
+            }
+        } else if golden || !hunger {
             self.heal(meal.heal);
         }
+        self.food_affects(stack.id);
         *slot = if stack.id == 282 {
             Some(ItemStack {
                 id: 281,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             })
         } else {
             (stack.count > 1).then_some(ItemStack {
@@ -668,7 +767,7 @@ impl LocalWorld {
     }
 
     /// EntityPlayer.setItemInUse of Beta 1.8, on the held item; one already in use goes on.
-    fn start_using(&mut self, inventory: &Inventory, action: UseAction) {
+    pub(super) fn start_using(&mut self, inventory: &Inventory, action: UseAction) {
         let Some(stack) = inventory.held() else {
             return;
         };
@@ -703,7 +802,7 @@ impl LocalWorld {
     /// (t*t + 2t) / 3 for t = ticks / 20, nothing under 0.1 and no more than 1, which is a
     /// second's draw. The arrow leaves at twice the pull times EntityArrow's 1.5, and at a
     /// full pull is critical. The bow wears by 1 where it can wear: B's has no maxDamage,
-    /// as Beta 1.7.3's has none, so only a mod's bow would.
+    /// as Beta 1.7.3's has none, and Release 1.0's (`mechanics.durability`) has 384.
     fn loose(&mut self, inventory: &mut Inventory, ticks: i32) {
         let arrow = (36..45)
             .chain(9..36)
@@ -759,24 +858,32 @@ impl LocalWorld {
 
     /// EntityPlayer.attackTargetEntityWithCurrentItem's damage with `held` in the hand.
     /// Beta 1.7.3: the item's, and one more while motionY is below zero, as it is falling
-    /// or standing. Beta 1.8: swords do 4 and one a tier in place of two, and a hit while
-    /// falling through the air, off a ladder and out of water, adds nextInt(damage / 2 + 2).
-    fn strike(&mut self, held: Option<ItemStack>) -> i32 {
+    /// or standing; Alpha 1.2.6 adds nothing. A hit while falling through the air, off a
+    /// ladder and out of water, is Beta 1.8.1's half as much again and one, or Release 1.0's
+    /// nextInt(damage / 2 + 2) more. Release 1.0's swords do 4 and one a tier in place of two.
+    /// Release 1.0's strength and weakness change it before that; nothing left is no blow,
+    /// and the blind strike no critical one.
+    pub(super) fn strike(&mut self, held: Option<ItemStack>) -> i32 {
         let mechanics = &self.rules.mechanics;
         let modern = mechanics.sword_damage == SwordDamage::Modern;
         let critical = mechanics.critical_hits;
         let mut damage = match held.map(|s| s.id) {
             None => 1,
-            // ItemSword of Beta 1.8: 4 + EnumToolMaterial.getDamageVsEntity.
+            // ItemSword of Release 1.0: 4 + EnumToolMaterial.getDamageVsEntity.
             Some(268 | 283) if modern => 4,
             Some(272) if modern => 5,
             Some(267) if modern => 6,
             Some(276) if modern => 7,
             Some(id) => weapon_damage(id),
-        };
+        } + self.player.effects.striking();
+        let weak = self.player.effects.has(crate::gameplay::effects::Effect::Weakness);
+        if weak && damage <= 0 {
+            return 0;
+        }
         match critical {
+            CriticalHits::None => {}
             CriticalHits::Classic => damage += i32::from(self.falling),
-            CriticalHits::Modern => {
+            CriticalHits::Strong | CriticalHits::Modern => {
                 let feet = self.player.feet;
                 let body = self.player_box();
                 let water = body
@@ -784,10 +891,15 @@ impl LocalWorld {
                     .inflate(DVec3::splat(-0.001));
                 if self.falling
                     && !self.on_ground
+                    && !self.player.effects.has(crate::gameplay::effects::Effect::Blindness)
                     && !crate::movement_environment::on_ladder(&self.terrain, feet)
                     && !crate::movement_environment::water_current_box(&self.terrain, water).0
                 {
-                    damage += self.player_random.int((damage / 2 + 2) as u32) as i32;
+                    damage = if critical == CriticalHits::Strong {
+                        damage * 3 / 2 + 1
+                    } else {
+                        damage + self.player_random.int((damage / 2 + 2) as u32) as i32
+                    };
                 }
             }
         }
@@ -838,6 +950,8 @@ impl LocalWorld {
                 inventory.slots[slot] = None;
             }
         }
+        // Release 1.0's bow wears (`mechanics.durability`); Beta's never does.
+        damage_item(&mut inventory.slots[36 + usize::from(inventory.selected)], 1);
         let pitch = 1. / (self.item_random.float() * 0.4 + 0.8);
         let feet = self.player.feet;
         self.sound(crate::sound_rules::Sound::new(
@@ -902,6 +1016,31 @@ impl LocalWorld {
         }
     }
 
+    /// ItemLilyPad.onItemRightClick: onto the still source of water the player looks at,
+    /// where there is air over it.
+    fn float_lily_pad(&mut self, inventory: &mut Inventory) {
+        let index = 36 + usize::from(inventory.selected);
+        let Some(hit) = self.look_ray(true) else {
+            return;
+        };
+        let over = hit.pos + IVec3::Y;
+        let (id, meta) = self.terrain.block_state(hit.pos);
+        // Material.water, which a mod's watery liquid is not here: the pad would not stay.
+        let water = matches!(id, block::WATER_MOVING | block::WATER_STILL) && meta == 0;
+        if !water || !(0..128).contains(&over.y) || self.terrain.block(over) != block::AIR {
+            return;
+        }
+        if self.set_block(over, crate::late::LILY_PAD, 0)
+            && !self.creative
+            && let Some(stack) = inventory.slots[index]
+        {
+            inventory.slots[index] = (stack.count > 1).then_some(ItemStack {
+                count: stack.count - 1,
+                ..stack
+            });
+        }
+    }
+
     pub(super) fn look_ray(&self, liquids: bool) -> Option<BlockHit> {
         let p = &self.player;
         crate::targeting::item_ray(&self.terrain, p.feet, p.yaw, p.pitch, liquids)
@@ -916,6 +1055,9 @@ impl LocalWorld {
     /// EntityPlayer.attackTargetEntityWithCurrentItem on a mob: the held item's damage, one
     /// more while falling (or standing), then the item's hitEntity.
     pub(crate) fn attack_entity(&mut self, id: i32, inventory: &mut Inventory) {
+        if self.strike_the_end(id, inventory) {
+            return;
+        }
         if !self.entities.get(&id).is_some_and(|e| {
             matches!(
                 e.kind,
@@ -948,7 +1090,9 @@ impl LocalWorld {
         {
             let held = inventory.slots[36 + usize::from(inventory.selected)];
             let damage = self.strike(held);
-            self.hurt_vehicle(id, &mut boat, damage);
+            if damage > 0 || !self.player.effects.has(crate::gameplay::effects::Effect::Weakness) {
+                self.hurt_vehicle(id, &mut boat, damage);
+            }
             self.entities.insert(id, boat);
             return;
         }
@@ -963,9 +1107,16 @@ impl LocalWorld {
         let index = 36 + usize::from(inventory.selected);
         let held = inventory.slots[index];
         let mut damage = self.strike(held);
+        if let Some(species) = self.entities[&id].living().map(|l| l.species) {
+            damage += self.sharpened(held, species);
+        }
         // SinglePlayerCommands' instantkill: attackEntityFrom(player, Integer.MAX_VALUE).
         if self.cheats.instant_kill {
             damage = i32::MAX;
+        }
+        // EntityPlayer.attackTargetEntityWithCurrentItem: the weakened do nothing at all.
+        if damage <= 0 && self.player.effects.has(crate::gameplay::effects::Effect::Weakness) {
+            return;
         }
         let from = self.eyes();
         let mut mob = self.entities.remove(&id).expect("checked");
@@ -976,12 +1127,18 @@ impl LocalWorld {
         let hit = mob.attack_mob(Some(by), damage, self);
         // Beta 1.8: a sprinter's hit throws its mark half a block a tick further along the
         // way the player faces, and a tenth up; the player slows, and the sprint is over.
-        if hit && self.rules.mechanics.sprint_knockback && self.player.sprinting {
+        // Knockback on the weapon throws it as far again for each level.
+        let enchants = held.map_or_else(Default::default, |s| s.enchants);
+        let mut throw = f32::from(enchants.level(crate::enchanting::KNOCKBACK));
+        if self.rules.mechanics.sprint_knockback && self.player.sprinting {
+            throw += 1.;
+        }
+        if hit && throw > 0. {
             let yaw = self.player.yaw * std::f32::consts::PI / 180.;
             mob.motion.velocity += DVec3::new(
-                f64::from(-java_sin(yaw) * 0.5),
+                f64::from(-java_sin(yaw) * throw * 0.5),
                 0.1,
-                f64::from(java_cos(yaw) * 0.5),
+                f64::from(java_cos(yaw) * throw * 0.5),
             );
             // The slowing is of the velocity the player has now, which is the client's: it is
             // done where the sprint's end is taken (`App::update_player`).
@@ -989,10 +1146,17 @@ impl LocalWorld {
             self.motion.z *= 0.6;
             (self.player.sprinting, self.player.sprint_ended) = (false, true);
         }
+        // Fire aspect: Entity.func_40046_d, four seconds a level.
+        let burns = i32::from(enchants.level(crate::enchanting::FIRE_ASPECT)) * 4 * 20;
+        if burns > 0 {
+            mob.fire = mob.fire.max(burns);
+        }
         // EntityPlayer.attackTargetEntityWithCurrentItem of Beta 1.8 ends in addExhaustion.
         self.exhaust(0.3);
         let alive = mob.alive();
-        if let Some(stack) = held {
+        if let Some(stack) = held
+            && !enchanting::spared(held, &mut self.random)
+        {
             match stack.id {
                 // ItemSword and ItemTool.hitEntity.
                 267 | 268 | 272 | 276 | 283 => damage_item(&mut inventory.slots[index], 1),
@@ -1093,16 +1257,37 @@ impl LocalWorld {
             return;
         };
         let held = inventory.slots[index];
+        // EntityAnimal.interact of Release 1.0: wheat, before the mob's own ways.
+        if mob.feed(held, self) {
+            take_one(&mut inventory.slots[index]);
+            self.entities.insert(id, mob);
+            return;
+        }
         let rider = mob.rider;
         let l = mob.living_mut();
         let used = match (l.species, held.map(|s| s.id)) {
             // EntityCow.interact.
-            (Species::Cow, Some(325)) => {
+            (Species::Cow | Species::Mooshroom, Some(325)) => {
                 inventory.slots[index] = Some(ItemStack {
                     id: 335,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 });
+                true
+            }
+            // EntityMooshroom.interact: a bowl of stew for whatever bowls are held, or the shears.
+            (Species::Mooshroom, Some(281)) => {
+                inventory.slots[index] = Some(ItemStack {
+                    id: 282,
+                    count: 1,
+                    damage: 0,
+                    enchants: Default::default(),
+                });
+                true
+            }
+            (Species::Mooshroom, Some(359)) => {
+                self.shear_mooshroom(&mut mob);
                 true
             }
             (Species::Wolf, _) => {
@@ -1132,6 +1317,7 @@ impl LocalWorld {
                         id: block::WOOL.into(),
                         count: 1,
                         damage: color.into(),
+                        enchants: Default::default(),
                     };
                     let dropped = self.new_item(mob.position + DVec3::Y, wool, None, 10);
                     let r = &mut mob.living_mut().rand;
@@ -1205,8 +1391,15 @@ impl LocalWorld {
                 self.play_note(p);
             }
             block::CAKE => self.eat_cake(p),
+            id if self.enchants_at(id) => self.open_table(p, inventory),
             block::JUKEBOX => self.blocks(|b| b.throw_record(p)),
             block::BED => self.use_bed(p),
+            id if late_blocks::activated(id) => self.use_late_block(p),
+            id if crate::late::is(id, crate::late::BREWING_STAND) => {
+                let kind = crate::inventory::BREWING;
+                self.open_window(kind, "Brewing Stand", vec![p], inventory);
+            }
+            id if crate::late::is(id, crate::late::CAULDRON) => self.use_cauldron(p, inventory),
             _ => self.blocks(|b| b.use_block(p)),
         }
     }
@@ -1225,6 +1418,7 @@ impl LocalWorld {
             block::TNT if tool == 259 => {
                 self.blocks(|b| b.set_meta(p, 1));
             }
+            id if crate::late::is(id, crate::late::DRAGON_EGG) => self.move_egg(p),
             _ => {}
         }
     }

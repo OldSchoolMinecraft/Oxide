@@ -329,6 +329,7 @@ fn container_items_name_and_id_follow_the_tooltip_style() {
             id: 1,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         }),
         ..context(Some((0, 4, &window)))
     };

@@ -1,9 +1,18 @@
 //! Selection bounds from Java data; physical shapes follow Beta's block collision rules.
-use crate::{block::*, geometry::BoundingBox, registry};
+use crate::{
+    block::*,
+    geometry::BoundingBox,
+    late_shapes::{self, Joins},
+    registry,
+};
 use glam::{DVec3, IVec3};
 pub fn selection(pos: IVec3, id: u8, meta: u8) -> Option<BoundingBox> {
     if !registry::block(id).is_some_and(|b| b.pickable[usize::from(meta & 15)]) {
         return None;
+    }
+    if crate::late::one(id) {
+        let bounds = late_shapes::bounds(id, meta, Joins::default());
+        return Some(bounds.offset(pos.as_dvec3()));
     }
     if id == CACTUS {
         return Some(
@@ -63,6 +72,26 @@ fn ladder(meta: u8) -> BoundingBox {
     }
 }
 pub fn collision(pos: IVec3, id: u8, meta: u8) -> impl ExactSizeIterator<Item = BoundingBox> {
+    joined_collision(pos, id, meta, Joins::default())
+}
+/// `collision` of a block that joins what is beside it (`late_shapes::joins`).
+pub fn joined_collision(
+    pos: IVec3,
+    id: u8,
+    meta: u8,
+    joins: Joins,
+) -> impl ExactSizeIterator<Item = BoundingBox> {
+    let (boxes, count) = if crate::late::one(id) {
+        late_shapes::collision(id, meta, joins)
+    } else {
+        beta_collision(id, meta)
+    };
+    boxes
+        .into_iter()
+        .take(count)
+        .map(move |bounds| bounds.offset(pos.as_dvec3()))
+}
+fn beta_collision(id: u8, meta: u8) -> ([BoundingBox; 5], usize) {
     let mut second = None;
     let bb = match id {
         AIR | WATER_MOVING | WATER_STILL | LAVA_MOVING | LAVA_STILL | SAPLING | TALL_GRASS
@@ -124,13 +153,10 @@ pub fn collision(pos: IVec3, id: u8, meta: u8) -> impl ExactSizeIterator<Item = 
             .map(|b| b.bounds[usize::from(meta & 15)]),
     };
     let count = usize::from(bb.is_some()) + usize::from(second.is_some());
-    [
-        bb.unwrap_or(BoundingBox::CUBE),
-        second.unwrap_or(BoundingBox::CUBE),
-    ]
-    .into_iter()
-    .take(count)
-    .map(move |bounds| bounds.offset(pos.as_dvec3()))
+    let mut boxes = [BoundingBox::CUBE; 5];
+    boxes[0] = bb.unwrap_or(BoundingBox::CUBE);
+    boxes[1] = second.unwrap_or(BoundingBox::CUBE);
+    (boxes, count)
 }
 pub fn player_clear(pos: IVec3, id: u8, meta: u8, feet: DVec3) -> bool {
     !collision(pos, id, meta).any(|bb| bb.intersects(crate::player::body(feet)))

@@ -123,6 +123,12 @@ impl block_update::Level for LocalWorld {
     fn hell(&self) -> bool {
         self.in_nether()
     }
+    fn no_sky(&self) -> bool {
+        self.in_nether() || self.in_end()
+    }
+    fn spawn_end(&mut self, what: crate::end::Made, at: DVec3, yaw: f32) {
+        self.made_in_the_end(what, at, yaw);
+    }
     fn weather(&self) -> Weather {
         if self.has_weather() {
             self.weather
@@ -236,6 +242,12 @@ impl block_update::Level for LocalWorld {
         shot.aim(heading, 1.1, 6.);
         self.add_entity(shot);
     }
+    fn fire_potion(&mut self, at: DVec3, heading: DVec3, damage: u16) {
+        let seed = self.seed_entity();
+        let mut shot = Entity::loose_potion(at, damage, seed);
+        shot.aim(heading, 1.375, 3.);
+        self.add_entity(shot);
+    }
     fn piston(&mut self, p: IVec3) -> Option<Piston> {
         match self.tiles.get(&tile_key(p)) {
             Some(Tile::Piston(m)) => Some(*m),
@@ -277,7 +289,14 @@ impl block_update::Level for LocalWorld {
         if species == crate::world_mobs::Species::Sheep {
             animal.living_mut().flags = fleece;
         }
+        // A village's own: what would be a fleece is its profession.
+        if species == crate::world_mobs::Species::Villager {
+            animal.living_mut().late.profession = fleece.into();
+        }
         self.add_entity(animal);
+    }
+    fn raise_golem(&mut self, p: IVec3) {
+        self.raise_snow_golem(p);
     }
 }
 
@@ -342,6 +361,9 @@ impl crate::world_mobs::Surroundings for LocalWorld {
         match target {
             Target::Player => self.attack_by(by, amount, monster),
             Target::Entity(id) => {
+                if let Some(hit) = self.hit_the_end(id, by, amount) {
+                    return hit;
+                }
                 let Some(mut entity) = self.entities.remove(&id) else {
                     return false;
                 };
@@ -389,6 +411,19 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     }
     fn rules(&self) -> &crate::rules::Rules {
         &self.rules
+    }
+    fn looting(&self) -> u8 {
+        let held = crate::world_mobs::Surroundings::held(self);
+        held.map_or(0, |s| s.enchants.level(crate::enchanting::LOOTING))
+    }
+    fn by_the_player(&self, by: Target) -> bool {
+        match by {
+            Target::Player => true,
+            Target::Entity(id) => self.experience.wolf == Some(id),
+        }
+    }
+    fn drop_experience(&mut self, at: DVec3, amount: i32) {
+        LocalWorld::drop_experience(self, at, amount);
     }
     fn rider_fall(&mut self, rider: Target, distance: f32) {
         match rider {

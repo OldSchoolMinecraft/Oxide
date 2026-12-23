@@ -7,11 +7,13 @@ use std::{
     sync::OnceLock,
 };
 
-/// The screen an option is listed on. The last four make the land, and are fixed once a
+/// The screen an option is listed on. Terrain, structures, ores and vegetation make the land, and are fixed once a
 /// world has been made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
     Mechanics,
+    /// Blocks and items.
+    Content,
     Terrain,
     Structures,
     Ores,
@@ -20,8 +22,9 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Mechanics,
+        Self::Content,
         Self::Terrain,
         Self::Structures,
         Self::Ores,
@@ -32,6 +35,7 @@ impl Category {
     pub fn id(self) -> &'static str {
         match self {
             Self::Mechanics => "mechanics",
+            Self::Content => "content",
             Self::Terrain => "terrain",
             Self::Structures => "structures",
             Self::Ores => "ores",
@@ -42,7 +46,7 @@ impl Category {
 
     /// The options of world generation: a rule set's `terrain` version gives these.
     pub fn worldgen(self) -> bool {
-        !matches!(self, Self::Mechanics | Self::Mobs)
+        !matches!(self, Self::Mechanics | Self::Content | Self::Mobs)
     }
 }
 

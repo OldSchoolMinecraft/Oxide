@@ -114,6 +114,7 @@ impl LiveWorld for Live<'_> {
                             id: 262,
                             count: 1,
                             damage: 0,
+                            enchants: Default::default(),
                         };
                         (stack, 0, 0, true)
                     }
@@ -139,6 +140,7 @@ impl LiveWorld for Live<'_> {
                 id: 262,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             },
             _ => return None,
         };

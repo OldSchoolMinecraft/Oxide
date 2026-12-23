@@ -165,6 +165,7 @@ fn block_info(lua: &Lua, id: u8, metadata: u16) -> mlua::Result<Option<Table>> {
         id: u16::from(id),
         count: 1,
         damage: metadata,
+        enchants: Default::default(),
     };
     if let Some(name) = crate::item_names::name(stack) {
         row.raw_set("name", name)?;
@@ -199,7 +200,7 @@ fn block_id(value: f64) -> mlua::Result<u8> {
 
 /// A tile of the terrain atlas from a script's number.
 fn tile(value: f64) -> mlua::Result<u16> {
-    let most = f64::from(crate::assets::ATLAS_TILES - 1);
+    let most = f64::from(crate::assets::MOD_TILES - 1);
     if value.fract() != 0. || !(0. ..=most).contains(&value) {
         return Err(mlua::Error::runtime(format!(
             "a tile is a number from 0 to {most}: one of the terrain atlas's, or one from oxide.assets.tile"

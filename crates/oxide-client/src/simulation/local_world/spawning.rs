@@ -26,6 +26,34 @@ fn rule(mobs: &Mobs, species: Species) -> &Mob {
         Species::Slime => &mobs.slime,
         Species::Ghast => &mobs.ghast,
         Species::PigZombie => &mobs.zombie_pigman,
+        Species::Enderman => &mobs.enderman,
+        Species::Mooshroom => &mobs.mooshroom,
+        Species::MagmaCube => &mobs.magma_cube,
+        // These are in no list of BiomeGenBase's: only a fortress has blazes (`nether_mobs`).
+        Species::Silverfish
+        | Species::CaveSpider
+        | Species::SnowGolem
+        | Species::Villager
+        | Species::Blaze => &UNLISTED,
+    }
+}
+
+/// The rule of a mob that never spawns by itself.
+static UNLISTED: Mob = Mob {
+    enabled: false,
+    weight: 0,
+    group_min: 4,
+    group_max: 4,
+    biomes: Biomes::Default,
+};
+
+/// The pack a mob's SpawnListEntry asks for. performSpawning never reads it and hops four
+/// times whatever it says, so a rule that has this size is drawn as Java draws it.
+fn own_pack(species: Species) -> (i32, i32) {
+    match species {
+        Species::Enderman => (1, 4),
+        Species::Mooshroom => (4, 8),
+        _ => (4, 4),
     }
 }
 
@@ -40,12 +68,24 @@ impl LocalWorld {
     /// lists of Beta 1.7.3 in their order, without the mobs that are off or that the rules
     /// keep to other biomes. With the default rules these are Beta's lists themselves; a mob
     /// taken out of one changes what every draw from that list comes to. A mob's biomes say
-    /// nothing in the Nether, which has none.
-    fn spawn_list(&self, pass: Pass, cx: i32, cz: i32) -> ([Listed; 5], usize) {
+    /// nothing in the Nether, which has none; but the Nether's own two, where the rules name
+    /// biomes for them, come at the end of the monsters' list there.
+    fn spawn_list(&self, pass: Pass, cx: i32, cz: i32) -> ([Listed; 9], usize) {
         let nether = self.in_nether();
+        // BiomeGenMushroomIsland has mooshrooms and nothing else, where there are any.
+        let mushrooms = self.rules.mobs.mooshroom.enabled
+            && !nether
+            && (self.generator.land.as_ref())
+                .is_some_and(|land| matches!(land.biome_at(cx * 16, cz * 16), 14 | 15));
         let kinds: &[Species] = match pass {
-            // BiomeGenHell: ghasts and zombie pigmen, and nothing else.
-            Pass::Monster if nether => &[Species::Ghast, Species::PigZombie],
+            Pass::Creature if mushrooms => &[Species::Mooshroom],
+            _ if mushrooms => &[],
+            // BiomeGenEnd: endermen alone.
+            Pass::Monster if self.player.dimension == 1 => &[Species::Enderman],
+            _ if self.player.dimension == 1 => &[],
+            // BiomeGenHell: ghasts and zombie pigmen, and nothing else; Release 1.0's has
+            // magma cubes.
+            Pass::Monster if nether => &[Species::Ghast, Species::PigZombie, Species::MagmaCube],
             _ if nether => &[],
             Pass::Monster => &[
                 Species::Spider,
@@ -53,6 +93,7 @@ impl LocalWorld {
                 Species::Skeleton,
                 Species::Creeper,
                 Species::Slime,
+                Species::Enderman,
             ],
             Pass::Water => &[Species::Squid],
             // BiomeGenForest and BiomeGenTaiga add the wolf: the default rule of its biomes.
@@ -62,14 +103,30 @@ impl LocalWorld {
                 Species::Chicken,
                 Species::Cow,
                 Species::Wolf,
+                Species::Mooshroom,
             ],
         };
-        let mut list = [(Species::Pig, 0, 4, 4); 5];
+        let mut list = [(Species::Pig, 0, 4, 4); 9];
         let mut listed = 0;
         let mut biome = None;
-        for &species in kinds {
+        let visitors: &[Species] = if !nether
+            && !mushrooms
+            && self.player.dimension != 1
+            && pass == Pass::Monster
+        {
+            &[Species::Ghast, Species::PigZombie]
+        } else {
+            &[]
+        };
+        let visitors = (visitors.iter())
+            .filter(|species| matches!(rule(&self.rules.mobs, **species).biomes, Biomes::Only(_)));
+        for &species in kinds.iter().chain(visitors) {
             let mob = rule(&self.rules.mobs, species);
             if !mob.enabled {
+                continue;
+            }
+            // A mooshroom's own biome is the mushroom island.
+            if species == Species::Mooshroom && !mushrooms && mob.biomes == Biomes::Default {
                 continue;
             }
             if !nether && let Biomes::Only(only) = &mob.biomes {
@@ -135,6 +192,12 @@ impl LocalWorld {
                 .entities
                 .values()
                 .filter(|e| e.living().is_some_and(|l| Pass::of(l.species) == pass))
+                // EnumCreatureType counts EntityAnimal: a golem and a villager are none.
+                .filter(|e| {
+                    !(e.living()).is_some_and(|l| {
+                        matches!(l.species, Species::SnowGolem | Species::Villager)
+                    })
+                })
                 .filter(|e| simulated(self.centre, chunk_of(e.position.floor().as_ivec3())))
                 .count();
             // EnumCreatureType.maxNumberOfCreature.
@@ -143,7 +206,8 @@ impl LocalWorld {
                 Pass::Creature => self.rules.mobs.cap_creature,
                 Pass::Water => self.rules.mobs.cap_water,
             };
-            if count <= cap.max(0) as usize * chunks.len() / 256 {
+            // Java's count is held up to the cap, which would let the first few come at none.
+            if cap > 0 && count <= cap as usize * chunks.len() / 256 {
                 self.spawn_kind(pass, &chunks);
             }
         }
@@ -169,7 +233,8 @@ impl LocalWorld {
                     break;
                 }
             }
-            let (species, _, least, most) = kind;
+            let (chosen, _, least, most) = kind;
+            let fortress = pass == Pass::Monster && self.fortress_mobs();
             let start = IVec3::new(
                 cx * 16 + self.random.int(16) as i32,
                 self.random.int(128) as i32,
@@ -186,9 +251,11 @@ impl LocalWorld {
             let mut count = 0;
             for _ in 0..3 {
                 let mut p = start;
+                let mut picked = None;
                 // Beta 1.7.3's four. A pack of the rules' own size is drawn as Beta 1.8's
                 // SpawnerAnimals.func_35957_a draws one, from the fewest to the most.
-                let hops = if (least, most) == (4, 4) {
+                let usual = [(4, 4), own_pack(chosen)].contains(&(least, most));
+                let hops = if usual {
                     4
                 } else {
                     least + self.random.int((1 + most - least).max(1) as u32) as i32
@@ -219,6 +286,11 @@ impl LocalWorld {
                     if from_spawn < 576. {
                         continue;
                     }
+                    let species = if fortress {
+                        *picked.get_or_insert_with(|| self.fortress_mob(p, chosen))
+                    } else {
+                        chosen
+                    };
                     let seed = self.seed_entity();
                     let mut mob = crate::world_mobs::new_mob(species, at, seed, self);
                     mob.yaw = self.random.float() * 360.;
@@ -235,7 +307,7 @@ impl LocalWorld {
                         Species::Ghast => 1,
                         _ => 4,
                     };
-                    let limit = if (least, most) == (4, 4) {
+                    let limit = if usual {
                         limit
                     } else {
                         limit.max(most)
@@ -335,6 +407,13 @@ impl LocalWorld {
                     .any(|b| b.intersects(bb))
                 && !crate::movement_environment::any_liquid(&w.terrain, bb)
         };
+        if matches!(species, Species::Blaze | Species::MagmaCube) {
+            // EntityBlaze goes by the dark at its feet alone (EntityCreature.getCanSpawnHere);
+            // EntityMagmaCube by nothing but Peaceful.
+            let dark = species == Species::MagmaCube
+                || crate::world_mobs::Surroundings::brightness(self, p) <= 0.5;
+            return dark && clear(self) && self.difficulty > 0;
+        }
         // EntityGhast: one try in twenty; EntityPigZombie: no light check. Neither in Peaceful.
         if matches!(
             species,
@@ -343,6 +422,12 @@ impl LocalWorld {
             let roll =
                 species != crate::world_mobs::Species::Ghast || mob.living_mut().rand.int(20) == 0;
             return roll && clear(self) && self.difficulty > 0;
+        }
+        if species == Species::Silverfish {
+            return clear(self) && self.silverfish_may_spawn(mob.position, p);
+        }
+        if matches!(species, Species::SnowGolem | Species::Villager) {
+            return clear(self);
         }
         let hostile = species.monster();
         if hostile {

@@ -250,6 +250,7 @@ fn placement_predicts_and_reconciles() -> Result<()> {
         id: 35,
         count: 16,
         damage: 14,
+        enchants: Default::default(),
     };
     s.inventory.slots[36] = Some(stack);
     let plan =
@@ -1309,7 +1310,8 @@ fn custom_crafting_matches_java() -> Result<()> {
             Some(ItemStack {
                 id: 264,
                 count: 3,
-                damage: 0
+                damage: 0,
+                enchants: Default::default(),
             })
         );
         session.inventory.pointer_down(0, 1, false);
@@ -1324,7 +1326,8 @@ fn custom_crafting_matches_java() -> Result<()> {
             Some(ItemStack {
                 id: 264,
                 count: 3,
-                damage: 0
+                damage: 0,
+                enchants: Default::default(),
             })
         );
         deliver(
@@ -1340,6 +1343,7 @@ fn custom_crafting_matches_java() -> Result<()> {
             id: 266,
             count: 2,
             damage: 0,
+            enchants: Default::default(),
         });
         deliver(
             &mut session,
@@ -1410,6 +1414,7 @@ fn closing_does_not_wait_for_the_server() -> Result<()> {
         id: 1,
         count: 5,
         damage: 0,
+        enchants: Default::default(),
     });
     for (id, kind, slots) in [(7, 0, 27u8), (8, 2, 3), (9, 1, 9), (0, 4, 0)] {
         let (mut session, packets, sent, _peer) = packet_session()?;
@@ -1490,6 +1495,7 @@ fn closing_sends_the_clicks_it_showed_first() -> Result<()> {
         id: 1,
         count: 8,
         damage: 0,
+        enchants: Default::default(),
     });
     let outgoing = session.connection.as_ref().unwrap().outgoing.clone();
     while outgoing.try_send(vec![0]).is_ok() {}
@@ -1503,6 +1509,7 @@ fn closing_sends_the_clicks_it_showed_first() -> Result<()> {
         id: 1,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     session.inventory.pointer_down(9, 0, false);
     let mut order = Vec::new();
@@ -1600,6 +1607,7 @@ fn bow_takes_an_arrow_before_the_server_says_so() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     s.inventory.selected = 0;
@@ -1655,6 +1663,7 @@ fn inventory_pipeline_retries_full_queue() -> Result<()> {
         id: 1,
         count: 8,
         damage: 0,
+        enchants: Default::default(),
     });
     session.inventory.pointer_down(9, 1, false);
     session.send_inventory_clicks()?;
@@ -1819,6 +1828,7 @@ fn other_players_placements_are_heard() -> Result<()> {
                 id: 4,
                 count: 12,
                 damage: 0,
+                enchants: Default::default(),
             }),
         }),
     )?;
@@ -2170,6 +2180,7 @@ fn respawn_and_sneak_keep_server_authority() -> Result<()> {
         id: 276,
         count: 1,
         damage: 42,
+        enchants: Default::default(),
     });
     session.inventory.open_player();
     session.request_respawn()?;
@@ -2761,7 +2772,8 @@ fn vanilla_chat_drop_crafting_and_armor() -> Result<()> {
             == Some(ItemStack {
                 id: 5,
                 count: 4,
-                damage: 0
+                damage: 0,
+                enchants: Default::default(),
             }),
         "Wrong log recipe"
     );
@@ -2771,7 +2783,8 @@ fn vanilla_chat_drop_crafting_and_armor() -> Result<()> {
             == Some(ItemStack {
                 id: 5,
                 count: 4,
-                damage: 0
+                damage: 0,
+                enchants: Default::default(),
             }),
         "Craft result rejected"
     );
@@ -3111,7 +3124,8 @@ fn loopback_login_and_chunk_stream() -> Result<()> {
         Some(crate::inventory::ItemStack {
             id: 1,
             count: 32,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
     );
     session.select_slot(0)?;
@@ -3120,7 +3134,8 @@ fn loopback_login_and_chunk_stream() -> Result<()> {
         Some(crate::inventory::ItemStack {
             id: 257,
             count: 1,
-            damage: 42
+            damage: 42,
+            enchants: Default::default(),
         })
     );
     session.swing_arm()?;
@@ -3160,6 +3175,7 @@ fn hmi_cheats_change_world() -> Result<()> {
         id,
         count,
         damage: 0,
+        enchants: Default::default(),
     };
     let dir = std::env::temp_dir().join(format!("oxide-hmi-cheats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -3226,7 +3242,7 @@ fn spc_runs_in_singleplayer() -> Result<()> {
         local_world::LocalWorld,
         world_mobs::Species,
     };
-    let stack = |id, count, damage| ItemStack { id, count, damage };
+    let stack = |id, count, damage| ItemStack { id, count, damage, enchants: Default::default() };
     let root = std::env::temp_dir().join(format!("oxide-spc-session-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let world_dir = root.join("world");
@@ -3521,6 +3537,7 @@ fn alpha_inventory_syncs() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     let mut main = vec![None; 37];
@@ -3555,6 +3572,7 @@ fn alpha_inventory_syncs() -> Result<()> {
             id: 1,
             count: 60,
             damage: 0,
+            enchants: Default::default(),
         }),
     )?;
     (main[0], main[1]) = (item(1, 64), item(1, 6));

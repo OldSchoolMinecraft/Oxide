@@ -55,6 +55,8 @@ use camera::Camera;
 use mesh::Mesh;
 use renderer::Renderer;
 use terrain::Terrain;
+// The sounds and music, and not the potion effects, which are `gameplay::effects`.
+use visuals::effects;
 
 #[derive(Parser)]
 #[command(
@@ -656,6 +658,7 @@ fn main() -> Result<()> {
         preview_entities,
         offline_inventory: inventory::Inventory::default(),
         hud: hud::Hud::new(health),
+        win: None,
         hand,
         effects,
         #[cfg(not(target_arch = "wasm32"))]
@@ -835,6 +838,8 @@ struct App {
     preview_entities: Option<entities::Entities>,
     offline_inventory: inventory::Inventory,
     hud: hud::Hud,
+    /// Release 1.0's end of the game, while it goes by.
+    win: Option<win_screen::WinScreen>,
     hand: first_person::FirstPerson,
     hud_visible: bool,
     wheel: f64,

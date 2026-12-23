@@ -5,13 +5,11 @@
 //! draw and expression is the port's. What Beta 1.7.3 already has unchanged (flowers, tall
 //! grass, dead bushes, reeds, cacti, pumpkins, springs, dungeons, ore veins) is `decoration`'s.
 //!
-//! A block Oxide lacks goes through `substitute`, and one it gives air for is not placed: its
-//! draws are made all the same.
+//! A plant the world's rules leave out is not placed: its draws are made all the same.
 use super::Land;
 use crate::{
     block,
     block_update::{Blocks, Level, in_height, key, lava, liquid, solid, water},
-    worldgen::substitute,
 };
 use glam::IVec3;
 
@@ -21,8 +19,6 @@ pub(super) const VINE: u8 = 106;
 pub(super) const MYCELIUM: u8 = 110;
 /// Block.field_40200_bA (BlockLilyPad).
 pub(super) const LILY_PAD: u8 = 111;
-/// Block.mushroomCapBrown; Block.mushroomCapRed is the next.
-pub(super) const MUSHROOM_CAP_BROWN: u8 = 99;
 
 /// World.field_35472_c: the world height.
 pub(super) const HEIGHT: i32 = 128;
@@ -37,28 +33,14 @@ pub(super) fn air<L: Level>(w: &mut Blocks<L>, x: i32, y: i32, z: i32) -> bool {
 }
 #[cfg(test)]
 thread_local! {
-    /// A test has Beta 1.9 pre6's own blocks written, to compare what is made with Java's.
+    /// A test compares what is made with Java's own blocks. Nothing is swapped here any more:
+    /// what is written is what the caller asks for.
     pub(super) static UNSWAPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What Oxide places for a block of Beta 1.9 pre6, or None for one it leaves out.
-pub(super) fn placed(block_id: u8, meta: u8) -> Option<(u8, u8)> {
-    #[cfg(test)]
-    if UNSWAPPED.get() {
-        return Some((block_id, meta));
-    }
-    // Beta 1.7.3's blocks end at 96; the ids above are a mod's, or not Oxide's yet.
-    if block_id <= 96 {
-        return Some((block_id, meta));
-    }
-    let (block_id, meta) = substitute::block(block_id, meta);
-    (block_id != block::AIR).then_some((block_id, meta))
-}
 /// World.setBlockAndMetadata (and setBlock, with metadata 0): nothing outside the world.
 pub(super) fn set<L: Level>(w: &mut Blocks<L>, x: i32, y: i32, z: i32, block_id: u8, meta: u8) {
-    if let Some((block_id, meta)) = placed(block_id, meta) {
-        w.set_with_meta(IVec3::new(x, y, z), block_id, meta);
-    }
+    w.set_with_meta(IVec3::new(x, y, z), block_id, meta);
 }
 /// Random.nextInt of populate's random.
 pub(super) fn int<L: Level>(w: &mut Blocks<L>, bound: i32) -> i32 {
@@ -207,16 +189,14 @@ fn scatter<L: Level>(w: &mut Blocks<L>, x: i32, y: i32, z: i32) -> (i32, i32, i3
 }
 
 /// MapGenWaterlily.generate (the lily pad generator, despite the class name): 10 tries.
-/// BlockLilyPad.canPlaceBlockAt: water (8 or 9, any metadata) below and the column's biome is
-/// Swampland (id 6). While Oxide has no lily pad the tries are drawn and nothing is asked of
+/// BlockLilyPad.canPlaceBlockAt of Release 1.0: still water below, whatever the column's biome.
+/// Where the rules have no lily pads (`grows` off) the tries are drawn and nothing is asked of
 /// the world.
-pub(super) fn waterlily<L: Level>(w: &mut Blocks<L>, land: &Land, x: i32, y: i32, z: i32) -> bool {
-    let grows = placed(LILY_PAD, 0).is_some();
+pub(crate) fn waterlily<L: Level>(w: &mut Blocks<L>, x: i32, y: i32, z: i32, grows: bool) -> bool {
     for _ in 0..10 {
         let (bx, by, bz) = scatter(w, x, y, z);
         if grows && air(w, bx, by, bz) {
-            let below = id(w, bx, by - 1, bz);
-            if (below == block::WATER_MOVING || below == block::WATER_STILL) && land.biome_at(bx, bz) == 6 {
+            if id(w, bx, by - 1, bz) == block::WATER_STILL {
                 set(w, bx, by, bz, LILY_PAD, 0);
             }
         }
@@ -227,8 +207,8 @@ pub(super) fn waterlily<L: Level>(w: &mut Blocks<L>, land: &Land, x: i32, y: i32
 /// WorldGenLakes.generate, for `new WorldGenLakes(liquid)` (9 or 11). Against Beta 1.7.3: dirt
 /// that the lake uncovers turns to mycelium where the column's biome has a mycelium top block,
 /// and a water lake freezes over (ice at the lake's surface layer) in cold columns, which
-/// `freezes` (the rules' snow and ice) allows.
-pub(super) fn lake<L: Level>(w: &mut Blocks<L>, land: &Land, x: i32, y: i32, z: i32, liquid_id: u8, freezes: bool) -> bool {
+/// `freezes` (the rules' snow and ice) allows. Without `mycelium` in the world it is grass there.
+pub(super) fn lake<L: Level>(w: &mut Blocks<L>, land: &Land, x: i32, y: i32, z: i32, liquid_id: u8, freezes: bool, mycelium: bool) -> bool {
     let x = x - 8;
     let z = z - 8;
     let mut y = y;
@@ -301,7 +281,7 @@ pub(super) fn lake<L: Level>(w: &mut Blocks<L>, land: &Land, x: i32, y: i32, z: 
                     && w.saved_sky(IVec3::new(x + i, y + j, z + k)) > 0
                 {
                     let top = super::table::biome(land.biome_at(x + i, z + k)).top_block;
-                    let soil = if top == MYCELIUM { MYCELIUM } else { block::GRASS };
+                    let soil = if top == MYCELIUM && mycelium { MYCELIUM } else { block::GRASS };
                     set(w, x + i, y + j - 1, z + k, soil, 0);
                 }
             }

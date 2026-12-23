@@ -288,6 +288,7 @@ fn a_mods_block_item_is_drawn_as_its_boxes() {
             id: 198,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         },
         0.,
         0.,

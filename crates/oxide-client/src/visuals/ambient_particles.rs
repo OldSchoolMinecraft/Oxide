@@ -100,6 +100,17 @@ impl LiveModParticle {
         }
     }
 }
+/// Block.blockParticleGravity by block.
+fn particle_gravity() -> &'static [f32] {
+    static GRAVITY: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    GRAVITY.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../../data/vanilla-block-particle-gravity.json"
+        ))
+        .expect("each block's particle gravity")
+    })
+}
+
 /// A particle the world spawned (World.spawnParticle, by RenderGlobal's name).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spawned {
@@ -109,14 +120,22 @@ pub enum Spawned {
     LargeSmoke,
     /// "snowballpoof": a fleck of the snowball's icon.
     SnowballPoof,
+    /// "iconcrack_" and an item: a fleck of its icon, thrown at the velocity given.
+    ItemCrack(u16),
     /// "note": its velocity's X is the pitch over 24, which colours it.
     Note,
     Flame,
+    /// "heart".
+    Heart,
     /// "explode": a puff, as a mob leaves or a spawner makes one.
     Explode,
     /// "portal": its place is where it ends and its velocity how far from there it starts,
     /// as a portal's and an enderman's are.
     Portal,
+    /// "mobSpell": a speck of a potion effect, its velocity the colour (from 0 to 1).
+    MobSpell,
+    /// "largeexplode": Release 1.0's burst, the smaller the greater its velocity's X.
+    Burst,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -133,8 +152,14 @@ enum Kind {
     Rain,
     Heart,
     Note,
+    /// EntityEnchantmentTableParticleFX: a letter flying from a bookshelf to the table.
+    Letter,
     /// EntityLavaFX: a spark thrown up from lava, trailing smoke as it falls.
     Lava,
+    /// EntitySpellParticleFX.
+    Spell,
+    /// EntityLargeExplodeFX, which stays where it is.
+    Burst,
 }
 struct Particle {
     gravity: f32,
@@ -158,16 +183,24 @@ impl Particle {
     }
     fn tick_random(&mut self, terrain: &Terrain, random: &mut JavaRandom) {
         self.previous = self.position;
+        if self.kind == Kind::Burst {
+            self.age += 1;
+            return;
+        }
         if self.kind == Kind::Portal {
             let progress = self.age as f32 / self.lifetime as f32;
             let curve = 1. - (-progress + progress * progress * 2.);
             self.position =
                 self.start + self.velocity * f64::from(curve) + DVec3::Y * f64::from(1. - progress);
+        } else if self.kind == Kind::Letter {
+            let past = self.age as f32 / self.lifetime as f32;
+            self.position = self.start + self.velocity * f64::from(1. - past)
+                - DVec3::Y * f64::from(past.powi(4) * 1.2);
         } else {
             if matches!(self.kind, Kind::Debris | Kind::Poof) {
                 self.velocity.y -= 0.04 * f64::from(self.gravity);
             }
-            if matches!(self.kind, Kind::Smoke | Kind::Explode) {
+            if matches!(self.kind, Kind::Smoke | Kind::Explode | Kind::Spell) {
                 self.velocity.y += 0.004;
             }
             if self.kind == Kind::Bubble {
@@ -474,12 +507,41 @@ impl Ambient {
             Spawned::Splash => self.water_particle(Kind::Splash, position, velocity),
             Spawned::Smoke => self.spawn(Kind::Smoke, position, velocity, false, None),
             Spawned::LargeSmoke => self.spawn(Kind::Smoke, position, velocity, true, None),
-            Spawned::SnowballPoof => self.poof(position, 332),
+            Spawned::SnowballPoof => self.poof(position, 332, None),
+            Spawned::ItemCrack(item) => self.poof(position, item, Some(velocity)),
             Spawned::Note => self.spawn(Kind::Note, position, velocity, false, None),
             Spawned::Flame => self.spawn(Kind::Flame, position, velocity, false, None),
+            Spawned::Heart => self.spawn(Kind::Heart, position, velocity, false, None),
             Spawned::Explode => self.puff(position, velocity),
             Spawned::Portal => self.spawn(Kind::Portal, position, velocity, false, None),
+            Spawned::MobSpell => self.spawn(Kind::Spell, position, velocity, false, None),
+            Spawned::Burst => self.burst(position, 1. - velocity.x as f32 * 0.5),
         }
+    }
+
+    /// EntityLargeExplodeFX: sixteen pictures in six to nine ticks, four blocks across at its
+    /// largest.
+    fn burst(&mut self, position: DVec3, scale: f32) {
+        if self.dropped() {
+            return;
+        }
+        let lifetime = 6 + self.random.int(4) as u32;
+        let value = self.random.float() * 0.6 + 0.4;
+        self.particles.push(Particle {
+            gravity: 0.,
+            jitter: [0.; 2],
+            radius: 0.1,
+            kind: Kind::Burst,
+            position,
+            previous: position,
+            start: position,
+            velocity: DVec3::ZERO,
+            age: 0,
+            lifetime,
+            scale,
+            tint: [value; 3],
+            sprite: 0,
+        });
     }
 
     /// EntityExplodeFX: a puff at `position`, its speed shaken by up to a twentieth.
@@ -514,7 +576,8 @@ impl Ambient {
     }
 
     /// EntitySlimeFX: EntityFX's random burst, falling like snow, half size, of `item`'s icon.
-    fn poof(&mut self, position: DVec3, item: u16) {
+    /// `thrown` at a speed, only a tenth of the burst is left beside it.
+    fn poof(&mut self, position: DVec3, item: u16, thrown: Option<DVec3>) {
         use std::sync::OnceLock;
         static GRAVITY: OnceLock<Vec<f32>> = OnceLock::new();
         let gravity = GRAVITY.get_or_init(|| {
@@ -523,12 +586,13 @@ impl Ambient {
             ))
             .unwrap()
         })[usize::from(crate::block::SNOW)];
-        let tile = crate::hud::item_tile(crate::inventory::ItemStack {
+        let (tile, on_terrain) = crate::hud::item_picture(crate::inventory::ItemStack {
             id: item,
             damage: 0,
             count: 1,
+            enchants: Default::default(),
         })
-        .unwrap_or(0);
+        .unwrap_or((0, false));
         let mut velocity = DVec3::new(
             f64::from((self.random.double() * 2. - 1.) as f32 * 0.4),
             f64::from((self.random.double() * 2. - 1.) as f32 * 0.4),
@@ -538,6 +602,9 @@ impl Ambient {
         velocity =
             velocity / f64::from(velocity.length() as f32) * f64::from(speed) * f64::from(0.4_f32)
                 + DVec3::Y * f64::from(0.1_f32);
+        if let Some(thrown) = thrown {
+            velocity = velocity * f64::from(0.1_f32) + thrown;
+        }
         let jitter = [self.random.float() * 3., self.random.float() * 3.];
         let scale = (self.random.float() * 0.5 + 0.5) * 2. / 2.;
         let lifetime = (4. / (self.random.float() * 0.9 + 0.1)) as u32;
@@ -545,7 +612,8 @@ impl Ambient {
             gravity,
             jitter,
             radius: f64::from(0.2_f32) / 2.,
-            kind: Kind::Poof,
+            // A block's fleck is drawn from the terrain atlas and moves in the same way.
+            kind: if on_terrain { Kind::Debris } else { Kind::Poof },
             position,
             previous: position,
             start: position,
@@ -556,6 +624,110 @@ impl Ambient {
             tint: [1.; 3],
             sprite: tile,
         });
+    }
+
+    /// World.playAuxSFX(2002) of Release 1.0, by RenderGlobal: a potion breaks at `cell`, in
+    /// eight splinters of a bottle and a hundred swirls of its colour.
+    pub fn potion_broken(&mut self, cell: IVec3, damage: u16, dimension: i8) {
+        if self.dimension != Some(dimension) {
+            self.clear();
+            self.dimension = Some(dimension);
+        }
+        let at = cell.as_dvec3();
+        // RenderGlobal.spawnParticle: nothing farther than 16 blocks from the view entity.
+        if self
+            .viewer
+            .is_some_and(|v| v.distance_squared(at) > 16. * 16.)
+        {
+            return;
+        }
+        let gravity = particle_gravity()[usize::from(crate::block::SNOW)];
+        let tile = crate::assets::late_textures::ITEM_PAGE + crate::potions::BOTTLE_TILE;
+        for _ in 0..8 {
+            let given = DVec3::new(
+                self.random.gaussian() * 0.15,
+                self.random.double() * 0.2,
+                self.random.gaussian() * 0.15,
+            );
+            if self.dropped() {
+                continue;
+            }
+            // EntityBreakingFX with a velocity of its own.
+            let (velocity, jitter, scale) = self.thrown_up(DVec3::ZERO);
+            let lifetime = (4. / (self.random.float() * 0.9 + 0.1)) as u32;
+            self.particles.push(Particle {
+                gravity,
+                jitter,
+                radius: f64::from(0.2_f32) / 2.,
+                kind: Kind::Debris,
+                position: at,
+                previous: at,
+                start: at,
+                velocity: velocity * f64::from(0.1_f32) + given,
+                age: 0,
+                lifetime,
+                scale: scale / 2.,
+                tint: [1.; 3],
+                sprite: tile.into(),
+            });
+        }
+        let color = crate::potions::color(damage);
+        let color = [color >> 16, color >> 8, color].map(|c| (c & 255) as f32 / 255.);
+        let instant =
+            crate::potions::effect(damage).is_some_and(|on| crate::potions::at_once(on.effect));
+        let sprite = if instant { 144 } else { 128 };
+        for _ in 0..100 {
+            let speed = self.random.double() * 4.;
+            let angle = self.random.double() * std::f64::consts::PI * 2.;
+            let up = 0.01 + self.random.double() * 0.5;
+            let way = DVec3::new(angle.cos() * speed, up, angle.sin() * speed);
+            if self.dropped() {
+                continue;
+            }
+            let position = at + DVec3::new(way.x * 0.1, 0.3, way.z * 0.1);
+            let (mut velocity, jitter, scale) = self.thrown_up(way);
+            velocity.y *= f64::from(0.2_f32);
+            let lifetime = (8. / (self.random.double() * 0.8 + 0.2)) as u32;
+            let shade = 0.75 + self.random.float() * 0.25;
+            // EntityFX.multiplyVelocity.
+            let speed = f64::from(speed as f32);
+            let still = f64::from(0.1_f32);
+            velocity.x *= speed;
+            velocity.y = (velocity.y - still) * speed + still;
+            velocity.z *= speed;
+            self.particles.push(Particle {
+                gravity: 0.,
+                jitter,
+                radius: f64::from(0.2_f32) / 2.,
+                kind: Kind::Spell,
+                position,
+                previous: position,
+                start: position,
+                velocity,
+                age: 0,
+                lifetime,
+                scale: scale * 0.75,
+                tint: color.map(|c| c * shade),
+                sprite,
+            });
+        }
+    }
+
+    /// The EntityFX constructor, given a velocity: the speed it has instead, where in its
+    /// sprite it is cut from, and its size.
+    fn thrown_up(&mut self, given: DVec3) -> (DVec3, [f32; 2], f32) {
+        let mut shaken = given;
+        for axis in 0..3 {
+            shaken[axis] += f64::from((self.random.double() * 2. - 1.) as f32 * 0.4);
+        }
+        let speed = (self.random.double() + self.random.double() + 1.) as f32 * 0.15;
+        let velocity = shaken / f64::from(shaken.length() as f32)
+            * f64::from(speed)
+            * f64::from(0.4_f32)
+            + DVec3::Y * f64::from(0.1_f32);
+        let jitter = [self.random.float() * 3., self.random.float() * 3.];
+        let scale = (self.random.float() * 0.5 + 0.5) * 2.;
+        (velocity, jitter, scale)
     }
 
     /// EntityBubbleFX or EntitySplashFX at `position`, given `given`.
@@ -636,10 +808,22 @@ impl Ambient {
             ))
             .unwrap()
         })[usize::from(hit.state.0)];
+        // Block.blockParticleGravity is 1 for all of the game's own.
+        let late = crate::late::one(hit.state.0);
+        let gravity = if late { 1. } else { gravity };
         // EntityDiggingFX always selects side 0, independent of the struck face.
-        let tile = block.textures[usize::from(hit.state.1 & 15)][0].max(0) as u32;
+        let tile = match hit.state {
+            (43 | 44, 4..) if crate::late::known() => {
+                u32::from(crate::late_blocks::slab_tile(hit.state.1))
+            }
+            _ => block.textures[usize::from(hit.state.1 & 15)][0].max(0) as u32,
+        };
         let mut tint = if hit.state.0 == 18 {
             terrain.vegetation(hit.pos, true, hit.state.1)
+        } else if late && hit.state.0 == crate::late::VINE {
+            terrain.vegetation(hit.pos, true, 0)
+        } else if late {
+            crate::late_blocks::color(hit.state.0, hit.state.1)
         } else {
             [1.; 3]
         };
@@ -922,7 +1106,13 @@ impl Ambient {
         let mut color = [1.; 3];
         let mut sprite = 48;
         let lifetime = match kind {
-            Kind::Debris | Kind::Poof | Kind::Explode | Kind::Bubble | Kind::Splash => {
+            Kind::Debris
+            | Kind::Poof
+            | Kind::Explode
+            | Kind::Bubble
+            | Kind::Splash
+            | Kind::Burst
+            | Kind::Letter => {
                 unreachable!("death_burst supplies explode construction")
             }
             Kind::Rain => {
@@ -976,6 +1166,18 @@ impl Ambient {
                 scale *= self.random.float() * 2. + 0.2;
                 sprite = 49;
                 (16. / (self.random.double() * 0.8 + 0.2)) as u32
+            }
+            // EntitySpellParticleFX with no speed of its own, coloured by RenderGlobal.
+            Kind::Spell => {
+                motion *= DVec3::new(
+                    f64::from(0.1_f32),
+                    f64::from(0.2_f32),
+                    f64::from(0.1_f32),
+                );
+                scale *= 0.75;
+                color = velocity.to_array().map(|c| c as f32);
+                sprite = 128;
+                (8. / (self.random.double() * 0.8 + 0.2)) as u32
             }
             Kind::Portal => {
                 motion = velocity;
@@ -1225,7 +1427,62 @@ impl Ambient {
                 };
                 self.spawn(Kind::Dust, at, DVec3::ZERO, false, None);
             }
+            id if crate::late::is(id, crate::late::ENCHANTMENT_TABLE) => self.letters(terrain, pos),
+            // BlockBrewingStand.randomDisplayTick: a wisp over the rod, brewing or not.
+            _ if crate::late::is(id, crate::late::BREWING_STAND) => {
+                let at = DVec3::new(
+                    f64::from(pos.x as f32 + 0.4 + self.random.float() * 0.2),
+                    f64::from(pos.y as f32 + 0.7 + self.random.float() * 0.3),
+                    f64::from(pos.z as f32 + 0.4 + self.random.float() * 0.2),
+                );
+                self.spawn(Kind::Smoke, at, DVec3::ZERO, false, None);
+            }
             _ => {}
+        }
+    }
+    /// BlockEnchantmentTable.randomDisplayTick: letters from the bookshelves two blocks about a
+    /// table that nothing stands before.
+    fn letters(&mut self, terrain: &Terrain, table: IVec3) {
+        for x in -2..=2_i32 {
+            for z in -2..=2_i32 {
+                if x.abs() < 2 && z.abs() < 2 || self.random.int(16) != 0 {
+                    continue;
+                }
+                for y in 0..=1 {
+                    if terrain.block(table + IVec3::new(x, y, z)) != crate::block::BOOKSHELF {
+                        continue;
+                    }
+                    if terrain.block(table + IVec3::new(x / 2, y, z / 2)) != crate::block::AIR {
+                        break;
+                    }
+                    let from = DVec3::new(
+                        f64::from(x as f32 + self.random.float()) - 0.5,
+                        f64::from(y as f32 - self.random.float() - 1.),
+                        f64::from(z as f32 + self.random.float()) - 0.5,
+                    );
+                    if self.dropped() {
+                        continue;
+                    }
+                    let shade = self.random.float() * 0.6 + 0.4;
+                    let scale = self.random.float() * 0.5 + 0.2;
+                    let position = table.as_dvec3() + DVec3::new(0.5, 2., 0.5);
+                    self.particles.push(Particle {
+                        gravity: 0.,
+                        jitter: [0.; 2],
+                        radius: 0.1,
+                        kind: Kind::Letter,
+                        position: position + from,
+                        previous: position + from,
+                        start: position,
+                        velocity: from,
+                        age: 0,
+                        lifetime: (self.random.double() * 10.) as u32 + 30,
+                        scale,
+                        tint: [shade * 0.9, shade * 0.9, shade],
+                        sprite: (self.random.double() * 26. + 1. + 224.) as u32,
+                    });
+                }
+            }
         }
     }
     pub fn advance_rain(
@@ -1413,12 +1670,40 @@ impl Ambient {
                     | Kind::Explode
                     | Kind::Bubble
                     | Kind::Splash
+                    | Kind::Spell
+                    | Kind::Letter
                     | Kind::Rain => 1.,
                     Kind::Portal => 1. - (1. - progress) * (1. - progress),
                     Kind::Lava => 1. - progress * progress,
                     _ => (progress * 32.).clamp(0., 1.),
                 };
             let position = p.previous.lerp(p.position, f64::from(partial));
+            if p.kind == Kind::Burst {
+                let picture = (age * 15. / p.lifetime as f32) as u32;
+                if picture <= 15 {
+                    let start = mesh.vertices.len();
+                    crate::object_mesh::sprite(
+                        &mut mesh,
+                        (position - origin).as_vec3(),
+                        forward,
+                        4. * p.scale,
+                        -0.5,
+                        [
+                            (picture % 4) as f32 / 4.,
+                            (picture / 4) as f32 / 4.,
+                            0.24975,
+                            0.24975,
+                        ],
+                        crate::entity_mesh::BARE,
+                        crate::assets::Skin::Explosion as u32 | crate::entity_mesh::CLEAR,
+                        1.,
+                    );
+                    for v in &mut mesh.vertices[start..] {
+                        v.tint = p.tint;
+                    }
+                }
+                continue;
+            }
             if matches!(p.kind, Kind::Debris | Kind::Poof) {
                 let light =
                     terrain.brightness((p.position + DVec3::Y * 0.032).floor().as_ivec3(), 0);
@@ -1466,6 +1751,7 @@ impl Ambient {
             let light = match p.kind {
                 Kind::Flame => light * progress + (1. - progress),
                 Kind::Portal => light * (1. - progress.powi(4)) + progress.powi(4),
+                Kind::Letter => light * (1. - progress.powi(4)) + progress.powi(4),
                 Kind::Lava => 1.,
                 _ => light,
             };
@@ -1478,6 +1764,9 @@ impl Ambient {
                     .checked_div(p.lifetime)
                     .unwrap_or(8)
                     .min(7)
+            } else if p.kind == Kind::Spell {
+                // EntitySpellParticleFX.onUpdate: from the largest speck to the smallest.
+                p.sprite + 7 - (p.age * 8).checked_div(p.lifetime).unwrap_or(7).min(7)
             } else {
                 p.sprite
             };
@@ -1511,7 +1800,7 @@ impl Ambient {
                 p.tint,
                 match p.kind {
                     Kind::Flame => 1. - progress,
-                    Kind::Portal => progress.powi(4),
+                    Kind::Portal | Kind::Letter => progress.powi(4),
                     Kind::Lava => 1.,
                     _ => 0.,
                 },

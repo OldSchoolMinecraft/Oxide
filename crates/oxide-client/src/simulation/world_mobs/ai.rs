@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// ItemFood.getIsWolfsFavoriteMeat: what a tame wolf eats, and what that heals. Beta heals
+/// raw pork's 3 for either pork; Release 1.0's meats heal their own.
+fn wolf_meat(id: u16) -> Option<i32> {
+    if matches!(id, 319 | 320) {
+        return Some(3);
+    }
+    (crate::late::known().then(|| crate::late::food(id)).flatten())
+        .filter(|food| food.meat)
+        .map(|food| food.heal)
+}
+
 impl Entity {
     /// The rest of EntityWolf.updatePlayerActionState: a tame wolf heads for its owner more
     /// than 5 blocks away (or appears beside one beyond 12 it can't reach), or sits when its
@@ -86,7 +97,7 @@ impl Entity {
             l.interested = if l.flags & 4 == 0 {
                 held == Some(352)
             } else {
-                matches!(held, Some(319 | 320))
+                held.is_some_and(|id| wolf_meat(id).is_some())
             };
         }
         if l.wet && !l.shaking && l.path.is_none() && grounded {
@@ -180,12 +191,13 @@ impl Entity {
             }
             return (true, less(stack));
         }
-        if let Some(stack) = held.filter(|s| matches!(s.id, 319 | 320))
+        if let Some(stack) = held
+            && let Some(heal) = wolf_meat(stack.id)
             && l.health < 20
         {
-            // EntityLiving.heal by raw pork's 3.
+            // EntityLiving.heal.
             if l.health > 0 {
-                l.health = (l.health + 3).min(20);
+                l.health = (l.health + heal).min(20);
                 l.hearts = 10;
             }
             return (true, less(stack));
@@ -220,13 +232,16 @@ impl Entity {
             Some("mob.wolf.bark")
         };
         if let Some(sound) = sound {
-            let pitch = (l.rand.float() - l.rand.float()) * 0.2 + 1.;
+            let pitch = (l.rand.float() - l.rand.float()) * 0.2 + l.voice();
             say(world, sound, species.volume(), pitch, position);
         }
     }
 
     /// Entity.getEntityBrightness: the light two thirds of the way up the mob.
     pub(super) fn brightness(&self, world: &mut impl Surroundings) -> f32 {
+        if self.living().expect("a mob").species.glows() {
+            return 1.;
+        }
         let y = self.position.y + f64::from(self.size().1) * 0.66;
         let p = IVec3::new(
             self.position.x.floor() as i32,
@@ -267,8 +282,12 @@ impl Entity {
 
     /// EntityMob.findPlayerToAttack: the player within 16 blocks in sight; EntitySpider's in the
     /// dark, seen or not. Animals look for nobody.
-    fn find_target(&self, world: &mut impl Surroundings) -> Option<Target> {
+    fn find_target(&mut self, world: &mut impl Surroundings) -> Option<Target> {
         let species = self.living().expect("a mob").species;
+        if matches!(species, Species::Enderman | Species::Silverfish) {
+            return self.late_target(world);
+        }
+        let spider = matches!(species, Species::Spider | Species::CaveSpider);
         // EntityWolf.findPlayerToAttack: an angry wolf, the player within 16, seen or not.
         if species == Species::Wolf {
             let l = self.living().expect("a mob");
@@ -277,20 +296,20 @@ impl Entity {
             return (l.flags & 2 != 0 && near).then_some(Target::Player);
         }
         if !species.monster() {
-            return None;
+            return self.find_company(world);
         }
         // EntityPigZombie.findPlayerToAttack: only once angered.
         if species == Species::PigZombie && self.living().expect("a mob").anger == 0 {
             return None;
         }
-        if species == Species::Spider && self.brightness(world) >= 0.5 {
+        if spider && self.brightness(world) >= 0.5 {
             return None;
         }
         let player = world.prey()?;
         if (player - self.position).length_squared() >= 256. {
             return None;
         }
-        if species == Species::Spider {
+        if spider {
             return Some(Target::Player);
         }
         let body = world.body(Target::Player)?;
@@ -322,16 +341,21 @@ impl Entity {
         let species = self.living().expect("a mob").species;
         match species {
             // EntitySpider: in the light it may lose interest; it leaps from 2 to 6 blocks.
-            Species::Spider => {
+            Species::Spider | Species::CaveSpider => {
                 if self.brightness(world) > 0.5 && self.living_mut().rand.int(100) == 0 {
                     self.living_mut().target = None;
                 } else if distance > 2. && distance < 6. && self.living_mut().rand.int(10) == 0 {
                     if self.motion.grounded {
                         self.leap(body);
                     }
+                } else if species == Species::CaveSpider {
+                    self.late_attack(target, body, distance, world);
                 } else {
                     self.melee(target, body, distance, world);
                 }
+            }
+            Species::Silverfish | Species::SnowGolem => {
+                self.late_attack(target, body, distance, world);
             }
             // EntitySkeleton: an arrow every 30 ticks within 10 blocks, facing the target.
             Species::Skeleton => {
@@ -387,11 +411,22 @@ impl Entity {
                             who: Some(Target::Entity(l.id)),
                         };
                         let bite = if l.flags & 4 != 0 { 4 } else { 2 };
+                        // What a tame wolf kills counts as its owner's (Release 1.0).
+                        if bite == 4
+                            && let Target::Entity(bitten) = target
+                            && let Some(bitten) = world.mob_mut(bitten)
+                        {
+                            bitten.living_mut().hit_by_player = 60;
+                        }
                         world.hit(target, Some(by), bite, false);
                     }
                 }
             }
-            _ if species.monster() => self.melee(target, body, distance, world),
+            Species::Blaze => self.blaze_attack(target, body, distance, world),
+            _ if species.breeds() => self.keep_company(target, body, distance, world),
+            _ if species.monster() => {
+                self.melee(target, body, distance, world);
+            }
             _ => {}
         }
     }
@@ -409,7 +444,14 @@ impl Entity {
     }
 
     /// EntityMob.attackEntity: a hit every 20 ticks when within 2 blocks and level with it.
-    fn melee(&mut self, target: Target, body: &Body, distance: f32, world: &mut impl Surroundings) {
+    /// Whether it hurt.
+    pub(super) fn melee(
+        &mut self,
+        target: Target,
+        body: &Body,
+        distance: f32,
+        world: &mut impl Surroundings,
+    ) -> bool {
         let (bb, position) = (self.mob_bounds(), self.position);
         let l = self.living_mut();
         if l.attack_time <= 0
@@ -422,9 +464,10 @@ impl Entity {
                 at: position,
                 who: Some(Target::Entity(l.id)),
             };
-            let strength = l.species.strength();
-            world.hit(target, Some(by), strength, true);
+            let strength = (l.species.strength() + l.effects.striking()).max(0);
+            return world.hit(target, Some(by), strength, true);
         }
+        false
     }
 
     /// EntitySkeleton.attackEntity's arrow: from above its head, aimed at the eyes with a lift
@@ -477,7 +520,7 @@ impl Entity {
     /// looking about.
     pub(super) fn think(&mut self, world: &mut impl Surroundings) {
         match self.living().expect("a mob").species {
-            Species::Slime => return self.hop(world),
+            Species::Slime | Species::MagmaCube => return self.hop(world),
             Species::Squid => return self.steer(world),
             Species::Ghast => return self.ghast_think(world),
             _ => {}
@@ -485,6 +528,9 @@ impl Entity {
         self.creature_think(world);
         if self.living().expect("a mob").species == Species::Wolf {
             self.wolf_think(world);
+        }
+        if self.living().expect("a mob").species == Species::Silverfish {
+            self.silverfish_think(world);
         }
     }
 
@@ -675,6 +721,7 @@ impl Entity {
         let (width, _) = self.size();
         // isMovementCeased: a wolf sitting or shaking.
         let l = self.living_mut();
+        l.growth.flee = (l.growth.flee - 1).max(0);
         l.has_attacked = l.species == Species::Wolf && (l.flags & 1 != 0 || l.shaking);
         match self.living().expect("a mob").target {
             None => {
@@ -705,8 +752,15 @@ impl Entity {
         let l = self.living_mut();
         let keep = l.has_attacked || l.target.is_none() || l.path.is_some() && l.rand.int(20) != 0;
         if keep {
-            let wander =
-                !l.has_attacked && (l.path.is_none() && l.rand.int(80) == 0 || l.rand.int(80) == 0);
+            // Release 1.0's strolls are rarer, and an old mob takes none. A hurt animal that
+            // runs (`mobs.animals_flee`) strolls at once.
+            let late = l.species.late();
+            let (still, going) = if late { (180, 120) } else { (80, 80) };
+            let wander = !l.has_attacked
+                && (l.path.is_none() && l.rand.int(still) == 0
+                    || l.growth.flee > 0
+                    || l.rand.int(going) == 0)
+                && (!late || l.age < 100);
             if wander {
                 self.wander(world);
             }
@@ -745,7 +799,7 @@ impl Entity {
                 l.forward = if l.species == Species::PigZombie && l.fast {
                     0.95
                 } else {
-                    l.species.speed()
+                    l.walk_speed()
                 };
                 let turn = wrap(towards - self.yaw).clamp(-30., 30.);
                 self.yaw += turn;
@@ -783,7 +837,7 @@ impl Entity {
 
     /// EntityCreature.func_31026_E: the best of ten spots within 6 across and 3 up or down,
     /// by EntityAnimal.getBlockPathWeight, and a path there.
-    fn wander(&mut self, world: &mut impl Surroundings) {
+    pub(super) fn wander(&mut self, world: &mut impl Surroundings) {
         let species = self.living().expect("a mob").species;
         let mut best = None;
         let mut weight = -99999_f32;

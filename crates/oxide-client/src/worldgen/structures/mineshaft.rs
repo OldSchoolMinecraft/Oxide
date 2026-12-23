@@ -23,6 +23,12 @@ pub const MINESHAFT_LOOT: [StructurePieceTreasure; 11] = [
     StructurePieceTreasure::new(361, 0, 2, 4, 10),
 ];
 
+/// `StructureMineshaftPieces.lootArray` of Beta 1.8.1: the same without the pumpkin seeds.
+const ADVENTURE_LOOT: [StructurePieceTreasure; 10] = {
+    let all = MINESHAFT_LOOT;
+    [all[0], all[1], all[2], all[3], all[4], all[5], all[6], all[7], all[8], all[9]]
+};
+
 /// `ComponentMineshaftRoom`: the dirt-floored start room.
 #[derive(Clone, Debug)]
 pub struct MineshaftRoom {
@@ -43,6 +49,8 @@ pub struct MineshaftCorridor {
     pub spawner_placed: bool,
     /// `field_35067_d`: the number of five-block sections.
     pub section_count: i32,
+    /// The chests may hold pumpkin seeds, which Beta 1.8.1's have not in their list.
+    pub pumpkin_seeds: bool,
 }
 
 /// `ComponentMineshaftCross`: a crossing, one or two floors high. Its `coord_base_mode` stays -1.
@@ -176,6 +184,7 @@ impl MineshaftCorridor {
             has_spiders,
             spawner_placed: false,
             section_count,
+            pumpkin_seeds: true,
         }
     }
 
@@ -235,6 +244,7 @@ impl MineshaftCorridor {
             return false;
         }
         let end = self.section_count * 5 - 1;
+        let loot: &[StructurePieceTreasure] = if self.pumpkin_seeds { &MINESHAFT_LOOT } else { &ADVENTURE_LOOT };
         self.base.fill_with_blocks(world, clip, 0, 0, 0, 2, 1, end, 0, 0, false);
         self.base.randomly_fill_with_blocks(world, clip, rand, 0.8, 0, 2, 0, 2, 2, end, 0, 0, false);
         if self.has_spiders {
@@ -262,11 +272,11 @@ impl MineshaftCorridor {
             self.base.randomly_place_block(world, clip, rand, 0.05, 1, 2, z + 1, block::TORCH, 0);
             if rand.next_int(100) == 0 {
                 let count = 3 + rand.next_int(4);
-                self.base.create_treasure_chest_at_current_position(world, clip, rand, 2, 0, z - 1, &MINESHAFT_LOOT, count);
+                self.base.create_treasure_chest_at_current_position(world, clip, rand, 2, 0, z - 1, loot, count);
             }
             if rand.next_int(100) == 0 {
                 let count = 3 + rand.next_int(4);
-                self.base.create_treasure_chest_at_current_position(world, clip, rand, 0, 0, z + 1, &MINESHAFT_LOOT, count);
+                self.base.create_treasure_chest_at_current_position(world, clip, rand, 0, 0, z + 1, loot, count);
             }
             if self.has_spiders && !self.spawner_placed {
                 let wy = self.base.get_y_with_offset(0);
@@ -459,12 +469,21 @@ fn get_random_component(
     }
 }
 
+/// What every piece asks of the start: the least corner of its room, and how many pieces deep the shaft may go
+/// (8, and 10 in Beta 1.8.1).
+#[derive(Clone, Copy)]
+struct Start {
+    x: i32,
+    z: i32,
+    deepest: i32,
+}
+
 /// `StructureMineshaftPieces.getNextComponent`/`getNextMineShaftComponent`: adds a piece at `(x, y, z)` going
 /// `direction` and lays out what follows it, unless 8 pieces deep or more than 80 blocks from the start room's
 /// corner `start`. Returns the index of the new piece in `list`.
 #[allow(clippy::too_many_arguments)]
 fn get_next_component(
-    start: (i32, i32),
+    start: Start,
     list: &mut Vec<MineshaftPiece>,
     rand: &mut JavaRandom,
     x: i32,
@@ -473,10 +492,10 @@ fn get_next_component(
     direction: i32,
     component_type: i32,
 ) -> Option<usize> {
-    if component_type > 8 {
+    if component_type > start.deepest {
         return None;
     }
-    if (x - start.0).abs() <= 80 && (z - start.1).abs() <= 80 {
+    if (x - start.x).abs() <= 80 && (z - start.z).abs() <= 80 {
         let piece = get_random_component(list, rand, x, y, z, direction, component_type + 1)?;
         list.push(piece);
         let index = list.len() - 1;
@@ -488,7 +507,7 @@ fn get_next_component(
 }
 
 /// `ComponentMineshaft*.buildComponent` of the piece at `index`: lays out the pieces attached to it.
-fn build_component(start: (i32, i32), list: &mut Vec<MineshaftPiece>, index: usize, rand: &mut JavaRandom) {
+fn build_component(start: Start, list: &mut Vec<MineshaftPiece>, index: usize, rand: &mut JavaRandom) {
     let bb = list[index].base().bounding_box;
     let depth = list[index].base().component_type;
     let mode = list[index].base().coord_base_mode;
@@ -614,7 +633,7 @@ fn build_component(start: (i32, i32), list: &mut Vec<MineshaftPiece>, index: usi
                 }
                 _ => {}
             }
-            if depth < 8 {
+            if depth < start.deepest {
                 if mode != 2 && mode != 0 {
                     let mut x = bb.min_x + 3;
                     while x + 3 <= bb.max_x {
@@ -702,8 +721,12 @@ fn build_component(start: (i32, i32), list: &mut Vec<MineshaftPiece>, index: usi
 /// The layout half of `StructureMineshaftStart(World, Random, int, int)`: the start room at the chunk's
 /// corner +2 and everything grown from it, in creation order, still at the layout height (room floor y 50).
 pub fn layout_mineshaft(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> Vec<MineshaftPiece> {
+    layout_to(8, rand, chunk_x, chunk_z)
+}
+
+fn layout_to(deepest: i32, rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> Vec<MineshaftPiece> {
     let room = MineshaftRoom::new(0, rand, (chunk_x << 4) + 2, (chunk_z << 4) + 2);
-    let start = (room.base.bounding_box.min_x, room.base.bounding_box.min_z);
+    let start = Start { x: room.base.bounding_box.min_x, z: room.base.bounding_box.min_z, deepest };
     let mut list = vec![MineshaftPiece::Room(room)];
     build_component(start, &mut list, 0, rand);
     list
@@ -717,7 +740,10 @@ pub fn mineshaft_start(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32) -> Str
 
 /// `mineshaft_start` in a world of this sea level (Java's is 63).
 pub fn mineshaft_start_under(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32, sea_level: i32) -> StructureStart {
-    let pieces = layout_mineshaft(rand, chunk_x, chunk_z);
+    raise(layout_mineshaft(rand, chunk_x, chunk_z), rand, sea_level)
+}
+
+fn raise(pieces: Vec<MineshaftPiece>, rand: &mut JavaRandom, sea_level: i32) -> StructureStart {
     let components = pieces.into_iter().map(|piece| Box::new(piece) as Box<dyn StructureComponent>).collect();
     let mut start = StructureStart::new(components);
     start.mark_available_height(rand, sea_level, 10);
@@ -729,11 +755,13 @@ pub fn mineshaft_start_under(rand: &mut JavaRandom, chunk_x: i32, chunk_z: i32, 
 pub struct MineshaftKind {
     /// The world's sea level: 63 in Java.
     pub sea_level: i32,
+    /// Beta 1.8.1's: 1 chunk in 80, 10 pieces deep, and no pumpkin seeds in the chests.
+    pub adventure: bool,
 }
 
 impl Default for MineshaftKind {
     fn default() -> Self {
-        Self { sea_level: super::framework::WORLD_SEA_LEVEL }
+        Self { sea_level: super::framework::WORLD_SEA_LEVEL, adventure: false }
     }
 }
 
@@ -746,7 +774,8 @@ impl StructureKind for MineshaftKind {
         chunk_x: i32,
         chunk_z: i32,
     ) -> bool {
-        rand.next_int(100) == 0 && rand.next_int(80) < chunk_x.wrapping_abs().max(chunk_z.wrapping_abs())
+        rand.next_int(if self.adventure { 80 } else { 100 }) == 0
+            && rand.next_int(80) < chunk_x.wrapping_abs().max(chunk_z.wrapping_abs())
     }
     /// `MapGenMineshaft.getStructureStart`.
     fn get_structure_start(
@@ -756,6 +785,15 @@ impl StructureKind for MineshaftKind {
         chunk_x: i32,
         chunk_z: i32,
     ) -> StructureStart {
+        if self.adventure {
+            let mut pieces = layout_to(10, rand, chunk_x, chunk_z);
+            for piece in &mut pieces {
+                if let MineshaftPiece::Corridor(corridor) = piece {
+                    corridor.pumpkin_seeds = false;
+                }
+            }
+            return raise(pieces, rand, self.sea_level);
+        }
         mineshaft_start_under(rand, chunk_x, chunk_z, self.sea_level)
     }
 }

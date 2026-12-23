@@ -2073,6 +2073,7 @@ fn a_mod_finds_the_items_another_adds() {
             id: 4000,
             count: 1,
             damage: 1,
+            enchants: Default::default(),
         })
     );
     step(&mut host, &in_world(), 0.05);

@@ -17,7 +17,10 @@ pub mod table;
 pub mod terrain;
 pub mod trees;
 
-use crate::{generation::Biome, rules::WorldGen};
+use crate::{
+    generation::Biome,
+    rules::{TerrainKind, WorldGen},
+};
 use layers::Layers;
 use std::sync::{Arc, Mutex};
 use terrain::Terrain;
@@ -72,10 +75,14 @@ impl Land {
     /// The land of the world with `seed`, whose sea stands at the rules' level (World
     /// field_35470_e: 63).
     pub fn new(seed: i64, rules: &WorldGen) -> Self {
+        let mut terrain = Terrain::with(seed, 128, rules.sea_level);
+        if rules.generator == TerrainKind::Adventure {
+            terrain.ocean_height = 0.5;
+        }
         Self {
             seed,
-            layers: Layers::new(seed),
-            terrain: Terrain::with(seed, 128, rules.sea_level),
+            layers: Layers::of(rules.generator, seed),
+            terrain,
             columns: (0..KEPT * KEPT).map(|_| Mutex::new(None)).collect(),
             regions: (0..REGIONS * REGIONS).map(|_| Mutex::new(None)).collect(),
         }
@@ -154,7 +161,7 @@ impl Land {
     /// biomes' surfaces, then MapGenCaves and MapGenRavine where the rules have them. The
     /// structures of provideChunk only note where they start; they are built by populate.
     ///
-    /// Blocks Oxide lacks (mycelium) come out as what `substitute` gives for them, after the
+    /// Blocks the world lacks (mycelium) come out as what `substitute` gives for them, after the
     /// carvers have read the real ids.
     pub fn blocks(&self, rules: &WorldGen, cx: i32, cz: i32) -> Vec<u8> {
         let quarter = self.layers.biomes_quarter(
@@ -198,8 +205,8 @@ impl Land {
             );
         }
         for id in &mut blocks {
-            // Beta 1.7.3's blocks end at 96; what is above is a mod's, or not Oxide's yet.
-            if *id > 96 {
+            // Mycelium, in a world that has it not.
+            if *id > 96 && !rules.mycelium() {
                 *id = crate::worldgen::substitute::block(*id, 0).0;
             }
         }

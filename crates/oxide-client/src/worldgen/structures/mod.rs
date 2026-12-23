@@ -34,8 +34,11 @@ use crate::{
     block_update::{self, ChunkKey, Level, key, opaque},
     generation::{Biome, Generator},
     nbt::Tag,
-    rules::TerrainKind,
-    worldgen::{layered::layers::Layers, substitute},
+    rules::{TerrainKind, WorldGen},
+    worldgen::{
+        layered::layers::Layers,
+        substitute::{self, Swap},
+    },
 };
 use framework::{
     CHEST_SLOTS, ItemStack, MapGenStructure, StructureBoundingBox, StructureKind, TileSink, World,
@@ -65,6 +68,32 @@ struct State {
     asked: HashSet<ChunkKey>,
 }
 
+/// Whose structures a world has, where the versions differ: where they start, how strongholds and
+/// mineshafts are laid out, and in what order populate builds the kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edition {
+    /// Beta 1.8.1's: the `adventure` terrain.
+    Adventure,
+    /// Beta 1.9 pre6's, which every world had whose structures are of Beta 1.7.3's blocks. They
+    /// keep them, as what they have built follows from it.
+    Pre6,
+    /// Release 1.0's, for the worlds that build of its own blocks: strongholds in cold biomes too
+    /// and never without a portal room, and built after the villages and not before all else.
+    Release,
+}
+
+impl Edition {
+    pub(crate) fn of(rules: &WorldGen) -> Self {
+        if rules.generator == TerrainKind::Adventure {
+            Self::Adventure
+        } else if rules.own_blocks {
+            Self::Release
+        } else {
+            Self::Pre6
+        }
+    }
+}
+
 /// BiomeGenBase.plains and desert: MapGenVillage.villageSpawnBiomes.
 const VILLAGE_BIOMES: [u8; 2] = [1, 2];
 
@@ -79,8 +108,10 @@ enum Biomes {
 impl Biomes {
     fn of(generator: &Generator) -> Self {
         match generator.rules.generator {
-            TerrainKind::Climate => Self::Climate(Climate::new(generator.seed)),
-            TerrainKind::Layered => Self::Layered(Layers::new(generator.seed)),
+            TerrainKind::Climate | TerrainKind::Alpha => {
+                Self::Climate(Climate::new(generator.seed))
+            }
+            kind => Self::Layered(Layers::of(kind, generator.seed)),
         }
     }
 
@@ -149,6 +180,9 @@ impl State {
         // Java's 63 is the level its sea is filled to: the rules' own here.
         let sea_level = generator.rules.sea_level;
         strongholds.sea_level = sea_level;
+        let edition = Edition::of(&generator.rules);
+        strongholds.edition = edition;
+        strongholds.portal = generator.rules.end;
         if generator.rules.strongholds && generator.hell.is_none() {
             // Java places the three the first time a chunk is asked about, with the random
             // numbers that chunk was to have, which it then goes without. They are placed
@@ -156,7 +190,10 @@ impl State {
             strongholds.locate(generator.seed, &mut JavaRandom::new(0));
         }
         Self {
-            mineshafts: MapGenStructure::new(mineshaft::MineshaftKind { sea_level }),
+            mineshafts: MapGenStructure::new(mineshaft::MineshaftKind {
+                sea_level,
+                adventure: edition == Edition::Adventure,
+            }),
             villages: MapGenStructure::new(villages),
             strongholds: MapGenStructure::new(strongholds),
             fortresses: MapGenStructure::new(fortress::NetherBridgeKind),
@@ -221,7 +258,8 @@ fn build<K: StructureKind>(
 }
 
 /// The structures' part of Beta 1.9 pre6's ChunkProviderGenerate.populate, with the random
-/// numbers of the chunk: strongholds, mineshafts, then villages, each if the rules have it.
+/// numbers of the chunk: strongholds, mineshafts, then villages, each if the rules have it, or in
+/// Release 1.0's order: mineshafts, villages, strongholds.
 /// Whether a village reaches the chunk, where populate then makes no lakes.
 pub fn populate(
     level: &mut impl Level,
@@ -247,26 +285,50 @@ pub fn populate(
             state.strongholds.generate(seed, x, z);
         }
     });
-    let mut blocks = LevelBlocks::new(level, seed, generator.rules.sea_level, chunk);
-    let mut tiles = Tiles::default();
+    let release = Edition::of(rules) == Edition::Release;
+    let late = level.rules().mobs.late;
+    let mut blocks = LevelBlocks::new(level, seed, rules, chunk);
+    let mut tiles = Tiles {
+        late,
+        ..Tiles::new(rules)
+    };
     let mut world = World::new(&mut blocks, &mut tiles);
-    if rules.strongholds {
+    if rules.strongholds && !release {
         build(&mut state.strongholds, &mut world, random, chunk);
     }
     if rules.mineshafts {
         build(&mut state.mineshafts, &mut world, random, chunk);
     }
     let village = rules.villages && build(&mut state.villages, &mut world, random, chunk);
-    // The villagers the houses ask for: Oxide has none.
-    state
-        .villages
-        .kind
-        .villagers
-        .lock()
-        .expect("villagers")
-        .clear();
+    if rules.strongholds && release {
+        build(&mut state.strongholds, &mut world, random, chunk);
+    }
+    // The villagers the houses ask for, taken whether the world has any or not.
+    let villagers = std::mem::take(&mut *state.villages.kind.villagers.lock().expect("villagers"));
     tiles.place(&mut blocks);
+    if late.villager {
+        settle(blocks.w.get_mut().level, seed, &villagers);
+    }
     village
+}
+
+/// ComponentVillage.func_40044_a's villagers join the world. Each one's own random is seeded
+/// by the world and where it stands: nothing is drawn for it from what makes the land.
+fn settle(level: &mut impl Level, seed: i64, villagers: &[village::VillagerSpawn]) {
+    for villager in villagers {
+        let mixed = i64::from(villager.x)
+            .wrapping_mul(341_873_128_712)
+            .wrapping_add(i64::from(villager.z).wrapping_mul(132_897_987_541))
+            .wrapping_add(i64::from(villager.y));
+        let own = JavaRandom::new(mixed ^ seed).long() as u64;
+        let at = glam::DVec3::new(
+            f64::from(villager.x) + 0.5,
+            f64::from(villager.y),
+            f64::from(villager.z) + 0.5,
+        );
+        let profession = villager.profession.clamp(0, 255) as u8;
+        level.spawn_animal(crate::world_mobs::Species::Villager, at, 0., own, profession);
+    }
 }
 
 /// The fortresses' part of ChunkProviderHell.populate, which comes before the rest of it.
@@ -279,8 +341,12 @@ pub fn populate_nether(level: &mut impl Level, generator: &Generator, chunk: Chu
     let mut found = generator.structures.0.lock().expect("structures");
     let state = found.get_or_insert_with(|| State::new(generator));
     state.ask(chunk, |state, (x, z)| state.fortresses.generate(seed, x, z));
-    let mut blocks = LevelBlocks::new(level, seed, generator.rules.sea_level, chunk);
-    let mut tiles = Tiles::default();
+    let late = level.rules().mobs.late;
+    let mut blocks = LevelBlocks::new(level, seed, &generator.rules, chunk);
+    let mut tiles = Tiles {
+        late,
+        ..Tiles::new(&generator.rules)
+    };
     let mut world = World::new(&mut blocks, &mut tiles);
     build(
         &mut state.fortresses,
@@ -289,6 +355,34 @@ pub fn populate_nether(level: &mut impl Level, generator: &Generator, chunk: Chu
         chunk,
     );
     tiles.place(&mut blocks);
+}
+
+/// World.func_40477_b("Stronghold"): the middle of the nearest stronghold, as an eye of ender
+/// looks for it. `None` in a world without them, and out of the Overworld.
+pub(crate) fn nearest_stronghold(generator: &Generator, at: IVec3) -> Option<IVec3> {
+    let overworld =
+        generator.hell.is_none() && generator.islands.is_none() && generator.end.is_none();
+    if !generator.rules.strongholds || !overworld {
+        return None;
+    }
+    let mut found = generator.structures.0.lock().expect("structures");
+    let state = found.get_or_insert_with(|| State::new(generator));
+    (state.strongholds)
+        .find_nearest(generator.seed, at.x, at.y, at.z)
+        .map(IVec3::from)
+}
+
+/// MapGenStructure.func_40483_a of the fortresses: whether the block is inside one of their
+/// pieces, where Release 1.0's Nether has other monsters spawn.
+pub(crate) fn in_fortress(generator: &Generator, p: IVec3) -> bool {
+    if !generator.rules.nether_fortresses || generator.hell.is_none() {
+        return false;
+    }
+    let seed = generator.seed;
+    let mut found = generator.structures.0.lock().expect("structures");
+    let state = found.get_or_insert_with(|| State::new(generator));
+    state.ask(key(p), |state, (x, z)| state.fortresses.generate(seed, x, z));
+    state.fortresses.is_inside_structure(p.x, p.y, p.z)
 }
 
 /// The world as the structures write it: Oxide's, through the block rules that decoration
@@ -300,10 +394,11 @@ struct LevelBlocks<'a, L: Level> {
     w: RefCell<block_update::Blocks<'a, L>>,
     /// The rules' sea level, which a village's ground is no lower than.
     sea_level: i32,
+    swap: Swap,
 }
 
 impl<'a, L: Level> LevelBlocks<'a, L> {
-    fn new(level: &'a mut L, seed: i64, sea_level: i32, (cx, cz): ChunkKey) -> Self {
+    fn new(level: &'a mut L, seed: i64, rules: &WorldGen, (cx, cz): ChunkKey) -> Self {
         // World.rand stands in for itself as in the rest of decoration.
         let mixed = i64::from(cx)
             .wrapping_mul(341_873_128_712)
@@ -316,7 +411,8 @@ impl<'a, L: Level> LevelBlocks<'a, L> {
         w.fall_instantly = true;
         Self {
             w: RefCell::new(w),
-            sea_level,
+            sea_level: rules.sea_level,
+            swap: Swap::of(rules),
         }
     }
 }
@@ -329,6 +425,8 @@ impl<L: Level> framework::Blocks for LevelBlocks<'_, L> {
             return (block::AIR, 0);
         }
         match (w.id(p), w.meta(p)) {
+            // The structures' own blocks, as they are.
+            (id @ 97..=122, meta) if self.swap.block(id, meta).0 == id => (id, meta),
             // A mod's block, whose number Beta 1.9 pre6 has for a block of its own: stone if
             // it fills its place, or nothing.
             (97.., _) if opaque(w.id(p)) => (block::STONE, 0),
@@ -338,7 +436,7 @@ impl<L: Level> framework::Blocks for LevelBlocks<'_, L> {
     }
 
     fn set(&mut self, x: i32, y: i32, z: i32, id: u8, meta: u8) {
-        let (put, put_meta) = substitute::block(id, meta);
+        let (put, put_meta) = self.swap.block(id, meta);
         if id != block::AIR && (put, put_meta) == substitute::SKIP {
             return;
         }
@@ -393,10 +491,12 @@ impl<L: Level> framework::Blocks for LevelBlocks<'_, L> {
 
 /// The chests and spawners the pieces asked for, given their tile entities once the pieces
 /// are done: the last asked for at a place has it, if its block is still there.
-#[derive(Default)]
 struct Tiles {
+    swap: Swap,
     chests: Vec<(IVec3, Vec<Tag>)>,
     spawners: Vec<(IVec3, &'static str)>,
+    /// The mobs after Beta 1.7.3 the world has.
+    late: crate::rules::LateMobs,
 }
 
 impl TileSink for Tiles {
@@ -406,7 +506,7 @@ impl TileSink for Tiles {
             .enumerate()
             .filter_map(|(slot, stack)| {
                 let stack = (*stack)?;
-                let (id, damage) = substitute::item(stack.id, stack.damage)?;
+                let (id, damage) = self.swap.item(stack.id, stack.damage)?;
                 Some(Tag::Compound(vec![
                     ("Slot".into(), Tag::Byte(slot as i8)),
                     ("id".into(), Tag::Short(id)),
@@ -419,12 +519,26 @@ impl TileSink for Tiles {
     }
 
     fn spawner(&mut self, x: i32, y: i32, z: i32, mob: &str) {
-        self.spawners
-            .push((IVec3::new(x, y, z), substitute::spawner_mob(mob)));
+        // Of the mobs the world has, unless its structures are their own: then Java's names.
+        let named = match self.swap.own {
+            true => self.swap.spawner_mob(mob),
+            false if mob == "Blaze" && self.late.blaze => "Blaze",
+            false => substitute::spawner_mob_among(mob, &self.late),
+        };
+        self.spawners.push((IVec3::new(x, y, z), named));
     }
 }
 
 impl Tiles {
+    fn new(rules: &WorldGen) -> Self {
+        Self {
+            swap: Swap::of(rules),
+            chests: Vec::new(),
+            spawners: Vec::new(),
+            late: Default::default(),
+        }
+    }
+
     fn place<L: Level>(self, blocks: &mut LevelBlocks<L>) {
         let w = blocks.w.get_mut();
         for (p, items) in self.chests {

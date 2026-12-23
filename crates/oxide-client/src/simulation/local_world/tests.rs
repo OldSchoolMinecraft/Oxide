@@ -273,6 +273,7 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
         id: block::STONE.into(),
         count: 2,
         damage: 0,
+        enchants: Default::default(),
     });
     session.interact(Command::Use(Some(hit(&session, top - IVec3::Y))))?;
     assert_eq!(session.terrain.block(top), block::STONE);
@@ -354,6 +355,7 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
         id: block::COBBLESTONE.into(),
         count: 3,
         damage: 0,
+        enchants: Default::default(),
     };
     world.spawn_item(feet + DVec3::Y * 0.5, cobble, Some(DVec3::ZERO), 10);
     let item = *world.entities.keys().last().expect("joined");
@@ -415,6 +417,7 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
     }
     world.life.hearts = 0;
@@ -518,6 +521,7 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     furnace.items = [one(4), one(263), None];
@@ -552,6 +556,7 @@ fn items_used_on_blocks_and_air() -> Result<()> {
             id,
             count: 2,
             damage,
+            enchants: Default::default(),
         })
     };
     let hit = |w: &LocalWorld, pos: IVec3, face| BlockHit {
@@ -624,6 +629,7 @@ fn items_used_on_blocks_and_air() -> Result<()> {
         id: 325,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.use_item(&mut inventory);
     assert_eq!(inventory.slots[36].map(|s| s.id), Some(326));
@@ -660,6 +666,7 @@ fn lit_tnt_chain_reacts() -> Result<()> {
         id: 259,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     let hit = BlockHit {
         pos: t,
@@ -736,6 +743,7 @@ fn lever_fires_dispenser() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     world.tile(dispenser).expect("dispenser").items_mut()[4] = stack(262, 1);
@@ -844,6 +852,7 @@ fn pistons_push_pull_and_carry() -> Result<()> {
         id: 4,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     let rest = up.as_dvec3() + DVec3::new(0.5, 1.125, 0.5);
     let id = world
@@ -1136,11 +1145,13 @@ fn monsters_fight_and_leave_in_peaceful() -> Result<()> {
         id: 261,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     inventory.slots[20] = Some(ItemStack {
         id: 262,
         count: 2,
         damage: 0,
+        enchants: Default::default(),
     });
     world.use_item(&mut inventory);
     assert_eq!(inventory.slots[20].unwrap().count, 1);
@@ -1198,6 +1209,7 @@ fn snowballs_knock_and_eggs_break() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     inventory.slots[36] = stack(332, 2);
@@ -1280,6 +1292,7 @@ fn paintings_hang_and_fall() -> Result<()> {
             id: 321,
             count: stack,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     inventory.slots[36] = paintings(3);
@@ -1395,6 +1408,7 @@ fn boats_float_carry_and_break() -> Result<()> {
         id: 333,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.use_item(&mut inventory);
     assert_eq!(inventory.slots[36], None);
@@ -1454,6 +1468,7 @@ fn boats_float_carry_and_break() -> Result<()> {
         id: 280,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     let item = world
         .new_item(on_land + DVec3::Y * 2., stick, Some(DVec3::ZERO), 0)
@@ -1540,6 +1555,7 @@ fn carts_roll_and_ride_rails() -> Result<()> {
         id: 328,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     assert!(!world.use_on(hit(&world, rail(5, 11)), &mut slot));
     assert!(world.use_on(hit(&world, rail(5, 0)), &mut slot));
@@ -1611,6 +1627,7 @@ fn carts_roll_and_ride_rails() -> Result<()> {
         id: block::DIRT.into(),
         count: 40,
         damage: 0,
+        enchants: Default::default(),
     };
     inventory.window.as_mut().expect("opened").slots[4] = Some(dirt);
     world.store_window(&inventory);
@@ -1642,6 +1659,7 @@ fn carts_roll_and_ride_rails() -> Result<()> {
         id: 263,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.use_on_entity(furnace, &mut inventory);
     assert_eq!(inventory.slots[36], None);
@@ -1698,6 +1716,7 @@ fn fishing_rods_cast_and_catch() -> Result<()> {
         id: 346,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     let mut inventory = Inventory::default();
     inventory.slots[36] = rod;
@@ -2386,6 +2405,7 @@ fn wolves_tame_and_turn_hostile() -> Result<()> {
         id: 352,
         count: 64,
         damage: 0,
+        enchants: Default::default(),
     });
     while world.entities[&id].living().unwrap().flags & 4 == 0 {
         world.use_on_entity(id, &mut inventory);
@@ -2486,6 +2506,7 @@ fn animals_spawn_wander_and_drop() -> Result<()> {
         id: 276,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.falling = true;
     world.attack_entity(id, &mut inventory);
@@ -2517,6 +2538,7 @@ fn animals_spawn_wander_and_drop() -> Result<()> {
         id: 359,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.use_on_entity(id, &mut inventory);
     assert!((2..=4).contains(&wool(&world)));
@@ -2525,6 +2547,7 @@ fn animals_spawn_wander_and_drop() -> Result<()> {
         id: 351,
         count: 1,
         damage: 4,
+        enchants: Default::default(),
     });
     world.use_on_entity(id, &mut inventory);
     assert_eq!(inventory.slots[36].map(|s| s.count), Some(1));
@@ -2545,6 +2568,7 @@ fn animals_spawn_wander_and_drop() -> Result<()> {
         id: 325,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.use_on_entity(id, &mut inventory);
     assert_eq!(inventory.slots[36].map(|s| s.id), Some(335));
@@ -2578,6 +2602,7 @@ fn nearby_drops_merge() -> Result<()> {
         id,
         count,
         damage: 0,
+        enchants: Default::default(),
     };
     let on = |dx: f64| floor.as_dvec3() + DVec3::new(0.5 + dx, 1.2, 0.5);
     // Three heaps of cobblestone close together, two shovels that can't stack, and dirt
@@ -2636,6 +2661,7 @@ fn spc_settings_change_world() -> Result<()> {
         id: block::STONE.into(),
         count: 10,
         damage: 0,
+        enchants: Default::default(),
     };
     let spawn = |world: &mut LocalWorld, species, offset: DVec3| {
         let before: std::collections::BTreeSet<i32> = world.entities.keys().copied().collect();
@@ -2754,6 +2780,7 @@ fn spc_settings_change_world() -> Result<()> {
         id: 310,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     world.cheats.keep_items = true;
     world.life.hearts = 0;
@@ -3028,6 +3055,7 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     // In Survival a hit hurts.
@@ -3210,6 +3238,7 @@ fn sand_placed_over_falling_sand_waits_for_it() -> Result<()> {
         id: block::SAND.into(),
         count: 64,
         damage: 0,
+        enchants: Default::default(),
     });
     let count = |w: &LocalWorld, wanted: fn(&Kind) -> bool| {
         w.entities.values().filter(|e| wanted(&e.kind)).count()
@@ -3475,6 +3504,7 @@ fn entities_wait_for_the_chunks_around_them() -> Result<()> {
         id: 4,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     let start = base.as_dvec3() + DVec3::new(0.5, 25., 0.5);
     let id = world
@@ -3528,6 +3558,7 @@ fn crowd_fight(tag: &str, ticks: usize, scan_everything: bool) -> Result<(Vec<St
             id: if i % 2 == 0 { 4 } else { 262 },
             count: 3,
             damage: 0,
+            enchants: Default::default(),
         };
         world.new_item(floor + offset + DVec3::new(9., 0.5, -9.), stack, None, 10);
         let seed = world.seed_entity();
@@ -4112,6 +4143,7 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         });
     };
     // A flower stands on turf, and comes away when the turf does.
@@ -4149,6 +4181,7 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
             id: tool,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
         world.entities.clear();
         world.mod_events.clear();
@@ -4269,6 +4302,7 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
             id: WAND,
             count: 3,
             damage: 0,
+            enchants: Default::default(),
         }),
         &mut inventory,
     );
@@ -4283,6 +4317,7 @@ fn a_mods_dimension_is_travelled_to_lived_in_and_fallen_out_of() -> Result<()> {
                 id: PICK,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         },
         &mut inventory,
@@ -4552,6 +4587,7 @@ fn a_lent_world_is_changed_at_once() -> Result<()> {
         id: 4,
         count: 12,
         damage: 0,
+        enchants: Default::default(),
     };
     mod_live::with(|w| -> Result<()> {
         // A chest takes a stack and gives it back.
@@ -4770,6 +4806,7 @@ fn a_mods_look_where_a_block_stands_is_kept_with_it() -> Result<()> {
         id: u16::from(PIPE),
         count: 2,
         damage: 0,
+        enchants: Default::default(),
     });
     let hit = BlockHit {
         pos: base,
@@ -4788,7 +4825,8 @@ fn a_mods_look_where_a_block_stands_is_kept_with_it() -> Result<()> {
             item: ItemStack {
                 id: u16::from(PIPE),
                 count: 2,
-                damage: 0
+                damage: 0,
+                enchants: Default::default(),
             },
             yaw: 90.,
             pitch: 30.,
@@ -4941,6 +4979,7 @@ fn a_mods_liquid_goes_in_its_own_bucket() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     inventory.slots[36] = bucket(325);
@@ -5083,6 +5122,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
                 id: u16::from(id),
                 count: 1,
                 damage: u16::from(meta),
+                enchants: Default::default(),
             },
             yaw: 0.,
             pitch: 0.,
@@ -5127,6 +5167,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
                 id: COAL,
                 count: 16,
                 damage: 0,
+                enchants: Default::default(),
             };
             inventory.slots[36] = Some(coal);
             used(world, at, coal);
@@ -5175,6 +5216,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
         id: BUCKET_OIL,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     inventory.slots[36] = Some(oil);
     used(&mut world, refinery, oil);
@@ -5213,6 +5255,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         };
         inventory.slots[36] = Some(stack);
         used(&mut world, gated, stack);
@@ -5229,6 +5272,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
         id: WATER_BUCKET,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     };
     inventory.slots[36] = Some(water);
     used(&mut world, flood, water);
@@ -5550,8 +5594,10 @@ fn spawning_is_as_it_was() -> Result<()> {
 /// Every block of the loaded chunks is one Beta 1.7.3 has: nothing of a later version's is
 /// written as itself. How many chunks there were.
 fn only_beta_blocks(world: &LocalWorld, what: &str) -> usize {
+    // Release 1.0's own go to 122, in a world whose land has them.
+    let last = if world.rules.worldgen.own_blocks { 122 } else { 96 };
     for (key, chunk) in &world.terrain.chunks {
-        if let Some(i) = chunk.block.iter().position(|&id| id > 96) {
+        if let Some(i) = chunk.block.iter().position(|&id| id > last) {
             panic!(
                 "{what}: block {} in chunk {key:?} at x {} y {} z {}",
                 chunk.block[i],
@@ -5619,6 +5665,7 @@ fn every_version_s_world_runs() -> Result<()> {
     use crate::rules::{RuleSet, Rules};
     for version in ["a1.2.6", "b1.7.3", "b1.8.1", "1.0"] {
         let rules = Rules::resolve(&RuleSet::of(version))?;
+        let _held = rules.late().map(crate::late::Opened::new);
         let dir = std::env::temp_dir().join(format!(
             "oxide-version-{version}-{}-{}",
             std::process::id(),
@@ -5664,8 +5711,7 @@ fn every_version_s_world_runs() -> Result<()> {
                 world.tick()?;
             }
             only_beta_blocks(&world, "fortress");
-            // Nether brick is Oxide's brick, which nothing else in the Nether is made of.
-            let built = blocks_within(&world, b, &[block::BRICK]);
+            let built = blocks_within(&world, b, &[crate::late::NETHER_BRICK]);
             println!("fortress at {b:?}: {built} bricks");
             assert!(built >= 500, "fortress at {b:?}: {built} bricks");
             // And back, as a portal would take the player.

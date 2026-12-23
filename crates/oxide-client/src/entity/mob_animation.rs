@@ -27,6 +27,8 @@ pub struct MobAnimation {
     shaking: bool,
     /// A dragon's past headings and heights, kept once it has ticked.
     dragon: Option<Box<DragonTrail>>,
+    /// What else Release 1.0's own dragon shows of itself.
+    dragon_look: Option<Box<DragonLook>>,
     /// EntityRabbit's jump: how far through it the rabbit was a tick ago and is now
     /// (field_175540_bm of field_175538_bq ticks), and whether it was in the air.
     previous_hop: f32,
@@ -56,6 +58,19 @@ pub struct DragonTrail {
     index: usize,
     previous_beat: f32,
     beat: f32,
+}
+
+/// EntityDragon as native singleplayer's world has it, beside its trail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragonLook {
+    /// The boxes of its parts, which are what is hit.
+    pub parts: [crate::geometry::BoundingBox; crate::world_end::PARTS],
+    pub health: i32,
+    /// Entity.ticksExisted, and the ticks of its death.
+    pub ticks: i32,
+    pub dying: i32,
+    /// The crystal that heals it: where it is, and its innerRotation.
+    pub crystal: Option<(DVec3, i32)>,
 }
 
 /// The most a pet dragon's remembered heading turns in a tick, in degrees. A pet turns to face
@@ -108,6 +123,29 @@ impl MobAnimation {
         let rate = 0.08 / (speed * 20. + 1.) * 2_f32.powf(delta.y as f32 * 8.);
         trail.previous_beat = trail.beat;
         trail.beat += rate;
+    }
+
+    /// Native singleplayer: the world's own dragon, once a tick. `remembered` is its heading
+    /// and height from this tick back.
+    pub fn mirror_dragon(
+        &mut self,
+        remembered: &[(f32, f64); 64],
+        (previous_beat, beat): (f32, f32),
+        look: DragonLook,
+    ) {
+        let ago = |i: usize| remembered[i.wrapping_neg() & 63];
+        self.dragon = Some(Box::new(DragonTrail {
+            yaw: std::array::from_fn(|i| ago(i).0),
+            height: std::array::from_fn(|i| ago(i).1),
+            index: 0,
+            previous_beat,
+            beat,
+        }));
+        self.dragon_look = Some(Box::new(look));
+    }
+
+    pub fn dragon_look(&self) -> Option<&DragonLook> {
+        self.dragon_look.as_deref()
     }
 
     pub fn dragon(&self) -> Option<&DragonTrail> {

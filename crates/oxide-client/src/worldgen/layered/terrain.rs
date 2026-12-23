@@ -48,6 +48,8 @@ pub(crate) struct Terrain {
     height_bits: u32,
     /// World.field_35470_e: the sea level (63). Water fills y < sea_level.
     sea_level: i32,
+    /// The ocean's maxHeight, which Beta 1.8.1 has at 0.5 and Release 1.0 at 0.4.
+    pub(crate) ocean_height: f32,
     /// field_35388_l: the 5x5 biome blending kernel.
     kernel: [f32; 25],
 }
@@ -85,6 +87,7 @@ impl Terrain {
             height,
             height_bits: height.trailing_zeros(),
             sea_level,
+            ocean_height: biome(0).max_height,
             kernel,
         }
     }
@@ -138,7 +141,7 @@ impl Terrain {
                         if near.min_height > centre.min_height {
                             weight /= 2.0_f32;
                         }
-                        max_height += near.max_height * weight;
+                        max_height += if near.id == 0 { self.ocean_height } else { near.max_height } * weight;
                         min_height += near.min_height * weight;
                         weight_sum += weight;
                     }

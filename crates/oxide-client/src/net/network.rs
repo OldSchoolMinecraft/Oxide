@@ -974,6 +974,15 @@ impl Session {
         }
         Ok(())
     }
+    /// Native singleplayer: the player has gone out of the End by the dragon's portal, and is
+    /// to go home (`go_home_from_the_end`).
+    pub fn left_the_end(&self) -> bool {
+        self.local.as_ref().is_some_and(|world| world.the_end.won)
+    }
+    pub fn go_home_from_the_end(&mut self) -> Result<()> {
+        self.with_world(|_, world| world.leave_the_end())
+            .unwrap_or(Ok(()))
+    }
     pub fn request_respawn(&mut self) -> Result<()> {
         if self.health <= 0 && self.local.is_some() {
             // GuiGameOver's Respawn: Minecraft.respawn.
@@ -1065,6 +1074,8 @@ impl Session {
                     self.inventory.slots[0] = None;
                 }
                 Some(w) if w.kind == 1 && !forced => thrown.extend(w.slots[1..10].iter().flatten()),
+                // ContainerEnchantment.onCraftGuiClosed: what is in the table, however it closes.
+                Some(w) if w.kind == crate::enchanting::WINDOW => thrown.extend(w.slots[0]),
                 _ => {}
             }
             self.with_world(|session, world| {
@@ -1184,7 +1195,7 @@ impl Session {
             Command::Dig { status: 0, hit } => {
                 self.send(protocol::alpha::digging(0, hit.pos, hit.face)?)?;
                 let held = self.inventory.held().map_or(0, |s| s.id);
-                if crate::interactions::strength(true, held, hit.state.0, false, true) >= 1. {
+                if crate::interactions::strength(true, held, hit.state.0, false, true, 0.) >= 1. {
                     self.send(protocol::alpha::digging(3, hit.pos, hit.face)?)?;
                 }
                 Ok(())
@@ -1360,6 +1371,8 @@ mod commands;
 mod hydra_status;
 pub use hydra_status::PlayerList;
 mod local;
+#[cfg(test)]
+pub(crate) use local::mirror_entities;
 mod poll;
 mod remote_emotes;
 mod remote_placement;

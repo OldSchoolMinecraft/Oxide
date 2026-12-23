@@ -40,6 +40,8 @@ pub struct Swing {
     active: bool,
     previous: f32,
     current: f32,
+    /// Ticks haste or mining fatigue adds to a swing (`Effects::swing`).
+    pub drag: i16,
 }
 impl Swing {
     #[cfg(test)]
@@ -56,16 +58,17 @@ impl Swing {
     }
     pub fn tick(&mut self) {
         self.previous = self.current;
+        let ticks = (SWING_TICKS + self.drag).max(1);
         if self.active {
             self.counter += 1;
-            if self.counter >= SWING_TICKS {
+            if self.counter >= ticks {
                 self.counter = 0;
                 self.active = false;
             }
         } else {
             self.counter = 0;
         }
-        self.current = f32::from(self.counter) / f32::from(SWING_TICKS);
+        self.current = f32::from(self.counter) / f32::from(ticks);
     }
     pub fn sample(&self, partial: f32) -> f32 {
         let mut difference = self.current - self.previous;

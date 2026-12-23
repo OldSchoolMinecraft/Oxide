@@ -26,7 +26,16 @@ pub fn rotates_in_first_person(id: u16) -> bool {
 pub fn in_3d(stack: ItemStack) -> bool {
     stack.id != 0 && crate::special_blocks::stack_in_3d(stack.id, stack.damage)
 }
+#[cfg(test)]
 pub fn hand_transform(stack: ItemStack, player: bool) -> Mat4 {
+    hand_transform_using(stack, player, crate::item_use::Held::default())
+}
+/// `hand_transform` of a body that may be using what it holds.
+pub fn hand_transform_using(
+    stack: ItemStack,
+    player: bool,
+    held: crate::item_use::Held,
+) -> Mat4 {
     let t = |x, y, z| Mat4::from_translation(Vec3::new(x, y, z));
     let s = |x, y, z| Mat4::from_scale(Vec3::new(x, y, z));
     let rx = |a: f32| Mat4::from_rotation_x(a.to_radians());
@@ -35,12 +44,15 @@ pub fn hand_transform(stack: ItemStack, player: bool) -> Mat4 {
     let grip = t(-1. / 16., 7. / 16., 1. / 16.);
     if in_3d(stack) {
         grip * t(0., 3. / 16., -5. / 16.) * rx(20.) * ry(45.) * s(0.375, -0.375, 0.375)
+    } else if let Some(bow) = held.bow(stack) {
+        grip * bow
     } else if flags(stack.id).0 {
         grip * if player && flags(stack.id).1 {
             rz(180.) * t(0., -2. / 16., 0.)
         } else {
             Mat4::IDENTITY
-        } * t(0., 3. / 16., 0.)
+        } * held.blocking()
+            * t(0., 3. / 16., 0.)
             * s(0.625, -0.625, 0.625)
             * rx(-100.)
             * ry(45.)
@@ -48,7 +60,17 @@ pub fn hand_transform(stack: ItemStack, player: bool) -> Mat4 {
         grip * t(0.25, 3. / 16., -3. / 16.) * s(0.375, 0.375, 0.375) * rz(60.) * rx(-90.) * rz(20.)
     }
 }
-pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f32) {
+pub fn append(mesh: &mut Mesh, stack: ItemStack, frame: Mat4, brightness: f32) {
+    append_drawn(mesh, stack, None, frame, brightness);
+}
+/// `append`, with another tile of the terrain atlas in the picture's place: a drawn bow's.
+pub fn append_drawn(
+    mesh: &mut Mesh,
+    stack: ItemStack,
+    drawn: Option<u32>,
+    mut frame: Mat4,
+    brightness: f32,
+) {
     // A lamp whose light a mod has coloured shines held or worn as it does placed.
     let brightness = crate::mesh::own_light(stack.id, brightness);
     if stack.id == 0
@@ -90,7 +112,10 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
         }
         return;
     }
-    let (tile, on_terrain) = crate::hud::item_picture(stack).unwrap_or((0, stack.id < 256));
+    let (tile, on_terrain) = drawn
+        .map(|tile| (tile, true))
+        .or_else(|| crate::hud::item_picture(stack))
+        .unwrap_or((0, stack.id < 256));
     let mode = if on_terrain { 16. } else { 17. };
     frame = frame
         * Mat4::from_translation(Vec3::new(0., -0.3, 0.))
@@ -98,7 +123,21 @@ pub fn append(mesh: &mut Mesh, stack: ItemStack, mut frame: Mat4, brightness: f3
         * Mat4::from_rotation_y(50_f32.to_radians())
         * Mat4::from_rotation_z(335_f32.to_radians())
         * Mat4::from_translation(Vec3::new(-15. / 16., -1. / 16., 0.));
+    let start = mesh.vertices.len();
     append_sprite(mesh, tile, mode, frame, brightness);
+    tint_item(mesh, start, stack.id);
+    crate::enchanting_table::glint(mesh, start, stack);
+}
+
+/// Lays the colour of a flat item that has one (a vine's, a lily pad's) on what was drawn of
+/// it since `start`.
+pub(crate) fn tint_item(mesh: &mut Mesh, start: usize, id: u16) {
+    let Some(tint) = crate::late_blocks::item_tint(id) else {
+        return;
+    };
+    for vertex in &mut mesh.vertices[start..] {
+        vertex.tint = std::array::from_fn(|i| vertex.tint[i] * tint[i]);
+    }
 }
 
 /// ItemRenderer.renderItemIn2D's sprite of `tile` where `frame` puts it: a unit square from

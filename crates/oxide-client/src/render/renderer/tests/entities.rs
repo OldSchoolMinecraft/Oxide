@@ -235,6 +235,7 @@ fn player_swings_render() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
     }
     for (name, perspective, is_local) in [
@@ -584,6 +585,7 @@ fn local_third_person_selected_items_render() -> Result<()> {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }));
             let mesh = crate::entity_mesh::build_world(&local, now, 0., None, origin);
             assert!(mesh.vertices.iter().any(|v| v.mode == 17. || v.mode == 0.));
@@ -758,6 +760,7 @@ fn remote_equipment_renders_and_clears() -> Result<()> {
                     id,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }),
             },
             now,
@@ -836,6 +839,7 @@ fn held_item_material_selector_is_flat() -> Result<()> {
                 id: 287,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }
@@ -1104,6 +1108,7 @@ fn model_orientation_review_captures() -> Result<()> {
                 id,
                 count: 1,
                 damage: 0,
+                enchants: Default::default(),
             }),
         );
     }
@@ -1115,6 +1120,7 @@ fn model_orientation_review_captures() -> Result<()> {
             id,
             count: 1,
             damage: 0,
+            enchants: Default::default(),
         });
     }
     let (ui, _) = hud.build(&inventory, (800, 600), &atlas.ui.glyph_widths, None);
@@ -1128,6 +1134,7 @@ fn model_orientation_review_captures() -> Result<()> {
         id: 58,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     for _ in 0..12 {
         hand.advance(0.05, Vec3::ZERO, false, inventory.held());
@@ -1338,6 +1345,7 @@ fn hydra_classic_appearance_render() -> Result<()> {
         id: 307,
         count: 1,
         damage: 0,
+        enchants: Default::default(),
     });
     let terrain = crate::terrain::Terrain::empty();
     let mut camera = Camera::new(&terrain);
@@ -1895,6 +1903,7 @@ fn emote_review_sheets() -> Result<()> {
                     id: 267,
                     count: 1,
                     damage: 0,
+                    enchants: Default::default(),
                 }),
             },
             now,

@@ -1539,18 +1539,18 @@ fn a_tile_below_betas_rows_survives_packing() {
             indices: vec![0, 1, 2],
             ..Mesh::default()
         };
-        let chunk = PackedChunk::with_opaque_tiles(&mesh, &[0; 8]);
+        let chunk = PackedChunk::with_opaque_tiles(&mesh, &Default::default());
         for packed in &chunk.vertices {
             let code = (-packed.shade) as u32 - 1;
             assert_eq!(code & 3, 2);
             assert_eq!(code >> 2 & 255, 0xFF);
             // A face looking to +Z, its way added once.
             assert_eq!(code >> 10 & 7, 5, "tile {tile}");
-            assert_eq!(packed.tile & 255 | (code >> TILE_BIT & 1) << 8, tile);
+            assert_eq!(packed.tile & 255 | (code >> TILE_BIT & 3) << 8, tile);
         }
     }
-    // The pieces of a picture lie where `atlas_uv` says, in 32 rows.
-    assert_eq!(atlas_uv(300, 0.5, 0.5), [12.5 / 16., 18.5 / 32.]);
+    // The pieces of a picture lie where `atlas_uv` says, in 64 rows.
+    assert_eq!(atlas_uv(300, 0.5, 0.5), [12.5 / 16., 18.5 / 64.]);
 }
 
 /// A mod's liquid is drawn as water is, from its own tiles: still on top while it rests,

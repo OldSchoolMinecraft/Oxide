@@ -13,6 +13,7 @@ use serde_json::Value;
 pub mod bundled_packs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod default_textures;
+pub mod late_textures;
 
 #[derive(Clone)]
 pub struct Atlas {
@@ -58,6 +59,22 @@ pub(crate) const UI_FILES: [&str; 23] = [
     "misc/pumpkinblur.png",
 ];
 
+/// The screens Release 1.0 added, on the UI layers after the title's (`UI_FILES.len()`).
+pub(crate) const LATE_UI_FILES: [&str; 4] = [
+    "gui/enchant.png",
+    "gui/alchemy.png",
+    "font/alternate.png",
+    "misc/glint.png",
+];
+/// The UI layers of the enchantment table's and the brewing stand's screens.
+pub const ENCHANT_LAYER: u32 = UI_FILES.len() as u32 + 1;
+pub const BREWING_LAYER: u32 = ENCHANT_LAYER + 1;
+/// The UI layers of the letters the table's offers are written in, and of the glint of what is
+/// enchanted, which terrain.wgsl knows by its number.
+pub const ALTERNATE_LAYER: u32 = BREWING_LAYER + 1;
+#[cfg(test)]
+pub const GLINT_LAYER: u32 = ALTERNATE_LAYER + 1;
+
 #[derive(Clone)]
 pub struct UiAssets {
     /// Native sizes before array layers are resized to a common square.
@@ -85,6 +102,16 @@ impl Default for UiAssets {
             256,
             image::imageops::FilterType::Nearest,
         ));
+        // The screens of Release 1.0's own blocks, from the player's jar of it.
+        for name in LATE_UI_FILES {
+            layers.push(
+                late_textures::picture(name)
+                    .map(|own| late_textures::softened(name, own))
+                    .unwrap_or_else(|| late_textures::plain_screen(name)),
+            );
+        }
+        late_textures::fill_icons(&mut layers[1]);
+        late_textures::fill_effects(&mut layers[6]);
         for slot in 0..9 {
             for y in 0..22 {
                 for x in 0..20 {
@@ -459,6 +486,32 @@ pub enum Skin {
     Art,
     Particles,
     Power,
+    // What came with Beta 1.8 and Release 1.0, from the player's own jar of it.
+    Enderman,
+    EndermanEyes,
+    Silverfish,
+    CaveSpider,
+    Blaze,
+    MagmaCube,
+    Mooshroom,
+    SnowGolem,
+    Villager,
+    Farmer,
+    Librarian,
+    Priest,
+    Smith,
+    Butcher,
+    EnderCrystal,
+    Dragon,
+    DragonEyes,
+    DragonDeath,
+    DragonBeam,
+    ExperienceOrb,
+    Book,
+    /// The End's sky.
+    Tunnel,
+    /// The burst of a dying dragon.
+    Explosion,
 }
 
 impl Skin {
@@ -475,7 +528,7 @@ impl Skin {
 }
 /// The game's pictures of mobs, armour and the rest, in the order of `Skin` and
 /// `Atlas::skins`. A mod's model may take one of them for its own (`game:mob/cow.png`).
-pub(crate) const SKIN_FILES: [&str; 36] = [
+pub(crate) const SKIN_FILES: [&str; 59] = [
     "mob/char.png",
     "mob/pig.png",
     "mob/cow.png",
@@ -512,11 +565,65 @@ pub(crate) const SKIN_FILES: [&str; 36] = [
     "art/kz.png",
     "particles.png",
     "armor/power.png",
+    "mob/enderman.png",
+    "mob/enderman_eyes.png",
+    "mob/silverfish.png",
+    "mob/cavespider.png",
+    "mob/fire.png",
+    "mob/lava.png",
+    "mob/redcow.png",
+    "mob/snowman.png",
+    "mob/villager/villager.png",
+    "mob/villager/farmer.png",
+    "mob/villager/librarian.png",
+    "mob/villager/priest.png",
+    "mob/villager/smith.png",
+    "mob/villager/butcher.png",
+    "mob/enderdragon/crystal.png",
+    "mob/enderdragon/ender.png",
+    "mob/enderdragon/ender_eyes.png",
+    "mob/enderdragon/shuffle.png",
+    "mob/enderdragon/beam.png",
+    "item/xporb.png",
+    "item/book.png",
+    "misc/tunnel.png",
+    "misc/explosion.png",
 ];
+/// The first of `SKIN_FILES` that Beta 1.7.3 does not have.
+const FIRST_LATE_SKIN: usize = Skin::Enderman as usize;
 
 fn preview_skins() -> Vec<RgbaImage> {
     (0..SKIN_FILES.len())
         .map(|i| {
+            if i >= FIRST_LATE_SKIN
+                && let Some(own) = late_textures::picture(SKIN_FILES[i])
+            {
+                let side = own.width().max(own.height());
+                let mut square = RgbaImage::new(side, side);
+                image::imageops::replace(&mut square, &own, 0, 0);
+                return square;
+            }
+            // A stand-in for the End's sky: a fine grain with nothing in it to repeat.
+            if i == Skin::Tunnel as usize {
+                return RgbaImage::from_fn(64, 64, |x, y| {
+                    let mixed = (x.wrapping_mul(374_761_393))
+                        .wrapping_add(y.wrapping_mul(668_265_263))
+                        ^ (x * y).wrapping_mul(1_274_126_177);
+                    let grey = 40 + ((mixed ^ mixed >> 13) & 63) as u8;
+                    Rgba([grey, grey, grey, 255])
+                });
+            }
+            // And for the burst: sixteen discs of smoke, each larger and thinner than the last.
+            if i == Skin::Explosion as usize {
+                return RgbaImage::from_fn(64, 64, |x, y| {
+                    let picture = y / 16 * 4 + x / 16;
+                    let away = |p: u32| (p % 16 * 2 + 1).abs_diff(16).pow(2);
+                    let inside = away(x) + away(y) < (picture + 3).pow(2).min(200);
+                    let grain = (x * 7 + y * 13 + x * y) % 16;
+                    let shown = inside && grain + 2 > picture;
+                    Rgba([225, 225, 225, if shown { 255 } else { 0 }])
+                });
+            }
             RgbaImage::from_fn(64, 64, |x, y| {
                 let colors = [
                     [150, 180, 220],
@@ -596,9 +703,16 @@ const ANIMATED_TILES: [u32; 13] = [14, 31, 47, 205, 206, 207, 222, 223, 237, 238
 /// Rows of tiles in the terrain atlas: Beta's 16, and 16 more below them for the mods' own
 /// tiles. A pack's terrain.png is 16 by 16 tiles and is put on top of an atlas twice as tall;
 /// a tile is as tall as it is wide, a 16th of the atlas's width.
-pub const ATLAS_ROWS: u32 = 32;
+///
+/// Beta's 16 rows, 16 for the mods' tiles, and the two pages of Release 1.0's pictures that a
+/// world with its blocks and items is drawn from (`late_textures`).
+pub const ATLAS_ROWS: u32 = 64;
 /// Tiles in the terrain atlas.
 pub const ATLAS_TILES: u32 = 16 * ATLAS_ROWS;
+/// The tiles a mod may name: Beta's rows and the mods'.
+pub const MOD_TILES: u32 = 512;
+/// A bit for each tile of the atlas.
+pub type OpaqueTiles = [u64; ATLAS_TILES as usize / 64];
 
 /// Where in the terrain atlas, from 0 to 1 each way, a place on a tile is.
 pub fn atlas_uv(tile: u32, u: f32, v: f32) -> [f32; 2] {
@@ -616,16 +730,17 @@ pub fn tall_atlas(pixels: RgbaImage) -> RgbaImage {
     }
     let mut tall = RgbaImage::new(pixels.width(), side * ATLAS_ROWS);
     image::imageops::replace(&mut tall, &pixels, 0, 0);
+    late_textures::paint(&mut tall);
     tall
 }
 
 impl Atlas {
     /// Terrain tiles whose texels all pass the alpha test (alpha >= 0.1) and
-    /// that no animation rewrites, as a 512-bit set for `mesh::set_opaque_tiles`.
-    pub fn opaque_tiles(&self) -> [u64; 8] {
+    /// that no animation rewrites, one bit each, for `mesh::set_opaque_tiles`.
+    pub fn opaque_tiles(&self) -> OpaqueTiles {
         let side = self.pixels.width() / 16;
         let (width, height) = (side, side);
-        let mut tiles = [0; 8];
+        let mut tiles = [0; ATLAS_TILES as usize / 64];
         if width == 0 {
             return tiles;
         }
@@ -796,6 +911,7 @@ impl Atlas {
     ) -> Result<(bool, bool)> {
         let mut found = false;
         let mut changed = false;
+        let mut late_items = false;
         for (index, name) in ["pack.png", "gui/unknown_pack.png"].iter().enumerate() {
             if let Ok(Some(pixels)) = read(name) {
                 self.pack_icons[index] = pixels;
@@ -818,6 +934,23 @@ impl Atlas {
             if let Some(pixels) = read(name)? {
                 self.ui.replace(index, pixels)?;
                 changed = true;
+                match index {
+                    // What a sheet of Beta's leaves empty is the Release 1.0 jar's.
+                    1 => late_textures::fill_icons(&mut self.ui.layers[1]),
+                    2 => late_items = true,
+                    6 => late_textures::fill_effects(&mut self.ui.layers[6]),
+                    // With no jar the table's letters are the font's own.
+                    3 if late_textures::sheets().is_none() => {
+                        self.ui.layers[ALTERNATE_LAYER as usize] = self.ui.layers[3].clone();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (index, name) in LATE_UI_FILES.iter().enumerate() {
+            if let Some(pixels) = read(name)? {
+                let pixels = late_textures::softened(name, pixels);
+                self.ui.replace(ENCHANT_LAYER as usize + index, pixels)?;
             }
         }
         if let Some(pixels) = read("terrain.png")? {
@@ -839,9 +972,23 @@ impl Atlas {
                     .map(tall_atlas);
             }
         }
+        if late_items {
+            late_textures::paint_items(&mut self.pixels, &self.ui.layers[2]);
+        }
         for (index, name) in SKIN_FILES.iter().enumerate() {
             if let Some(pixels) = read(name)? {
                 let (width, height) = pixels.dimensions();
+                // Release 1.0's are of every shape: a crystal's beam is 16 by 256.
+                if index >= FIRST_LATE_SKIN {
+                    let side = width.max(height);
+                    if side.is_power_of_two() && (32..=4096).contains(&side) {
+                        let mut square = RgbaImage::new(side, side);
+                        image::imageops::replace(&mut square, &pixels, 0, 0);
+                        self.skins[index] = square;
+                        changed = true;
+                    }
+                    continue;
+                }
                 ensure!(
                     (32..=4096).contains(&width)
                         && width % 32 == 0
@@ -869,6 +1016,9 @@ impl Atlas {
             .max()
             .unwrap_or(64);
         for (i, skin) in self.skins.iter_mut().enumerate() {
+            if SKIN_FILES[i] == "particles.png" {
+                late_textures::fill_particles(skin, &self.ui.layers[3]);
+            }
             if matches!(SKIN_FILES[i], "art/kz.png" | "particles.png") {
                 continue;
             }

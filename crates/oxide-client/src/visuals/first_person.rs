@@ -24,6 +24,8 @@ pub struct FirstPerson {
     previous_equip: f32,
     /// EntityPlayer.getItemIcon: a rod with its hook out shows the cast icon.
     pub cast: bool,
+    /// EntityPlayer.itemInUse: a sword held up, food at the mouth or a bow being drawn.
+    pub using: Option<crate::item_use::Shown>,
 }
 impl Default for FirstPerson {
     fn default() -> Self {
@@ -40,6 +42,7 @@ impl Default for FirstPerson {
             equip: 0.,
             previous_equip: 0.,
             cast: false,
+            using: None,
         }
     }
 }
@@ -52,6 +55,10 @@ impl FirstPerson {
     }
     pub fn left_click(&mut self, miss: bool) -> bool {
         self.clicks.left_click(miss)
+    }
+    /// Ticks more or fewer a swing of the arm takes (`Effects::swing`).
+    pub fn set_drag(&mut self, ticks: i16) {
+        self.swing.drag = ticks;
     }
     pub fn note_use(&mut self) {
         self.clicks.note_click();
@@ -132,7 +139,7 @@ impl FirstPerson {
         let equip = self.previous_equip
             + (self.equip - self.previous_equip) * (self.tick_accumulator / 0.05) as f32;
         if let Some(stack) = self.equipped {
-            let transform = held_transform(progress, equip)
+            let transform = held_using(self.using, stack.id, progress, equip)
                 * if crate::equipment::rotates_in_first_person(stack.id) {
                     Mat4::from_rotation_y(std::f32::consts::PI)
                 } else {
@@ -158,7 +165,10 @@ impl FirstPerson {
                     );
                 }
             } else {
-                let (tile, mode, tint) = if let Some(tile) = item_tile(stack) {
+                let drawn = self.using.and_then(|using| using.picture(stack));
+                let (tile, mode, tint) = if let Some(tile) = drawn {
+                    (tile, 0., [1.; 3])
+                } else if let Some(tile) = item_tile(stack) {
                     let cast = self.cast && stack.id == 346;
                     (tile + if cast { 16 } else { 0 }, 6., [1.; 3])
                 } else if let Some(tile) = crate::hud::terrain_item_tile(stack) {
@@ -272,6 +282,7 @@ impl FirstPerson {
                         }
                     }
                 }
+                crate::enchanting_table::glint(&mut mesh, 0, stack);
             }
             return mesh;
         }
@@ -315,14 +326,41 @@ impl FirstPerson {
     }
 }
 
+#[cfg(test)]
 fn held_transform(progress: f32, equip: f32) -> Mat4 {
+    swing_away(progress) * held_rest(progress, equip)
+}
+/// Where the hand has item `id`, with what is in use, if anything is. That is what the hand
+/// shows but for the ticks it takes to lower another.
+pub(crate) fn held_using(
+    using: Option<crate::item_use::Shown>,
+    id: u16,
+    progress: f32,
+    equip: f32,
+) -> Mat4 {
+    let Some(using) = using else {
+        return swing_away(progress) * held_rest(progress, equip);
+    };
+    if using.item.id != id {
+        return held_rest(progress, equip);
+    }
+    using.at_mouth() * held_rest(progress, equip) * using.in_hand()
+}
+/// How far a swing carries what is held, which it does not while an item is in use.
+fn swing_away(progress: f32) -> Mat4 {
     let sin = crate::entities::animation_sin;
     let root = sin(progress.sqrt() * PI);
     Mat4::from_translation(Vec3::new(
         -root * 0.4,
         sin(progress.sqrt() * PI * 2.) * 0.2,
         -sin(progress * PI) * 0.2,
-    )) * Mat4::from_translation(Vec3::new(
+    ))
+}
+/// Where the hand holds an item, and how a swing turns it there.
+fn held_rest(progress: f32, equip: f32) -> Mat4 {
+    let sin = crate::entities::animation_sin;
+    let root = sin(progress.sqrt() * PI);
+    Mat4::from_translation(Vec3::new(
         0.7 * 0.8,
         -0.65 * 0.8 - (1. - equip) * 0.6,
         -0.9 * 0.8,

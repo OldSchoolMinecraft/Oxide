@@ -469,6 +469,7 @@ fn dropped_items_have_release_1_12s_thickness_when_chosen() {
         id: 264,
         damage: 0,
         count: 1,
+        enchants: Default::default(),
     })
     .unwrap();
     let middle = [tile % 16, tile / 16].map(|n| (n as f32 + 0.5) / 16.);

@@ -146,6 +146,7 @@ fn stack(id: u16, damage: u16) -> ItemStack {
         id,
         count: 1,
         damage,
+        enchants: Default::default(),
     }
 }
 
@@ -238,9 +239,13 @@ pub fn items(tab: Tab) -> Vec<ItemStack> {
         .chain(256..=359)
         .chain([2256, 2257])
         .chain(own)
+        .filter(|&id| !crate::content::hidden(id))
         .filter(|&id| tab_of(id).is_some_and(|t| tab == Tab::Search || t == tab))
         .flat_map(|id| {
-            let kinds = own_kinds(id).unwrap_or_else(|| kinds(id).to_vec());
+            let mut kinds = own_kinds(id).unwrap_or_else(|| kinds(id).to_vec());
+            if id == 44 {
+                kinds.extend(crate::late::slabs());
+            }
             kinds.into_iter().map(move |damage| stack(id, damage))
         })
         .collect()
@@ -1102,6 +1107,7 @@ impl Creative {
             let named = name(item);
             if !named.is_empty() {
                 lines.push(translated(&named));
+                lines.extend(crate::potions::notes(item));
                 // drawItemStackTooltip on the search: the item's tab, in blue.
                 if self.tab == Tab::Search
                     && let Some(tab) = tab_of(item.id)

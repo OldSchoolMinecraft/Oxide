@@ -80,6 +80,11 @@ impl App {
         if self.gui.rules.changed() {
             let set = &self.gui.rules.set;
             let rules = crate::rules::Rules::resolve(set)?;
+            if rules.late().is_some()
+                && let Some(trouble) = crate::late::conflict()
+            {
+                anyhow::bail!(trouble);
+            }
             let folder = self.gui.rules.folder.clone();
             let folder = folder.context("No world of your own is open")?;
             crate::rules::store::save(&folder, set)?;
@@ -132,6 +137,13 @@ impl App {
                     // The world's own rules. A file of them that can't be read fails the
                     // opening, as a level that can't be read does.
                     let rules = singleplayer::rules(&world)?;
+                    if rules.late().is_some()
+                        && let Some(trouble) = crate::late::conflict()
+                    {
+                        anyhow::bail!(trouble);
+                    }
+                    // Before the world is opened: its chunks are read, made and lit by them.
+                    crate::late::open(rules.late());
                     let mut world = local_world::LocalWorld::open(
                         &singleplayer::level_dir(&world),
                         &world.name,
@@ -199,7 +211,11 @@ impl App {
             self.gui.screen = gui::Screen::Saving;
             let wake = self.wake.clone();
             spawn_job(move || {
-                let _ = tx.send(session.save_local());
+                let saved = session.save_local();
+                // Its newer blocks and items go with it, once they are written.
+                drop(session);
+                crate::late::open(None);
+                let _ = tx.send(saved);
                 let _ = wake.send_event(());
             });
         } else if let Some(mut server) = self.local_server.take() {
@@ -827,6 +843,8 @@ impl App {
                 self.gui.rules.step(option.into(), up, fast);
             }
             Action::RuleShow(_) => {}
+            Action::RuleBiome(biome) => self.gui.rules.toggle_biome(biome.map(usize::from)),
+            Action::RuleBiomesDone => self.gui.rules.leave_biomes(self.window_size),
             Action::RulesReset => self.gui.rules.reset(),
             Action::RulesSave => self.gui.save_rules_preset(),
             Action::RulesLoad => self.gui.open_rule_presets(),
@@ -1255,6 +1273,16 @@ impl App {
         {
             self.menu_action(Action::SettingsDone, event_loop);
             return;
+        }
+        if self.gui.screen == Screen::WorldRules {
+            let held = |left, right| self.keys.contains(&left) || self.keys.contains(&right);
+            let ctrl = held(KeyCode::ControlLeft, KeyCode::ControlRight);
+            let shift = held(KeyCode::ShiftLeft, KeyCode::ShiftRight);
+            match self.gui.rules_key(key, ctrl, shift, self.window_size) {
+                gui::RulesKey::Pass => {}
+                gui::RulesKey::Taken => return,
+                gui::RulesKey::Does(action) => return self.menu_action(action, event_loop),
+            }
         }
         if !matches!(key, KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter)
             && !self.gui.screen.accepts_text()

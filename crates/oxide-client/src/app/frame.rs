@@ -157,6 +157,16 @@ impl App {
         // RenderPlayer: with its hook out, the player holds a stick.
         let cast = self.remote.as_ref().is_some_and(|s| s.hook.is_some());
         self.hand.cast = cast;
+        let using = self.remote.as_ref().and_then(|s| s.shown_item_use(now));
+        self.hand.using = using;
+        if let Some(local) = self.local_entities.tracked.get_mut(&0) {
+            local.item_use = item_use::Held {
+                using,
+                upright_bow: self.remote.as_ref().is_some_and(|s| {
+                    s.is_local() && s.rules().mechanics.bow == crate::rules::Bow::Charged
+                }),
+            };
+        }
         self.local_entities
             .set_local_held(inventory.held().map(|s| {
                 if cast && s.id == 346 {
@@ -164,6 +174,7 @@ impl App {
                         id: 280,
                         count: 1,
                         damage: 0,
+                        enchants: Default::default(),
                     }
                 } else {
                     s
@@ -245,8 +256,19 @@ impl App {
             );
         }
         self.hud.air = self.player.submerged.then_some(self.player.air);
-        self.hand
-            .set_attack_input(self.attacking && self.captured, self.target.is_none());
+        self.player.respiration =
+            crate::enchanting::worn(&inventory.slots, crate::enchanting::RESPIRATION);
+        // With an item in use the arm swings only at a block being broken.
+        let on_block = matches!(self.target, Some(targeting::Target::Block(_)));
+        let attacking = item_use::buttons(
+            self.captured,
+            self.attacking,
+            false,
+            using.is_some(),
+            on_block,
+        )
+        .attack;
+        self.hand.set_attack_input(attacking, self.target.is_none());
         self.hand.select_slot(inventory.selected);
         let repeated_swings = self.hand.advance(
             dt,
@@ -285,7 +307,15 @@ impl App {
             .and_then(|s| s.local_portal_time())
             .unwrap_or(self.player.portal_time);
         self.hud.portal = self.player.portal(portal);
-        self.camera.set_portal(self.hud.portal, self.hud.ticks());
+        // EntityRenderer.setupCameraTransform and GuiIngame of Release 1.0: nausea turns the
+        // view at 7 degrees a tick in place of a portal's 20, and shows no portal over it.
+        let nausea = self.hud.effects.has(crate::gameplay::effects::Effect::Nausea);
+        let pace = if nausea { 7. / 20. } else { 1. };
+        self.camera
+            .set_portal(self.hud.portal, self.hud.ticks() * pace);
+        if nausea {
+            self.hud.portal = 0.;
+        }
         self.camera.set_eye_dip(self.player.eye_dip());
         if let Some(view) = self.emote_editor_camera() {
             return view;
@@ -365,6 +395,7 @@ impl App {
                     view.position,
                 );
             }
+            renderer.set_sight(crate::renderer::Sight::of(&self.hud.effects));
             renderer.set_hand_view(view.hand_view_effect());
             let pose = self.camera.network_pose();
             let overlays = terrain.map_or_else(Default::default, |terrain| {
@@ -443,6 +474,8 @@ impl App {
             }
             // A powered creeper's glow shares the lightning's additive blend.
             lightning_mesh.append(entities_mesh.take_mode(45.));
+            // So does the light a dying dragon gives off.
+            lightning_mesh.append(entities_mesh.take_mode(43.));
             renderer.replace_lightning(&lightning_mesh);
             // RenderGlobal.renderEntities passes a sleeper's own body, but its 0.2 block
             // box lies under the bed camera's view, so the frustum check drops it.
@@ -989,7 +1022,13 @@ impl App {
             if let Some(editor) = editor_ui {
                 ui.append(editor);
             }
+            // The end of the game has the screen to itself.
+            if let Some(win) = &self.win {
+                ui = win.build(size, glyph_widths);
+                mods_split = u32::MAX;
+            }
             let show_crosshair = self.hud_visible
+                && self.win.is_none()
                 && self.gui.screen == gui::Screen::Game
                 && inventory.window.is_none()
                 && self.items.viewer.is_none()

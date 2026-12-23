@@ -7,6 +7,7 @@ fn furnace_smelts_and_round_trips() {
             id,
             count,
             damage: 0,
+            enchants: Default::default(),
         })
     };
     let mut f = Furnace {

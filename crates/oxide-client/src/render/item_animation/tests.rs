@@ -58,7 +58,8 @@ fn instruments_follow_spawn_and_time() {
         crate::hud::item_tile(crate::inventory::ItemStack {
             id: 345,
             count: 1,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
         .unwrap()
     );
@@ -67,7 +68,8 @@ fn instruments_follow_spawn_and_time() {
         crate::hud::item_tile(crate::inventory::ItemStack {
             id: 347,
             count: 1,
-            damage: 0
+            damage: 0,
+            enchants: Default::default(),
         })
         .unwrap()
     );

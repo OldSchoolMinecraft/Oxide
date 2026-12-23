@@ -1,6 +1,6 @@
 //! Arrows, snowballs, eggs and fireballs in flight: what they hit and what happens then.
 
-use super::*;
+use super::{life::Source, *};
 
 impl LocalWorld {
     /// Entity.onEntityUpdate for an arrow, snowball or egg: the water's current and splash,
@@ -63,6 +63,7 @@ impl LocalWorld {
     ) -> Option<Target> {
         let (Kind::Arrow(a)
         | Kind::Thrown { flight: a, .. }
+        | Kind::Potion { flight: a, .. }
         | Kind::Fireball { flight: a, .. }
         | Kind::Fish { flight: a, .. }) = &entity.kind
         else {
@@ -100,6 +101,16 @@ impl LocalWorld {
                 continue;
             };
             let collides = entity_map::solid(&e.kind);
+            // A dragon is hit on one of its parts, which have the IDs after its own.
+            if let Some(dragon) = e.as_dragon() {
+                for part in 0..crate::world_end::PARTS {
+                    let bb = dragon.part_box(part);
+                    if bb.intersects(sweep) {
+                        consider(Target::Entity(other + 1 + part as i32), reach(bb));
+                    }
+                }
+                continue;
+            }
             let shooter = owner == Some(Target::Entity(other)) && air_ticks < grace;
             if collides && !e.dead && !shooter && e.bounds().intersects(sweep) {
                 consider(Target::Entity(other), reach(e.bounds()));
@@ -125,7 +136,7 @@ impl LocalWorld {
     }
 
     /// A projectile in water leaves four bubbles a quarter of its move behind it.
-    fn flight_bubbles(&mut self, entity: &mut Entity) {
+    pub(super) fn flight_bubbles(&mut self, entity: &mut Entity) {
         let v = entity.motion.velocity;
         if entity.flight_mut().is_some_and(|a| a.in_water) {
             for _ in 0..4 {
@@ -136,7 +147,7 @@ impl LocalWorld {
     }
 
     /// A projectile moves and turns a fifth of the way to where it is going.
-    fn flight_turn(entity: &mut Entity) {
+    pub(super) fn flight_turn(entity: &mut Entity) {
         entity.position += entity.motion.velocity;
         Self::face_motion(entity);
     }
@@ -205,18 +216,27 @@ impl LocalWorld {
             });
             let monster = a.owner_monster;
             // EntityArrow.onUpdate of Beta 1.8, where bows are drawn: twice its speed,
-            // rounded up, and a critical arrow's nextInt(damage / 2 + 2) more.
+            // rounded up, and a critical arrow's nextInt(damage / 2 + 2) more, or Beta 1.8.1's
+            // half as much again and one.
             let damage = match self.rules.mechanics.bow {
                 crate::rules::Bow::Instant => 4,
                 crate::rules::Bow::Charged => {
                     let mut damage = (f64::from(v.length() as f32) * 2.).ceil() as i32;
-                    if a.critical {
+                    let strong = crate::rules::CriticalHits::Strong;
+                    if a.critical && self.rules.mechanics.critical_hits == strong {
+                        damage = damage * 3 / 2 + 1;
+                    } else if a.critical {
                         damage += a.rand.int((damage / 2 + 2) as u32) as i32;
                     }
                     damage
                 }
             };
-            if crate::world_mobs::Surroundings::hit(self, target, by, damage, monster) {
+            // DamageSource.causeArrowDamage: a projectile, to the player's armour.
+            let hit = match target {
+                Target::Player => self.attack_from(by, damage, monster, Source::Shot),
+                _ => self.hit_from_afar(target, by, damage, monster),
+            };
+            if hit {
                 let a = entity.arrow_mut().expect("an arrow");
                 let pitch = drr(a);
                 self.sound(crate::sound_rules::Sound::new(
@@ -339,7 +359,8 @@ impl LocalWorld {
                     at: a.owner_at,
                     who: Some(o),
                 });
-                crate::world_mobs::Surroundings::hit(self, target, by, 0, false);
+                let damage = self.thrown_damage(&entity, target);
+                crate::world_mobs::Surroundings::hit(self, target, by, damage, false);
             }
             if let Kind::Thrown {
                 egg: true,
@@ -398,7 +419,7 @@ impl LocalWorld {
                     at: a.owner_at,
                     who: Some(o),
                 });
-                crate::world_mobs::Surroundings::hit(self, target, by, 0, false);
+                self.hit_from_afar(target, by, 0, false);
             }
             self.explode(entity.position, 1., None, true);
             entity.dead = true;
