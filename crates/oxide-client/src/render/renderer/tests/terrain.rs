@@ -1395,6 +1395,75 @@ fn leaving_hidden_sections_out_looks_the_same() -> Result<()> {
     Ok(())
 }
 
+/// The water's buffers grow as sections come, with others let go and meshed anew between: every
+/// section's vertices and indices are in their place in the last of them.
+#[test]
+#[ignore = "needs a GPU"]
+fn water_is_all_there_after_its_buffers_grow() -> Result<()> {
+    use crate::terrain::Terrain;
+    let mut terrain = Terrain::empty();
+    // Water in lone blocks, whose faces are not joined into a few.
+    for x in -3..=3 {
+        for z in -3..=3 {
+            let mut chunk = crate::chunk::Chunk::new();
+            let blocks = Arc::make_mut(&mut chunk);
+            for at in (0..16 * 16 * 4).filter(|at| (at + at / 16) % 2 == 0) {
+                let place = glam::IVec3::new(at % 16, 8 + at / 256 * 16, at / 16 % 16);
+                blocks.set_block(place, crate::block::WATER_STILL, 0);
+            }
+            terrain.chunks.insert((x, z), chunk);
+        }
+    }
+    let atlas = Atlas::load(None, true)?;
+    let mut r = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (64, 64)))?;
+    anyhow::ensure!(r.batched, "this device draws nothing from a buffer");
+    let (mut grown, mut last) = (0, 0);
+    let keys: Vec<_> = terrain.chunks.keys().copied().collect();
+    for (at, &key) in keys.iter().enumerate() {
+        r.replace_chunk(key, &Mesh::build_chunk(&terrain, key));
+        if at % 7 == 6 {
+            r.remove_chunk(keys[at - 3]);
+        }
+        if at % 11 == 10 {
+            r.replace_chunk(keys[at - 9], &Mesh::build_chunk(&terrain, keys[at - 9]));
+        }
+        let size = r.water_mesh.vertices.as_ref().map_or(0, |b| b.size());
+        grown += usize::from(size > last && last > 0);
+        last = size;
+    }
+    assert!(grown >= 5, "grew {grown} times");
+    let read = |buffer: &wgpu::Buffer| -> Result<Vec<u8>> {
+        let back = r.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: buffer.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, 0, &back, 0, buffer.size());
+        r.queue.submit([encoder.finish()]);
+        back.slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        r.device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(back.slice(..).get_mapped_range()?.to_vec())
+    };
+    let vertices = read(r.water_mesh.vertices.as_ref().context("vertices")?)?;
+    let indices = read(r.water_indices.as_ref().context("indices")?)?;
+    // `replace_chunk` keeps a chunk as one, and every seventh was let go.
+    assert_eq!(r.water.entries.len(), keys.len() - keys.len() / 7);
+    for (key, entry) in &r.water.entries {
+        let mesh = &entry.source.mesh;
+        let base = entry.base as usize;
+        let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+        let from = base * size_of::<Vertex>();
+        assert!(vertices[from..from + bytes.len()] == *bytes, "{key:?}");
+        let bytes: &[u8] = bytemuck::cast_slice(&mesh.indices);
+        let from = base * 12;
+        assert!(indices[from..from + bytes.len()] == *bytes, "{key:?}");
+    }
+    Ok(())
+}
+
 /// Water drawn from the indices that stay on the GPU against the same copied each frame, over
 /// a generated coast, from above, at its level and as the camera goes on.
 #[test]

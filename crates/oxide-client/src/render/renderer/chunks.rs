@@ -382,7 +382,7 @@ impl Renderer {
         if required == 0 {
             return;
         }
-        // Half as much again, so growth re-uploads the water rarely; never past the device's
+        // Half as much again, so it grows rarely; never past the device's
         // largest buffer, which `WaterBatch::limit` keeps `required` within.
         let size = (required + required / 2)
             .next_multiple_of(1 << 20)
@@ -393,22 +393,52 @@ impl Renderer {
             .as_ref()
             .is_none_or(|b| b.size() < required)
         {
-            self.water_mesh.vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Persistent water vertices"),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.water_indices = self.batched.then(|| {
+            let copies = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+            let make = |label, size, usage| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Persistent water indices"),
-                    size: size / stride * WATER_INDEX_BYTES,
-                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    label: Some(label),
+                    size,
+                    usage: usage | copies,
                     mapped_at_creation: false,
                 })
+            };
+            let vertices = make(
+                "Persistent water vertices",
+                size,
+                wgpu::BufferUsages::VERTEX,
+            );
+            let indices = self.batched.then(|| {
+                make(
+                    "Persistent water indices",
+                    size / stride * WATER_INDEX_BYTES,
+                    wgpu::BufferUsages::INDEX,
+                )
             });
-            for entry in self.water.entries.values() {
-                self.write_water(entry);
+            let old = self.water_mesh.vertices.replace(vertices);
+            let old_indices = std::mem::replace(&mut self.water_indices, indices);
+            // All but this section's is in the last buffers, and the card moves it in a moment:
+            // sent again it held a frame up for 30 ms with 32 chunks of sea about.
+            if let Some(old) = old
+                && old_indices.is_some() == self.water_indices.is_some()
+            {
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                let olds = [Some(old), old_indices];
+                let news = [&self.water_mesh.vertices, &self.water_indices];
+                for (old, new) in olds.iter().zip(news) {
+                    if let (Some(old), Some(new)) = (old, new) {
+                        encoder.copy_buffer_to_buffer(old, 0, new, 0, old.size());
+                    }
+                }
+                // What was written to the last buffers goes before this, and what is written to
+                // the new ones after.
+                self.queue.submit([encoder.finish()]);
+                if let Some(entry) = self.water.entries.get(&key) {
+                    self.write_water(entry);
+                }
+            } else {
+                for entry in self.water.entries.values() {
+                    self.write_water(entry);
+                }
             }
         } else if let Some(entry) = self.water.entries.get(&key) {
             self.write_water(entry);
