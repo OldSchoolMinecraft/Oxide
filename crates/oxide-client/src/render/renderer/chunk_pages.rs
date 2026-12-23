@@ -119,30 +119,67 @@ pub(super) struct Batches {
     buffer: Option<wgpu::Buffer>,
     arguments: Vec<[u32; 5]>,
     batches: Vec<Batch>,
-    /// How many of `batches` are of the opaque faces, which come first.
+    /// How many of `batches` are of the nearest sections' opaque faces, which come first, and
+    /// how many of any's.
+    near: usize,
     opaque: usize,
+    /// Where the draws of the sections after the nearest are among `arguments`: the opaque
+    /// faces' and the alpha-tested ones'.
+    places: Vec<[Option<u32>; 2]>,
+}
+
+/// Which of the draws, in the order they are to be drawn.
+#[derive(Clone, Copy)]
+pub(super) enum Faces {
+    /// The opaque faces of the nearest sections, and of the rest.
+    Near,
+    Far,
+    /// All the alpha-tested ones.
+    Tested,
 }
 
 impl Batches {
+    /// Where the draws of each section after the nearest are, in the sections' order.
+    pub fn places(&self) -> &[[Option<u32>; 2]] {
+        &self.places
+    }
+    pub fn buffer(&self) -> Option<&wgpu::Buffer> {
+        self.buffer.as_ref()
+    }
+
     /// Takes the sections in view, each one's allocation, where its alpha-tested indices begin
-    /// and how many it has.
+    /// and how many it has. The first `near` of them are to be drawn before the rest.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         sections: impl Iterator<Item = (Allocation, u32, u32)> + Clone,
+        near: usize,
     ) {
         self.arguments.clear();
         self.batches.clear();
+        self.places.clear();
+        self.near = 0;
         for tested in [false, true] {
             self.opaque = self.batches.len();
-            let from = self.opaque;
-            for (allocation, cutout, count) in sections.clone() {
+            let mut from = self.opaque;
+            for (at, (allocation, cutout, count)) in sections.clone().enumerate() {
+                if at == near && !tested {
+                    self.near = self.batches.len();
+                    from = self.near;
+                }
                 let range = if tested { cutout..count } else { 0..cutout };
+                let first = self.arguments.len() as u32;
+                if at >= near {
+                    let place = (!range.is_empty()).then_some(first);
+                    match tested {
+                        false => self.places.push([place, None]),
+                        true => self.places[at - near][1] = place,
+                    }
+                }
                 if range.is_empty() {
                     continue;
                 }
-                let first = self.arguments.len() as u32;
                 self.arguments.push([
                     range.end - range.start,
                     1,
@@ -171,7 +208,10 @@ impl Batches {
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Draws of the chunks in view"),
                 size: size + size / 2 / 4 * 4,
-                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
         }
@@ -222,19 +262,23 @@ impl ChunkPages {
             && features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
     }
 
-    /// Draws the opaque faces of what was prepared, or the alpha-tested ones.
+    /// Draws some of what was prepared.
     pub fn draw_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         bound: &mut Bound,
         batches: &Batches,
-        tested: bool,
+        faces: Faces,
     ) {
-        let (opaque, cutout) = batches.batches.split_at(batches.opaque);
+        let range = match faces {
+            Faces::Near => 0..batches.near,
+            Faces::Far => batches.near..batches.opaque,
+            Faces::Tested => batches.opaque..batches.batches.len(),
+        };
         let Some(buffer) = &batches.buffer else {
             return;
         };
-        for batch in if tested { cutout } else { opaque } {
+        for batch in &batches.batches[range] {
             self.bind(pass, bound, batch.page, batch.wide);
             let offset = u64::from(batch.first) * size_of::<[u32; 5]>() as u64;
             pass.multi_draw_indexed_indirect(buffer, offset, batch.count);

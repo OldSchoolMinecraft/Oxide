@@ -429,6 +429,13 @@ pub struct WaterBatch {
     sort_scratch: Vec<u64>,
     triangles: Vec<[u32; 3]>,
     pub indices: Vec<u32>,
+    /// The sections in view as draws of indices that lie on the GPU beside their vertices,
+    /// each at three times its base: what is prepared in place of `indices` when `stored`.
+    pub draws: Vec<[u32; 5]>,
+    /// The GPU draws from a buffer of `draws` (`set_stored`).
+    can_store: bool,
+    /// How many indices are in view.
+    pub count: u32,
     /// Whether the colour draw keeps only the nearest surface at each pixel, as it does after
     /// Fancy's depth prepass (`set_nearest_only`). Then the order of the triangles does not
     /// change the picture, and they are not sorted.
@@ -497,7 +504,9 @@ impl WaterBatch {
 
     /// Returns false when the water was left out because the buffer is at its limit.
     pub fn insert(&mut self, key: Option<SectionPos>, source: WaterSource) -> bool {
-        let size = source.mesh.vertices.len() as u32;
+        // Room for its indices too, three to a vertex.
+        let vertices = source.mesh.vertices.len();
+        let size = vertices.max(source.mesh.indices.len().div_ceil(3)) as u32;
         if size == 0 {
             self.remove(key);
             return true;
@@ -583,12 +592,25 @@ impl WaterBatch {
         }
     }
 
+    /// Whether `draws` can stand in for `indices` where the order within them is no matter.
+    pub fn set_stored(&mut self, can_store: bool) {
+        if self.can_store != can_store {
+            self.can_store = can_store;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether what is in view is in `draws` and not in `indices`.
+    pub fn stored(&self) -> bool {
+        self.can_store && self.nearest_only
+    }
+
     #[cfg(test)]
     pub fn prepare(&mut self, position: Vec3, frustum: &Frustum, distance: f32) -> bool {
         self.prepare_where(position, frustum, distance, |_| true)
     }
 
-    /// Takes the water in view into `indices`; `drawn` says which columns are drawn at all.
+    /// Takes the water in view into `indices`, or `draws`; `drawn` says which columns are drawn at all.
     pub fn prepare_where(
         &mut self,
         position: Vec3,
@@ -637,6 +659,16 @@ impl WaterBatch {
         std::mem::swap(&mut self.visible, &mut self.visible_scratch);
         self.sort_position = Some(position);
         self.dirty = false;
+        if self.stored() {
+            self.draws.clear();
+            self.draws.extend(self.visible.iter().map(|key| {
+                let entry = &self.entries[key];
+                let count = entry.source.mesh.indices.len() as u32;
+                [count, 1, entry.base * 3, entry.base, 0]
+            }));
+            self.count = self.draws.iter().map(|draw| draw[0]).sum();
+            return true;
+        }
         if self.nearest_only {
             self.indices.clear();
             for key in &self.visible {
@@ -649,6 +681,7 @@ impl WaterBatch {
                         .flat_map(|triangle| triangle.indices.map(|i| i + entry.base)),
                 );
             }
+            self.count = self.indices.len() as u32;
             return true;
         }
         self.sort_keys.clear();
@@ -673,6 +706,7 @@ impl WaterBatch {
                 .iter()
                 .flat_map(|&key| self.triangles[key as u32 as usize]),
         );
+        self.count = self.indices.len() as u32;
         true
     }
 }

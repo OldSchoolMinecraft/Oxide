@@ -98,8 +98,7 @@ fn water_uvs_match_java() {
         for &[id, meta, x, y, z] in &blocks {
             let chunk = terrain
                 .chunks
-                .entry((x.div_euclid(16), z.div_euclid(16)))
-                .or_insert_with(Chunk::new);
+                .get_or_insert_with((x.div_euclid(16), z.div_euclid(16)), Chunk::new);
             Arc::make_mut(chunk).set_block(IVec3::new(x, y, z), id as u8, meta as u8);
         }
         let [_, _, x, y, z] = blocks[0];
@@ -252,8 +251,7 @@ fn packed_vertices_round_trip() {
         let key = (pos.x.div_euclid(16), pos.z.div_euclid(16));
         terrain
             .chunks
-            .entry(key)
-            .or_insert_with(crate::chunk::Chunk::new);
+            .get_or_insert_with(key, crate::chunk::Chunk::new);
     }
     for &(pos, id, meta) in &blocks {
         let key = (pos.x.div_euclid(16), pos.z.div_euclid(16));
@@ -333,7 +331,7 @@ fn fixture(blocks: &[(IVec3, u8)]) -> Terrain {
         Arc::make_mut(chunk).set_block(pos, id, 0);
     }
     let mut terrain = Terrain::empty();
-    terrain.chunks = chunks;
+    terrain.chunks = chunks.into_iter().collect();
     terrain
 }
 
@@ -1255,7 +1253,7 @@ fn unseen_scene(liquids: u8, leaves: u8) -> (Terrain, Vec<ChunkPos>) {
     }
     let columns = cells.keys().copied().collect();
     let mut terrain = Terrain::empty();
-    terrain.chunks = cells;
+    terrain.chunks = cells.into_iter().collect();
     (terrain, columns)
 }
 

@@ -20,6 +20,7 @@ use crate::far_land::{
 };
 
 mod cull;
+pub(super) use cull::suits;
 use cull::{Cull, Run};
 
 /// The mask is this many chunks a side, wrapped: it tells of the chunks within `REACH` of

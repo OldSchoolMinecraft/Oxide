@@ -273,6 +273,8 @@ impl Renderer {
         let mod_draw = mod_draw::ModDraw::new(&device, &queue, &layout, format);
         let chunk_pages = ChunkPages::new(&adapter);
         let batched = chunk_pages.batched(&device);
+        #[cfg(not(target_arch = "wasm32"))]
+        let hidden = hidden::Hidden::new(&adapter, &device).filter(|_| batched);
         let mut renderer = Self {
             #[cfg(debug_assertions)]
             prism_final: None,
@@ -399,6 +401,8 @@ impl Renderer {
             water_depth_pipeline,
             underwater: false,
             water_mesh: DynamicMesh::default(),
+            water_indices: None,
+            water_draws: None,
             water,
             portals: Default::default(),
             water_full_reported: false,
@@ -447,6 +451,8 @@ impl Renderer {
             chunk_pages,
             batched,
             batches: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            hidden,
             octree: SectionOctree::default(),
             unbounded: Default::default(),
             section_graphs: BTreeMap::new(),

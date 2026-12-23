@@ -2236,8 +2236,7 @@ fn seus_shadow_depth_range() -> Result<()> {
             let key = (block.x.div_euclid(16), block.z.div_euclid(16));
             terrain
                 .chunks
-                .entry(key)
-                .or_insert_with(crate::chunk::Chunk::new);
+                .get_or_insert_with(key, crate::chunk::Chunk::new);
             terrain.set_remote_block(block, crate::block::STONE, 0);
             chunks.insert(key);
         }
@@ -2285,8 +2284,7 @@ fn seus_shadow_depth_range() -> Result<()> {
                 let key = (block.x.div_euclid(16), block.z.div_euclid(16));
                 scene
                     .chunks
-                    .entry(key)
-                    .or_insert_with(crate::chunk::Chunk::new);
+                    .get_or_insert_with(key, crate::chunk::Chunk::new);
                 scene.set_remote_block(block, crate::block::STONE, 0);
                 placed.push(key);
             }
@@ -3533,8 +3531,7 @@ fn seus_shadow_directives() -> Result<()> {
                 let key = (block.x.div_euclid(16), block.z.div_euclid(16));
                 terrain
                     .chunks
-                    .entry(key)
-                    .or_insert_with(crate::chunk::Chunk::new);
+                    .get_or_insert_with(key, crate::chunk::Chunk::new);
                 terrain.set_remote_block(block, crate::block::STONE, 0);
                 chunks.insert(key);
             }

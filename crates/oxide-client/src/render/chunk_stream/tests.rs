@@ -18,7 +18,7 @@ fn resets_release_old_jobs() -> Result<()> {
     let mut stream = ChunkStream::with_workers(2)?;
     for step in 0..64 {
         // Alternate dimensions and jump far enough that no chunks overlap.
-        for key in std::mem::take(&mut world.chunks).into_keys() {
+        for key in Vec::from_iter(std::mem::take(&mut world.chunks).keys().copied()) {
             stream.invalidate(&world, key);
         }
         world.lighting.dimension = if step % 2 == 0 { -1 } else { 0 };
