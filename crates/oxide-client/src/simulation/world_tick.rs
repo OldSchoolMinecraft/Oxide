@@ -524,38 +524,45 @@ impl<L: Level> Blocks<'_, L> {
             // Java then reads the grid the previous check left behind; these wait instead.
             return;
         }
-        let index = |d: IVec3| ((d.x + R) * 81 + (d.y + R) * 9 + d.z + R) as usize;
-        let cube = || {
-            (-R..=R).flat_map(|x| {
-                (-R..=R).flat_map(move |y| (-R..=R).map(move |z| IVec3::new(x, y, z)))
-            })
-        };
-        let mut grid = [-1i8; 729];
-        for d in cube() {
-            grid[index(d)] = match self.id(p + d) {
-                block::LOG => 0,
-                block::LEAVES => -2,
-                _ => -1,
-            };
-        }
-        for pass in 1..=4 {
-            for d in cube() {
-                if grid[index(d)] != pass - 1 {
-                    continue;
-                }
-                for s in AROUND {
-                    let n = d + s;
-                    if n.abs().max_element() <= R && grid[index(n)] == -2 {
-                        grid[index(n)] = pass;
-                    }
-                }
-            }
-        }
-        if grid[index(IVec3::ZERO)] >= 0 {
+        if self.log_near(p) {
             self.set_meta(p, meta & !8);
         } else {
             self.break_off(p);
         }
+    }
+    /// Whether a log is within four steps of the leaves at `p` through leaves. Java marks the
+    /// whole 9x9x9 cube with its distance from the logs and looks at the middle; the search
+    /// here goes out from the middle instead and stops at the first log, for the same answer
+    /// from a few of the reads: a path of four steps never leaves the cube.
+    fn log_near(&mut self, p: IVec3) -> bool {
+        const R: i32 = 4;
+        let index = |d: IVec3| ((d.x + R) * 81 + (d.y + R) * 9 + d.z + R) as usize;
+        // The places at most three steps away that leaves lead to, in the order found.
+        let mut found = [IVec3::ZERO; 63];
+        let (mut from, mut to) = (0, 1);
+        let mut seen = [false; 729];
+        seen[index(IVec3::ZERO)] = true;
+        for step in 1..=R {
+            let end = to;
+            for at in from..end {
+                for s in AROUND {
+                    let n = found[at] + s;
+                    if std::mem::replace(&mut seen[index(n)], true) {
+                        continue;
+                    }
+                    match self.id(p + n) {
+                        block::LOG => return true,
+                        block::LEAVES if step < R => {
+                            found[to] = n;
+                            to += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            from = end;
+        }
+        false
     }
     /// BlockCrops.updateTick: in light 9 or more, grow a stage with a chance that rises with
     /// farmland around, wet farmland most, and halves when crops crowd it.

@@ -224,21 +224,35 @@ impl Hell {
     /// left off, whichever thread made it. The surface pass draws the same numbers over
     /// any blocks.
     pub(crate) fn provided(&self, cx: i32, cz: i32) {
+        self.set_random(self.random_after(cx, cz));
+    }
+
+    /// hellRNG as making the chunk (cx, cz) leaves it.
+    pub(crate) fn random_after(&self, cx: i32, cz: i32) -> JavaRandom {
         let mut random = JavaRandom::new(
             i64::from(cx)
                 .wrapping_mul(341_873_128_712)
                 .wrapping_add(i64::from(cz).wrapping_mul(132_897_987_541)),
         );
         self.surface(cx, cz, &mut vec![0u8; 32768], &mut random);
+        random
+    }
+
+    pub(crate) fn random(&self) -> JavaRandom {
+        self.random.lock().expect("hell random").clone()
+    }
+
+    pub(crate) fn set_random(&self, random: JavaRandom) {
         *self.random.lock().expect("hell random") = random;
     }
 
     /// ChunkProviderHell.populate, with hellRNG as it stands.
     pub(crate) fn populate(&self, level: &mut impl Level, (cx, cz): ChunkKey) {
-        let random = std::mem::replace(
-            &mut *self.random.lock().expect("hell random"),
-            JavaRandom::new(0),
-        );
+        // A worker decorating ahead of the world has a hellRNG of its own to go on from.
+        let random = match level.hell_random() {
+            Some(own) => std::mem::replace(own, JavaRandom::new(0)),
+            None => self.random(),
+        };
         // World.rand stands in for itself as in the Overworld's decoration.
         let mixed = i64::from(cx)
             .wrapping_mul(341_873_128_712)
@@ -275,7 +289,10 @@ impl Hell {
             }
         }
         let random = std::mem::replace(&mut w.random, JavaRandom::new(0));
-        *self.random.lock().expect("hell random") = random;
+        match level.hell_random() {
+            Some(own) => *own = random,
+            None => self.set_random(random),
+        }
     }
 }
 

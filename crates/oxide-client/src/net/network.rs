@@ -682,6 +682,11 @@ impl Session {
             }
             // Container.slotClick outside the window: EntityPlayer.dropPlayerItem.
             let thrown = std::mem::take(&mut self.inventory.thrown);
+            // Asked every frame, mostly with nothing to do: that is no reason to hurry a tick
+            // under way.
+            if thrown.is_empty() && self.inventory.window.is_none() {
+                return Ok(());
+            }
             self.with_world(|session, world| {
                 world.store_window(&session.inventory);
                 thrown.into_iter().for_each(|stack| world.throw(stack));

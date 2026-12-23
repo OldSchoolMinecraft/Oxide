@@ -1487,7 +1487,7 @@ fn bundled(name: &str, id: &str) -> (PathBuf, ModHost) {
 fn dark_world(reach: i32) -> std::sync::Arc<crate::modding::mod_events::WorldView> {
     let mut chunk = crate::chunk::Chunk::new();
     std::sync::Arc::make_mut(&mut chunk).sky_light.inner.fill(0);
-    let mut chunks = BTreeMap::new();
+    let mut chunks = crate::chunk_map::ChunkMap::new();
     for x in -reach..=reach {
         for z in -reach..=reach {
             chunks.insert((x, z), chunk.clone());

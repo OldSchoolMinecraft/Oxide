@@ -1123,7 +1123,7 @@ fn better_leaves_mod_renders() -> Result<()> {
     );
 
     // The leaves it drops: the display ticks of every leaf block, until some have fallen.
-    let mut chunks = std::collections::BTreeMap::new();
+    let mut chunks = crate::chunk_map::ChunkMap::new();
     chunks.insert((0, 0), terrain.chunks[&(0, 0)].clone());
     let view = HostView {
         in_world: true,

@@ -896,7 +896,7 @@ fn dense_world_walking_service_timing() -> Result<()> {
         "visible opaque chunks={}/{}, visible water triangles={}, final index upload={} bytes, walking vertex uploads=0",
         r.stats.visible_chunks,
         r.stats.total_chunks,
-        r.water.indices.len() / 3,
+        r.water.count / 3,
         r.stats.water_index_bytes
     );
     let profile = if cfg!(debug_assertions) {
@@ -916,7 +916,7 @@ fn dense_world_walking_service_timing() -> Result<()> {
             "legacy_walk_median_ms": legacy[16], "legacy_walk_p95_ms": legacy[30],
             "walk_median_ms": walking[16], "walk_p95_ms": walking[30],
             "stationary_median_ms": stationary[16], "stationary_p95_ms": stationary[30],
-            "visible_chunks": r.stats.visible_chunks, "visible_water_triangles": r.water.indices.len() / 3,
+            "visible_chunks": r.stats.visible_chunks, "visible_water_triangles": r.water.count / 3,
             "walking_water_vertex_uploads": 0
         }))?,
     )?;
@@ -951,6 +951,8 @@ fn water_and_culling_match_reference() -> Result<()> {
     let atlas = Atlas::load(None, false)?;
     let mut camera = Camera::new(&terrain);
     let mut reference = pollster::block_on(Renderer::new(None, &mesh, &atlas, (512, 320)))?;
+    // It is given its water as indices already in order.
+    reference.batched = false;
     let mut streamed =
         pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (512, 320)))?;
     for &key in terrain.chunks.keys() {
@@ -1221,6 +1223,8 @@ fn full_world_frame() -> Result<()> {
     terrain.lighting.colors = Arc::new(atlas.colors.clone());
     terrain.lighting.smooth = true;
     terrain.lighting.fancy = true;
+    // As the game does it: without, no face is known for opaque.
+    crate::mesh::set_opaque_tiles(atlas.opaque_tiles());
     let mut renderer =
         pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (1280, 720)))?;
     renderer.set_clouds(false);
@@ -1251,6 +1255,10 @@ fn full_world_frame() -> Result<()> {
     renderer.render_distance = (radius * 16) as f32;
     // `OXIDE_DIRECT` draws the sections one by one, to compare.
     renderer.batched &= std::env::var_os("OXIDE_DIRECT").is_none();
+    // `OXIDE_BANDS` sets how many are drawn before the rest are held against them; 99, all.
+    if let (Some(hidden), Ok(bands)) = (&mut renderer.hidden, std::env::var("OXIDE_BANDS")) {
+        (hidden.bands, hidden.worth) = (bands.parse()?, 0);
+    }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/full");
     std::fs::create_dir_all(&dir)?;
     let target = renderer
@@ -1318,5 +1326,131 @@ fn full_world_frame() -> Result<()> {
             triangles / FRAMES
         );
     }
+    Ok(())
+}
+
+/// Sections found hidden on the GPU and left out against all of them drawn: from the ground,
+/// above it and under it, by day and in a small picture as in a large one, the land's far
+/// parts being behind its hills. Every pixel is the same.
+#[test]
+#[ignore = "GPU pixel comparison"]
+fn leaving_hidden_sections_out_looks_the_same() -> Result<()> {
+    use crate::terrain::Terrain;
+    use glam::Vec3;
+    let atlas = vanilla_test_atlas()?;
+    // Only opaque faces are known to hide what is behind them.
+    crate::mesh::set_opaque_tiles(atlas.opaque_tiles());
+    let (mut left_out, mut tested) = (0, 0);
+    for (seed, size) in [(173, (854, 480)), (99, (333, 217))] {
+        let generator = crate::generation::Generator::new(seed);
+        let mut terrain = Terrain::empty();
+        terrain.lighting.climate = Arc::new(crate::biome::Climate::new(seed));
+        for x in -10..=10 {
+            for z in -10..=10 {
+                terrain.chunks.insert((x, z), generator.chunk(x, z));
+            }
+        }
+        let make = |finds: bool| -> Result<Renderer> {
+            let mut r = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+            r.animations = false;
+            r.render_distance = 160.;
+            let hidden = r.hidden.as_mut().context("this device finds none")?;
+            (hidden.bands, hidden.worth) = (3, 0);
+            if !finds {
+                r.hidden = None;
+            }
+            for &key in terrain.chunks.keys() {
+                r.replace_chunk(key, &Mesh::build_chunk(&terrain, key));
+            }
+            Ok(r)
+        };
+        let (mut finds, mut all) = (make(true)?, make(false)?);
+        let mut camera = Camera::new(&terrain);
+        for shot in 0..60 {
+            let turn = shot as f32 * 0.7;
+            let y = [66., 72., 80., 110., 40., 160.][shot % 6];
+            let eye = Vec3::new(turn.sin() * 70., y, turn.cos() * 70.);
+            let down = [-0.05, -0.3, 0.1, -0.6][shot % 4];
+            camera.look_at(eye, eye + Vec3::new(turn.cos(), down, -turn.sin()) * 30.);
+            let mut pictures = Vec::new();
+            for r in [&mut finds, &mut all] {
+                r.update_water(&camera);
+                r.update_camera(&camera);
+                // Twice, for what the first left in the draws not to change the second.
+                pictures.push(r.capture_image()?);
+                pictures.push(r.capture_image()?);
+            }
+            for picture in &pictures[..2] {
+                let differ = picture.pixels().zip(pictures[2].pixels());
+                let differ = differ.filter(|(a, b)| a != b).count();
+                assert_eq!(differ, 0, "seed {seed}, view {shot}");
+            }
+            let (found, of) = finds.sections_left_out()?;
+            left_out += found;
+            tested += of;
+        }
+    }
+    println!("{left_out} of {tested} sections left out");
+    assert!(left_out * 10 > tested, "{left_out} of {tested}");
+    Ok(())
+}
+
+/// Water drawn from the indices that stay on the GPU against the same copied each frame, over
+/// a generated coast, from above, at its level and as the camera goes on.
+#[test]
+#[ignore = "GPU pixel comparison"]
+fn water_kept_on_the_gpu_looks_the_same() -> Result<()> {
+    use crate::terrain::Terrain;
+    use glam::Vec3;
+    let generator = crate::generation::Generator::new(173);
+    let mut terrain = Terrain::empty();
+    let climate = Arc::new(crate::biome::Climate::new(173));
+    terrain.lighting.climate = climate;
+    for x in -6..=6 {
+        for z in -6..=6 {
+            terrain.chunks.insert((x, z), generator.chunk(x, z));
+        }
+    }
+    let atlas = Atlas::load(None, true)?;
+    let make = |kept: bool| -> Result<Renderer> {
+        let mut r = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 480)))?;
+        anyhow::ensure!(r.batched, "this device draws nothing from a buffer");
+        r.batched = kept;
+        r.animations = false;
+        for &key in terrain.chunks.keys() {
+            r.replace_chunk(key, &Mesh::build_chunk(&terrain, key));
+        }
+        Ok(r)
+    };
+    let (mut kept, mut copied) = (make(true)?, make(false)?);
+    let mut camera = Camera::new(&terrain);
+    let mut wet = 0;
+    for shot in 0..24 {
+        let turn = shot as f32 * 0.7;
+        let y = [66., 80., 110., 60.][shot % 4];
+        let eye = Vec3::new(turn.sin() * 40., y, turn.cos() * 40.);
+        camera.look_at(eye, eye + Vec3::new(turn.cos(), -0.25, -turn.sin()) * 30.);
+        let mut pictures = Vec::new();
+        for r in [&mut kept, &mut copied] {
+            if shot == 12 {
+                // A section let go and one meshed anew, in their places among the rest.
+                r.remove_chunk((1, 1));
+                r.replace_chunk((0, 0), &Mesh::build_chunk(&terrain, (0, 0)));
+            }
+            r.update_water(&camera);
+            r.update_camera(&camera);
+            pictures.push(r.capture_image()?);
+        }
+        assert!(kept.water.stored() && !copied.water.stored());
+        assert_eq!(kept.water.count, copied.water.count);
+        assert_eq!(
+            kept.water.count,
+            kept.water.draws.iter().map(|d| d[0]).sum::<u32>()
+        );
+        wet += usize::from(kept.water.count > 0);
+        let differ = (pictures[0].pixels().zip(pictures[1].pixels())).filter(|(a, b)| a != b);
+        assert_eq!(differ.count(), 0, "view {shot}");
+    }
+    assert!(wet > 12, "water in {wet} views");
     Ok(())
 }

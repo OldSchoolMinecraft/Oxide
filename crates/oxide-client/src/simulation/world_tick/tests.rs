@@ -237,3 +237,67 @@ fn farmland_wets_and_dries() {
     assert_eq!(w.id(dry), block::DIRT);
     assert_eq!((w.id(wet), w.meta(wet)), (block::FARMLAND, 7));
 }
+
+/// The search from the leaves outwards against Java's grid, over random tangles.
+#[test]
+fn a_log_is_near_just_when_java_finds_it() {
+    const R: i32 = 4;
+    let java = |updates: &mut Blocks<Area>, p: IVec3| {
+        let index = |d: IVec3| ((d.x + R) * 81 + (d.y + R) * 9 + d.z + R) as usize;
+        let cube = || {
+            (-R..=R).flat_map(|x| {
+                (-R..=R).flat_map(move |y| (-R..=R).map(move |z| IVec3::new(x, y, z)))
+            })
+        };
+        let mut grid = [-1i8; 729];
+        for d in cube() {
+            grid[index(d)] = match updates.id(p + d) {
+                block::LOG => 0,
+                block::LEAVES => -2,
+                _ => -1,
+            };
+        }
+        for pass in 1..=4 {
+            for d in cube() {
+                if grid[index(d)] != pass - 1 {
+                    continue;
+                }
+                for s in AROUND {
+                    let n = d + s;
+                    if n.abs().max_element() <= R && grid[index(n)] == -2 {
+                        grid[index(n)] = pass;
+                    }
+                }
+            }
+        }
+        grid[index(IVec3::ZERO)] >= 0
+    };
+    with_stack(move || {
+        let generator = Generator::new(1);
+        let mut area = Area::new(&generator);
+        let p = IVec3::new(8, 64, 8);
+        let mut random = JavaRandom::new(18);
+        let mut found = [0; 2];
+        for case in 0..2000 {
+            let mut updates = Blocks::new(&mut area, JavaRandom::new(0), JavaRandom::new(0));
+            let (leaves, logs) = (random.int(9) + 2, random.int(12) + 1);
+            for x in -6..=6 {
+                for y in -6..=6 {
+                    for z in -6..=6 {
+                        let id = match random.int(1000) {
+                            n if n < logs => block::LOG,
+                            n if n < logs + leaves * 80 => block::LEAVES,
+                            _ => block::AIR,
+                        };
+                        updates.set(p + IVec3::new(x, y, z), id);
+                    }
+                }
+            }
+            updates.set(p, block::LEAVES);
+            let expected = java(&mut updates, p);
+            assert_eq!(updates.log_near(p), expected, "case {case}");
+            found[usize::from(expected)] += 1;
+        }
+        assert!(found.iter().all(|&n| n > 200), "both answers: {found:?}");
+    });
+}

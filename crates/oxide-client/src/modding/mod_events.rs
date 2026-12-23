@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use winit::keyboard::KeyCode;
 
 use super::{mod_store::Storage, mod_ui::DrawList};
-use crate::{chunk::Chunk, mesh::BlockModel};
+use crate::mesh::BlockModel;
 
 /// The game's own controls a mod may ask about, by the names `oxide.input.is_down` takes.
 pub const CONTROLS: [&str; 6] = ["forward", "back", "left", "right", "jump", "sneak"];
@@ -192,7 +192,7 @@ pub struct WindowView {
 /// filled this in, a tick ago at most.
 #[derive(Clone, Default)]
 pub struct WorldView {
-    pub chunks: BTreeMap<(i32, i32), Arc<Chunk>>,
+    pub chunks: crate::chunk_map::ChunkMap,
     /// How hard it rains and thunders, from 0 to 1, as the sky is drawn.
     pub rain: f32,
     pub thunder: f32,

@@ -31,6 +31,8 @@ mod frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod glow;
 #[cfg(not(target_arch = "wasm32"))]
+mod hidden;
+#[cfg(not(target_arch = "wasm32"))]
 mod lod;
 #[cfg(not(target_arch = "wasm32"))]
 mod mod_draw;
@@ -406,6 +408,8 @@ struct VisibleChunk {
     /// What it is drawn by: its band, its page and its distance, or that alone.
     order: u128,
     key: SectionPos,
+    /// Its leaf in the octree, if it has one.
+    leaf: Option<u32>,
     storage: chunk_pages::Allocation,
     cutout_start: u32,
     count: u32,
@@ -417,6 +421,8 @@ struct VisibilityOptions {
     frustum_culling: bool,
     linear_fog: bool,
     sky_drawn: bool,
+    /// Two pictures are drawn of it, each from its own place.
+    anaglyph: bool,
 }
 
 #[repr(C)]
@@ -656,6 +662,10 @@ pub struct Renderer {
     water_depth_pipeline: wgpu::RenderPipeline,
     underwater: bool,
     water_mesh: DynamicMesh,
+    /// Every section's water indices beside its vertices, and the draws of those in view
+    /// (`WaterBatch::draws`).
+    water_indices: Option<wgpu::Buffer>,
+    water_draws: Option<wgpu::Buffer>,
     water: WaterBatch,
     /// Sections with a portal, which glows through the water's pass.
     portals: std::collections::BTreeSet<SectionPos>,
@@ -727,6 +737,9 @@ pub struct Renderer {
     /// The draws of `visible_chunks`, where the device can be given them all at once.
     batched: bool,
     batches: chunk_pages::Batches,
+    /// Leaves out the draws of the sections hidden behind nearer ones, where it can.
+    #[cfg(not(target_arch = "wasm32"))]
+    hidden: Option<hidden::Hidden>,
     /// Distance, frustum culling and fog culling at `camera_position` and `frustum`.
     /// None after any change to the meshes or their connectivity.
     visibility_settings: Option<VisibilityOptions>,
@@ -1347,6 +1360,8 @@ impl Renderer {
         self.water = WaterBatch::default();
         self.portals.clear();
         self.water_mesh = DynamicMesh::default();
+        self.water_indices = None;
+        self.water_draws = None;
         self.index_count = 0;
         self.chunks.clear();
         self.chunk_pages.clear();

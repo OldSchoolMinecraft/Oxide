@@ -54,6 +54,19 @@ impl Queue {
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
+
+    /// The chunks some box is in: their light may still change.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn chunks(&self) -> std::collections::HashSet<ChunkKey> {
+        let mut found = std::collections::HashSet::new();
+        for update in &self.0 {
+            let (min, max) = (key(update.min), key(update.max));
+            for x in min.0..=max.0 {
+                found.extend((min.1..=max.1).map(|z| (x, z)));
+            }
+        }
+        found
+    }
 }
 
 fn key(p: IVec3) -> ChunkKey {

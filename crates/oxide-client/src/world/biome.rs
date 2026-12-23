@@ -27,6 +27,7 @@ impl ColorMaps {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct JavaRandom(u64, Option<f64>);
 impl JavaRandom {
     pub(crate) fn new(seed: i64) -> Self {

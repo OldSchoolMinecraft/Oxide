@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// What loading and light may take of a frame together while frames are many. Whatever is
+/// left is a frame or two behind, sooner than an eye can tell.
+const MANY_FRAMES_SHARE: Duration = Duration::from_micros(1200);
+
+/// Whether one tick is due, and no more than one: ticks that have piled up run together.
+fn late(now: Instant, next_tick: Instant) -> bool {
+    now >= next_tick && now < next_tick + Duration::from_millis(50)
+}
+
 impl Session {
     /// Native singleplayer: a session playing `world` itself.
     pub fn singleplayer(mut world: LocalWorld) -> Self {
@@ -71,6 +80,19 @@ impl Session {
         &mut self,
         f: impl FnOnce(&mut Self, &mut LocalWorld) -> R,
     ) -> Option<R> {
+        // A tick under way comes first: nothing is done to the world in the midst of one.
+        self.with_world_as_it_is(|session, world| {
+            if let Err(error) = world.finish_tick() {
+                eprintln!("A tick could not be finished: {error:#}");
+            }
+            f(session, world)
+        })
+    }
+    /// `with_world`, for a tick to go on.
+    fn with_world_as_it_is<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self, &mut LocalWorld) -> R,
+    ) -> Option<R> {
         let mut world = self.local.take()?;
         std::mem::swap(&mut self.terrain, &mut world.terrain);
         let result = f(self, &mut world);
@@ -105,7 +127,7 @@ impl Session {
     /// Minecraft.runGameLoop: load nearby chunks, run due ticks unless paused, then update lighting.
     pub(super) fn run_local(&mut self) -> Result<()> {
         let result = self
-            .with_world(|session, world| {
+            .with_world_as_it_is(|session, world| {
                 world.player.slots = session.inventory.slots;
                 world.selected = session.inventory.selected;
                 world.riding_input = session.riding_motion;
@@ -115,7 +137,13 @@ impl Session {
                 // its share of every one, and the world loads as fast as ever.
                 let many = world.frames_are_many(stream_started);
                 let due = !session.paused && stream_started >= session.next_tick;
-                if !(many && due) {
+                // So do the parts of the tick, with nothing else between them. A pause
+                // or a slow frame has it whole.
+                if world.mid_tick() && !(many && !session.paused) {
+                    world.finish_tick()?;
+                }
+                let ticking = world.mid_tick();
+                if !(many && (due || ticking)) {
                     // Keep room in the frame for lighting, meshing and uploads.
                     world.stream(Duration::from_millis(2))?;
                 }
@@ -132,6 +160,12 @@ impl Session {
                     timing.stream_ms += now.elapsed().as_secs_f64() * 1000.;
                 } else if session.paused {
                     session.next_tick = now;
+                } else if many && (ticking || late(now, session.next_tick)) {
+                    if !ticking {
+                        session.next_tick += Duration::from_millis(50);
+                    }
+                    timing.ticks = u32::from(!world.tick_some()?);
+                    timing.tick_ms = now.elapsed().as_secs_f64() * 1000.;
                 } else {
                     timing.ticks =
                         run_local_tick_batch(&mut session.next_tick, now, || world.tick())?;
@@ -139,11 +173,13 @@ impl Session {
                 }
                 let light_started = Instant::now();
                 let spent = light_started - stream_started;
-                world.light(if many {
-                    Duration::from_millis(3).saturating_sub(spent)
-                } else {
-                    Duration::from_millis(3)
-                });
+                if !world.mid_tick() {
+                    world.light(if many {
+                        MANY_FRAMES_SHARE.saturating_sub(spent)
+                    } else {
+                        Duration::from_millis(3)
+                    });
+                }
                 timing.light_ms = light_started.elapsed().as_secs_f64() * 1000.;
                 session.local_timing = timing;
                 // Pickups land in the inventory, as InventoryPlayer is the world's own.

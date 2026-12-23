@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The bytes of indices kept for each vertex of water: three of them.
+const WATER_INDEX_BYTES: u64 = 3 * 4;
+
 impl Renderer {
     /// Installs any mesh as the whole of a column, drawn without the section walk.
     #[cfg(test)]
@@ -324,6 +327,7 @@ impl Renderer {
         #[cfg(not(debug_assertions))]
         let prepass = self.atmosphere.fancy;
         self.water.set_nearest_only(prepass);
+        self.water.set_stored(self.batched);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_near(camera.precise_position());
         let distance = self.chunk_distance();
@@ -340,15 +344,21 @@ impl Renderer {
             .water
             .prepare_where(camera.position, &frustum, distance, drawn)
         {
-            let bytes = bytemuck::cast_slice(&self.water.indices);
-            upload_dynamic(
-                &self.device,
-                &self.queue,
-                &mut self.water_mesh.indices,
-                bytes,
-                wgpu::BufferUsages::INDEX,
-            );
-            self.water_mesh.count = self.water.indices.len() as u32;
+            let (buffer, bytes, usage): (_, &[u8], _) = if self.water.stored() {
+                (
+                    &mut self.water_draws,
+                    bytemuck::cast_slice(&self.water.draws),
+                    wgpu::BufferUsages::INDIRECT,
+                )
+            } else {
+                (
+                    &mut self.water_mesh.indices,
+                    bytemuck::cast_slice(&self.water.indices),
+                    wgpu::BufferUsages::INDEX,
+                )
+            };
+            upload_dynamic(&self.device, &self.queue, buffer, bytes, usage);
+            self.water_mesh.count = self.water.count;
             self.stats.water_index_bytes = bytes.len();
         }
         self.stats.water_prepare_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -389,19 +399,52 @@ impl Renderer {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
+            self.water_indices = self.batched.then(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Persistent water indices"),
+                    size: size / stride * WATER_INDEX_BYTES,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
             for entry in self.water.entries.values() {
-                self.queue.write_buffer(
-                    self.water_mesh.vertices.as_ref().unwrap(),
-                    u64::from(entry.base) * std::mem::size_of::<Vertex>() as u64,
-                    bytemuck::cast_slice(&entry.source.mesh.vertices),
-                );
+                self.write_water(entry);
             }
         } else if let Some(entry) = self.water.entries.get(&key) {
-            self.queue.write_buffer(
-                self.water_mesh.vertices.as_ref().unwrap(),
-                u64::from(entry.base) * std::mem::size_of::<Vertex>() as u64,
-                bytemuck::cast_slice(&entry.source.mesh.vertices),
-            );
+            self.write_water(entry);
+        }
+    }
+
+    /// A section's water to its place among the rest.
+    fn write_water(&self, entry: &crate::render_scene::WaterEntry) {
+        let base = u64::from(entry.base);
+        let mesh = &entry.source.mesh;
+        self.queue.write_buffer(
+            self.water_mesh.vertices.as_ref().expect("just made"),
+            base * std::mem::size_of::<Vertex>() as u64,
+            bytemuck::cast_slice(&mesh.vertices),
+        );
+        if let Some(indices) = &self.water_indices {
+            let bytes = bytemuck::cast_slice(&mesh.indices);
+            self.queue
+                .write_buffer(indices, base * WATER_INDEX_BYTES, bytes);
+        }
+    }
+
+    /// Draws the water in view with the pipeline that is set.
+    pub(super) fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if !self.water.stored() {
+            draw_dynamic(pass, &self.water_mesh);
+            return;
+        }
+        if let (Some(vertices), Some(indices), Some(draws)) = (
+            &self.water_mesh.vertices,
+            &self.water_indices,
+            &self.water_draws,
+        ) {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.multi_draw_indexed_indirect(draws, 0, self.water.draws.len() as u32);
         }
     }
 
@@ -442,6 +485,7 @@ impl Renderer {
             frustum_culling: self.frustum_culling,
             linear_fog: fog,
             sky_drawn: self.sky_drawn(),
+            anaglyph: self.anaglyph,
         }
     }
 
@@ -471,7 +515,8 @@ impl Renderer {
         let group_pages = self.chunk_pages.shared();
         #[cfg(debug_assertions)]
         let group_pages = group_pages && self.prism_terrain.is_none();
-        let mut keep = |key: SectionPos, gpu: &Drawn, bounds: Option<Bounds>| {
+        let mut keep = |key: SectionPos, gpu: &Drawn, place: Option<(u32, Bounds)>| {
+            let bounds = place.map(|(_, bounds)| bounds);
             // Where a column is not drawn in full, the land beyond the chunks has it.
             #[cfg(not(target_arch = "wasm32"))]
             if near.is_some_and(|near| !near.holds(key.0)) {
@@ -504,6 +549,7 @@ impl Renderer {
                 visible.push(VisibleChunk {
                     order,
                     key,
+                    leaf: place.map(|(leaf, _)| leaf),
                     storage,
                     cutout_start: gpu.cutout_start,
                     count: gpu.count,
@@ -514,13 +560,51 @@ impl Renderer {
             }
         };
         let stats = self.octree.visit(&self.view(), |key, leaf, bounds| {
-            keep(key, &self.drawn[leaf as usize], Some(bounds));
+            keep(key, &self.drawn[leaf as usize], Some((leaf, bounds)));
         });
         for &key in &self.unbounded {
             keep(key, &self.chunks[&key].drawn(), None);
         }
         visible.sort_unstable_by(|a, b| a.order.cmp(&b.order).then_with(|| a.key.cmp(&b.key)));
         (stats, indices, draws)
+    }
+
+    /// Hands the card the draws of the sections in view, and those it is to look for behind the
+    /// rest.
+    pub(super) fn prepare_draws(&mut self, visible: &[VisibleChunk], matrix: glam::Mat4) {
+        let sections = visible.iter();
+        let sections = sections.map(|gpu| (gpu.storage, gpu.cutout_start, gpu.count));
+        #[cfg(not(target_arch = "wasm32"))]
+        let near = match &self.hidden {
+            Some(hidden) if !self.anaglyph => {
+                let near = visible.partition_point(|gpu| gpu.order >> 96 < hidden.bands.into());
+                let far = visible[near..].iter().map(|gpu| gpu.count / 3).sum::<u32>();
+                if far < hidden.worth {
+                    visible.len()
+                } else {
+                    near
+                }
+            }
+            _ => visible.len(),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let near = visible.len();
+        self.batches
+            .prepare(&self.device, &self.queue, sections, near);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(hidden) = &mut self.hidden {
+            let octree = &self.octree;
+            let sections = visible[near..].iter().zip(self.batches.places());
+            hidden.prepare(
+                &self.device,
+                &self.queue,
+                (matrix, self.camera_position),
+                sections.filter_map(|(gpu, &places)| Some((octree.bounds(gpu.leaf?), places))),
+                self.batches.buffer(),
+            );
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = matrix;
     }
 
     pub(super) fn visible_chunks_in_depth_order(&self) -> std::borrow::Cow<'_, [VisibleChunk]> {

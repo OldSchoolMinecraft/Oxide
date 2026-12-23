@@ -46,6 +46,112 @@ fn profile_local_stream() -> Result<()> {
     Ok(())
 }
 
+/// A tick over three frames does what a whole one does, whatever the client says of the
+/// player in between, and what it said is not forgotten.
+#[test]
+fn a_tick_in_parts_is_the_whole_tick() {
+    use settling::tests::{assert_same, by_hand, close, open, order};
+    for (seed, dimension) in [("173", 0), ("glacier", 0), ("404", -1)] {
+        let mut whole = open(seed, dimension).unwrap();
+        let mut parts = open(seed, dimension).unwrap();
+        let keys = order(whole.0.centre, 6, 0);
+        by_hand(&mut whole.0, &keys);
+        by_hand(&mut parts.0, &keys);
+        let from = whole.0.player.feet;
+        for tick in 0..150 {
+            let at = |frame: i32| from + DVec3::X * f64::from(tick * 3 + frame) * 0.1;
+            let world = &mut whole.0;
+            world.player.feet = at(0);
+            world.tick().unwrap();
+            light_queue::drain(world);
+            let world = &mut parts.0;
+            world.player.feet = at(0);
+            for frame in 1..=3 {
+                let more = world.tick_some().unwrap();
+                assert_eq!((more, world.mid_tick()), (frame < 3, frame < 3));
+                world.player.feet = at(frame);
+                world.player.yaw = frame as f32;
+            }
+            light_queue::drain(world);
+            assert_eq!(world.player.feet, at(3), "the newer place is kept");
+        }
+        for world in [&mut whole.0, &mut parts.0] {
+            // How far the saving has come is up to its thread.
+            world.save(true).unwrap();
+            world.modified.clear();
+            world.occupied.clear();
+        }
+        assert!(whole.0.ticks.scheduled().len() + whole.0.entities.len() > 0);
+        assert_same(
+            &whole.0,
+            &parts.0,
+            &format!("ticks of {seed} in {dimension}"),
+        );
+        close([whole, parts]);
+    }
+}
+
+/// A flight at 32 blocks a second in a new world, without a renderer: how long the world's
+/// ticks, and what loads around it, keep the game thread each time.
+/// cargo test --release -p oxide-client profile_flight -- --ignored --nocapture
+#[test]
+#[ignore]
+fn profile_flight() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-flight-{}-{}", std::process::id(), clock()));
+    let view = std::env::var("OXIDE_PROFILE_RADIUS").map_or(16, |v| v.parse().unwrap());
+    let mut world =
+        LocalWorld::open_seeded(&dir, "Flight", "173", 0, &AtomicBool::new(false), 173)?;
+    world.set_view(view, view + 2);
+    world.player.feet.y = 120.;
+    let from = world.player.feet;
+    let (mut ticks, mut frames) = (Vec::new(), Vec::new());
+    let start = Instant::now();
+    let mut next = start;
+    while start.elapsed() < Duration::from_secs(20) {
+        world.player.feet = from + DVec3::X * 32. * start.elapsed().as_secs_f64();
+        world.motion = DVec3::ZERO;
+        let frame = Instant::now();
+        if frame >= next {
+            world.tick()?;
+            ticks.push(frame.elapsed());
+            next += Duration::from_millis(50);
+        } else {
+            world.stream(Duration::from_millis(2))?;
+            world.light(Duration::from_millis(3).saturating_sub(frame.elapsed()));
+            frames.push(frame.elapsed());
+        }
+        world.changed.clear();
+        world.edited.clear();
+        world.mod_events.clear();
+        std::thread::sleep(Duration::from_micros(700));
+    }
+    for (what, mut times) in [("ticks", ticks), ("other frames", frames)] {
+        times.sort_unstable();
+        let at = |q: usize| times[(times.len() - 1) * q / 1000];
+        println!(
+            "{what}: {}, p50 {:?}, p90 {:?}, p99 {:?}, p99.9 {:?}, max {:?}",
+            times.len(),
+            at(500),
+            at(900),
+            at(990),
+            at(999),
+            at(1000)
+        );
+    }
+    let done = &world.settling;
+    println!(
+        "{} chunks held, {} settled by the worker, {} stale, {} lost, {} still wanted",
+        world.terrain.chunks.len(),
+        done.taken,
+        done.stale,
+        done.lost,
+        world.stream_wanted.len()
+    );
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[test]
 fn extended_stream_tracks_movement_and_cancels_evictions() -> Result<()> {
     let dir =
@@ -118,8 +224,7 @@ fn shrinking_budget_evicts_outer_chunks() -> Result<()> {
         world
             .terrain
             .chunks
-            .entry(key)
-            .or_insert_with(crate::chunk::Chunk::new);
+            .get_or_insert_with(key, crate::chunk::Chunk::new);
     }
     world.set_view(TICKED, WINDOW);
     world.stream(Duration::from_secs(1))?;
@@ -3512,13 +3617,10 @@ fn work_waits_for_another_frame_only_while_there_are_many() -> Result<()> {
     assert!(!world.frames_are_many(at(21)) && !world.frames_are_many(at(38)));
     // With no time left at all a batch of light is still done.
     light_queue::drain(&mut world);
-    world.set_view(9, 11);
-    world.player.feet.x += 64.;
-    while world.lights.len() == 0 {
-        world.stream(Duration::from_millis(50))?;
-        std::thread::yield_now();
-        assert!(start.elapsed() < Duration::from_secs(60));
-    }
+    let (x, z) = world.centre;
+    world.chunk_limit = 20;
+    world.load((x + 15, z))?;
+    assert!(world.lights.len() > 0, "a chunk brings light with it");
     let waiting = world.lights.len();
     for _ in 0..waiting + 10_000 {
         if world.lights.len() == 0 {
@@ -5451,7 +5553,7 @@ fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
         let feet = world.player.feet;
         // The chunks near the player, as the game shares them with the mods.
         let centre = chunk_of(feet.floor().as_ivec3());
-        let mut chunks = BTreeMap::new();
+        let mut chunks = crate::chunk_map::ChunkMap::default();
         for x in centre.0 - 6..=centre.0 + 6 {
             for z in centre.1 - 6..=centre.1 + 6 {
                 if let Some(chunk) = world.terrain.chunks.get(&(x, z)) {
@@ -5728,7 +5830,10 @@ fn a_mods_creature_steps_as_high_as_its_kind_says() -> Result<()> {
         world.tick()?;
     }
     let wall = f64::from(base.z) + 4.;
-    let (high, low) = (world.entities[&high].position, world.entities[&low].position);
+    let (high, low) = (
+        world.entities[&high].position,
+        world.entities[&low].position,
+    );
     assert!(high.z > wall + 1., "the high stepper was stopped: {high}");
     assert!(low.z < wall, "the low stepper got over: {low}");
     drop(world);

@@ -52,6 +52,18 @@ const MANY_FRAMES: Duration = Duration::from_millis(8);
 /// overhangs queue several times what other terrain does, more still as the light spreads.
 const LIGHT_STALL: usize = 300_000;
 
+/// Where the player is and how they move, which the client says each frame.
+#[derive(Clone, Copy, PartialEq)]
+struct Pose {
+    feet: DVec3,
+    look: (f32, f32),
+    fall: (f32, i16),
+    on_ground: bool,
+    falling: bool,
+    y_size: f32,
+    motion: DVec3,
+}
+
 pub struct LocalWorld {
     /// The session's terrain, held here while the world runs.
     pub(crate) terrain: Terrain,
@@ -64,11 +76,16 @@ pub struct LocalWorld {
     stream_wanted: BTreeSet<(i32, ChunkKey)>,
     stream_departures: Vec<ChunkKey>,
     last_frame: Option<Instant>,
+    /// A tick some of whose parts are still to run: the next one, and where the player was
+    /// as it began.
+    ticking_on: Option<(u8, Pose)>,
     /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
     extra: BTreeMap<ChunkKey, Tag>,
     generator: Arc<Generator>,
     /// Workers generating terrain ahead of installation.
     generating: generating::Generating,
+    /// The worker that lights and decorates new chunks.
+    settling: settling::Settling,
     /// Chunks generated on the game thread, and the time they took.
     generated_here: (u64, Duration),
     /// Chunk.isModified.
@@ -592,6 +609,7 @@ impl LocalWorld {
             extra: BTreeMap::new(),
             generator: Arc::new(generator(save.seed(), dimension)?),
             generating: generating::Generating::new(),
+            settling: settling::Settling::new(),
             generated_here: (0, Duration::ZERO),
             saving: saving::Saving::new(files)?,
             autosave: None,
@@ -601,6 +619,7 @@ impl LocalWorld {
             stream_wanted: BTreeSet::new(),
             stream_departures: Vec::new(),
             last_frame: None,
+            ticking_on: None,
             modified: BTreeSet::new(),
             occupied: BTreeSet::new(),
             saved_at: BTreeMap::new(),
@@ -897,10 +916,88 @@ impl LocalWorld {
     /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and
     /// autosave, and scheduled and random ticks.
     pub(crate) fn tick(&mut self) -> Result<()> {
+        self.tick_some()?;
+        self.finish_tick()
+    }
+
+    /// The next part of a tick, a new one's first if none is under way. False once the last
+    /// is done. The parts are a tick's own order cut in three, for as many frames to share:
+    /// nothing else may be done to the world until the last, or `finish_tick`.
+    pub(crate) fn tick_some(&mut self) -> Result<bool> {
+        let Some((part, began)) = self.ticking_on.take() else {
+            self.tick_entities();
+            self.ticking_on = Some((1, self.pose()));
+            return Ok(true);
+        };
+        // The player moves on with every frame; the rest of the tick finds them where its
+        // first part did.
+        let now = self.pose();
+        self.set_pose(began);
+        let result = if part == 1 {
+            self.tick_scheduled();
+            Ok(true)
+        } else {
+            self.tick_random().map(|()| false)
+        };
+        // Unless it was the tick that moved them.
+        let left = self.pose();
+        if left == began {
+            self.set_pose(now);
+        }
+        if part == 1 {
+            self.ticking_on = Some((2, left));
+        }
+        result
+    }
+
+    /// Runs what is left of a tick under way.
+    pub(crate) fn finish_tick(&mut self) -> Result<()> {
+        while self.ticking_on.is_some() {
+            self.tick_some()?;
+        }
+        Ok(())
+    }
+
+    /// Whether a tick is under way.
+    pub(crate) fn mid_tick(&self) -> bool {
+        self.ticking_on.is_some()
+    }
+
+    /// What the client tells the world of the player each frame.
+    fn pose(&self) -> Pose {
+        let player = &self.player;
+        Pose {
+            feet: player.feet,
+            look: (player.yaw, player.pitch),
+            fall: (player.fall_distance, player.air),
+            on_ground: self.on_ground,
+            falling: self.falling,
+            y_size: self.y_size,
+            motion: self.motion,
+        }
+    }
+
+    fn set_pose(&mut self, pose: Pose) {
+        let player = &mut self.player;
+        player.feet = pose.feet;
+        (player.yaw, player.pitch) = pose.look;
+        (player.fall_distance, player.air) = pose.fall;
+        self.on_ground = pose.on_ground;
+        self.falling = pose.falling;
+        self.y_size = pose.y_size;
+        self.motion = pose.motion;
+    }
+
+    /// World.updateEntities.
+    fn tick_entities(&mut self) {
         self.centre = current_chunk(self.player.feet);
         self.update_entities();
         self.cheat_tick();
         self.tick_tiles();
+    }
+
+    /// World.tick as far as TickUpdates.
+    fn tick_scheduled(&mut self) {
         // World.updateWeather: the Nether has none.
         if self.has_weather() {
             self.weather.update(&mut self.random);
@@ -945,6 +1042,10 @@ impl LocalWorld {
                 .push(crate::content::WorldEvent::WorldTick { time });
         }
         self.blocks(|b| b.run_ticks());
+    }
+
+    /// World.updateBlocksAndPlayCaveSounds, and what the tick ends with.
+    fn tick_random(&mut self) -> Result<()> {
         let (centre, mut lcg) = (self.centre, self.lcg);
         // EntityLightningBolt sets fire only at difficulty Normal or Hard.
         let ignite = self.difficulty >= 2;
@@ -1408,6 +1509,7 @@ mod live;
 mod minecarts;
 mod projectiles;
 mod saving;
+mod settling;
 mod spawning;
 #[cfg(test)]
 mod test_world;

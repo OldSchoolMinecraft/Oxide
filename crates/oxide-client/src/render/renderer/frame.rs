@@ -54,9 +54,7 @@ impl Renderer {
             let mut visible = std::mem::take(&mut self.visible_chunks);
             let (culling, indices, draws) = self.collect_visible_chunks(&mut visible);
             if self.batched {
-                let sections = visible.iter();
-                let sections = sections.map(|gpu| (gpu.storage, gpu.cutout_start, gpu.count));
-                self.batches.prepare(&self.device, &self.queue, sections);
+                self.prepare_draws(&visible, relative);
             }
             self.visible_chunks = visible;
             self.visibility_settings = Some(settings);
@@ -266,27 +264,50 @@ impl Renderer {
         let waits = self.lod.waits();
         #[cfg(target_arch = "wasm32")]
         let waits = false;
-        let mut pass = self.begin_world(encoder, view, bindings, depth, (true, !waits));
+        // Every opaque face before any alpha-tested one: a pipeline that can
+        // discard turns off hidden-surface removal on Apple GPUs.
+        let visible = self.visible_chunks_in_depth_order();
+        let batched = self.batched && matches!(visible, std::borrow::Cow::Borrowed(_));
+        // So too do the sections past the nearest.
+        #[cfg(not(target_arch = "wasm32"))]
+        let hidden = (self.hidden.as_ref()).filter(|hidden| batched && !hidden.idle());
+        #[cfg(not(target_arch = "wasm32"))]
+        let last = !waits && hidden.is_none();
+        #[cfg(target_arch = "wasm32")]
+        let last = !waits;
+        let mut pass = self.begin_world(encoder, view, bindings, depth, (true, last));
         pass.set_pipeline(lit.terrain);
         if self.index_count > 0 {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
-        // Every opaque face before any alpha-tested one: a pipeline that can
-        // discard turns off hidden-surface removal on Apple GPUs.
-        let visible = self.visible_chunks_in_depth_order();
-        let batched = self.batched && matches!(visible, std::borrow::Cow::Borrowed(_));
         // Buffers stay bound across both pipelines; a page's buffers are
         // bound again only when the next section lies in another page.
         let mut bound = None;
-        for (pipeline, alpha_tested) in [(lit.chunk_opaque, false), (lit.chunk, true)] {
-            pass.set_pipeline(pipeline);
-            if batched {
-                self.chunk_pages
-                    .draw_batches(&mut pass, &mut bound, &self.batches, alpha_tested);
-                continue;
+        if batched {
+            let draw = |pass: &mut wgpu::RenderPass<'_>, bound: &mut _, faces| {
+                (self.chunk_pages).draw_batches(pass, bound, &self.batches, faces);
+            };
+            pass.set_pipeline(lit.chunk_opaque);
+            draw(&mut pass, &mut bound, chunk_pages::Faces::Near);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(hidden) = hidden {
+                drop(pass);
+                hidden.encode(&self.device, &self.queue, encoder, depth);
+                pass = self.begin_world(encoder, view, bindings, depth, (false, !waits));
+                pass.set_pipeline(lit.chunk_opaque);
+                bound = None;
             }
+            draw(&mut pass, &mut bound, chunk_pages::Faces::Far);
+            pass.set_pipeline(lit.chunk);
+            draw(&mut pass, &mut bound, chunk_pages::Faces::Tested);
+        }
+        for (pipeline, alpha_tested) in [(lit.chunk_opaque, false), (lit.chunk, true)] {
+            if batched {
+                break;
+            }
+            pass.set_pipeline(pipeline);
             for gpu in visible.iter() {
                 let range = if alpha_tested {
                     gpu.cutout_start..gpu.count
@@ -392,13 +413,13 @@ impl Renderer {
         if self.water_mesh.count > 0 {
             if self.atmosphere.fancy {
                 pass.set_pipeline(&self.water_depth_pipeline);
-                draw_dynamic(&mut pass, &self.water_mesh);
+                self.draw_water(&mut pass);
             }
             pass.set_pipeline(lit.water);
-            draw_dynamic(&mut pass, &self.water_mesh);
+            self.draw_water(&mut pass);
             if let Some(glow) = lit.terrain_glow.filter(|_| !self.portals.is_empty()) {
                 pass.set_pipeline(glow);
-                draw_dynamic(&mut pass, &self.water_mesh);
+                self.draw_water(&mut pass);
             }
         }
         if !self.underwater {

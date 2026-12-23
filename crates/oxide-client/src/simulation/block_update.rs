@@ -26,6 +26,10 @@ pub trait Level {
     fn hell(&self) -> bool {
         false
     }
+    /// ChunkProviderHell.hellRNG, where this level keeps its own rather than the generator's.
+    fn hell_random(&mut self) -> Option<&mut JavaRandom> {
+        None
+    }
     /// ChunkProvider.provideChunk. A chunk that isn't loaded is generated while the spawn area
     /// is prepared (initWorld, and the decoration tests), and reads as empty during play.
     fn chunk(&mut self, key: ChunkKey) -> &Chunk;
@@ -205,6 +209,33 @@ fn damage_dropped(id: u8, meta: u8) -> u16 {
     }
 }
 
+/// The ticks waiting in one chunk. A world being explored schedules tens of thousands a
+/// second (every block of gravel a vein places), so they are hashed by a multiplication.
+type Waiting = HashSet<(IVec3, u8), std::hash::BuildHasherDefault<PlaceHasher>>;
+
+#[derive(Default)]
+struct PlaceHasher(u64);
+impl std::hash::Hasher for PlaceHasher {
+    fn finish(&self) -> u64 {
+        // The table takes its buckets from the low bits and its tags from the high ones.
+        self.0 ^ self.0 >> 32
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u8(byte);
+        }
+    }
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(value.into());
+    }
+    fn write_i32(&mut self, value: i32) {
+        self.write_u64(u64::from(value as u32));
+    }
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+}
+
 /// World.scheduledTickTreeSet and scheduledTickSet: due ticks in order of time, then of
 /// scheduling, with one entry per block at a place.
 #[derive(Default)]
@@ -212,12 +243,64 @@ pub struct Ticks {
     due: BTreeMap<(i64, u64), (IVec3, u8)>,
     /// A vein can schedule hundreds of gravel ticks. Keep duplicate checks
     /// local so growing one chunk's set never rehashes the entire load area.
-    pending: HashMap<ChunkKey, HashSet<(IVec3, u8)>>,
+    pending: HashMap<ChunkKey, Waiting>,
     serial: u64,
     /// The table size BlockRedstoneWire's static HashSet has grown to (0 for Java's 16).
     pub(crate) wire_capacity: u32,
     /// BlockRedstoneTorch.torchUpdates: where and when torches went out.
     pub(crate) torch_updates: Vec<(IVec3, i64)>,
+}
+
+/// Ticks scheduled away from the world, for it to take in as if scheduled there: each with
+/// its delay, in the order they were scheduled.
+pub(crate) struct MadeTicks {
+    due: Vec<(i64, IVec3, u8)>,
+    pending: HashMap<ChunkKey, Waiting>,
+}
+
+impl Ticks {
+    /// What was scheduled on a level whose time is 0. `None` if redstone left state here
+    /// that cannot be handed over.
+    pub(crate) fn made(self) -> Option<MadeTicks> {
+        if self.wire_capacity != 0 || !self.torch_updates.is_empty() {
+            return None;
+        }
+        let mut due: Vec<_> = self.due.into_iter().collect();
+        due.sort_unstable_by_key(|&((_, serial), _)| serial);
+        Some(MadeTicks {
+            due: due
+                .into_iter()
+                .map(|((delay, _), (p, id))| (delay, p, id))
+                .collect(),
+            pending: self.pending,
+        })
+    }
+
+    /// Schedules what was made elsewhere at `time`, leaving out what already waits here.
+    pub(crate) fn adopt(&mut self, made: MadeTicks, time: i64) {
+        // Chunks with nothing waiting take their set whole; only the others are compared.
+        let mut shared = HashSet::new();
+        for (key, set) in made.pending {
+            match self.pending.entry(key) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(set);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    shared.insert(key);
+                }
+            }
+        }
+        for (delay, p, id) in made.due {
+            if !shared.is_empty()
+                && shared.contains(&key(p))
+                && !self.pending.entry(key(p)).or_default().insert((p, id))
+            {
+                continue;
+            }
+            self.serial += 1;
+            self.due.insert((time + delay, self.serial), (p, id));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -226,6 +309,12 @@ impl Ticks {
     #[cfg(test)]
     pub(crate) fn scheduled(&self) -> Vec<((i64, u64), (IVec3, u8))> {
         self.due.iter().map(|(&when, &what)| (when, what)).collect()
+    }
+    /// Whether the duplicate check knows just the ticks that wait.
+    pub(crate) fn pending_matches(&self) -> bool {
+        self.pending.values().map(HashSet::len).sum::<usize>() == self.due.len()
+            && (self.due.values())
+                .all(|tick| (self.pending.get(&key(tick.0))).is_some_and(|set| set.contains(tick)))
     }
     /// How many scheduled ticks are waiting, due or not.
     pub(crate) fn waiting(&self) -> usize {
@@ -561,6 +650,9 @@ impl<L: Level> Blocks<'_, L> {
         const IDLE_TICKS: usize = 100_000;
         let mut count = self.level.ticks().due.len().min(1000);
         let mut idle = 0;
+        // Ticks scheduled one after another are mostly near each other: the chunks last found
+        // loaded, or not, and nothing comes or goes until a block ticks.
+        let mut asked = None;
         while count > 0 && idle < IDLE_TICKS {
             let time = self.level.time();
             let ticks = self.level.ticks();
@@ -576,7 +668,13 @@ impl<L: Level> Blocks<'_, L> {
             if pending.is_empty() {
                 ticks.pending.remove(&key(p));
             }
-            let loaded = self.chunks_exist(p - IVec3::splat(8), p + IVec3::splat(8));
+            let (low, high) = (p - IVec3::splat(8), p + IVec3::splat(8));
+            let area = (key(low), key(high), high.y >= 0 && low.y < 128);
+            let loaded = match asked {
+                Some((known, loaded)) if known == area => loaded,
+                _ => self.chunks_exist(low, high),
+            };
+            asked = Some((area, loaded));
             // BlockSand.tryToFall has nowhere to fall to.
             let resting = loaded
                 && matches!(id, block::SAND | block::GRAVEL)
@@ -588,6 +686,7 @@ impl<L: Level> Blocks<'_, L> {
             count -= 1;
             if loaded && id != block::AIR && self.id(p) == id {
                 self.tick(p, id, true);
+                asked = None;
             }
         }
     }

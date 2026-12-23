@@ -66,7 +66,7 @@ impl LocalWorld {
         Ok(found)
     }
 
-    fn in_window(&self, key: ChunkKey) -> bool {
+    pub(super) fn in_window(&self, key: ChunkKey) -> bool {
         (key.0 - self.centre.0).abs() <= self.chunk_limit
             && (key.1 - self.centre.1).abs() <= self.chunk_limit
     }
@@ -86,71 +86,7 @@ impl LocalWorld {
 
     pub(super) fn install_chunk(&mut self, key: ChunkKey, saved: Result<Option<LoadedChunk>>) {
         match saved {
-            Ok(Some(mut loaded)) => {
-                self.terrain.chunks.insert(key, loaded.chunk);
-                // Chunk.onChunkLoad: its entities join the world; other kinds wait in the NBT.
-                let entities = loaded.extra.list("Entities").to_vec();
-                if !entities.is_empty() {
-                    let mut kept = Vec::new();
-                    for tag in entities {
-                        let seed = self.entity_seeds.long() as u64;
-                        // World.addLoadedEntities joins them wherever they are.
-                        match Entity::from_nbt(&tag, seed) {
-                            Some(entity) => self.join(entity),
-                            None => kept.push(tag),
-                        }
-                    }
-                    loaded.extra.set("Entities", Tag::List(10, kept));
-                }
-                // Containers and note blocks are kept live; other tile entities wait in the NBT.
-                let tiles = loaded.extra.list("TileEntities").to_vec();
-                if !tiles.is_empty() {
-                    let mut kept = Vec::new();
-                    for tag in tiles {
-                        if tag.string("id") == crate::content::MOD_TILE_ID {
-                            let p = IVec3::new(tag.int("x"), tag.int("y"), tag.int("z"));
-                            match serde_json::from_str(tag.string("data")) {
-                                Ok(data) if chunk_of(p) == key => {
-                                    let tile = crate::content::ModTile {
-                                        owner: tag.string("mod").to_owned(),
-                                        data: Arc::new(data),
-                                    };
-                                    self.mod_events
-                                        .push(crate::content::WorldEvent::TileLoaded {
-                                            at: p.to_array(),
-                                            owner: tile.owner.clone(),
-                                            block: self.terrain.block_state(p),
-                                            data: tile.data.clone(),
-                                        });
-                                    self.mod_tiles.insert(tile_key(p), tile);
-                                    let look = serde_json::from_str(tag.string("look"))
-                                        .ok()
-                                        .and_then(|look| crate::chunk::PlaceLook::from_json(&look));
-                                    if let Some(look) = look {
-                                        self.set_chunk_look(p, Some(Arc::new(look)));
-                                    }
-                                }
-                                _ => kept.push(tag),
-                            }
-                            continue;
-                        }
-                        match Tile::from_nbt(&tag) {
-                            // Chunk.setChunkBlockTileEntity drops one off a container.
-                            Some((p, _)) if !container(self.terrain.block(p)) => {}
-                            Some((p, tile)) if chunk_of(p) == key => self.insert_tile(p, tile),
-                            _ => kept.push(tag),
-                        }
-                    }
-                    loaded.extra.set("TileEntities", Tag::List(10, kept));
-                }
-                for (p, lines) in loaded.signs {
-                    if chunk_of(p) == key {
-                        self.terrain.update_sign(p, lines);
-                    }
-                }
-                self.extra.insert(key, loaded.extra);
-                self.saved_at.insert(key, self.time);
-            }
+            Ok(Some(loaded)) => self.join_loaded(key, loaded),
             result => {
                 // A chunk that can't be read is generated again (func_542_c prints and gives up).
                 if let Err(error) = result {
@@ -177,6 +113,74 @@ impl LocalWorld {
         decoration::decorate_around(self, &generator, key);
     }
 
+    /// Chunk.onChunkLoad for a chunk read from its save: it joins the world, with its
+    /// entities, tile entities and signs.
+    pub(super) fn join_loaded(&mut self, key: ChunkKey, mut loaded: LoadedChunk) {
+        self.terrain.chunks.insert(key, loaded.chunk);
+        // Chunk.onChunkLoad: its entities join the world; other kinds wait in the NBT.
+        let entities = loaded.extra.list("Entities").to_vec();
+        if !entities.is_empty() {
+            let mut kept = Vec::new();
+            for tag in entities {
+                let seed = self.entity_seeds.long() as u64;
+                // World.addLoadedEntities joins them wherever they are.
+                match Entity::from_nbt(&tag, seed) {
+                    Some(entity) => self.join(entity),
+                    None => kept.push(tag),
+                }
+            }
+            loaded.extra.set("Entities", Tag::List(10, kept));
+        }
+        // Containers and note blocks are kept live; other tile entities wait in the NBT.
+        let tiles = loaded.extra.list("TileEntities").to_vec();
+        if !tiles.is_empty() {
+            let mut kept = Vec::new();
+            for tag in tiles {
+                if tag.string("id") == crate::content::MOD_TILE_ID {
+                    let p = IVec3::new(tag.int("x"), tag.int("y"), tag.int("z"));
+                    match serde_json::from_str(tag.string("data")) {
+                        Ok(data) if chunk_of(p) == key => {
+                            let tile = crate::content::ModTile {
+                                owner: tag.string("mod").to_owned(),
+                                data: Arc::new(data),
+                            };
+                            self.mod_events
+                                .push(crate::content::WorldEvent::TileLoaded {
+                                    at: p.to_array(),
+                                    owner: tile.owner.clone(),
+                                    block: self.terrain.block_state(p),
+                                    data: tile.data.clone(),
+                                });
+                            self.mod_tiles.insert(tile_key(p), tile);
+                            let look = serde_json::from_str(tag.string("look"))
+                                .ok()
+                                .and_then(|look| crate::chunk::PlaceLook::from_json(&look));
+                            if let Some(look) = look {
+                                self.set_chunk_look(p, Some(Arc::new(look)));
+                            }
+                        }
+                        _ => kept.push(tag),
+                    }
+                    continue;
+                }
+                match Tile::from_nbt(&tag) {
+                    // Chunk.setChunkBlockTileEntity drops one off a container.
+                    Some((p, _)) if !container(self.terrain.block(p)) => {}
+                    Some((p, tile)) if chunk_of(p) == key => self.insert_tile(p, tile),
+                    _ => kept.push(tag),
+                }
+            }
+            loaded.extra.set("TileEntities", Tag::List(10, kept));
+        }
+        for (p, lines) in loaded.signs {
+            if chunk_of(p) == key {
+                self.terrain.update_sign(p, lines);
+            }
+        }
+        self.extra.insert(key, loaded.extra);
+        self.saved_at.insert(key, self.time);
+    }
+
     pub(super) fn ask_for_chunk(&mut self, key: ChunkKey) -> Result<()> {
         if let std::collections::btree_map::Entry::Vacant(entry) = self.prefetch.entry(key)
             && let Some(reply) = self.saving.prefetch(key)?
@@ -201,6 +205,19 @@ impl LocalWorld {
             self.prefetch.remove(&key);
             return true;
         }
+        if !self.ready(key) {
+            return false;
+        }
+        let Some(saving::Prefetched::Ready(saved)) = self.prefetch.remove(&key) else {
+            unreachable!("prefetched result was available");
+        };
+        self.install_chunk(key, saved);
+        true
+    }
+
+    /// Whether a chunk's save has been read and, if it has none, the chunk was made (or
+    /// there is no worker to make it).
+    pub(super) fn ready(&mut self, key: ChunkKey) -> bool {
         if self.unloading.contains_key(&key) {
             return false;
         }
@@ -213,10 +230,6 @@ impl LocalWorld {
         {
             return false;
         }
-        let Some(saving::Prefetched::Ready(saved)) = self.prefetch.remove(&key) else {
-            unreachable!("prefetched result was available");
-        };
-        self.install_chunk(key, saved);
         true
     }
 
@@ -520,6 +533,13 @@ impl LocalWorld {
         self.centre = current_chunk(self.player.feet);
         self.plan_stream();
         self.generating.collect();
+        self.take_settled();
+        // What has been settled, or came some other way, is wanted no more.
+        while let Some(&entry) = self.stream_wanted.first()
+            && self.terrain.chunks.contains_key(&entry.1)
+        {
+            self.stream_wanted.remove(&entry);
+        }
         let wanted: Vec<_> = self
             .stream_wanted
             .iter()
@@ -527,14 +547,18 @@ impl LocalWorld {
             .copied()
             .collect();
         for &(_, key) in &wanted {
-            if !self.terrain.chunks.contains_key(&key) {
+            if !self.terrain.chunks.contains_key(&key) && !self.settling.has(key) {
                 self.ask_for_chunk(key)?;
             }
         }
         // Make progress on nearby arrivals even when outgoing saves are backed up.
         self.unload_some(started, budget / 2)?;
+        let next: Vec<_> = (wanted.iter().map(|&(_, key)| key))
+            .filter(|key| !self.terrain.chunks.contains_key(key))
+            .collect();
+        let settling = started.elapsed() < budget && self.settle_next(&next);
         for entry @ (_, key) in wanted {
-            if started.elapsed() >= budget || self.lights.len() > LIGHT_STALL {
+            if settling || started.elapsed() >= budget || self.lights.len() > LIGHT_STALL {
                 break;
             }
             if self.install_prefetched(key) {

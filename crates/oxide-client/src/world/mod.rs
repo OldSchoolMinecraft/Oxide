@@ -4,6 +4,7 @@
 pub mod biome;
 pub mod block;
 pub mod chunk;
+pub mod chunk_map;
 pub mod content;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod far_land;

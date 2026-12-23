@@ -120,6 +120,16 @@ impl Generating {
         Arc::ptr_eq(&g, generator).then_some(chunk)
     }
 
+    /// Has a chunk `take` gave kept again.
+    pub(super) fn put_back(
+        &mut self,
+        generator: &Arc<Generator>,
+        key: ChunkKey,
+        chunk: Arc<Chunk>,
+    ) {
+        self.ready.insert(key, (generator.clone(), chunk));
+    }
+
     /// Forgets made chunks `keep` doesn't want.
     pub(super) fn retain(&mut self, keep: impl Fn(ChunkKey) -> bool) {
         self.ready.retain(|&key, _| keep(key));

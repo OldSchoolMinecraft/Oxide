@@ -598,7 +598,7 @@ impl App {
         {
             return;
         }
-        let mut chunks = std::collections::BTreeMap::new();
+        let mut chunks = crate::chunk_map::ChunkMap::new();
         for x in center.0 - MOD_WORLD_REACH..=center.0 + MOD_WORLD_REACH {
             for z in center.1 - MOD_WORLD_REACH..=center.1 + MOD_WORLD_REACH {
                 if let Some(chunk) = session.terrain.chunks.get(&(x, z)) {
