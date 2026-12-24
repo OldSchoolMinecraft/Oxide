@@ -158,3 +158,8 @@ player.mounted|return oxide.player.mounted() == nil
 world.explode|return oxide.world.explode(8, 65, 8, 3) == false
 world.strike|return oxide.world.strike(8, 65, 8) == false
 assets.parts|local model = oxide.assets.parts({ texture = oxide.assets.image("dot.png"), width = 64, height = 32, parts = { { name = "body", pivot = { 0, 16, 0 }, boxes = { { -4, -8, -2, 8, 8, 4, u = 16, v = 16 } } }, { name = "head", parent = "body", pivot = { 0, 8, 0 }, rotation = { 0.1, 0, 0 }, boxes = { { -4, -8, -4, 8, 8, 8, u = 0, v = 0, inflate = 0.5, mirror = true } } } } }) return model.faces == 12
+render.shape|return oxide.render.shape({ { image = oxide.assets.image("dot.png"), quads = { { 0,0,0,0,0, 1,0,0,1,0, 1,1,0,1,1, 0,1,0,0,1 } }, track = { { 0, 0, 0, 0 }, { 1, 0, 1, 0 } }, shown = { 0, 1 } } }).quads == 1
+render.place|local s = oxide.render.shape({ { quads = { { 0,0,0,0,0, 1,0,0,1,0, 1,1,0,1,1, 0,1,0,0,1 } } } }) local p = oxide.render.place(s, 8, 66, 8, { light = "world", reach = 24 }) return p:move(9, 66, 8, 0.05) and p:phase(0, 1, 0.05) and p:shape(s) and p:light(0.5) and p:color(0xFF0000, 0.5) and p:face(2) and p:show(false) and p:remove() and not p:remove()
+render.place_item|return oxide.render.place_item({ 280, 1, 0 }, 8, 66, 8, { light = { 8, 66, 8 } }):move(9, 66, 8, 0.05)
+render.place_box|return oxide.render.place_box(oxide.assets.image("dot.png"), 8, 66, 8, 9, 67, 12):move(8, 66, 8, 9, 67, 13, 0.05)
+render.place_line|return oxide.render.place_line(8, 66, 8, 9, 67, 12, { width = 0.1 }):remove()

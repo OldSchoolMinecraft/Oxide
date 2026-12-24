@@ -7,6 +7,7 @@ mod entities;
 mod glow;
 mod lod;
 mod mod_creatures;
+mod mod_placed;
 mod mod_world;
 mod night_sky;
 mod sky;

@@ -29,7 +29,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 Value::Nil => None,
                 data => {
                     let data = convert::to_json(&data)?;
-                    if data.to_string().len() > MAX_TILE_DATA {
+                    if convert::length(&data) > MAX_TILE_DATA {
                         return Err(mlua::Error::runtime(format!(
                             "a tile's data is at most {MAX_TILE_DATA} bytes written out"
                         )));

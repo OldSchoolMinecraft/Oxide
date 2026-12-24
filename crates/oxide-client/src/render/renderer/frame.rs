@@ -384,7 +384,7 @@ impl Renderer {
         }
         self.draw_entities(&mut pass, &lit);
         #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Solid);
+        self.draw_mod_world(&mut pass, crate::modding::mod_world::Pass::Solid);
         if self.shadows.count > 0 {
             pass.set_pipeline(&self.shadow_pipeline);
             draw_dynamic(&mut pass, &self.shadows);
@@ -453,7 +453,7 @@ impl Renderer {
         // What mods draw seen-through writes no depth, so it comes after the clouds, which do:
         // drawn before, a cloud behind it painted over it, and a cloud before it still hides it.
         #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Clear);
+        self.draw_mod_world(&mut pass, crate::modding::mod_world::Pass::Clear);
         if self.rain_mesh.count > 0 {
             // Rain and snow test depth without writing it, so they follow the clouds: drawn
             // first, the nearer sheets were painted over by the clouds behind them.
@@ -461,7 +461,7 @@ impl Renderer {
             draw_dynamic(&mut pass, &self.rain_mesh);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Through);
+        self.draw_mod_world(&mut pass, crate::modding::mod_world::Pass::Through);
         drop(pass);
         self.encode_first_person_hand(encoder, view, bindings, depth, &lit);
         self.encode_view_overlays(encoder, view, bindings);

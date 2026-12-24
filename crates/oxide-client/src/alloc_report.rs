@@ -12,12 +12,31 @@ use std::{
     fmt::Write as _,
 };
 
+/// How many times this thread has asked for memory, for the tests of what must not.
+#[cfg(test)]
+pub fn asked() -> u64 {
+    ASKED.with(Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASKED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts a request, in the tests alone.
+#[inline(always)]
+fn count() {
+    #[cfg(test)]
+    let _ = ASKED.try_with(|asked| asked.set(asked.get() + 1));
+}
+
 /// The system's allocator, telling of a request it cannot meet.
 pub struct Reporting;
 
 // Forwards to the system allocator; only a null it gives back is looked at.
 unsafe impl GlobalAlloc for Reporting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
         let at = unsafe { System.alloc(layout) };
         if at.is_null() {
             failed(layout.size());
@@ -25,6 +44,7 @@ unsafe impl GlobalAlloc for Reporting {
         at
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count();
         let at = unsafe { System.alloc_zeroed(layout) };
         if at.is_null() {
             failed(layout.size());
@@ -32,6 +52,7 @@ unsafe impl GlobalAlloc for Reporting {
         at
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        count();
         let at = unsafe { System.realloc(ptr, layout, size) };
         if at.is_null() {
             failed(size);

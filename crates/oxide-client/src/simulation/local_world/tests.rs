@@ -1,4 +1,6 @@
 use super::*;
+pub(crate) mod engines;
+
 use crate::{interactions::Command, network::Session};
 
 /// Reproducible CPU-side workload, without a renderer or a real save.

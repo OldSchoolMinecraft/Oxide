@@ -4,7 +4,8 @@
 # Usage: scripts/run-benchmark.sh [--runs N] [--output-directory DIR]
 #        [--graphics-backend auto|vulkan|dx12|metal|opengl] [--assets PATH]
 #        [--profile release|shaders|dev] [--shaders PACK] [--view CHUNKS] [--flight]
-#        [--lights] [--shot]
+#        [--lights] [--shot] [--mod FOLDER] [--engines COUNT] [--engines-idle]
+# --engines sets out so many of BuildCraft's engines, from mods/buildcraft or --mod's folder.
 # --shaders needs a profile with shader packs: shaders (release speed) or dev.
 set -euo pipefail
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -14,6 +15,8 @@ runs=1
 output_directory=.local/benchmarks
 profile=release
 client_arguments=()
+mod=
+engines=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --runs) runs=$2; shift 2 ;;
@@ -23,6 +26,9 @@ while [[ $# -gt 0 ]]; do
         --shaders) client_arguments+=(--benchmark-shaders "$2"); shift 2 ;;
         --view) client_arguments+=(--benchmark-view "$2"); shift 2 ;;
         --flight | --lights | --shot) client_arguments+=("--benchmark-${1#--}"); shift ;;
+        --mod) mod=$2; shift 2 ;;
+        --engines) engines=$2; client_arguments+=(--benchmark-engines "$2"); shift 2 ;;
+        --engines-idle) client_arguments+=(--benchmark-engines-idle); shift ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -30,6 +36,9 @@ if ! [[ $runs =~ ^[0-9]+$ ]] || ((runs < 1 || runs > 20)); then
     echo "--runs must be 1 to 20" >&2
     exit 1
 fi
+
+[[ -n $engines && -z $mod ]] && mod=mods/buildcraft
+[[ -n $mod ]] && client_arguments+=(--mod-dev "$mod")
 
 cargo build --profile "$profile" --locked -p oxide-client
 binary_directory=$profile

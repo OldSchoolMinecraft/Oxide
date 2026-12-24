@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod engines;
 pub mod lights;
 mod report;
 mod system;
@@ -54,6 +55,8 @@ pub struct Scenario {
     pub flight: bool,
     /// Build the scene of lamps about the spawn, at night (`lights`).
     pub lights: bool,
+    /// Build this many BuildCraft engines about the spawn (`engines`), and whether they idle.
+    pub engines: Option<(u32, bool)>,
     /// Lua mods are loaded: the one `--mod-dev` names.
     pub mods: bool,
     /// A shader pack is loaded: the one `--benchmark-shaders` names.
@@ -72,6 +75,9 @@ impl Scenario {
         };
         if self.lights {
             name += "-lights";
+        }
+        if let Some((count, idle)) = self.engines {
+            name += &format!("-engines-{count}{}", if idle { "-idle" } else { "" });
         }
         if self.mods {
             name += "-mods";
@@ -415,7 +421,10 @@ impl Benchmark {
         else {
             return false;
         };
-        if !self.scenario.lights || self.scene_built || now - quiet < SETTLE_QUIET / 2 {
+        if !(self.scenario.lights || self.scenario.engines.is_some())
+            || self.scene_built
+            || now - quiet < SETTLE_QUIET / 2
+        {
             return false;
         }
         self.scene_built = true;
@@ -427,6 +436,11 @@ impl Benchmark {
     }
 
     /// The temporary folder holding the world and the run's statistics; removed afterwards.
+    /// What the run builds and how it goes.
+    pub fn scenario_run(&self) -> Scenario {
+        self.scenario
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

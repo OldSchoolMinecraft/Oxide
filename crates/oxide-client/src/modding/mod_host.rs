@@ -737,8 +737,6 @@ impl ModHost {
     /// After a batch of the mod's callbacks: its log lines, what it asked for, its new
     /// bindings, and its errors, which may stop it.
     fn settle(&mut self, index: usize, errors: Vec<CallError>) {
-        let id = self.slots[index].id.clone();
-        let name = self.slots[index].name.clone();
         let state = self.slots[index].state.clone();
         let (log, commands, overflowed, rebinds) = {
             let mut state = state.borrow_mut();
@@ -780,6 +778,18 @@ impl ModHost {
                 std::mem::take(&mut state.rebinds),
             )
         };
+        // Nearly every frame ends here, with nothing asked: what follows names the mod.
+        if rebinds.is_empty()
+            && log.is_empty()
+            && commands.is_empty()
+            && errors.is_empty()
+            && !(overflowed && !self.slots[index].warned_draw)
+        {
+            self.resolve_bindings(index);
+            return;
+        }
+        let id = self.slots[index].id.clone();
+        let name = self.slots[index].name.clone();
         for (binding, key) in rebinds {
             self.choices.set_key(&id, &binding, key);
         }
@@ -998,13 +1008,18 @@ impl ModHost {
     /// The keys the game's own controls have now: all of them, less those of the parts a
     /// mod stands in for.
     fn game_keys(&self) -> Vec<KeyCode> {
-        let mut keys = self.taken.clone();
+        let mut keys = Vec::new();
+        self.game_keys_into(&mut keys);
+        keys
+    }
+
+    fn game_keys_into(&self, keys: &mut Vec<KeyCode>) {
+        keys.clone_from(&self.taken);
         for (part, freed) in &self.freed {
             if self.replaces(part) {
                 keys.retain(|key| !freed.contains(key));
             }
         }
-        keys
     }
 
     /// Whether a mod read the entities lately: the game's view should hold them.
@@ -1635,20 +1650,29 @@ impl ModHost {
 
     /// The keys that are spoken for, as a mod choosing one for a binding may read them.
     fn fill_keys(&self, view: &mut HostView) {
-        view.taken = self.game_keys();
-        view.mod_keys = self
-            .slots
-            .iter()
-            .flat_map(|slot| {
-                let state = slot.state.borrow();
-                state
-                    .bindings
-                    .iter()
-                    .filter_map(|binding| binding.key)
-                    .map(|key| (slot.id.clone(), key))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        self.game_keys_into(&mut view.taken);
+        let states = || {
+            self.slots
+                .iter()
+                .map(|slot| (&slot.id, slot.state.borrow()))
+        };
+        let mut held = view.mod_keys.iter();
+        let same = states().all(|(id, state)| {
+            (state.bindings.iter())
+                .filter_map(|binding| binding.key)
+                .all(|key| {
+                    held.next()
+                        .is_some_and(|(of, held)| of == id && *held == key)
+                })
+        }) && held.next().is_none();
+        if same {
+            return;
+        }
+        view.mod_keys.clear();
+        for (id, state) in states() {
+            let keys = state.bindings.iter().filter_map(|binding| binding.key);
+            view.mod_keys.extend(keys.map(|key| (id.clone(), key)));
+        }
     }
 
     fn flush(&mut self) {
@@ -1705,6 +1729,12 @@ impl ModHost {
         self.guard((), |host| {
             if let Some(mut view) = view {
                 view.now = host.clock;
+                {
+                    // The last frame's lists of keys, seldom other than this one's.
+                    let mut last = host.view.borrow_mut();
+                    view.taken = std::mem::take(&mut last.taken);
+                    view.mod_keys = std::mem::take(&mut last.mod_keys);
+                }
                 host.fill_keys(&mut view);
                 *host.view.borrow_mut() = view;
             }
@@ -1724,8 +1754,11 @@ impl ModHost {
                 if vm.listens("frame") {
                     vm.emit(&event, budget, errors);
                 }
-                if camera.is_some() && vm.draws_world() {
-                    vm.draw_world(budget, errors);
+                if camera.is_some() {
+                    if vm.draws_world() {
+                        vm.draw_world(budget, errors);
+                    }
+                    vm.show_things();
                 }
                 if hud && vm.draws() {
                     vm.draw_hud(budget, errors);
@@ -1759,8 +1792,14 @@ impl ModHost {
     /// What the mods drew in the world this frame, into `world`.
     pub fn compose_world(&self, world: &mut super::mod_world::WorldComposite) {
         world.clear();
+        let view = self.view.borrow();
+        let seen = view.in_world && view.camera.is_some();
         for state in self.running() {
             world.append(&state.world_draw);
+            if seen {
+                let eye = state.world_draw.eye();
+                world.standing.extend(state.things.seen(eye, view.now));
+            }
         }
     }
 

@@ -25,7 +25,9 @@ mod live;
 mod lod;
 mod models;
 mod mods;
+mod placed;
 mod player;
+mod raw;
 pub mod registry;
 mod render;
 mod sky;
@@ -104,6 +106,12 @@ impl Budget {
 /// what the machine was doing meanwhile.
 const BUSY_TURNS: u32 = 20_000;
 const STALL_ALLOWANCE: Duration = Duration::from_millis(100);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has called into a mod, for the tests of what must not.
+    pub static CALLS: Cell<u64> = const { Cell::new(0) };
+}
 
 struct Timer {
     handle: u32,
@@ -379,6 +387,7 @@ impl Vm {
         }
         mods::install(&lua, &oxide, &context)?;
         render::install(&lua, &oxide, &context)?;
+        placed::install(&lua, &oxide, &context)?;
         ui::install_forms(&lua, &oxide)?;
         let canvas = ui::canvas(&lua, &context)?;
         let world_canvas = render::canvas(&lua, &context)?;
@@ -465,6 +474,8 @@ impl Vm {
         self.late.set(false);
         self.turns.set(0);
         self.deadline.set(Some(started + budget.per_call));
+        #[cfg(test)]
+        CALLS.with(|calls| calls.set(calls.get() + 1));
         let result = function.call::<R>(arguments);
         self.deadline.set(None);
         // A call that was kept waiting past its own limit is charged its limit, no more:
@@ -869,6 +880,16 @@ impl Vm {
         for layer in layers {
             self.call(&layer, &self.world_canvas, budget, errors);
         }
+    }
+
+    /// What the mod has standing in the world, for this frame. The script is not called.
+    pub fn show_things(&self) {
+        let mut state = self.context.state.borrow_mut();
+        let state = &mut *state;
+        let view = self.context.view.borrow();
+        state.things.look(&view, state.world_draw.eye());
+        state.things.list(view.now, &mut state.world_draw);
+        state.reads_world |= state.things.reads_world();
     }
 
     /// Runs the mod's HUD layers, which fill its draw list.

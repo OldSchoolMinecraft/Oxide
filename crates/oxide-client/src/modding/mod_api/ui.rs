@@ -294,7 +294,7 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
     canvas.raw_set(
         "quad",
         lua.create_function(
-            move |_,
+            move |lua,
                   (_, picture, corners, color, alpha): (
                 Value,
                 Value,
@@ -303,16 +303,13 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                 Option<f32>,
             )| {
                 let picture = image(&picture)?;
-                let mut numbers = [0_f32; 16];
-                for (at, number) in numbers.iter_mut().enumerate() {
-                    *number = corners.raw_get::<f32>(at + 1).map_err(|_| {
-                        mlua::Error::runtime(
-                            "a quad's corners are 16 numbers: x, y, u, v for each of four",
-                        )
-                    })?;
-                }
+                let numbers = super::render::numbers::<16>(lua, &corners).ok_or_else(|| {
+                    mlua::Error::runtime(
+                        "a quad's corners are 16 numbers: x, y, u, v for each of four",
+                    )
+                })?;
                 let corners = std::array::from_fn(|corner| {
-                    std::array::from_fn(|part| numbers[corner * 4 + part])
+                    std::array::from_fn(|part| numbers[corner * 4 + part] as f32)
                 });
                 with_list(&drawing, |list| {
                     list.quad(

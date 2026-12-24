@@ -627,6 +627,36 @@ pub const API: &[Entry] = &[
         "Removes such a layer. True if there was one.",
     ),
     entry(
+        "render.shape",
+        "(parts: { ShapePart }) -> Shape",
+        "world.draw",
+        "A shape for `render.place`, kept on the graphics card: made once, it can stand in any number of places at next to no cost. What is seen through lies over what was drawn before it: shapes are drawn in the order they were made. Each part is quads on one image that move together. At most 4096 quads a shape, and 65536 in all of a mod's shapes at once; one no longer held or standing is let go.",
+    ),
+    entry(
+        "render.place",
+        "(shape: Shape, x: number, y: number, z: number, look: PlacedLook?) -> Placed",
+        "world.draw",
+        "Stands a shape in the world, its middle at a place, until it is taken away (`Placed:remove`) or the mod stops. The game draws it each frame without calling the mod: a machine is placed when it is loaded and told of what changes as it changes, not drawn by a layer of `render.world`. Things stay when the player leaves the world: take them away on `leave`. A mod has at most 65536 standing.",
+    ),
+    entry(
+        "render.place_item",
+        "(item: number | { [any]: any }, x: number, y: number, z: number, look: PlacedLook?) -> Placed",
+        "world.draw",
+        "Stands an item in the world, drawn as `w:item` draws it, `scale` blocks across.",
+    ),
+    entry(
+        "render.place_box",
+        "(image: Image?, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed",
+        "world.draw",
+        "Stands a box between two corners. With an image each face wears it once a block, in pieces along its longest side: a beam. Without, it is filled with the colour, or with `edges` its twelve edges are drawn.",
+    ),
+    entry(
+        "render.place_line",
+        "(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed",
+        "world.draw",
+        "Stands a line, drawn as `w:line` draws it, `width` blocks wide.",
+    ),
+    entry(
         "entities.list",
         "() -> { Entity }",
         "entities.read",
@@ -1227,7 +1257,7 @@ pub const CANVAS: [(&str, &str, &str); 17] = [
 
 /// The canvas a layer in the world draws with (`oxide.render.world`).
 #[cfg(test)]
-pub const WORLD_CANVAS: [(&str, &str, &str); 7] = [
+pub const WORLD_CANVAS: [(&str, &str, &str); 8] = [
     (
         "line",
         "(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()",
@@ -1242,6 +1272,11 @@ pub const WORLD_CANVAS: [(&str, &str, &str); 7] = [
         "quad",
         "(self: WorldCanvas, image: Image?, corners: { number }, look: Look?) -> ()",
         "A four-cornered shape, seen from both sides. `corners` holds 20 numbers: `x`, `y`, `z`, `u`, `v` for each corner in order round the shape. With nil for the image it is filled with the colour.",
+    ),
+    (
+        "quads",
+        "(self: WorldCanvas, image: Image?, corners: { number } | buffer, look: Look?) -> ()",
+        "Many such shapes at once, 20 numbers each one after another in a list, or as f64s in a buffer: a tenth of what as many `w:quad`s cost. What stands still or moves the same way each time is better placed (`render.place`), which costs nothing a frame.",
     ),
     (
         "image",
@@ -1262,6 +1297,133 @@ pub const WORLD_CANVAS: [(&str, &str, &str); 7] = [
         "model",
         "(self: WorldCanvas, model: Model, x: number, y: number, z: number, look: Look?) -> ()",
         "A model from `oxide.assets.model` or `oxide.assets.parts`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size. A creature standing where `entities.list` has it takes `yaw = body_yaw + 180`. `pose` holds it another way than it rests.",
+    ),
+];
+
+/// A part of a shape (`oxide.render.shape`).
+#[cfg(test)]
+pub const SHAPE_PART: [(&str, &str, &str); 5] = [
+    (
+        "image",
+        "Image?",
+        "What it wears; a plain colour if left out.",
+    ),
+    (
+        "quads",
+        "{ { number } }",
+        "Each 20 numbers as `w:quad` takes them, in blocks from the shape's middle.",
+    ),
+    (
+        "goals",
+        "{ { number } }?",
+        "The same quads as they are at phase 1, `quads` being as at 0: each corner goes straight from the one to the other, its place on the image too, so that a tank fills by its phase. Not with a track.",
+    ),
+    (
+        "track",
+        "{ { number } }?",
+        "Where the part is by the thing's phase: up to four steps `{ phase, x, y, z }` in the order of their phases, how far it is from where its quads say. It goes straight from one to the next, and stays at the first before and at the last after.",
+    ),
+    (
+        "shown",
+        "{ number }?",
+        "`{ from, to }`: the phases it is drawn at, both among them. Always if left out.",
+    ),
+];
+
+/// How a thing standing in the world is drawn.
+#[cfg(test)]
+pub const PLACED_LOOK: [(&str, &str, &str); 11] = [
+    (
+        "color",
+        "number?",
+        "In `0xRRGGBB`, over the image if there is one; white if left out.",
+    ),
+    (
+        "alpha",
+        "number?",
+        "From 0 to 1, the default. Below 1 it is seen through.",
+    ),
+    (
+        "light",
+        "(number | string | { number })?",
+        "How bright it is: a number from 0 to 1 (the default), `\"world\"` for as bright as a block at its place would be, or `{ x, y, z }` for as bright as one there. The game keeps up with the world's light by itself.",
+    ),
+    (
+        "through",
+        "boolean?",
+        "It shows through whatever is before it, and through fog.",
+    ),
+    (
+        "facing",
+        "number?",
+        "Shapes: the side their up points to, from 0 to 5: down, up (the default), north, south, west, east.",
+    ),
+    (
+        "phase",
+        "number?",
+        "Shapes: where in their parts' tracks they are; 0 if left out.",
+    ),
+    (
+        "reach",
+        "number?",
+        "How far from the player it is drawn, in blocks along each axis; however far if left out.",
+    ),
+    ("shown", "boolean?", "Off to place it unseen."),
+    ("width", "number?", "Lines and edges: how wide, in blocks."),
+    (
+        "edges",
+        "boolean?",
+        "Boxes without an image: the edges alone.",
+    ),
+    (
+        "scale",
+        "number?",
+        "Items: how many blocks across, a quarter if left out.",
+    ),
+];
+
+/// A thing standing in the world. Each of its functions says false once it is taken away.
+#[cfg(test)]
+pub const PLACED: [(&str, &str, &str); 8] = [
+    (
+        "move",
+        "(self: Placed, x: number, y: number, z: number, ...number) -> boolean",
+        "Puts it at another place; with a fourth number it glides there from where it was last sent, taking so many seconds: 0.05 for a tick. A box or a line takes its two corners, six numbers, and then the seconds.",
+    ),
+    (
+        "phase",
+        "(self: Placed, from: number, to: number?, seconds: number?) -> boolean",
+        "Sets its phase, or has it go from one to another in so many seconds.",
+    ),
+    (
+        "shape",
+        "(self: Placed, shape: Shape) -> boolean",
+        "Gives it another shape.",
+    ),
+    (
+        "light",
+        "(self: Placed, light: number | string | { number }) -> boolean",
+        "How bright it is, as in its look.",
+    ),
+    (
+        "color",
+        "(self: Placed, color: number?, alpha: number?) -> boolean",
+        "Its colour, how much of it shows, or both.",
+    ),
+    (
+        "face",
+        "(self: Placed, facing: number) -> boolean",
+        "Turns a shape's up to a side.",
+    ),
+    (
+        "show",
+        "(self: Placed, shown: boolean) -> boolean",
+        "Whether it is drawn.",
+    ),
+    (
+        "remove",
+        "(self: Placed) -> boolean",
+        "Takes it away for good.",
     ),
 ];
 
@@ -2179,6 +2341,10 @@ pub fn definitions() -> String {
     table("Canvas", &CANVAS);
     table("Look", &LOOK);
     table("WorldCanvas", &WORLD_CANVAS);
+    table("Shape", &[("quads", "number", "How many quads it has.")]);
+    table("ShapePart", &SHAPE_PART);
+    table("PlacedLook", &PLACED_LOOK);
+    table("Placed", &PLACED);
     table("Screen", &SCREEN);
     table("Widget", &WIDGET);
     table("Form", &FORM);
@@ -2266,6 +2432,9 @@ pub fn reference() -> String {
     table("Canvas", "d", &CANVAS);
     table("World canvas", "w", &WORLD_CANVAS);
     table("Look", "look", &LOOK);
+    table("Shape part", "part", &SHAPE_PART);
+    table("Placed look", "look", &PLACED_LOOK);
+    table("Placed", "placed", &PLACED);
     table("Screen", "screen", &SCREEN);
     table("Form spec", "spec", &FORM_SPEC);
     table("Form", "form", &FORM);

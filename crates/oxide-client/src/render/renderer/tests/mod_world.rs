@@ -18,6 +18,10 @@ const SCRIPT: &str = r#"
         { 0.3, 0, 0.3, 0.7, 0.6, 0.7, tile = 4 },
         { 0.1, 0.6, 0.1, 0.9, 0.8, 0.9, tile = 4, tiles = { top = 22 } },
     } })
+    -- Standing, and drawn before the particles, which the coloured lights light.
+    oxide.render.place(oxide.render.shape({ { image = dot, quads = {
+        { -0.5, 0, 0, 0, 1, 0.5, 0, 0, 1, 1, 0.5, 1, 0, 1, 0, -0.5, 1, 0, 0, 0 },
+    } } }), 5, 64, 12.5)
     oxide.render.world("marks", function(w)
         w:box(3, 64, 10, 4, 65, 11, { color = 0x40FF40, alpha = 0.5 })
         w:box(3, 64, 10, 4, 65, 11, { color = 0xFFFFFF, edges = true, width = 0.04 })
@@ -38,7 +42,7 @@ fn install(root: &Path) -> Result<()> {
     std::fs::create_dir_all(pack.join("assets"))?;
     std::fs::write(
         pack.join("mod.json"),
-        r#"{"format":1,"id":"shown","name":"Shown","version":"1.0.0","api":"0.7"}"#,
+        r#"{"format":1,"id":"shown","name":"Shown","version":"1.0.0","api":"0.13"}"#,
     )?;
     std::fs::write(pack.join("scripts/main.luau"), SCRIPT)?;
     std::fs::write(
@@ -93,7 +97,7 @@ fn shine(terrain: &mut crate::terrain::Terrain, light: IVec3, level: u8) {
 #[test]
 #[ignore = "GPU: captures what a mod draws in the world; run it by itself"]
 fn a_mod_draws_in_the_world() -> Result<()> {
-    let atlas = vanilla_test_atlas()?;
+    let atlas = vanilla_test_atlas().or_else(|_| Atlas::load(None, false))?;
     let root = std::env::temp_dir().join(format!("oxide-gpu-mod-world-{}", std::process::id()));
     install(&root)?;
     let mut host = ModHost::new(root.join("mods"), None, Vec::new());
@@ -169,6 +173,11 @@ fn a_mod_draws_in_the_world() -> Result<()> {
     let mut world = WorldComposite::default();
     host.compose_world(&mut world);
     renderer.replace_mod_world(&world);
+    // What a mod has standing binds its own where the coloured lights are bound: what they
+    // light after it needs them back, or the card is told to stop.
+    renderer.replace_relative_particles(&Mesh::build(&terrain), glam::DVec3::ZERO);
+    anyhow::ensure!(world.standing.len() == 1, "nothing stands");
+    anyhow::ensure!(renderer.particles.count > 0 && renderer.glow().is_some());
     let drawn = renderer.capture_image()?;
     drawn.save(dir.join("drawn.png"))?;
 

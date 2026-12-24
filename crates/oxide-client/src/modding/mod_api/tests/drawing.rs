@@ -200,6 +200,87 @@ fn layers_in_the_world_fill_the_world_list() {
     );
 }
 
+/// Tables are read through in one visit to the VM (`raw.rs`): what that gives is what asking
+/// for each number and each key gives, whatever the table is.
+#[test]
+fn a_table_is_read_as_if_asked_for_each_thing() {
+    let main = r#"
+        local good = { 0,64,0,0,0, 1,64,0,1,0, 1,65,0,1,1, 0,65,0,0,1 }
+        oxide.render.world("quads", function(w)
+            -- A number written as text, more numbers than are asked for, a list with a hash.
+            local text = table.clone(good) text[2] = "64"
+            local long = table.clone(good) long[21] = "no number"
+            local hashed = { [20] = 1 } for n = 19, 1, -1 do hashed[n] = good[n] end
+            for _, list in { good, text, long, hashed } do w:quad(nil, list, { light = 0.5 }) end
+            -- Looks: by a metatable, by text, and with keys that are nobody's.
+            w:quad(nil, good, setmetatable({}, { __index = { light = 0.5 } }))
+            w:quad(nil, good, { light = "0.5", [1] = 7, [good] = 1, other = {} })
+            -- All six at once, from a list and from a buffer.
+            local many = {}
+            for n = 0, 5 do table.move(good, 1, 20, n * 20 + 1, many) end
+            w:quads(nil, many, { light = 0.5 })
+            local packed = buffer.create(#many * 8)
+            for at, number in many do buffer.writef64(packed, (at - 1) * 8, number) end
+            w:quads(nil, packed, { light = 0.5 })
+            local short = table.clone(good) short[20] = nil
+            local wrong = table.clone(good) wrong[5] = {}
+            local behind = setmetatable({}, { __index = good })
+            for _, list in { short, wrong, behind, {} } do
+                local ok, message = pcall(w.quad, w, nil, list)
+                assert(not ok and string.find(tostring(message), "20 numbers"), "quad")
+            end
+            for _, list in { short, wrong, 5, "x", buffer.create(7), buffer.create(8) } do
+                assert(not pcall(w.quads, w, nil, list), "quads")
+            end
+        end)
+    "#;
+    let (vm, state, view) = running(main);
+    {
+        let mut view = view.borrow_mut();
+        view.in_world = true;
+        view.camera = Some(crate::modding::mod_events::CameraView {
+            matrix: glam::Mat4::perspective_rh(1.2, 1.5, 1000., 0.05),
+            eye: glam::DVec3::new(0., 65., 10.),
+        });
+        state.borrow_mut().world_draw.begin(view.camera);
+    }
+    let mut errors = Vec::new();
+    vm.draw_world(&mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    let state = state.borrow();
+    let vertices = &state.world_draw.vertices;
+    assert_eq!(vertices.len(), (6 + 6 + 6) * 4);
+    for quad in vertices.chunks_exact(4) {
+        assert_eq!(quad, &vertices[..4]);
+    }
+    assert_eq!(vertices[0].color, [127, 127, 127, 255]);
+    assert!(!state.world_draw.overflowed);
+}
+
+#[test]
+fn quads_past_what_a_frame_holds_are_told_of() {
+    let main = r#"
+        oxide.render.world("quads", function(w)
+            w:quads(nil, buffer.create(20 * 8 * 20001))
+        end)
+    "#;
+    let (vm, state, view) = running(main);
+    {
+        let mut view = view.borrow_mut();
+        view.in_world = true;
+        view.camera = Some(crate::modding::mod_events::CameraView {
+            matrix: glam::Mat4::perspective_rh(1.2, 1.5, 1000., 0.05),
+            eye: glam::DVec3::ZERO,
+        });
+        state.borrow_mut().world_draw.begin(view.camera);
+    }
+    let mut errors = Vec::new();
+    vm.draw_world(&mut budget(), &mut errors);
+    assert_eq!(errors, []);
+    assert_eq!(state.borrow().world_draw.vertices.len(), 80_000);
+    assert!(state.borrow().world_draw.overflowed);
+}
+
 #[test]
 fn items_are_drawn_as_the_games_slots_draw_them() {
     use crate::modding::mod_ui::{GAME_SHEET, TERRAIN_SHEET};

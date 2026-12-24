@@ -102,6 +102,14 @@ struct Options {
     /// `--mod-dev` the benchmark runs with that mod.
     #[arg(long, requires = "benchmark")]
     benchmark_lights: bool,
+    /// Build this many BuildCraft engines, at work, in the benchmark's world. Needs
+    /// `--mod-dev mods/buildcraft`.
+    #[arg(long, value_name = "COUNT", requires_all = ["benchmark", "mod_dev"],
+        value_parser = clap::value_parser!(u32).range(0..=benchmark::engines::MOST as i64))]
+    benchmark_engines: Option<u32>,
+    /// The benchmark's engines stand idle: no power and nothing to give theirs to.
+    #[arg(long, requires = "benchmark_engines")]
+    benchmark_engines_idle: bool,
     /// Save a picture of a frame beside the benchmark's record, as a PNG of the same name.
     #[arg(long, requires = "benchmark")]
     benchmark_shot: bool,
@@ -220,6 +228,8 @@ fn main() -> Result<()> {
                 view: options.benchmark_view,
                 flight: options.benchmark_flight,
                 lights: options.benchmark_lights,
+                engines: (options.benchmark_engines)
+                    .map(|count| (count, options.benchmark_engines_idle)),
                 mods: options.mod_dev.is_some() && !options.no_mods,
                 shaders: options.benchmark_shaders.is_some(),
             })

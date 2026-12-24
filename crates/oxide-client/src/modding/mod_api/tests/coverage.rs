@@ -227,6 +227,7 @@ fn sound(state: &ModState) -> Result<(), String> {
         format!("{:?} {:?}", state.pictures, state.sounds),
         format!("{:?} {clips:?}", state.weather),
         format!("{:?} {:?}", state.sky_frame, state.sky),
+        format!("{:?}", state.things),
     ];
     for text in held {
         // As a whole word, and not in what is quoted: a sound may be asked for by any name.
@@ -369,6 +370,40 @@ fn every_canvas_call_and_handle_stands_whatever_it_is_given() {
         (
             "loop:set",
             "local l = oxide.audio.loop('beep.ogg') abuse(l.set, l) abuse(l.stop, l)",
+        ),
+        (
+            "placed shape",
+            "local s = oxide.render.shape({ { quads = { { 0,0,0,0,0, 1,0,0,1,0, 1,1,0,1,1, 0,1,0,0,1 } } } }) local p = oxide.render.place(s, 1, 60, 1) \
+             abuse(p.move, p) abuse(p.phase, p) abuse(p.shape, p) abuse(p.light, p) abuse(p.color, p) abuse(p.face, p) abuse(p.show, p) abuse(p.remove, p)",
+        ),
+        (
+            "placed line",
+            "local p = oxide.render.place_line(1, 60, 1, 2, 61, 2) \
+             abuse(p.move, p) abuse(p.phase, p) abuse(p.shape, p) abuse(p.light, p)",
+        ),
+        (
+            "placed item",
+            "local p = oxide.render.place_item(1, 1, 60, 1) \
+             abuse(p.move, p) abuse(p.color, p)",
+        ),
+        (
+            "a shape's part",
+            "local q = { 0,0,0,0,0, 1,0,0,1,0, 1,1,0,1,1, 0,1,0,0,1 } \
+             for _, key in { 'image', 'quads', 'goals', 'track', 'shown' } do \
+                 for _, value in wrong do \
+                     local part = { quads = { q } } part[key] = value \
+                     try(oxide.render.shape, { part }) \
+                     if key ~= 'image' then part[key] = { value } try(oxide.render.shape, { part }) end \
+                 end \
+             end",
+        ),
+        (
+            "a placed thing's look",
+            "for _, key in { 'color', 'alpha', 'light', 'through', 'facing', 'phase', 'reach', 'shown', 'width', 'edges', 'scale' } do \
+                 for _, value in wrong do \
+                     try(oxide.render.place_line, 1, 60, 1, 2, 61, 2, { [key] = value }) \
+                 end \
+             end",
         ),
         (
             "font:measure",

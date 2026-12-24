@@ -385,6 +385,32 @@ What is nearer hides it and the fog takes it, unless it is asked to show `throug
 drawn anew each frame and is in no one's way: the player walks through it and cannot point
 at it.
 
+A layer runs for every frame, hundreds of times a second, and pays for each shape each time.
+What stands in the world for longer than a frame, such as a machine and its moving parts, is
+put down once instead, and the game draws it from then on without calling the mod:
+
+```lua
+local engine = oxide.render.shape({
+	{ image = base, quads = base_quads },
+	-- The piston goes out and back as the phase goes from 0 to 1.
+	{ image = base, quads = plate_quads, track = { { 0, 0, 0, 0 }, { 0.5, 0, 0.5, 0 }, { 1, 0, 0, 0 } } },
+})
+local standing = oxide.render.place(engine, x + 0.5, y + 0.5, z + 0.5, { light = "world", facing = 1, reach = 24 })
+
+oxide.events.on("world_tick", function()
+	-- Only when something changed: from the last tick's phase to this one's, in one tick.
+	standing:phase(before, progress, 0.05)
+end)
+```
+
+A shape is made once and shared by all that wear it. A placed thing glides to a new place
+(`:move`), goes through its phases (`:phase`), keeps up with the light of the world
+(`light = "world"`) and is left out past its `reach`, all without a script. It costs a mod
+something only when it is told of a change, so tell it only then; one that stands idle costs
+nothing at all. Items, beams and lines are placed in the same way (`render.place_item`,
+`place_box`, `place_line`). What must be drawn anew each frame and has many shapes goes to
+`w:quads` in one call.
+
 What happens in the world comes as events (`block_changed`, `chunk_loaded`, `entity_added` and
 the rest). They are told in the order they happened, when the mods have time: at a join, when
 hundreds of chunks come at once, they are spread over the next ticks.
@@ -664,7 +690,7 @@ nothing is ever blocked. `oxide.api` holds the version (`major`, `minor`, `versi
 `oxide.mod` the mod's own `id`, `name` and `version`.
 
 <!-- api:begin -->
-API version 0.12.
+API version 0.13.
 
 | Function | Feature | What it does |
 | --- | --- | --- |
@@ -767,6 +793,11 @@ API version 0.12.
 | `oxide.camera.shake(strength: number, seconds: number) -> boolean` | `camera` | Shakes the view, `strength` degrees at first (10 at most) and dying away over `seconds` (5 at most). False if the mod has 8 shakes going already. |
 | `oxide.render.world(name: string, draw: (w: WorldCanvas) -> ()) -> ()` | `world.draw` | Adds a layer drawn in the world, or replaces the mod's layer of that name. `draw` is called every frame in a world, HUD or no HUD, with a canvas whose places are the world's own. |
 | `oxide.render.remove(name: string) -> boolean` | `world.draw` | Removes such a layer. True if there was one. |
+| `oxide.render.shape(parts: { ShapePart }) -> Shape` | `world.draw` | A shape for `render.place`, kept on the graphics card: made once, it can stand in any number of places at next to no cost. What is seen through lies over what was drawn before it: shapes are drawn in the order they were made. Each part is quads on one image that move together. At most 4096 quads a shape, and 65536 in all of a mod's shapes at once; one no longer held or standing is let go. |
+| `oxide.render.place(shape: Shape, x: number, y: number, z: number, look: PlacedLook?) -> Placed` | `world.draw` | Stands a shape in the world, its middle at a place, until it is taken away (`Placed:remove`) or the mod stops. The game draws it each frame without calling the mod: a machine is placed when it is loaded and told of what changes as it changes, not drawn by a layer of `render.world`. Things stay when the player leaves the world: take them away on `leave`. A mod has at most 65536 standing. |
+| `oxide.render.place_item(item: number \| { [any]: any }, x: number, y: number, z: number, look: PlacedLook?) -> Placed` | `world.draw` | Stands an item in the world, drawn as `w:item` draws it, `scale` blocks across. |
+| `oxide.render.place_box(image: Image?, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed` | `world.draw` | Stands a box between two corners. With an image each face wears it once a block, in pieces along its longest side: a beam. Without, it is filled with the colour, or with `edges` its twelve edges are drawn. |
+| `oxide.render.place_line(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed` | `world.draw` | Stands a line, drawn as `w:line` draws it, `width` blocks wide. |
 | `oxide.entities.list() -> { Entity }` | `entities.read` | The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it. |
 | `oxide.inventory.slots() -> { [number]: Item }?` | `inventory.read` | What the player carries, by Beta's slot numbers: 0 the crafted item, 1 to 4 the crafting square, 5 to 8 the armour from the head down, 9 to 35 the bag and 36 to 44 the hotbar. An empty slot is nil. Nothing outside a world, as with every `inventory` read. |
 | `oxide.inventory.selected() -> number?` | `inventory.read` | The hotbar slot in hand, from 1 to 9. |
@@ -889,6 +920,7 @@ API version 0.12.
 | `w:line` | `(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()` | A line, its flat side to the camera, `width` blocks wide (0.03 if left out). |
 | `w:box` | `(self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> ()` | The box between two corners, filled, or with `edges` its twelve edges as lines. |
 | `w:quad` | `(self: WorldCanvas, image: Image?, corners: { number }, look: Look?) -> ()` | A four-cornered shape, seen from both sides. `corners` holds 20 numbers: `x`, `y`, `z`, `u`, `v` for each corner in order round the shape. With nil for the image it is filled with the colour. |
+| `w:quads` | `(self: WorldCanvas, image: Image?, corners: { number } \| buffer, look: Look?) -> ()` | Many such shapes at once, 20 numbers each one after another in a list, or as f64s in a buffer: a tenth of what as many `w:quad`s cost. What stands still or moves the same way each time is better placed (`render.place`), which costs nothing a frame. |
 | `w:image` | `(self: WorldCanvas, image: Image, x: number, y: number, z: number, width: number, height: number, look: Look?) -> ()` | An image that always faces the camera, its middle at a place, `width` by `height` blocks. |
 | `w:text` | `(self: WorldCanvas, x: number, y: number, z: number, text: string, look: Look?) -> ()` | A line of text that always faces the camera, its middle at a place, as large as a player's name times `scale`. |
 | `w:item` | `(self: WorldCanvas, item: number \| { [any]: any }, x: number, y: number, z: number, look: Look?) -> ()` | An item, its middle at a place, as one lying on the ground is drawn: a block that is a whole cube as a little cube of it, anything else as its icon facing the camera; `scale` is how many blocks across, a quarter if left out. `item` is an id, `{ id, count, damage }` or a stack as `inventory.slots` gives one: the items in a pipe. |
@@ -916,6 +948,39 @@ API version 0.12.
 | `look.sz` | `number?` |  |
 | `look.texture` | `Image?` | Models: an image they wear in place of their own, laid out the same: a creature's other coat. |
 | `look.pose` | `{ [string]: any }?` | Models: how each part named is held, in place of how it rests: `{ rx, ry, rz }` its turn in radians as ModelRenderer's rotateAngleX, Y and Z, with `x`, `y`, `z` for where its pivot is, `scale` (or `sx`, `sy`, `sz`) for its size about the pivot and `hide`; or false for a part not drawn. What hangs from a part goes with it. |
+
+| Shape part | Type | What it does |
+| --- | --- | --- |
+| `part.image` | `Image?` | What it wears; a plain colour if left out. |
+| `part.quads` | `{ { number } }` | Each 20 numbers as `w:quad` takes them, in blocks from the shape's middle. |
+| `part.goals` | `{ { number } }?` | The same quads as they are at phase 1, `quads` being as at 0: each corner goes straight from the one to the other, its place on the image too, so that a tank fills by its phase. Not with a track. |
+| `part.track` | `{ { number } }?` | Where the part is by the thing's phase: up to four steps `{ phase, x, y, z }` in the order of their phases, how far it is from where its quads say. It goes straight from one to the next, and stays at the first before and at the last after. |
+| `part.shown` | `{ number }?` | `{ from, to }`: the phases it is drawn at, both among them. Always if left out. |
+
+| Placed look | Type | What it does |
+| --- | --- | --- |
+| `look.color` | `number?` | In `0xRRGGBB`, over the image if there is one; white if left out. |
+| `look.alpha` | `number?` | From 0 to 1, the default. Below 1 it is seen through. |
+| `look.light` | `(number \| string \| { number })?` | How bright it is: a number from 0 to 1 (the default), `"world"` for as bright as a block at its place would be, or `{ x, y, z }` for as bright as one there. The game keeps up with the world's light by itself. |
+| `look.through` | `boolean?` | It shows through whatever is before it, and through fog. |
+| `look.facing` | `number?` | Shapes: the side their up points to, from 0 to 5: down, up (the default), north, south, west, east. |
+| `look.phase` | `number?` | Shapes: where in their parts' tracks they are; 0 if left out. |
+| `look.reach` | `number?` | How far from the player it is drawn, in blocks along each axis; however far if left out. |
+| `look.shown` | `boolean?` | Off to place it unseen. |
+| `look.width` | `number?` | Lines and edges: how wide, in blocks. |
+| `look.edges` | `boolean?` | Boxes without an image: the edges alone. |
+| `look.scale` | `number?` | Items: how many blocks across, a quarter if left out. |
+
+| Placed | Type | What it does |
+| --- | --- | --- |
+| `placed:move` | `(self: Placed, x: number, y: number, z: number, ...number) -> boolean` | Puts it at another place; with a fourth number it glides there from where it was last sent, taking so many seconds: 0.05 for a tick. A box or a line takes its two corners, six numbers, and then the seconds. |
+| `placed:phase` | `(self: Placed, from: number, to: number?, seconds: number?) -> boolean` | Sets its phase, or has it go from one to another in so many seconds. |
+| `placed:shape` | `(self: Placed, shape: Shape) -> boolean` | Gives it another shape. |
+| `placed:light` | `(self: Placed, light: number \| string \| { number }) -> boolean` | How bright it is, as in its look. |
+| `placed:color` | `(self: Placed, color: number?, alpha: number?) -> boolean` | Its colour, how much of it shows, or both. |
+| `placed:face` | `(self: Placed, facing: number) -> boolean` | Turns a shape's up to a side. |
+| `placed:show` | `(self: Placed, shown: boolean) -> boolean` | Whether it is drawn. |
+| `placed:remove` | `(self: Placed) -> boolean` | Takes it away for good. |
 
 | Screen | Type | What it does |
 | --- | --- | --- |
@@ -1177,6 +1242,7 @@ A mod that passes a limit is not trusted less; it is stopped sooner.
 | Looping sounds | 4 a mod; a file 4 MiB | `audio.loop` raises an error; a larger file is not in the pack |
 | Light colours | 64 blocks, or kinds of a block, a mod, for each of the two ways | `blocks.light` and `blocks.glow` raise an error |
 | Drawing in the world | 80,000 vertices a frame, 256 changes of image or pass, 32 layers, 4096 blocks from the eye | The rest is left out; a layer too many raises an error |
+| Things placed in the world | 65,536 at once; 4096 quads a shape and 65,536 in all the shapes there are; 4 steps to a track | `render.shape` or `render.place` raises an error |
 | The view | Widths from 0.05 to 2 times, 4 blocks each way; 8 shakes at once, 10 degrees and 5 seconds each | Kept within them; `camera.shake` returns false |
 | The player's movement | Factors from 0 to 10, steps of 0 to 2 blocks | Kept within them |
 | Rays and boxes | 128 blocks; 16 blocks a side | The ray ends; `world.collides` raises an error |

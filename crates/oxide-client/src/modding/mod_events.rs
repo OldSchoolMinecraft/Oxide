@@ -853,6 +853,8 @@ pub struct ModState {
     pub shakes: Vec<Shake>,
     /// This frame's drawing in the world.
     pub world_draw: super::mod_world::WorldList,
+    /// What it has standing in the world until it takes it away.
+    pub things: super::mod_placed::Things,
     /// The blocks the mod gives shapes of its own, by id, and the colours it has the light
     /// of blocks spread, by id and, for one kind of a block alone, metadata.
     pub shapes: BTreeMap<u8, Arc<crate::mesh::BlockShape>>,

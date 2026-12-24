@@ -888,6 +888,33 @@ impl LocalWorld {
         placed
     }
 
+    /// Builds the rows of engines of `--benchmark-engines` about the player, telling the
+    /// mods of what is theirs as of blocks a player put down. Gives the engines standing.
+    pub(crate) fn build_benchmark_engines(&mut self, count: usize, idle: bool) -> usize {
+        let feet = self.player.feet.floor().as_ivec3();
+        let mut placed = 0;
+        for (at, id, meta, told) in crate::benchmark::engines::scene(feet, count, idle) {
+            self.set_block(at, id, meta);
+            if !told || self.terrain.block(at) != id {
+                continue;
+            }
+            placed += usize::from(id == crate::benchmark::engines::ENGINE);
+            self.mod_events.push(crate::content::WorldEvent::Placed {
+                at: at.to_array(),
+                block: (id, meta),
+                face: 1,
+                item: crate::inventory::ItemStack {
+                    id: u16::from(id),
+                    count: 1,
+                    damage: u16::from(meta),
+                },
+                yaw: 0.,
+                pitch: 0.,
+            });
+        }
+        placed
+    }
+
     /// Whether the frames are coming fast enough for one to leave work to the next. Asked
     /// once a frame: it is told by how long ago it was last asked.
     pub(crate) fn frames_are_many(&mut self, now: Instant) -> bool {
@@ -1517,4 +1544,4 @@ mod tiles;
 mod vehicles;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

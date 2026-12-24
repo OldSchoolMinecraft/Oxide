@@ -182,10 +182,16 @@ impl App {
         };
         if b.finished() {
             self.finish_benchmark(event_loop);
-        } else if b.take_scene(now)
-            && let Some(session) = &mut self.remote
-        {
-            session.build_benchmark_lights();
+        } else if b.take_scene(now) {
+            let scenario = b.scenario_run();
+            if let Some(session) = &mut self.remote {
+                if scenario.lights {
+                    session.build_benchmark_lights();
+                }
+                if let Some((count, idle)) = scenario.engines {
+                    session.build_benchmark_engines(count as usize, idle);
+                }
+            }
         }
     }
 

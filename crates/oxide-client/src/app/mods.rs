@@ -598,6 +598,26 @@ impl App {
         {
             return;
         }
+        let (rain, thunder) = (
+            session.visual_rain_strength(),
+            session.visual_thunder_strength(),
+        );
+        // The view holds the chunks, so one that was written to since is another: with none
+        // written to, what the mods have is still so.
+        if let Some((world, filled, about)) = &mut self.mod_draw.world
+            && *about == center
+            && (world.rain, world.thunder) == (rain, thunder)
+            && (center.0 - MOD_WORLD_REACH..=center.0 + MOD_WORLD_REACH).all(|x| {
+                (center.1 - MOD_WORLD_REACH..=center.1 + MOD_WORLD_REACH).all(|z| {
+                    let held =
+                        |chunks: &crate::chunk_map::ChunkMap| chunks.get(&(x, z)).map(Arc::as_ptr);
+                    held(&world.chunks) == held(&session.terrain.chunks)
+                })
+            })
+        {
+            *filled = Instant::now();
+            return;
+        }
         let mut chunks = crate::chunk_map::ChunkMap::new();
         for x in center.0 - MOD_WORLD_REACH..=center.0 + MOD_WORLD_REACH {
             for z in center.1 - MOD_WORLD_REACH..=center.1 + MOD_WORLD_REACH {
@@ -608,8 +628,8 @@ impl App {
         }
         let world = mod_events::WorldView {
             chunks,
-            rain: session.visual_rain_strength(),
-            thunder: session.visual_thunder_strength(),
+            rain,
+            thunder,
         };
         self.mod_draw.world = Some((Arc::new(world), Instant::now(), center));
     }

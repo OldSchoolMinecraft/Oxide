@@ -6,7 +6,7 @@
 use std::cell::Cell;
 
 use glam::{DVec3, IVec3};
-use mlua::{IntoLuaMulti, Lua, MultiValue, Table};
+use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Variadic};
 
 use super::{
     Context,
@@ -80,19 +80,20 @@ type Read = fn(&WorldView, i32, i32, i32) -> Option<(u8, u8)>;
 /// world, where no chunk is loaded, or before the game has filled the blocks in.
 fn block_reader(lua: &Lua, context: &Context, read: Read) -> mlua::Result<mlua::Function> {
     let context = context.clone();
-    lua.create_function(move |lua, (x, y, z): (f64, f64, f64)| {
+    lua.create_function(move |_, (x, y, z): (f64, f64, f64)| {
         context.state.borrow_mut().reads_world = true;
         let view = context.view.borrow();
         let (Some(world), true) = (&view.blocks, view.in_world) else {
-            return Ok(MultiValue::new());
+            return Ok(Variadic::new());
         };
         let (Some(x), Some(y), Some(z)) = (coordinate(x), coordinate(y), coordinate(z)) else {
-            return Ok(MultiValue::new());
+            return Ok(Variadic::new());
         };
-        match read(world, x, y, z) {
-            Some(pair) => pair.into_lua_multi(lua),
-            None => Ok(MultiValue::new()),
-        }
+        Ok(
+            read(world, x, y, z).map_or_else(Variadic::new, |(first, second)| {
+                [first, second].into_iter().collect()
+            }),
+        )
     })
 }
 

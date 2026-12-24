@@ -8,6 +8,7 @@ use std::{collections::HashMap, ops::Range};
 
 use super::*;
 use crate::modding::{
+    mod_placed::{Geometry, Instance, Seen, ShapeVertex},
     mod_ui::{self, Composite, Material, Source, Vertex},
     mod_world::{Pass, WorldComposite, WorldVertex},
 };
@@ -44,6 +45,44 @@ pub(super) struct ModDraw {
     /// What they draw in the world, and the pipeline of each `Pass`.
     world: WorldLayer,
     world_pipelines: [wgpu::RenderPipeline; 3],
+    /// The shapes they have standing there: their pipelines, the layout of `StandingFrame`,
+    /// the shapes on the card by their ids, and each mod's things.
+    standing_pipelines: [wgpu::RenderPipeline; 3],
+    standing_layout: wgpu::BindGroupLayout,
+    shapes: HashMap<u64, CardShape>,
+    standing: Vec<StandingLayer>,
+}
+
+struct CardShape {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    shape: std::sync::Weak<Geometry>,
+}
+
+/// What of the things standing changes with every frame: their anchor from the eye, and the
+/// time.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct StandingFrame {
+    anchor: [f32; 3],
+    clock: f32,
+}
+
+/// One mod's things: their instances as they were last sent, and what draws them.
+struct StandingLayer {
+    version: u64,
+    instances: Option<wgpu::Buffer>,
+    frame: wgpu::Buffer,
+    bindings: wgpu::BindGroup,
+    draws: Vec<StandingDraw>,
+}
+
+struct StandingDraw {
+    pass: Pass,
+    shape: u64,
+    group: wgpu::BindGroup,
+    indices: Range<u32>,
+    instances: Range<u32>,
 }
 
 #[derive(Default)]
@@ -53,74 +92,101 @@ struct WorldLayer {
     batches: Vec<(Pass, wgpu::BindGroup, Range<u32>)>,
 }
 
-/// The pipelines of what mods draw in the world. `scene` is the layout of the scene's own
-/// bindings, which hold the camera.
+/// The pipelines of what mods draw in the world, and of what they have standing there.
+/// `scene` is the layout of the scene's own bindings, which hold the camera.
 fn world_pipelines(
     device: &wgpu::Device,
     scene: &wgpu::BindGroupLayout,
     batch: &wgpu::BindGroupLayout,
+    standing: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
-) -> [wgpu::RenderPipeline; 3] {
+) -> [[wgpu::RenderPipeline; 3]; 2] {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Mod world"),
         source: wgpu::ShaderSource::Wgsl(include_str!("mod_world.wgsl").into()),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("Mod world"),
-        bind_group_layouts: &[Some(scene), Some(batch)],
-        ..Default::default()
-    });
-    [Pass::Solid, Pass::Clear, Pass::Through].map(|pass| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Mod world"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_world"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<WorldVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x2,
-                        2 => Unorm8x4
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(pass == Pass::Solid),
-                // The depth runs from 1 near to 0 far.
-                depth_compare: Some(if pass == Pass::Through {
-                    wgpu::CompareFunction::Always
-                } else {
-                    wgpu::CompareFunction::GreaterEqual
+            bind_group_layouts: groups,
+            ..Default::default()
+        })
+    };
+    let drawn = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<WorldVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4],
+    })];
+    let stood = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<ShapeVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3, 1 => Float32x2, 2 => Float32x2,
+                3 => Float32x2, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
+            ],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Unorm8x4, 12 => Uint32
+            ],
+        }),
+    ];
+    let (plain, standing) = (
+        layout(&[Some(scene), Some(batch)]),
+        layout(&[Some(scene), Some(batch), Some(standing)]),
+    );
+    [
+        (&plain, "vs_world", &drawn[..]),
+        (&standing, "vs_standing", &stood[..]),
+    ]
+    .map(|(layout, entry, buffers)| {
+        [Pass::Solid, Pass::Clear, Pass::Through].map(|pass| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Mod world"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(pass == Pass::Solid),
+                    // The depth runs from 1 near to 0 far.
+                    depth_compare: Some(if pass == Pass::Through {
+                        wgpu::CompareFunction::Always
+                    } else {
+                        wgpu::CompareFunction::GreaterEqual
+                    }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
                 }),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(if pass == Pass::Through {
-                    "fs_through"
-                } else {
-                    "fs_world"
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(if pass == Pass::Through {
+                        "fs_through"
+                    } else {
+                        "fs_world"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+                multiview_mask: None,
+                cache: None,
+            })
         })
     })
 }
@@ -193,6 +259,21 @@ impl ModDraw {
             label: Some("Mod draw batch"),
             entries: &[picture(0), sampler(1), picture(2), sampler(3)],
         });
+        let standing_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Mod standing"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let [world_pipelines, standing_pipelines] =
+            world_pipelines(device, scene, &layout, &standing_layout, format);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Mod draw"),
             bind_group_layouts: &[Some(&screen_layout), Some(&layout)],
@@ -261,7 +342,11 @@ impl ModDraw {
             })
         };
         Self {
-            world_pipelines: world_pipelines(device, scene, &layout, format),
+            world_pipelines,
+            standing_pipelines,
+            standing_layout,
+            shapes: HashMap::new(),
+            standing: Vec::new(),
             world: WorldLayer::default(),
             pipeline,
             layout,
@@ -285,6 +370,46 @@ impl ModDraw {
     /// Draws what the mods have in the world that belongs to `pass`. The scene's bindings
     /// are in place.
     pub(super) fn draw_world(&self, pass: &mut wgpu::RenderPass<'_>, part: Pass) {
+        self.draw_listed(pass, part);
+        for layer in &self.standing {
+            let Some(instances) = &layer.instances else {
+                continue;
+            };
+            let mut last = None;
+            for draw in layer.draws.iter().filter(|draw| draw.pass == part) {
+                let Some(shape) = self.shapes.get(&draw.shape) else {
+                    continue;
+                };
+                if last.is_none() {
+                    pass.set_pipeline(&self.standing_pipelines[part as usize]);
+                    pass.set_bind_group(2, &layer.bindings, &[]);
+                }
+                if last != Some(draw.shape) {
+                    last = Some(draw.shape);
+                    // The stretch of the instances is bound, not named in the draw: OpenGL
+                    // knows no first instance.
+                    let stride = size_of::<Instance>() as u64;
+                    pass.set_vertex_buffer(0, shape.vertices.slice(..));
+                    pass.set_vertex_buffer(
+                        1,
+                        instances.slice(
+                            u64::from(draw.instances.start) * stride
+                                ..u64::from(draw.instances.end) * stride,
+                        ),
+                    );
+                    pass.set_index_buffer(shape.indices.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                pass.set_bind_group(1, &draw.group, &[]);
+                pass.draw_indexed(
+                    draw.indices.clone(),
+                    0,
+                    0..draw.instances.end - draw.instances.start,
+                );
+            }
+        }
+    }
+
+    fn draw_listed(&self, pass: &mut wgpu::RenderPass<'_>, part: Pass) {
         let world = &self.world;
         let (Some(vertices), Some(indices)) = (&world.vertices, &world.indices) else {
             return;
@@ -362,6 +487,9 @@ impl Renderer {
                 },
             );
             // Groups made for the texture this one replaces show the old one.
+            for layer in &mut draw.standing {
+                layer.version = 0;
+            }
             draw.groups.retain(|material, _| {
                 material.source != Source::Texture(id) && material.mask != Some(id)
             });
@@ -389,6 +517,7 @@ impl Renderer {
 
     /// Forgets a mod's texture: the mod that held it stopped.
     pub fn drop_mod_texture(&mut self, id: u32) {
+        self.forget_standing();
         let draw = &mut self.mod_draw;
         if draw.textures.remove(&id).is_some() {
             draw.groups.retain(|material, _| {
@@ -399,6 +528,7 @@ impl Renderer {
 
     /// The game's GUI sheets were loaded again: the font's pages are new textures.
     pub(super) fn reset_mod_fonts(&mut self) {
+        self.forget_standing();
         let draw = &mut self.mod_draw;
         draw.fonts.clear();
         draw.groups.retain(|material, _| match material.source {
@@ -522,6 +652,7 @@ impl Renderer {
 
     /// This frame's drawing by the mods in the world, about the frame's eye.
     pub fn replace_mod_world(&mut self, world: &WorldComposite) {
+        self.replace_standing(&world.standing);
         let mut batches = Vec::with_capacity(world.batches.len());
         for batch in &world.batches {
             if let Some(group) = self.mod_group(batch.material) {
@@ -547,6 +678,120 @@ impl Renderer {
             bytemuck::cast_slice(&world.indices),
             wgpu::BufferUsages::INDEX,
         );
+    }
+
+    /// One part of what mods draw in the world.
+    pub(super) fn draw_mod_world(&self, pass: &mut wgpu::RenderPass<'_>, part: Pass) {
+        self.mod_draw.draw_world(pass, part);
+        // What stands has its own bindings where the coloured lights' are, which what is
+        // drawn after it in the pass is lit by.
+        if let Some(glow) = self.glow() {
+            pass.set_bind_group(2, &glow.bindings, &[]);
+        }
+    }
+
+    /// The shapes the mods have standing: sent where they are not those sent last, so that a
+    /// frame in which none changed writes sixteen bytes a mod.
+    fn replace_standing(&mut self, seen: &[Seen]) {
+        self.mod_draw.standing.truncate(seen.len());
+        for (at, seen) in seen.iter().enumerate() {
+            if at == self.mod_draw.standing.len() {
+                let frame = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Mod standing"),
+                    size: size_of::<StandingFrame>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Mod standing"),
+                    layout: &self.mod_draw.standing_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: frame.as_entire_binding(),
+                    }],
+                });
+                self.mod_draw.standing.push(StandingLayer {
+                    version: 0,
+                    instances: None,
+                    frame,
+                    bindings,
+                    draws: Vec::new(),
+                });
+            }
+            let frame = StandingFrame {
+                anchor: seen.anchor,
+                clock: seen.clock,
+            };
+            self.queue.write_buffer(
+                &self.mod_draw.standing[at].frame,
+                0,
+                bytemuck::bytes_of(&frame),
+            );
+            if self.mod_draw.standing[at].version != seen.standing.version {
+                self.send_standing(at, seen);
+            }
+        }
+    }
+
+    fn send_standing(&mut self, at: usize, seen: &Seen) {
+        let mut draws = Vec::new();
+        for group in &seen.standing.groups {
+            let shape = &group.shape;
+            self.mod_draw.shapes.entry(shape.id).or_insert_with(|| {
+                let buffer = |contents: &[u8], usage| {
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Mod shape"),
+                            contents,
+                            usage,
+                        })
+                };
+                CardShape {
+                    vertices: buffer(
+                        bytemuck::cast_slice(&shape.vertices),
+                        wgpu::BufferUsages::VERTEX,
+                    ),
+                    indices: buffer(
+                        bytemuck::cast_slice(&shape.indices),
+                        wgpu::BufferUsages::INDEX,
+                    ),
+                    shape: std::sync::Arc::downgrade(shape),
+                }
+            });
+            for (material, indices) in &shape.parts {
+                // A part whose image is gone is left out.
+                if let Some(material) = self.mod_group(*material) {
+                    draws.push(StandingDraw {
+                        pass: group.pass,
+                        shape: shape.id,
+                        group: material,
+                        indices: indices.clone(),
+                        instances: group.instances.clone(),
+                    });
+                }
+            }
+        }
+        // Shapes nobody holds any more leave the card.
+        self.mod_draw
+            .shapes
+            .retain(|_, held| held.shape.strong_count() > 0);
+        let layer = &mut self.mod_draw.standing[at];
+        layer.draws = draws;
+        layer.version = seen.standing.version;
+        upload_dynamic(
+            &self.device,
+            &self.queue,
+            &mut layer.instances,
+            bytemuck::cast_slice(&seen.standing.instances),
+            wgpu::BufferUsages::VERTEX,
+        );
+    }
+
+    /// Has the things standing look their images up again: one of them is another texture.
+    fn forget_standing(&mut self) {
+        for layer in &mut self.mod_draw.standing {
+            layer.version = 0;
+        }
     }
 
     pub(super) fn mods_drawn(&self) -> bool {

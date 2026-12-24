@@ -512,6 +512,12 @@ impl Session {
         );
     }
 
+    /// The scene of `--benchmark-engines`, built about the player.
+    pub fn build_benchmark_engines(&mut self, count: usize, idle: bool) {
+        let placed = self.with_world(|_, world| world.build_benchmark_engines(count, idle));
+        println!("Benchmark: {} engines placed.", placed.unwrap_or(0));
+    }
+
     /// World.saveWorld(true) when leaving a singleplayer world.
     pub fn save_local(&mut self) -> Result<()> {
         let slots = self.inventory.slots;
