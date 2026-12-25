@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// What taking in meshes may take of a frame for each step of the Chunk Uploads setting.
+const UPLOAD_SHARE: Duration = Duration::from_micros(120);
+
 impl App {
     pub(super) fn poll_remote(&mut self) -> Result<()> {
         let native_minimap = self.native_minimap();
@@ -211,20 +214,36 @@ impl App {
         }
         if let (Some(stream), Some(renderer)) = (&mut self.chunk_stream, &mut self.renderer) {
             let chunk_started = Instant::now();
-            for (key, sections) in std::mem::take(&mut session.dirty) {
+            let loading = session.is_local() && !session.loaded();
+            let dirty = std::mem::take(&mut session.dirty);
+            let came: Vec<_> = dirty
+                .iter()
+                .filter(|(_, all)| *all == u8::MAX)
+                .map(|d| d.0)
+                .collect();
+            for (key, sections) in dirty {
                 stream.invalidate_sections(&session.terrain, key, sections);
                 #[cfg(not(target_arch = "wasm32"))]
                 self.mod_draw.glow_chunk(&session.terrain, key);
-                if !session.terrain.chunks.contains_key(&key) {
+                if session.terrain.chunks.contains_key(&key) {
+                    if loading {
+                        stream.hold(key, |near| session.awaits(near));
+                    }
+                } else {
                     renderer.remove_chunk(key);
                 }
             }
+            stream.came(&came, |near| session.awaits(near));
+            stream.look_again(|near| session.awaits(near));
             // Budgets are soft: an individual chunk upload is atomic. Never
             // wait for meshing, and leave excess completed jobs for next frame.
-            renderer.stats.chunk_uploads = stream.upload_ready_with_budget(
-                usize::from(self.gui.options.chunk_uploads),
-                |key, sections| renderer.replace_sections(key, sections),
-            )?;
+            let budget = UPLOAD_SHARE * u32::from(self.gui.options.chunk_uploads);
+            let room = renderer.room();
+            renderer.stats.chunk_uploads =
+                stream.upload_ready_within(budget / 2, room, |key, sections| {
+                    renderer.send_sections(key, sections)
+                })?;
+            renderer.move_arrivals(budget);
             let position = self.camera.position.floor().as_ivec3();
             stream.dispatch(
                 &session.terrain,

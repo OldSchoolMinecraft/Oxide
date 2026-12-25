@@ -133,6 +133,17 @@ impl App {
             return;
         }
         let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
+        let due = self.benchmark.as_mut().is_some_and(|b| b.count_due(now));
+        let missing = match (&self.renderer, due) {
+            (Some(renderer), true) => {
+                let (view, _) = self.gui.options.local_view(true);
+                let feet = self.player.feet;
+                let centre = ((feet.x as i32) >> 4, (feet.z as i32) >> 4);
+                let missing = benchmark::loading::in_view(centre, view);
+                Some(missing.filter(|&key| !renderer.has_column(key)).count())
+            }
+            _ => None,
+        };
         let progress = benchmark::Progress {
             in_game: self.remote.is_some() && self.gui.screen == gui::Screen::Game,
             eye: self.player.eye(),
@@ -147,6 +158,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|b| b.shader_pack().is_some())
                 && !self.benchmark_shaders_ready(),
+            missing,
         };
         #[cfg(debug_assertions)]
         if let Some(path) = self.benchmark.as_mut().and_then(|b| b.take_shaders()) {
@@ -198,6 +210,15 @@ impl App {
     /// Writes the record, drops the world unsaved (its folder is removed after the
     /// event loop) and exits.
     fn finish_benchmark(&mut self, event_loop: &ActiveEventLoop) {
+        let keep = self.benchmark.as_mut().and_then(|b| b.take_keep());
+        let world = self.benchmark.as_ref().map(|b| b.world_dir());
+        if let (Some(keep), Some(world), Some(session)) = (keep, world, &mut self.remote) {
+            let kept = session.save_local();
+            let kept = kept.and_then(|()| Ok(benchmark::loading::copy(&world, &keep)?));
+            if let Err(error) = kept {
+                eprintln!("The benchmark's world was not kept: {error:#}");
+            }
+        }
         self.write_benchmark();
         self.connecting = None;
         self.remote = None;

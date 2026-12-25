@@ -376,6 +376,7 @@ pub struct Triangle {
     pub indices: [u32; 3],
     pub center: Vec3,
 }
+#[derive(Default)]
 pub struct WaterSource {
     pub mesh: Mesh,
     pub triangles: Vec<Triangle>,
@@ -478,24 +479,75 @@ fn sort_by_high_bits(keys: &mut Vec<u64>, scratch: &mut Vec<u64>) {
 impl WaterBatch {
     pub fn remove(&mut self, key: Option<SectionPos>) {
         if let Some(entry) = self.entries.remove(&key) {
-            self.free.push(entry.base..entry.base + entry.capacity);
-            self.free.sort_unstable_by_key(|r| r.start);
-            let mut merged: Vec<Range<u32>> = Vec::new();
-            for range in self.free.drain(..) {
-                if let Some(previous) = merged.last_mut()
-                    && previous.end == range.start
-                {
-                    previous.end = range.end;
-                } else {
-                    merged.push(range);
-                }
-            }
-            if let Some(range) = merged.pop_if(|r| r.end == self.end) {
-                self.end = range.start;
-            }
-            self.free = merged;
+            self.give_back(entry.base, entry.capacity);
             self.dirty = true;
         }
+    }
+    /// Frees room `reserve` gave.
+    pub fn give_back(&mut self, base: u32, capacity: u32) {
+        // `free` is in order, and no two of it touch.
+        let mut range = base..base + capacity;
+        let at = self.free.partition_point(|free| free.start < range.start);
+        if self
+            .free
+            .get(at)
+            .is_some_and(|next| next.start == range.end)
+        {
+            range.end = self.free.remove(at).end;
+        }
+        if at > 0 && self.free[at - 1].end == range.start {
+            range.start = self.free.remove(at - 1).start;
+        }
+        if range.end == self.end {
+            self.end = range.start;
+        } else {
+            let at = self.free.partition_point(|free| free.start < range.start);
+            self.free.insert(at, range);
+        }
+    }
+    /// How many vertices a section's water takes room for: its indices have theirs too, three
+    /// to a vertex.
+    fn room(source: &WaterSource) -> u32 {
+        let vertices = source.mesh.vertices.len();
+        vertices.max(source.mesh.indices.len().div_ceil(3)) as u32
+    }
+    /// Room for a section's water: its first vertex and how many. `None` at the limit.
+    pub fn reserve(&mut self, source: &WaterSource) -> Option<(u32, u32)> {
+        let capacity = Self::room(source).next_multiple_of(Self::SLOT);
+        if let Some(index) = (self.free.iter()).position(|r| r.end - r.start >= capacity) {
+            let base = self.free[index].start;
+            self.free[index].start += capacity;
+            if self.free[index].is_empty() {
+                self.free.remove(index);
+            }
+            return Some((base, capacity));
+        }
+        let base = self.end;
+        if (self.limit)
+            .is_some_and(|limit| u64::from(base) + u64::from(capacity) > u64::from(limit))
+        {
+            return None;
+        }
+        self.end += capacity;
+        Some((base, capacity))
+    }
+    /// Puts a section's water, which is at `base` in the room `reserve` gave, in place of what
+    /// it had.
+    pub fn install(
+        &mut self,
+        key: Option<SectionPos>,
+        base: u32,
+        capacity: u32,
+        source: WaterSource,
+    ) {
+        self.remove(key);
+        let entry = WaterEntry {
+            base,
+            capacity,
+            source,
+        };
+        self.entries.insert(key, entry);
+        self.dirty = true;
     }
     /// Slots are whole multiples of this many vertices (16 faces), so a section whose water
     /// changes a little keeps its slot. Rounding to a power of two instead wasted 40% of the
@@ -504,9 +556,7 @@ impl WaterBatch {
 
     /// Returns false when the water was left out because the buffer is at its limit.
     pub fn insert(&mut self, key: Option<SectionPos>, source: WaterSource) -> bool {
-        // Room for its indices too, three to a vertex.
-        let vertices = source.mesh.vertices.len();
-        let size = vertices.max(source.mesh.indices.len().div_ceil(3)) as u32;
+        let size = Self::room(&source);
         if size == 0 {
             self.remove(key);
             return true;
@@ -519,34 +569,10 @@ impl WaterBatch {
             return true;
         }
         self.remove(key);
-        let capacity = size.next_multiple_of(Self::SLOT);
-        let base = if let Some(index) = self.free.iter().position(|r| r.end - r.start >= capacity) {
-            let base = self.free[index].start;
-            self.free[index].start += capacity;
-            if self.free[index].is_empty() {
-                self.free.remove(index);
-            }
-            base
-        } else {
-            let base = self.end;
-            if self
-                .limit
-                .is_some_and(|limit| u64::from(base) + u64::from(capacity) > u64::from(limit))
-            {
-                return false;
-            }
-            self.end += capacity;
-            base
+        let Some((base, capacity)) = self.reserve(&source) else {
+            return false;
         };
-        self.entries.insert(
-            key,
-            WaterEntry {
-                base,
-                capacity,
-                source,
-            },
-        );
-        self.dirty = true;
+        self.install(key, base, capacity, source);
         true
     }
     /// The sections drawn have changed though the view may not have.

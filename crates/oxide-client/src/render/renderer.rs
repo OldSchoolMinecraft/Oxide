@@ -22,6 +22,7 @@ use crate::{
     terrain::ChunkPos,
 };
 
+mod arrivals;
 mod atmosphere;
 mod chunk_pages;
 mod chunks;
@@ -720,6 +721,8 @@ pub struct Renderer {
     index_count: u32,
     chunks: BTreeMap<SectionPos, ChunkMesh>,
     chunk_pages: ChunkPages,
+    /// Meshes on their way to the card.
+    arrivals: arrivals::Arrivals,
     /// Drawable sections with bounds, for hierarchical view culling.
     octree: SectionOctree,
     /// Drawable sections without bounds, which culling always keeps.
@@ -1357,6 +1360,7 @@ impl Renderer {
         self.rain_mesh.count = 0;
         self.stats = FrameStats::default();
         self.entity_origin = None;
+        self.arrivals.clear();
         self.water = WaterBatch::default();
         self.portals.clear();
         self.water_mesh = DynamicMesh::default();

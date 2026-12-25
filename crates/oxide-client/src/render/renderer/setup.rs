@@ -449,6 +449,7 @@ impl Renderer {
             index_count: mesh.indices.len() as u32,
             chunks: BTreeMap::new(),
             chunk_pages,
+            arrivals: Default::default(),
             batched,
             batches: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

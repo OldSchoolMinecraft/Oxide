@@ -1,10 +1,10 @@
 //! Bounded background meshing. Only immutable, nine-chunk snapshots cross threads.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
 };
@@ -16,6 +16,13 @@ use crate::{
     mesh::MeshedSection,
     terrain::{ALL_SECTIONS, ChunkPos, Terrain},
 };
+
+/// The columns about one, as far as `reach`.
+fn neighbours((x, z): ChunkPos, reach: i32) -> impl Iterator<Item = ChunkPos> {
+    (-reach..=reach)
+        .flat_map(move |dx| (-reach..=reach).map(move |dz| (x + dx, z + dz)))
+        .filter(move |&key| key != (x, z))
+}
 
 /// Rebuilt sections of one column.
 pub type ColumnSections = (ChunkPos, Vec<MeshedSection>);
@@ -29,6 +36,15 @@ fn priority(center: ChunkPos, key: ChunkPos) -> (i64, ChunkPos) {
 /// Most columns uploaded in one frame. Workers mesh up to this many columns
 /// ahead of the uploads, so meshing isn't limited to one column per worker per frame.
 const MAX_UPLOADS: usize = 8;
+/// The game's own: how many columns may be meshing or waiting for upload beyond the workers,
+/// and how many of them may wait for a worker. A frame at 60 a second is long enough for the
+/// workers to mesh a hundred.
+const AHEAD: usize = 160;
+const QUEUE: usize = 96;
+/// How far an arrival's decoration and light change the columns about it.
+const HOLD: i32 = 2;
+/// How often the columns held for their neighbours are looked at again without cause.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 struct Job {
     key: ChunkPos,
@@ -39,7 +55,6 @@ struct Job {
 }
 
 struct Completed {
-    worker: usize,
     key: ChunkPos,
     revision: u64,
     mesh: std::result::Result<Option<Vec<MeshedSection>>, String>,
@@ -60,15 +75,51 @@ pub struct StreamStats {
     pub greedy: crate::mesh::GreedyStats,
 }
 
-struct Worker {
-    sender: Option<SyncSender<Job>>,
-    handle: Option<JoinHandle<()>>,
-    /// Holds a job whose result hasn't been received yet.
-    busy: bool,
+/// Lets go, on the worker, of what only shader packs draw.
+fn slim(mut sections: Vec<MeshedSection>) -> Vec<MeshedSection> {
+    if !cfg!(any(test, debug_assertions)) {
+        for section in &mut sections {
+            section.prepared.opaque = Default::default();
+        }
+    }
+    sections
+}
+
+/// The jobs given out and not yet begun. `None` once there will be no more.
+#[derive(Default)]
+struct Jobs {
+    waiting: Mutex<Option<VecDeque<Job>>>,
+    work: Condvar,
+}
+
+impl Jobs {
+    fn waiting(&self) -> MutexGuard<'_, Option<VecDeque<Job>>> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    fn next(&self) -> Option<Job> {
+        let mut waiting = self.waiting();
+        loop {
+            if let Some(job) = waiting.as_mut()?.pop_front() {
+                return Some(job);
+            }
+            waiting = self
+                .work
+                .wait(waiting)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
 }
 
 pub struct ChunkStream {
-    workers: Vec<Worker>,
+    workers: Vec<JoinHandle<()>>,
+    jobs: Arc<Jobs>,
+    /// Jobs whose results haven't been received yet.
+    out: usize,
+    /// `AHEAD` and `QUEUE`, or less for tests.
+    ahead: usize,
+    queue: usize,
     completed: Receiver<Completed>,
     ready: Vec<Completed>,
     interactive: crate::terrain::Dirty,
@@ -78,6 +129,10 @@ pub struct ChunkStream {
     // Distance index over pending columns. Only movement changes their order.
     center: ChunkPos,
     nearest: BTreeSet<(i64, ChunkPos)>,
+    // Pending columns not to be meshed yet: a neighbour is on its way, and with it they
+    // would be meshed again.
+    held: BTreeSet<ChunkPos>,
+    looked: Option<Instant>,
     // The revision of each column being meshed or waiting in `ready`.
     running: BTreeMap<ChunkPos, u64>,
     revision: u64,
@@ -99,25 +154,34 @@ impl ChunkStream {
         }
         let cores = thread::available_parallelism().map_or(2, usize::from);
         let count = match threads {
-            0 => (cores / 2).clamp(1, 4),
+            0 => crate::threads::crew(),
             requested => usize::from(requested).clamp(1, 8).min(cores),
         };
         println!("Chunk streaming: {count} mesh workers.");
-        Self::with_workers(count)
+        let mut stream = Self::with_workers(count)?;
+        (stream.ahead, stream.queue) = (AHEAD, QUEUE);
+        Ok(stream)
     }
 
     fn with_workers(count: usize) -> Result<Self> {
-        // A worker publishes once per job and gets its next job only after that
-        // result is received.
-        let (sender, completed) = mpsc::sync_channel(count);
+        // `dispatch` bounds how many results can wait here.
+        let (sender, completed) = mpsc::channel();
+        let jobs = Arc::new(Jobs::default());
+        *jobs.waiting() = Some(VecDeque::new());
         let mut stream = Self {
             workers: Vec::new(),
+            jobs,
+            out: 0,
+            ahead: MAX_UPLOADS,
+            queue: 0,
             completed,
             ready: Vec::with_capacity(count + MAX_UPLOADS),
             interactive: Default::default(),
             pending: BTreeMap::new(),
             center: (0, 0),
             nearest: BTreeSet::new(),
+            held: BTreeSet::new(),
+            looked: None,
             running: BTreeMap::new(),
             revision: 0,
             dirty_since: BTreeMap::new(),
@@ -125,23 +189,24 @@ impl ChunkStream {
             stats: StreamStats::default(),
         };
         for worker in 0..count {
-            let (jobs, receiver) = mpsc::sync_channel::<Job>(1);
+            let jobs = Arc::clone(&stream.jobs);
             let sender = sender.clone();
             let handle = thread::Builder::new()
                 .name(format!("chunk-mesh-{worker}"))
                 .spawn(move || {
-                    while let Ok(job) = receiver.recv() {
+                    crate::threads::step_back();
+                    while let Some(job) = jobs.next() {
                         let started = Instant::now();
                         let mesh = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             crate::mesh::mesh_sections(&job.terrain, job.key, job.sections, || {
                                 job.cancelled.load(Ordering::Relaxed)
                             })
                             .filter(|_| !job.cancelled.load(Ordering::Relaxed))
+                            .map(slim)
                         }))
                         .map_err(|_| "Chunk meshing worker panicked".to_owned());
                         if sender
                             .send(Completed {
-                                worker,
                                 key: job.key,
                                 revision: job.revision,
                                 mesh,
@@ -154,11 +219,7 @@ impl ChunkStream {
                     }
                 })
                 .context("Starting chunk mesh worker")?;
-            stream.workers.push(Worker {
-                sender: Some(jobs),
-                handle: Some(handle),
-                busy: false,
-            });
+            stream.workers.push(handle);
         }
         Ok(stream)
     }
@@ -186,9 +247,55 @@ impl ChunkStream {
         } else {
             self.pending.remove(&key);
             self.nearest.remove(&priority(self.center, key));
+            self.held.remove(&key);
             self.dirty_since.remove(&key);
             self.interactive.remove(&key);
         }
+    }
+
+    /// Holds the column back while `awaited` says that one within `HOLD` of it is on its way,
+    /// for that one would have it meshed again. It is let go once the last of them has come
+    /// (`came`), or when `look_again` finds none awaited any more.
+    pub fn hold(&mut self, key: ChunkPos, awaited: impl Fn(ChunkPos) -> bool) {
+        if !self.pending.contains_key(&key) {
+            return;
+        }
+        if neighbours(key, HOLD).any(awaited) {
+            self.nearest.remove(&priority(self.center, key));
+            self.held.insert(key);
+        } else {
+            self.held.remove(&key);
+            self.nearest.insert(priority(self.center, key));
+        }
+    }
+
+    /// Looks again at the columns held about those `came` names: something has come there.
+    pub fn came(&mut self, came: &[ChunkPos], awaited: impl Fn(ChunkPos) -> bool) {
+        if self.held.is_empty() {
+            return;
+        }
+        let near = came.iter().flat_map(|&key| neighbours(key, 1));
+        let near: BTreeSet<_> = near.filter(|key| self.held.contains(key)).collect();
+        for key in near {
+            self.hold(key, &awaited);
+        }
+    }
+
+    /// Lets go the columns held for one that is no longer on its way.
+    pub fn look_again(&mut self, awaited: impl Fn(ChunkPos) -> bool) {
+        if self.held.is_empty() || self.looked.is_some_and(|at| at.elapsed() < LOOK_AGAIN) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let center = self.center;
+        let nearest = &mut self.nearest;
+        self.held.retain(|&key| {
+            let hold = neighbours(key, HOLD).any(&awaited);
+            if !hold {
+                nearest.insert(priority(center, key));
+            }
+            hold
+        });
     }
 
     /// Prioritize an edited chunk and any neighbor whose faces changed.
@@ -207,7 +314,7 @@ impl ChunkStream {
         StreamStats {
             workers: self.workers.len(),
             pending: self.pending.len(),
-            running: self.workers.iter().filter(|worker| worker.busy).count(),
+            running: self.out.min(self.workers.len()),
             ..self.stats
         }
     }
@@ -231,9 +338,9 @@ impl ChunkStream {
         Some((key, revision, sections))
     }
 
-    /// Never waits for a worker. Only idle workers get a job, and only while
-    /// fewer than the worker count plus `MAX_UPLOADS` columns are meshing or
-    /// waiting for upload, so snapshots and meshes stay bounded during a burst.
+    /// Never waits for a worker. Jobs are given out for the idle workers and `queue` more, and
+    /// only while fewer than the worker count plus `ahead` columns are meshing or waiting for
+    /// upload, so snapshots and meshes stay bounded during a burst.
     pub fn dispatch(&mut self, terrain: &Terrain, center: ChunkPos) -> Result<()> {
         self.receive();
         if self.center != center {
@@ -241,39 +348,48 @@ impl ChunkStream {
             self.nearest = self
                 .pending
                 .keys()
+                .filter(|key| !self.held.contains(key))
                 .map(|&key| priority(center, key))
                 .collect();
         }
         #[cfg(target_arch = "wasm32")]
         self.mesh_here(terrain);
-        let limit = self.workers.len() + MAX_UPLOADS;
-        for i in 0..self.workers.len() {
-            if self.running.len() >= limit {
-                break;
-            }
-            if self.workers[i].busy {
-                continue;
-            }
+        let limit = self.workers.len() + self.ahead;
+        let most = match self.workers.len() {
+            0 => 0,
+            workers => workers + self.queue,
+        };
+        let mut given = false;
+        while self.running.len() < limit && self.out < most {
             let Some((key, revision, sections)) = self.next_pending() else {
                 break;
             };
-            let worker = &mut self.workers[i];
             let cancelled = Arc::new(AtomicBool::new(false));
-            worker
-                .sender
-                .as_ref()
-                .unwrap()
-                .try_send(Job {
-                    key,
-                    revision,
-                    sections,
-                    terrain: terrain.meshing_snapshot(key),
-                    cancelled: Arc::clone(&cancelled),
-                })
-                .map_err(|_| anyhow!("Chunk mesh worker stopped or queue unexpectedly full"))?;
-            worker.busy = true;
+            let job = Job {
+                key,
+                revision,
+                sections,
+                terrain: terrain.meshing_snapshot(key),
+                cancelled: Arc::clone(&cancelled),
+            };
+            if let Some(waiting) = &mut *self.jobs.waiting() {
+                // What the player did is not kept waiting behind the land.
+                if self.interactive.contains(&key) {
+                    waiting.push_front(job);
+                } else {
+                    waiting.push_back(job);
+                }
+            }
+            given = true;
+            self.out += 1;
             self.running.insert(key, revision);
             self.cancellation.insert(key, cancelled);
+        }
+        if given {
+            self.jobs.work.notify_all();
+        }
+        if self.workers.iter().any(JoinHandle::is_finished) {
+            return Err(anyhow!("Chunk mesh worker stopped"));
         }
         Ok(())
     }
@@ -294,7 +410,6 @@ impl ChunkStream {
                 crate::mesh::mesh_sections(&terrain.meshing_snapshot(key), key, sections, || false);
             self.running.insert(key, revision);
             self.ready.push(Completed {
-                worker: 0,
                 key,
                 revision,
                 mesh: Ok(mesh),
@@ -309,11 +424,11 @@ impl ChunkStream {
             .is_some_and(|&(revision, _)| revision == done.revision)
     }
 
-    /// Frees the worker of each result that has arrived. Stale results are dropped
+    /// Takes in each result that has arrived. Stale results are dropped
     /// here; the rest wait in `ready` for upload.
     fn receive(&mut self) {
         while let Ok(done) = self.completed.try_recv() {
-            self.workers[done.worker].busy = false;
+            self.out -= 1;
             self.cancellation.remove(&done.key);
             if self.is_current(&done) {
                 self.ready.push(done);
@@ -341,6 +456,7 @@ impl ChunkStream {
                 };
                 self.pending.remove(&done.key);
                 self.nearest.remove(&priority(self.center, done.key));
+                self.held.remove(&done.key);
                 self.interactive.remove(&done.key);
                 self.stats.latency_ms = self
                     .dirty_since
@@ -360,34 +476,26 @@ impl ChunkStream {
     }
 
     /// Frame limits include CPU buffer creation/staging time, with one atomic
-    /// upload allowed to exceed the soft 2 ms / 4 MiB limits. The game uses the
-    /// configured budget; tests use this default of two.
+    /// upload allowed to exceed the soft budget. The game uses its configured one.
     #[cfg(test)]
     pub fn upload_ready(
         &mut self,
         upload: impl FnMut(ChunkPos, Vec<MeshedSection>),
     ) -> Result<usize> {
-        self.upload_ready_with_budget(2, upload)
+        self.upload_ready_within(Duration::from_millis(2), 2, upload)
     }
-    pub fn upload_ready_with_budget(
+    pub fn upload_ready_within(
         &mut self,
-        limit: usize,
+        budget: Duration,
+        most: usize,
         mut upload: impl FnMut(ChunkPos, Vec<MeshedSection>),
     ) -> Result<usize> {
         let started = Instant::now();
-        let mut bytes = 0;
         let mut count = 0;
-        while count < limit.clamp(1, MAX_UPLOADS)
-            && started.elapsed() < Duration::from_millis(2)
-            && bytes < 4 * 1024 * 1024
-        {
+        while started.elapsed() < budget && count < most {
             let Some((key, mesh)) = self.next_ready()? else {
                 break;
             };
-            bytes += mesh
-                .iter()
-                .map(|section| section.prepared.bytes())
-                .sum::<usize>();
             upload(key, mesh);
             count += 1;
         }
@@ -400,13 +508,10 @@ impl Drop for ChunkStream {
         for cancelled in self.cancellation.values() {
             cancelled.store(true, Ordering::Relaxed);
         }
-        for worker in &mut self.workers {
-            worker.sender.take();
-        }
-        for worker in &mut self.workers {
-            if let Some(handle) = worker.handle.take() {
-                let _ = handle.join();
-            }
+        self.jobs.waiting().take();
+        self.jobs.work.notify_all();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
         }
     }
 }

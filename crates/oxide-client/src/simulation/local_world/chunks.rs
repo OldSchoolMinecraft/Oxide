@@ -51,7 +51,7 @@ impl LocalWorld {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut world = Self::open_seeded(&dir, "Survey", seed, 0, &cancel, 173)?;
         world.set_view(radius, radius + KEEP_EXTRA_CHUNKS);
-        while world.stream_origin.is_none() || !world.stream_wanted.is_empty() {
+        while !world.streamed() {
             world.stream(Duration::from_millis(50))?;
             world.light(Duration::from_millis(50));
             std::thread::yield_now();
@@ -439,7 +439,10 @@ impl LocalWorld {
         for x in -radius..=radius {
             for z in -radius..=radius {
                 let key = (cx + x, cz + z);
-                if within(key, centre, radius, rounded) && !self.terrain.chunks.contains_key(&key) {
+                if within(key, centre, radius, rounded)
+                    && !self.terrain.chunks.contains_key(&key)
+                    && !self.settling.has(key)
+                {
                     self.stream_wanted.insert((x * x + z * z, key));
                 }
             }
@@ -452,7 +455,7 @@ impl LocalWorld {
 
     /// Spread both save snapshots and renderer invalidations over frames.
     fn unload_some(&mut self, started: Instant, budget: Duration) -> Result<()> {
-        for _ in 0..saving::PREFETCH {
+        for _ in 0..saving::DEPARTURES {
             let Some(&key) = self.stream_departures.last() else {
                 break;
             };
@@ -533,7 +536,7 @@ impl LocalWorld {
         self.centre = current_chunk(self.player.feet);
         self.plan_stream();
         self.generating.collect();
-        self.take_settled();
+        self.take_settled(started, budget);
         // What has been settled, or came some other way, is wanted no more.
         while let Some(&entry) = self.stream_wanted.first()
             && self.terrain.chunks.contains_key(&entry.1)
@@ -547,18 +550,23 @@ impl LocalWorld {
             .copied()
             .collect();
         for &(_, key) in &wanted {
-            if !self.terrain.chunks.contains_key(&key) && !self.settling.has(key) {
+            if !self.terrain.chunks.contains_key(&key) {
                 self.ask_for_chunk(key)?;
             }
         }
         // Make progress on nearby arrivals even when outgoing saves are backed up.
         self.unload_some(started, budget / 2)?;
-        let next: Vec<_> = (wanted.iter().map(|&(_, key)| key))
-            .filter(|key| !self.terrain.chunks.contains_key(key))
+        let wanted: Vec<_> = (wanted.into_iter())
+            .filter(|(_, key)| !self.terrain.chunks.contains_key(key))
             .collect();
-        let settling = started.elapsed() < budget && self.settle_next(&next);
+        let next: Vec<_> = wanted.iter().map(|&(_, key)| key).collect();
+        let lined = self.settle_next(&next);
+        // What is in line is wanted no more: it comes, or is planned for again.
+        for entry in &wanted[..lined.unwrap_or(0)] {
+            self.stream_wanted.remove(entry);
+        }
         for entry @ (_, key) in wanted {
-            if settling || started.elapsed() >= budget || self.lights.len() > LIGHT_STALL {
+            if lined.is_some() || started.elapsed() >= budget || self.lights.len() > LIGHT_STALL {
                 break;
             }
             if self.install_prefetched(key) {
@@ -578,6 +586,18 @@ impl LocalWorld {
             near(k, centre, limit) || building.is_some_and(|c| near(k, c, BUILT_RADIUS))
         });
         Ok(())
+    }
+
+    /// Whether a chunk at `key` belongs to the view, so that it is on its way if it is not
+    /// there.
+    pub(crate) fn awaits(&self, key: ChunkKey) -> bool {
+        (self.stream_origin)
+            .is_some_and(|(centre, radius)| within(key, centre, radius, radius > 16))
+    }
+
+    /// Whether every chunk of the view has joined the world.
+    pub(crate) fn streamed(&self) -> bool {
+        self.stream_origin.is_some() && self.stream_wanted.is_empty() && !self.settling.busy()
     }
 
     /// Cumulative chunk generation on the worker and on the game thread.

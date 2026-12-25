@@ -38,6 +38,9 @@ impl Space {
         }
         Some(start)
     }
+    fn free(&self) -> u32 {
+        self.0.iter().map(|range| range.end - range.start).sum()
+    }
     pub(super) fn release(&mut self, range: Range<u32>) {
         if range.is_empty() {
             return;
@@ -74,6 +77,14 @@ struct Page {
     /// `None` for a page holding one section, which is bound like the
     /// per-section buffers it replaces.
     shared: Option<Shared>,
+}
+
+/// A shared page made ahead of its need: making one takes a millisecond or more.
+pub(super) struct NewPage(Page);
+impl NewPage {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self(new_shared_page(device))
+    }
 }
 
 /// Where one section's geometry lives.
@@ -409,6 +420,78 @@ impl ChunkPages {
             queue.write_buffer(&page.indices, index_offset + whole.len() as u64, &word);
         }
         Some(allocation)
+    }
+
+    /// A place for a section's geometry, `near` some pages if it can be. `None` when it takes
+    /// a page more and there is no `spare` one.
+    pub fn place(
+        &mut self,
+        device: &wgpu::Device,
+        near: impl IntoIterator<Item = u32>,
+        packed: &PackedChunk,
+        spare: &mut Option<NewPage>,
+    ) -> Option<Allocation> {
+        let wide = matches!(packed.indices, ChunkIndices::U32(_));
+        let vertices = packed.vertices.len() as u32;
+        let index_words = packed.indices.bytes().len().div_ceil(INDEX_WORD as usize) as u32;
+        if !self.shared || vertices > PAGE_VERTICES || index_words > PAGE_INDEX_WORDS {
+            let page = dedicated_page(device, None, packed);
+            return Some(Allocation {
+                page: self.insert(page),
+                vertex: 0,
+                vertices,
+                index_word: 0,
+                index_words,
+                origin: 0,
+                wide,
+            });
+        }
+        let mut pages = near.into_iter().chain(self.recent);
+        let found = pages.find_map(|page| self.allocate_in(page, vertices, index_words, wide));
+        let found = found.or_else(|| {
+            (0..self.pages.len() as u32)
+                .find_map(|page| self.allocate_in(page, vertices, index_words, wide))
+        });
+        let allocation = found.or_else(|| {
+            let page = self.insert(spare.take()?.0);
+            self.allocate_in(page, vertices, index_words, wide)
+        })?;
+        self.recent = Some(allocation.page);
+        Some(allocation)
+    }
+
+    /// Where the vertices, the origin and the indices of a section placed by `place` go.
+    pub fn targets(&self, allocation: &Allocation) -> [(wgpu::Buffer, u64); 3] {
+        let page = self.pages[allocation.page as usize]
+            .as_ref()
+            .expect("it has a place");
+        [
+            (
+                page.vertices.clone(),
+                u64::from(allocation.vertex) * VERTEX_BYTES,
+            ),
+            (
+                page.vertices.clone(),
+                page.origins + u64::from(allocation.origin) * ORIGIN_BYTES,
+            ),
+            (
+                page.indices.clone(),
+                u64::from(allocation.index_word) * INDEX_WORD,
+            ),
+        ]
+    }
+
+    /// Whether little room is left in the page the last section went to, so that another will
+    /// soon be wanted.
+    pub fn nearly_full(&self) -> bool {
+        let page = self
+            .recent
+            .and_then(|page| self.pages[page as usize].as_ref());
+        page.and_then(|page| page.shared.as_ref())
+            .is_none_or(|shared| {
+                shared.vertices.free() < PAGE_VERTICES / 4
+                    || shared.index_words.free() < PAGE_INDEX_WORDS / 4
+            })
     }
 
     pub fn release(&mut self, allocation: Allocation) {

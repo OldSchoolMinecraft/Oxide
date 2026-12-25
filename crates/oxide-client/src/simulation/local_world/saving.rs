@@ -6,7 +6,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-pub(super) const PREFETCH: usize = 16;
+/// How many chunks may be on their way at once: read, made, or waiting to be settled. At 60
+/// frames a second a chunk is some frames on its way, and the workers must not run dry.
+pub(super) const PREFETCH: usize = 256;
+/// How many chunks may leave the world in one frame, if there is time.
+pub(super) const DEPARTURES: usize = 64;
 
 pub(super) struct ChunkSnapshot {
     pub key: ChunkKey,

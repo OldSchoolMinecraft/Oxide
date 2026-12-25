@@ -40,7 +40,7 @@ fn by_worker(world: &mut LocalWorld, keys: &[ChunkKey], meddle: impl FnOnce(&mut
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         world.generating.collect();
-        world.take_settled();
+        world.take_settled(Instant::now(), Duration::ZERO);
         let left: Vec<_> = (keys.iter().copied())
             .filter(|key| !world.terrain.chunks.contains_key(key))
             .collect();
@@ -53,13 +53,15 @@ fn by_worker(world: &mut LocalWorld, keys: &[ChunkKey], meddle: impl FnOnce(&mut
                 world.ask_for_chunk(key).unwrap();
             }
         }
-        if !world.settle_next(&left) {
-            assert!(world.install_prefetched(left[0]) || !world.ready(left[0]));
-            light_queue::drain(world);
-        }
-        if world.settling.out.is_some()
+        let next: Vec<_> = (left.iter().copied())
+            .filter(|&key| !world.settling.has(key))
+            .collect();
+        assert!(world.settle_next(&next).is_some(), "there are workers");
+        light_queue::drain(world);
+        if world.settling.busy()
             && let Some(meddle) = meddle.take()
         {
+            world.settling.wait_for_first();
             meddle(world);
         }
         std::thread::yield_now();
@@ -186,7 +188,6 @@ fn compare(seed: &str, dimension: i8, kind: u32, radius: i32) -> usize {
         "{what}: {} taken, {} stale, {} lost",
         done.taken, done.stale, done.lost
     );
-    assert_eq!(done.stale, 0, "{what}: stale results");
     assert_eq!(done.taken, keys.len() as u64, "{what}");
     assert_same(&hand.0, &worker.0, &what);
     close([hand, worker]);

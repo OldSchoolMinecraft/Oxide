@@ -14,6 +14,7 @@ mod render;
 mod save;
 mod settings;
 mod simulation;
+mod threads;
 mod ui;
 mod visuals;
 #[cfg(target_arch = "wasm32")]
@@ -98,6 +99,19 @@ struct Options {
     /// Fly the benchmark's route, streaming the world, instead of turning above spawn.
     #[arg(long, requires = "benchmark")]
     benchmark_flight: bool,
+    /// Turn the flown route back at the end of each pass, over land that was let go.
+    #[arg(long, requires = "benchmark_flight")]
+    benchmark_return: bool,
+    /// End the benchmark once the world has loaded: how long that took, and what it cost.
+    #[arg(long, requires = "benchmark")]
+    benchmark_load: bool,
+    /// Run the benchmark in a copy of the world kept in this folder, or keep the run's there
+    /// if there is none yet.
+    #[arg(long, value_name = "FOLDER", requires = "benchmark")]
+    benchmark_world: Option<PathBuf>,
+    /// Hold the benchmark to this many frames a second.
+    #[arg(long, value_name = "FPS", requires = "benchmark")]
+    benchmark_fps: Option<u16>,
     /// Build a night scene of torches, lava and lamps in the benchmark's world. With
     /// `--mod-dev` the benchmark runs with that mod.
     #[arg(long, requires = "benchmark")]
@@ -232,10 +246,16 @@ fn main() -> Result<()> {
                     .map(|count| (count, options.benchmark_engines_idle)),
                 mods: options.mod_dev.is_some() && !options.no_mods,
                 shaders: options.benchmark_shaders.is_some(),
+                back: options.benchmark_return,
+                load: options.benchmark_load,
+                saved: false,
             })
             .with_shot(options.benchmark_shot)
             .with_shaders(options.benchmark_shaders.clone())
-        });
+            .in_world(options.benchmark_world.clone())
+        })
+        .transpose()
+        .context("Preparing the benchmark's world")?;
     #[cfg(not(debug_assertions))]
     anyhow::ensure!(
         options.benchmark_shaders.is_none(),
@@ -271,6 +291,9 @@ fn main() -> Result<()> {
         let mut fixed = benchmark::settings(options.graphics_backend);
         if let Some(chunks) = options.benchmark_view {
             fixed.set_view_chunks(chunks);
+        }
+        if let Some(fps) = options.benchmark_fps {
+            fixed.frame_limit = fps;
         }
         if let Some(chunks) = options.benchmark_full {
             fixed.set_full_chunks(chunks);

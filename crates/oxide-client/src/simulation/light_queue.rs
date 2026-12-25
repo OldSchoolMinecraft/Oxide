@@ -47,7 +47,7 @@ impl Update {
 }
 
 /// World.lightingToUpdate.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Queue(Vec<Update>);
 impl Queue {
     /// How many boxes wait.
@@ -55,17 +55,39 @@ impl Queue {
         self.0.len()
     }
 
-    /// The chunks some box is in: their light may still change.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn chunks(&self) -> std::collections::HashSet<ChunkKey> {
-        let mut found = std::collections::HashSet::new();
-        for update in &self.0 {
-            let (min, max) = (key(update.min), key(update.max));
-            for x in min.0..=max.0 {
-                found.extend((min.1..=max.1).map(|z| (x, z)));
+    /// Parts the boxes that lie near one another from the rest, for some other thread to work
+    /// out: up to `most` queues, each of what is within `reach` chunks of its place, and
+    /// the places `apart` or more from each other. Within each the boxes keep their order.
+    pub(crate) fn split(&mut self, most: usize, reach: i32, apart: i32) -> Vec<(ChunkKey, Self)> {
+        let far = |a: ChunkKey, b: ChunkKey| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        let mut parts: Vec<(ChunkKey, Self)> = Vec::new();
+        for update in self.0.iter().rev() {
+            let at = key(update.min);
+            if parts.len() == most {
+                break;
+            }
+            if parts.iter().all(|(place, _)| far(at, *place) >= apart) {
+                parts.push((at, Self::default()));
             }
         }
-        found
+        self.0.retain(|update| {
+            let (min, max) = (key(update.min), key(update.max));
+            let near = |place| far(min, place) <= reach && far(max, place) <= reach;
+            match parts.iter_mut().find(|(place, _)| near(*place)) {
+                Some((_, part)) => {
+                    part.0.push(*update);
+                    false
+                }
+                None => true,
+            }
+        });
+        parts.retain(|(_, part)| !part.0.is_empty());
+        parts
+    }
+
+    /// Takes boxes back, to be worked out before the rest.
+    pub(crate) fn put_back(&mut self, part: Self) {
+        self.0.extend(part.0);
     }
 }
 

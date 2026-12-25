@@ -28,7 +28,7 @@ fn profile_local_stream() -> Result<()> {
         world.stream(Duration::from_millis(budget))?;
         samples.push(frame.elapsed());
         world.light(Duration::from_millis(3));
-        if world.stream_wanted.is_empty() && world.stream_origin.is_some() {
+        if world.streamed() {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(120));
@@ -91,6 +91,78 @@ fn a_tick_in_parts_is_the_whole_tick() {
         );
         close([whole, parts]);
     }
+}
+
+/// What each stage of a chunk's way into view costs one thread, and what the threads of this
+/// machine come to together: the floor under any loading time.
+/// cargo test --release -p oxide-client stage_costs -- --ignored --nocapture
+#[test]
+#[ignore]
+fn stage_costs() -> Result<()> {
+    use settling::tests::{by_hand, open, order};
+    let (mut world, dir) = open("173", 0)?;
+    let radius = 14;
+    let keys = order(world.centre, radius, 0);
+    let count = keys.len() as f64;
+    let ms = |t: Duration| t.as_secs_f64() * 1000. / count;
+    let start = Instant::now();
+    let made: Vec<_> = keys
+        .iter()
+        .map(|&(x, z)| world.generator.chunk(x, z))
+        .collect();
+    println!("generate {:.3} ms a chunk", ms(start.elapsed()));
+    let start = Instant::now();
+    by_hand(&mut world, &keys);
+    println!(
+        "generate + settle {:.3} ms a chunk, on the game thread",
+        ms(start.elapsed())
+    );
+    drop(made);
+    let start = Instant::now();
+    let mut quads = 0;
+    let mut bytes = 0;
+    for &key in &keys {
+        let snapshot = world.terrain.meshing_snapshot(key);
+        let mesh =
+            crate::mesh::mesh_sections(&snapshot, key, crate::terrain::ALL_SECTIONS, || false);
+        for section in mesh.unwrap() {
+            quads += section.greedy.quads;
+            bytes += section.prepared.bytes();
+        }
+    }
+    println!(
+        "mesh {:.3} ms a chunk ({} quads, {} KB)",
+        ms(start.elapsed()),
+        quads as f64 / count,
+        bytes / 1024 / keys.len()
+    );
+    for threads in [1, 2, 4, 6, 8, 10, 12] {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (terrain, generator) = (&world.terrain, &world.generator);
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    while let Some(&key) = keys.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        std::hint::black_box(generator.chunk(key.0, key.1));
+                        std::hint::black_box(crate::mesh::mesh_sections(
+                            &terrain.meshing_snapshot(key),
+                            key,
+                            crate::terrain::ALL_SECTIONS,
+                            || false,
+                        ));
+                    }
+                });
+            }
+        });
+        println!(
+            "{threads} threads: generate + mesh {:.3} ms a chunk",
+            ms(start.elapsed())
+        );
+    }
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 /// A flight at 32 blocks a second in a new world, without a renderer: how long the world's

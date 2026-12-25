@@ -1398,6 +1398,7 @@ impl LocalWorld {
         self.ticks = Ticks::default();
         self.saving.set_dimension(to)?;
         self.prefetch.clear();
+        self.settling.clear();
         self.stream_origin = None;
         self.generator = Arc::new(made);
         self.terrain.lighting.dimension = to;

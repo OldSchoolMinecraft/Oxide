@@ -48,6 +48,17 @@ impl Session {
         self.local.as_ref().map(|world| world.portal_time)
     }
 
+    /// Whether the singleplayer world will have a chunk at `key` in a moment.
+    pub fn awaits(&self, key: (i32, i32)) -> bool {
+        !self.terrain.chunks.contains_key(&key)
+            && (self.local.as_ref()).is_some_and(|world| world.awaits(key))
+    }
+
+    /// Whether every chunk of the view is in the singleplayer world.
+    pub fn loaded(&self) -> bool {
+        self.local.as_ref().is_none_or(|world| world.streamed())
+    }
+
     pub fn is_local(&self) -> bool {
         self.local.is_some()
     }
@@ -144,6 +155,7 @@ impl Session {
                 }
                 let ticking = world.mid_tick();
                 if !(many && (due || ticking)) {
+                    world.light_aside();
                     // Keep room in the frame for lighting, meshing and uploads.
                     world.stream(Duration::from_millis(2))?;
                 }

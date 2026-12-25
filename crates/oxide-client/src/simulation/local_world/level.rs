@@ -19,6 +19,7 @@ impl block_update::Level for LocalWorld {
         };
         self.modified.insert(key);
         self.changed.insert(key);
+        self.settling.touch(key);
         Arc::make_mut(chunk)
     }
     fn chunk_mut_at(&mut self, p: IVec3) -> &mut Chunk {
@@ -27,6 +28,7 @@ impl block_update::Level for LocalWorld {
             return self.chunk_mut(key);
         }
         self.modified.insert(key);
+        self.settling.touch(key);
         crate::terrain::dirty_block(&mut self.edited, p);
         Arc::make_mut(self.terrain.chunks.get_mut(&key).unwrap())
     }
@@ -38,6 +40,7 @@ impl block_update::Level for LocalWorld {
             return self.chunk_mut(key);
         }
         self.modified.insert(key);
+        self.settling.touch(key);
         if !crate::mesh::same_look(&self.terrain, before, after) {
             crate::terrain::dirty_block(&mut self.edited, p);
         }

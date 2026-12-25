@@ -15,6 +15,7 @@ use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod engines;
 pub mod lights;
+pub mod loading;
 mod report;
 mod system;
 
@@ -61,6 +62,12 @@ pub struct Scenario {
     pub mods: bool,
     /// A shader pack is loaded: the one `--benchmark-shaders` names.
     pub shaders: bool,
+    /// The route turns back at the end of each pass (`--benchmark-return`).
+    pub back: bool,
+    /// The run ends once the world has loaded (`--benchmark-load`).
+    pub load: bool,
+    /// The world is one kept from an earlier run (`--benchmark-world`).
+    pub saved: bool,
 }
 
 impl Scenario {
@@ -85,6 +92,15 @@ impl Scenario {
         if self.shaders {
             name += "-shaders";
         }
+        if self.back {
+            name += "-return";
+        }
+        if self.load {
+            name += "-load";
+        }
+        if self.saved {
+            name += "-saved";
+        }
         name
     }
     pub fn version(self) -> u32 {
@@ -96,13 +112,20 @@ impl Scenario {
     }
 }
 
-/// Where the route has led, and where it looks, after `t` in the air.
-fn flight(anchor: DVec3, t: Duration) -> Pose {
+/// Where the route has led, and where it looks, after `t` in the air. One that turns back is
+/// out for a pass and back for the next.
+fn flight(anchor: DVec3, t: Duration, back: bool) -> Pose {
     let t = t.as_secs_f64();
+    let out = PASS.as_secs_f64();
+    let gone = if back {
+        out - (t % (2. * out) - out).abs()
+    } else {
+        t
+    };
     let yaw = (60. * (std::f64::consts::TAU * t / ORBIT.as_secs_f64()).sin()).to_radians();
     let pitch = -12_f64.to_radians();
     Pose {
-        position: DVec3::new(anchor.x + FLIGHT_SPEED * t, FLIGHT_HEIGHT, anchor.z),
+        position: DVec3::new(anchor.x + FLIGHT_SPEED * gone, FLIGHT_HEIGHT, anchor.z),
         direction: DVec3::new(
             pitch.cos() * yaw.cos(),
             pitch.sin(),
@@ -182,6 +205,8 @@ pub struct Progress {
     pub world_time: i64,
     /// The shader pack asked for is not drawing yet.
     pub shaders_pending: bool,
+    /// Chunks in view and not drawn, when they were counted.
+    pub missing: Option<usize>,
 }
 
 /// Where the camera should be this update, from the settling phase on.
@@ -244,6 +269,7 @@ struct Pass {
     cpu_end: Option<(Duration, Duration)>,
     start: Progress,
     end: Progress,
+    stretch: loading::Stretch,
 }
 
 impl Pass {
@@ -266,6 +292,7 @@ impl Pass {
             cpu_end: None,
             start: progress,
             end: progress,
+            stretch: Default::default(),
         }
     }
     fn wall_s(&self) -> f64 {
@@ -317,6 +344,9 @@ pub struct Benchmark {
     /// The pack of `--benchmark-shaders`, until it is handed to the game to load.
     shaders: Option<PathBuf>,
     shader_pack: Option<String>,
+    loading: loading::Loading,
+    /// Where the world is taken from, or kept if none is there.
+    keep: Option<PathBuf>,
 }
 
 impl Benchmark {
@@ -364,12 +394,37 @@ impl Benchmark {
             shot: None,
             shaders: None,
             shader_pack: None,
+            loading: Default::default(),
+            keep: None,
         })
     }
 
     pub fn scenario(mut self, scenario: Scenario) -> Self {
         self.scenario = scenario;
         self
+    }
+
+    /// Runs in the world kept in `keep` (`--benchmark-world`), or keeps this run's there if
+    /// there is none yet.
+    pub fn in_world(mut self, keep: Option<PathBuf>) -> anyhow::Result<Self> {
+        if let Some(keep) = &keep
+            && keep.join("level.dat").is_file()
+        {
+            loading::copy(keep, &self.world_dir())?;
+            self.scenario.saved = true;
+        }
+        self.keep = keep.filter(|_| !self.scenario.saved);
+        Ok(self)
+    }
+
+    /// Where this run's world is to be kept.
+    pub fn take_keep(&mut self) -> Option<PathBuf> {
+        self.keep.take()
+    }
+
+    /// Whether the chunks in view are to be counted now.
+    pub fn count_due(&mut self, now: Instant) -> bool {
+        self.phase != Phase::Loading && self.loading.due(now)
     }
 
     /// Saves a picture of a frame beside the record (`--benchmark-shot`): the record's path
@@ -482,6 +537,27 @@ impl Benchmark {
     pub fn update(&mut self, now: Instant, progress: Progress) -> Option<Pose> {
         self.progress = progress;
         let in_phase = now - self.phase_started;
+        if let Some(missing) = progress.missing {
+            let count = missing as u32;
+            match self.phase {
+                Phase::Settling { .. } => {
+                    self.loading.stretch.missing.push(count);
+                    if missing == 0 {
+                        let after = in_phase.as_secs_f64();
+                        self.loading.drawn_s.get_or_insert(after);
+                        if progress.stream_pending <= SETTLE_BACKLOG {
+                            self.loading.done_s.get_or_insert(after);
+                        }
+                    }
+                }
+                Phase::Measuring(_) => {
+                    if let Some(pass) = self.passes.last_mut() {
+                        pass.stretch.missing.push(count);
+                    }
+                }
+                _ => {}
+            }
+        }
         match self.phase {
             Phase::Loading if progress.in_game => {
                 self.load_s = Some((now - self.started).as_secs_f64());
@@ -516,7 +592,12 @@ impl Benchmark {
                 if settled || in_phase > SETTLE_TIMEOUT {
                     self.settle_timed_out = !settled;
                     self.settle_s = Some(in_phase.as_secs_f64());
-                    self.enter(Phase::Warmup, now);
+                    let next = if self.scenario.load {
+                        Phase::Done
+                    } else {
+                        Phase::Warmup
+                    };
+                    self.enter(next, now);
                 } else {
                     self.phase = Phase::Settling {
                         quiet_since,
@@ -551,10 +632,10 @@ impl Benchmark {
         let anchor = self.anchor?;
         if self.scenario.flight {
             return match self.phase {
-                Phase::Settling { .. } => Some(flight(anchor, Duration::ZERO)),
+                Phase::Settling { .. } => Some(flight(anchor, Duration::ZERO, false)),
                 Phase::Warmup | Phase::Measuring(_) => {
                     let started = *self.airborne.get_or_insert(now);
-                    Some(flight(anchor, now - started))
+                    Some(flight(anchor, now - started, self.scenario.back))
                 }
                 _ => None,
             };
@@ -601,6 +682,14 @@ impl Benchmark {
     /// Records one redraw: `frame_s` is the interval since the previous redraw, which
     /// `stats` and `update_ms` (the work done in that interval) describe.
     pub fn frame(&mut self, frame_s: f64, stats: &FrameStats, update_ms: f64) {
+        if matches!(self.phase, Phase::Settling { .. })
+            && self.loading.done_s.is_none()
+            && frame_s.is_finite()
+        {
+            let stretch = &mut self.loading.stretch;
+            stretch.frames_ms.push((frame_s * 1000.) as f32);
+            stretch.work.push(loading::Work::of(stats));
+        }
         let Phase::Measuring(_) = self.phase else {
             return;
         };
@@ -611,6 +700,7 @@ impl Benchmark {
             return;
         }
         pass.frames_ms.push((frame_s * 1000.) as f32);
+        pass.stretch.work.push(loading::Work::of(stats));
         for (sum, ms) in pass
             .phase_sums
             .iter_mut()
