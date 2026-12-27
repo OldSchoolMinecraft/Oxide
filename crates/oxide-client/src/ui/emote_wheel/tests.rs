@@ -283,3 +283,147 @@ fn a_name_cut_short_is_written_in_full_when_pointed_at() {
     assert_eq!((no_plate, plate), (0, 1));
     assert!(over > away, "{over} {away}");
 }
+
+#[test]
+fn mouse_notches_are_preserved_and_trackpad_momentum_turns_once() {
+    use winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+    let ids: Vec<_> = (0..40).map(|i| i.to_string()).collect();
+    let slots = Layout::from_saved(&ids);
+    let mut wheel = pointed(0., -40.);
+    let now = Instant::now();
+    wheel.wheel_input(MouseScrollDelta::LineDelta(0., -2.), &slots, now);
+    assert_eq!(wheel.page(&slots), 2, "mouse keeps multiple notches");
+    wheel.wheel_input(MouseScrollDelta::LineDelta(0., 0.5), &slots, now);
+    assert_eq!(wheel.page(&slots), 2);
+    wheel.wheel_input(MouseScrollDelta::LineDelta(0., 0.5), &slots, now);
+    assert_eq!(wheel.page(&slots), 1);
+    wheel.open(now);
+    for i in 0..40 {
+        wheel.wheel_input(
+            MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -10.)),
+            &slots,
+            now + std::time::Duration::from_millis(i * 20),
+        );
+        assert_eq!(wheel.page(&slots), usize::from(i >= 3), "pixel event {i}");
+    }
+    wheel.wheel_input(
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(-45., 0.)),
+        &slots,
+        now + std::time::Duration::from_millis(1200),
+    );
+    assert_eq!(wheel.page(&slots), 2, "a new horizontal swipe advances");
+    wheel.open(now);
+    wheel.wheel_input(
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -1.)),
+        &slots,
+        now,
+    );
+    assert_eq!(wheel.page(&slots), 0, "opening resets the gesture");
+}
+
+#[test]
+fn center_controls_navigate_without_playing_and_manage_stays_separate() {
+    let mut slots = layout(&LETTERS);
+    let mut wheel = pointed(22., 0.);
+    wheel.press(&slots);
+    assert_eq!(wheel.page(&slots), 1);
+    assert_eq!(wheel.selected(&slots), None);
+    assert_eq!(wheel.release(&mut slots), Released::Nothing);
+    wheel.pointer = Vec2::new(-22., 0.);
+    wheel.press(&slots);
+    assert_eq!(wheel.page(&slots), 0);
+    wheel.pointer = Vec2::new(0., 20.);
+    wheel.press(&slots);
+    assert!(wheel.organizing());
+    assert!(!wheel.dragging());
+    assert_eq!(wheel.selected(&slots), None);
+}
+
+#[test]
+fn page_moves_preserve_empty_slots_and_partial_pages() {
+    let mut ids: Vec<_> = (0..19).map(|i| i.to_string()).collect();
+    ids[3].clear();
+    let original = Layout::from_saved(&ids);
+    let mut slots = original.clone();
+    slots.move_page(2, 0);
+    assert_eq!(slots.get(0), Some("16"));
+    assert_eq!(slots.get(3), None);
+    assert_eq!(slots.get(8), Some("0"));
+    assert_eq!(slots.get(11), None);
+    assert_eq!(slots.get(16), Some("8"));
+    slots.move_page(0, 2);
+    assert_eq!(slots, original);
+    slots.move_page(100, 0);
+    assert_eq!(slots, original);
+    assert_eq!(Layout::from_saved(&slots.saved()), original);
+}
+
+#[test]
+fn organizer_moves_across_pages_without_dragging_and_can_undo() {
+    let mut slots = layout(&LETTERS);
+    let original = slots.clone();
+    let library = Library::built_in();
+    let settings = crate::settings::Settings::default();
+    let mut wheel = pointed(0., 0.);
+    wheel.organize();
+    let click = |wheel: &mut Wheel, slots: &mut Layout, x, y| {
+        wheel.pointer = Vec2::new(x, y);
+        wheel.organizer_press(slots, &library, &settings)
+    };
+    assert!(!click(&mut wheel, &mut slots, -100., -40.)); // first slot
+    assert!(!wheel.dragging());
+    assert!(!click(&mut wheel, &mut slots, 120., -80.)); // next page
+    assert!(click(&mut wheel, &mut slots, -100., -25.)); // swap with j
+    assert_eq!(slots.get(0), Some("j"));
+    assert_eq!(slots.get(9), Some("a"));
+    assert!(click(&mut wheel, &mut slots, -120., 100.)); // undo
+    assert_eq!(slots, original);
+    assert!(click(&mut wheel, &mut slots, 0., -58.)); // make current page first
+    assert_eq!(slots.get(0), Some("i"));
+    assert!(click(&mut wheel, &mut slots, -120., 100.));
+    assert_eq!(slots, original);
+    // Move a slot onto the extra blank page, then undo the entire change.
+    click(&mut wheel, &mut slots, -100., -40.);
+    click(&mut wheel, &mut slots, 120., -80.);
+    assert_eq!(wheel.page(&slots), 2);
+    assert!(click(&mut wheel, &mut slots, -100., -40.));
+    assert_eq!(slots.get(16), Some("i"));
+    assert!(click(&mut wheel, &mut slots, -120., 100.));
+    assert_eq!(slots, original);
+}
+
+#[test]
+fn organizer_key_capture_handles_conflicts_clear_and_cancel() {
+    use winit::keyboard::KeyCode;
+    let slots = layout(&["wave", "clap"]);
+    let library = Library::built_in();
+    let mut settings = crate::settings::Settings::default();
+    let mut wheel = pointed(0., 0.);
+    wheel.organize();
+    wheel.pointer = Vec2::new(90., -40.);
+    wheel.organizer_press(&mut slots.clone(), &library, &settings);
+    assert!(!wheel.organizer_key(KeyCode::KeyW, &slots, &mut settings, None));
+    assert!(settings.emote_keys.is_empty());
+    assert!(wheel.organizer.as_ref().unwrap().status.contains("Forward"));
+    assert!(!wheel.organizer_key(
+        KeyCode::KeyK,
+        &slots,
+        &mut settings,
+        Some("Used by a mod".into())
+    ));
+    assert!(wheel.organizer_key(KeyCode::KeyK, &slots, &mut settings, None));
+    assert_eq!(settings.emote_for_key(KeyCode::KeyK), Some("wave"));
+    wheel.pointer = Vec2::new(90., -25.);
+    wheel.organizer_press(&mut slots.clone(), &library, &settings);
+    assert!(!wheel.organizer_key(KeyCode::KeyK, &slots, &mut settings, None));
+    assert!(wheel.organizer.as_ref().unwrap().binding.is_some());
+    wheel.organizer_key(KeyCode::Escape, &slots, &mut settings, None);
+    assert!(wheel.open && wheel.organizing());
+    assert!(wheel.organizer.as_ref().unwrap().binding.is_none());
+    wheel.pointer = Vec2::new(90., -40.);
+    wheel.organizer_press(&mut slots.clone(), &library, &settings);
+    assert!(wheel.organizer_key(KeyCode::Delete, &slots, &mut settings, None));
+    assert!(settings.emote_keys.is_empty());
+    wheel.organizer_key(KeyCode::Escape, &slots, &mut settings, None);
+    assert!(!wheel.open);
+}

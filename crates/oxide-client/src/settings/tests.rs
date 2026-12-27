@@ -1137,3 +1137,34 @@ fn fixed_keys_bind_and_migrate() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+fn emote_shortcuts_round_trip_and_yield_to_game_controls() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-emote-keys-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    options.emote_keys.insert("wave".into(), "KeyK".into());
+    options
+        .emote_keys
+        .insert("custom:bow".into(), "KeyJ".into());
+    options.save(&path)?;
+    let mut restored = Settings::load(&path);
+    assert_eq!(restored, options);
+    assert_eq!(restored.emote_for_key(KeyCode::KeyK), Some("wave"));
+    restored.bind(0, KeyCode::KeyK);
+    assert_eq!(restored.emote_for_key(KeyCode::KeyK), None);
+    assert!(
+        restored
+            .emote_key_conflict(KeyCode::KeyK)
+            .unwrap()
+            .contains("Forward")
+    );
+    std::fs::write(
+        &path,
+        "emote_keys:{\"wave\":\"UnknownKey\",\"clap\":\"KeyJ\"}\n",
+    )?;
+    let restored = Settings::load(&path);
+    assert_eq!(restored.emote_keys.len(), 1);
+    assert_eq!(restored.emote_for_key(KeyCode::KeyJ), Some("clap"));
+    std::fs::remove_file(path)?;
+    Ok(())
+}

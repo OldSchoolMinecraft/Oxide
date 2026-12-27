@@ -52,7 +52,7 @@ impl App {
     /// Letting go of the wheel's key plays the emote under the pointer, unless a slot is being
     /// dragged: then it is put back.
     pub(super) fn release_emote_wheel(&mut self) {
-        if !self.emote_wheel.open {
+        if !self.emote_wheel.open || self.emote_wheel.organizing() {
             return;
         }
         let dragging = self.emote_wheel.dragging();
@@ -69,8 +69,29 @@ impl App {
     /// The mouse button over the open wheel: down picks a slot up, up plays it where it was or
     /// drops it on another.
     pub(super) fn emote_wheel_button(&mut self, pressed: bool) {
+        if self.emote_wheel.organizing() {
+            if pressed
+                && self.emote_wheel.organizer_press(
+                    &mut self.emote_layout,
+                    &self.emotes,
+                    &self.gui.options,
+                )
+            {
+                self.save_emote_layout();
+            }
+            if !self.emote_wheel.open {
+                self.keys
+                    .remove(&self.gui.options.bindings[settings::EMOTE_BINDING]);
+            }
+            return;
+        }
         if pressed {
             self.emote_wheel.press(&self.emote_layout);
+            if self.emote_wheel.organizing() {
+                self.keys.clear();
+                self.attacking = false;
+                self.using_item = false;
+            }
             return;
         }
         match self.emote_wheel.release(&mut self.emote_layout) {
@@ -84,6 +105,27 @@ impl App {
             emote_wheel::Released::Moved => self.save_emote_layout(),
             emote_wheel::Released::Nothing => {}
         }
+    }
+
+    /// Keep shortcuts from stealing a mod's key or a SinglePlayerCommands binding.
+    pub(super) fn emote_external_key_conflict(&self, key: KeyCode) -> Option<String> {
+        if self.gui.items.key(3) == Some(key) {
+            return Some("Used by HowManyItems".into());
+        }
+        if self.spc.binding(key_names::code(key)).is_some() {
+            return Some("Used by SinglePlayerCommands".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for row in self.mods.rows() {
+            if let Some((_, name, _)) = row
+                .bindings
+                .iter()
+                .find(|(_, _, bound)| *bound == Some(key))
+            {
+                return Some(format!("Used by {}: {name}", row.name));
+            }
+        }
+        None
     }
 
     /// Starts `clip` on the local player, turning a first-person view to face it.
@@ -328,7 +370,10 @@ impl App {
             }
             return;
         }
-        let held = self.emote_wheel_held();
+        let held = self.emote_wheel_held()
+            || (self.emote_wheel.organizing()
+                && self.captured
+                && self.gui.screen == gui::Screen::Game);
         if held && !self.emote_wheel.open {
             self.reload_emotes();
             self.emote_wheel.open(now);
@@ -410,6 +455,16 @@ impl App {
             scale,
             glyph_widths: &self.atlas.ui.glyph_widths,
         };
+        if self.emote_wheel.organizing() {
+            self.emote_wheel.build_organizer(
+                &mut b,
+                gui,
+                &self.emote_layout,
+                &self.emotes,
+                &self.gui.options,
+            );
+            return Some(b.mesh);
+        }
         self.emote_wheel.build(
             &mut b,
             gui,

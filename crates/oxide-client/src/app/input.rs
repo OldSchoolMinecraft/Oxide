@@ -150,6 +150,9 @@ impl App {
         // A right click on the open wheel edits the emote under the pointer, or starts a new
         // one where there is none.
         if self.emote_wheel.open {
+            if self.emote_wheel.organizing() {
+                return;
+            }
             // The editor is a developer's tool: only debug builds open it.
             if cfg!(debug_assertions) && state == ElementState::Pressed {
                 let clip = self
@@ -212,6 +215,11 @@ impl App {
     }
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.emote_wheel.open {
+            self.emote_wheel
+                .wheel_input(delta, &self.emote_layout, Instant::now());
+            return;
+        }
         match self.gui.screen {
             gui::Screen::EmoteEditor => self.emote_editor_wheel(wheel_notches(delta)),
             gui::Screen::Mod => self.mod_screen_wheel(wheel_notches(delta)),
@@ -273,12 +281,6 @@ impl App {
         };
         let steps = self.wheel.trunc() as i32;
         self.wheel -= f64::from(steps);
-        if self.emote_wheel.open {
-            if steps != 0 {
-                self.emote_wheel.scroll(steps, &self.emote_layout);
-            }
-            return;
-        }
         if self.zoom_held() {
             if steps != 0 {
                 self.camera.scroll_zoom(steps);
@@ -313,6 +315,59 @@ impl App {
         let PhysicalKey::Code(key) = event.physical_key else {
             return;
         };
+        if self.emote_wheel.open && self.captured && self.gui.screen == gui::Screen::Game {
+            if event.state == ElementState::Released {
+                self.keys.remove(&key);
+            }
+            if self.emote_wheel.organizing() {
+                if event.state == ElementState::Pressed && !event.repeat {
+                    let conflict = self.emote_external_key_conflict(key);
+                    if self.emote_wheel.organizer_key(
+                        key,
+                        &self.emote_layout,
+                        &mut self.gui.options,
+                        conflict,
+                    ) {
+                        self.persist_options();
+                    }
+                }
+                return;
+            }
+            if event.state == ElementState::Pressed
+                && matches!(
+                    key,
+                    KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::PageUp
+                        | KeyCode::PageDown
+                        | KeyCode::Escape
+                        | KeyCode::Enter
+                )
+            {
+                if !event.repeat {
+                    match key {
+                        KeyCode::ArrowLeft | KeyCode::PageUp => {
+                            self.emote_wheel.scroll(1, &self.emote_layout)
+                        }
+                        KeyCode::ArrowRight | KeyCode::PageDown => {
+                            self.emote_wheel.scroll(-1, &self.emote_layout)
+                        }
+                        KeyCode::Enter => {
+                            self.emote_wheel.organize();
+                            self.keys.clear();
+                            self.attacking = false;
+                            self.using_item = false;
+                        }
+                        _ => {
+                            self.emote_wheel.close();
+                            self.keys
+                                .remove(&self.gui.options.bindings[settings::EMOTE_BINDING]);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         if key == self.gui.options.bindings[settings::ZOOM_BINDING] && !event.repeat {
             // A partial trackpad notch belongs to the mode it started in.
             self.wheel = 0.;
@@ -356,6 +411,22 @@ impl App {
             return;
         }
         if event.state == ElementState::Pressed {
+            // Direct emotes only listen in unobstructed gameplay, never in text fields or
+            // while choosing a wheel slot. Holding the shortcut does not replay the clip.
+            if self.captured
+                && !self.emote_wheel.open
+                && !self.options.entity_preview
+                && !self.creative_screen_active()
+                && !self.item_browser_active()
+                && let Some(id) = self.gui.options.emote_for_key(key).map(str::to_owned)
+                && self.emote_external_key_conflict(key).is_none()
+                && let Some(clip) = self.emotes.find(&id).cloned()
+            {
+                if !event.repeat {
+                    self.play_emote(clip);
+                }
+                return;
+            }
             // A mod's own key, pressed while the player has control.
             if !event.repeat && self.captured {
                 self.mods_key(key);

@@ -95,7 +95,10 @@ impl ApplicationHandler for App {
             } => {
                 if self.creative_screen_active() {
                     self.creative_press(2);
-                } else if self.captured && self.gui.screen == gui::Screen::Game {
+                } else if self.captured
+                    && self.gui.screen == gui::Screen::Game
+                    && !self.emote_wheel.open
+                {
                     self.pick_block();
                 }
             }

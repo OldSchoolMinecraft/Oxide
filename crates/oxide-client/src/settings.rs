@@ -628,6 +628,8 @@ pub struct Settings {
     pub language: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
+    /// Clip id to physical key name; bindings follow emotes when pages move.
+    pub emote_keys: BTreeMap<String, String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
     pub emote_wheel_version: u8,
     pub bindings: Vec<KeyCode>,
@@ -840,6 +842,7 @@ impl Default for Settings {
             render_scale: 100,
             texture_pack: String::new(),
             emote_wheel: Vec::new(),
+            emote_keys: BTreeMap::new(),
             emote_wheel_version: 0,
             bindings: CONTROLS.iter().map(|c| c.1).collect(),
         }
@@ -1589,6 +1592,42 @@ impl Settings {
             }
         }
     }
+    /// Existing controls always win, including controls rebound after an emote was assigned.
+    pub fn emote_key_conflict(&self, key: KeyCode) -> Option<String> {
+        if matches!(
+            key,
+            KeyCode::Escape
+                | KeyCode::Enter
+                | KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        ) {
+            return Some("Reserved key".into());
+        }
+        self.bindings
+            .iter()
+            .position(|k| *k == key)
+            .map(|i| format!("Used by {}", CONTROLS[i].0))
+    }
+
+    pub fn emote_for_key(&self, key: KeyCode) -> Option<&str> {
+        if self.emote_key_conflict(key).is_some() {
+            return None;
+        }
+        let name = format!("{key:?}");
+        self.emote_keys
+            .iter()
+            .find(|(_, k)| **k == name)
+            .map(|(id, _)| id.as_str())
+    }
+
     pub fn bind(&mut self, index: usize, key: KeyCode) {
         if index >= self.bindings.len() {
             return;
@@ -1846,6 +1885,11 @@ impl Settings {
         }
         if let Some(v) = values.get("emote_wheel") {
             s.emote_wheel = serde_json::from_str(v).unwrap_or_default();
+        }
+        if let Some(v) = values.get("emote_keys") {
+            s.emote_keys = serde_json::from_str(v).unwrap_or_default();
+            s.emote_keys
+                .retain(|id, key| !id.is_empty() && parse_key(key).is_some());
         }
         if let Some(v) = values.get("emote_wheel_version") {
             s.emote_wheel_version = v.parse().unwrap_or(0);
@@ -2126,6 +2170,10 @@ impl Settings {
         values.insert(
             "emote_wheel".into(),
             serde_json::to_string(&self.emote_wheel)?,
+        );
+        values.insert(
+            "emote_keys".into(),
+            serde_json::to_string(&self.emote_keys)?,
         );
         values.insert(
             "emote_wheel_version".into(),
