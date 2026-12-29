@@ -15,16 +15,17 @@ const TILE: u32 = 8;
 const GROUP: u32 = 8;
 /// Sections to a group of `test`.
 const SECTIONS: u32 = 64;
-const NONE: u32 = u32::MAX;
 
 /// The shader's `Section`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Section {
     low: [f32; 3],
-    opaque: u32,
+    unused: u32,
     high: [f32; 3],
-    tested: u32,
+    /// Where its draws are, by what draws them (`chunk_pages::Place`).
+    draws: [chunk_pages::Place; crate::mesh::COATS],
+    unused_too: u32,
 }
 
 /// The shader's `Info`.
@@ -162,7 +163,7 @@ impl Hidden {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (matrix, eye): (glam::Mat4, glam::DVec3),
-        sections: impl Iterator<Item = (Bounds, [Option<u32>; 2])>,
+        sections: impl Iterator<Item = (Bounds, [chunk_pages::Place; crate::mesh::COATS])>,
         draws: Option<&wgpu::Buffer>,
     ) {
         self.list.clear();
@@ -173,11 +174,12 @@ impl Hidden {
         // More than taking the eye's place from the box's can be off by.
         const OFF: f64 = 1. / 256.;
         self.list
-            .extend(sections.map(|(bounds, [opaque, tested])| Section {
+            .extend(sections.map(|(bounds, draws)| Section {
                 low: (bounds.min.as_dvec3() - eye - OFF).as_vec3().to_array(),
-                opaque: opaque.unwrap_or(NONE),
+                unused: 0,
                 high: (bounds.max.as_dvec3() - eye + OFF).as_vec3().to_array(),
-                tested: tested.unwrap_or(NONE),
+                draws,
+                unused_too: 0,
             }));
         let bytes: &[u8] = bytemuck::cast_slice(&self.list);
         if bytes.is_empty() {
@@ -324,8 +326,8 @@ impl Renderer {
         let draws = words.as_chunks::<5>().0;
         let places = self.batches.places();
         let out = places.iter().filter(|places| {
-            let mut places = places.iter().flatten();
-            places.all(|&place| draws[place as usize][1] == 0)
+            let mut places = places.iter().flat_map(|&place| chunk_pages::Batches::draws_at(place));
+            places.all(|place| draws[place][1] == 0)
         });
         Ok((out.count(), places.len()))
     }

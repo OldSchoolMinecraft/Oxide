@@ -4,6 +4,7 @@ use super::*;
 mod blocks;
 mod device;
 mod entities;
+mod forest;
 mod glow;
 mod lod;
 mod mod_creatures;

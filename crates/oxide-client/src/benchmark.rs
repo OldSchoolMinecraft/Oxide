@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod engines;
+pub mod forest;
 pub mod lights;
 pub mod loading;
 mod report;
@@ -58,6 +59,10 @@ pub struct Scenario {
     pub lights: bool,
     /// Build this many BuildCraft engines about the spawn (`engines`), and whether they idle.
     pub engines: Option<(u32, bool)>,
+    /// Grow a forest about the spawn (`forest`), with its leaves or without a leaf in the world.
+    pub forest: Option<bool>,
+    /// Fast graphics in place of Fancy.
+    pub fast: bool,
     /// Lua mods are loaded: the one `--mod-dev` names.
     pub mods: bool,
     /// A shader pack is loaded: the one `--benchmark-shaders` names.
@@ -85,6 +90,12 @@ impl Scenario {
         }
         if let Some((count, idle)) = self.engines {
             name += &format!("-engines-{count}{}", if idle { "-idle" } else { "" });
+        }
+        if let Some(leaves) = self.forest {
+            name += if leaves { "-forest" } else { "-forest-bare" };
+        }
+        if self.fast {
+            name += "-fast";
         }
         if self.mods {
             name += "-mods";
@@ -476,7 +487,8 @@ impl Benchmark {
         else {
             return false;
         };
-        if !(self.scenario.lights || self.scenario.engines.is_some())
+        let scenario = self.scenario;
+        if !(scenario.lights || scenario.engines.is_some() || scenario.forest.is_some())
             || self.scene_built
             || now - quiet < SETTLE_QUIET / 2
         {

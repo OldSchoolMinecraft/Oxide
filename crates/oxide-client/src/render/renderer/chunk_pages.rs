@@ -3,7 +3,7 @@
 //! draws with base vertex and first index offsets. Pages never grow: large
 //! buffer allocations stalled Vulkan (DocOps docs/PERFORMANCE.md, "Vulkan chunk-buffer
 //! allocation"). Without base-vertex draws every section keeps its own buffers.
-use crate::mesh::{ChunkIndices, ChunkVertex, PackedChunk};
+use crate::mesh::{COATS, ChunkIndices, ChunkVertex, Faces, PackedChunk, Ways};
 use std::ops::Range;
 
 /// Vertex buffer bytes of a shared page; its origin table fills the end.
@@ -123,6 +123,12 @@ pub(super) struct Batch {
     count: u32,
 }
 
+/// Which of a section's draws are among `Batches`' arguments: the first of them, and how many
+/// above `PLACE_BITS`. `NO_DRAWS` for none.
+pub(super) type Place = u32;
+pub(super) const NO_DRAWS: Place = u32::MAX;
+const PLACE_BITS: u32 = 28;
+
 /// The arguments of every draw of the sections in view, in the order they are drawn: those of
 /// a page that follow one another take one call, however many they are.
 #[derive(Default)]
@@ -130,75 +136,86 @@ pub(super) struct Batches {
     buffer: Option<wgpu::Buffer>,
     arguments: Vec<[u32; 5]>,
     batches: Vec<Batch>,
-    /// How many of `batches` are of the nearest sections' opaque faces, which come first, and
-    /// how many of any's.
-    near: usize,
-    opaque: usize,
-    /// Where the draws of the sections after the nearest are among `arguments`: the opaque
-    /// faces' and the alpha-tested ones'.
-    places: Vec<[Option<u32>; 2]>,
-}
-
-/// Which of the draws, in the order they are to be drawn.
-#[derive(Clone, Copy)]
-pub(super) enum Faces {
-    /// The opaque faces of the nearest sections, and of the rest.
-    Near,
-    Far,
-    /// All the alpha-tested ones.
-    Tested,
+    /// The draws of each coat with the pages they are on, of the nearest sections and then of
+    /// the rest, before they are put one after another.
+    parts: [Vec<([u32; 5], u32, bool)>; 2 * COATS],
+    /// Where in `batches` those of each coat end, of the nearest sections and then of the rest.
+    ends: [usize; 2 * COATS],
+    /// Where the draws of the sections after the nearest are among `arguments`, by coat.
+    places: Vec<[Place; COATS]>,
 }
 
 impl Batches {
     /// Where the draws of each section after the nearest are, in the sections' order.
-    pub fn places(&self) -> &[[Option<u32>; 2]] {
+    pub fn places(&self) -> &[[Place; COATS]] {
         &self.places
+    }
+    /// The draws a place names.
+    #[cfg(test)]
+    pub fn draws_at(place: Place) -> Range<usize> {
+        if place == NO_DRAWS {
+            return 0..0;
+        }
+        let first = (place & ((1 << PLACE_BITS) - 1)) as usize;
+        first..first + (place >> PLACE_BITS) as usize
     }
     pub fn buffer(&self) -> Option<&wgpu::Buffer> {
         self.buffer.as_ref()
     }
 
-    /// Takes the sections in view, each one's allocation, where its alpha-tested indices begin
-    /// and how many it has. The first `near` of them are to be drawn before the rest.
-    pub fn prepare(
+    /// Takes the sections in view, each one's allocation, its faces and the ways of them that
+    /// can be seen. The first `near` of them are to be drawn before the rest.
+    pub fn prepare<'a>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        sections: impl Iterator<Item = (Allocation, u32, u32)> + Clone,
+        sections: impl Iterator<Item = (Allocation, (&'a Faces, &'a Ways), u8)>,
         near: usize,
+        gap: u32,
     ) {
         self.arguments.clear();
         self.batches.clear();
         self.places.clear();
-        self.near = 0;
-        for tested in [false, true] {
-            self.opaque = self.batches.len();
-            let mut from = self.opaque;
-            for (at, (allocation, cutout, count)) in sections.clone().enumerate() {
-                if at == near && !tested {
-                    self.near = self.batches.len();
-                    from = self.near;
+        for part in &mut self.parts {
+            part.clear();
+        }
+        // One time through the sections: what is kept of each is far apart in memory.
+        for (at, (allocation, (faces, ways), seen)) in sections.enumerate() {
+            let far = at >= near;
+            if far {
+                self.places.push([NO_DRAWS; COATS]);
+            }
+            let mut coats = faces.coats(seen);
+            while coats != 0 {
+                let coat = coats.trailing_zeros() as usize;
+                coats &= coats - 1;
+                let part = &mut self.parts[usize::from(far) * COATS + coat];
+                let start = part.len() as u32;
+                faces.runs(ways, coat, seen, gap, |run| {
+                    let arguments = [
+                        run.end - run.start,
+                        1,
+                        allocation.first_index() + run.start,
+                        allocation.vertex,
+                        allocation.origin,
+                    ];
+                    part.push((arguments, allocation.page, allocation.wide));
+                });
+                let count = part.len() as u32 - start;
+                if far && count > 0 {
+                    self.places[at - near][coat] = start | count << PLACE_BITS;
                 }
-                let range = if tested { cutout..count } else { 0..cutout };
+            }
+        }
+        let mut starts = [0; COATS];
+        for (at, part) in self.parts.iter().enumerate() {
+            if at >= COATS {
+                starts[at - COATS] = self.arguments.len() as u32;
+            }
+            let from = self.batches.len();
+            for &(arguments, page, wide) in part {
                 let first = self.arguments.len() as u32;
-                if at >= near {
-                    let place = (!range.is_empty()).then_some(first);
-                    match tested {
-                        false => self.places.push([place, None]),
-                        true => self.places[at - near][1] = place,
-                    }
-                }
-                if range.is_empty() {
-                    continue;
-                }
-                self.arguments.push([
-                    range.end - range.start,
-                    1,
-                    allocation.first_index() + range.start,
-                    allocation.vertex,
-                    allocation.origin,
-                ]);
-                let (page, wide) = (allocation.page, allocation.wide);
+                self.arguments.push(arguments);
                 match self.batches[from..].last_mut() {
                     Some(last) if (last.page, last.wide) == (page, wide) => last.count += 1,
                     _ => self.batches.push(Batch {
@@ -207,6 +224,14 @@ impl Batches {
                         first,
                         count: 1,
                     }),
+                }
+            }
+            self.ends[at] = self.batches.len();
+        }
+        for places in &mut self.places {
+            for (place, start) in places.iter_mut().zip(starts) {
+                if *place != NO_DRAWS {
+                    *place += start;
                 }
             }
         }
@@ -273,19 +298,19 @@ impl ChunkPages {
             && features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
     }
 
-    /// Draws some of what was prepared.
+    /// Draws the faces of one coat of what was prepared: of the nearest sections, or of the
+    /// `far` ones.
     pub fn draw_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         bound: &mut Bound,
         batches: &Batches,
-        faces: Faces,
+        far: bool,
+        coat: usize,
     ) {
-        let range = match faces {
-            Faces::Near => 0..batches.near,
-            Faces::Far => batches.near..batches.opaque,
-            Faces::Tested => batches.opaque..batches.batches.len(),
-        };
+        let part = usize::from(far) * COATS + coat;
+        let start = part.checked_sub(1).map_or(0, |before| batches.ends[before]);
+        let range = start..batches.ends[part];
         let Some(buffer) = &batches.buffer else {
             return;
         };

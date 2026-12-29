@@ -2917,6 +2917,68 @@ fn rei_minimap_mod_renders() -> Result<()> {
     Ok(())
 }
 
+/// Chat a Bukkit server wrapped, put together again and wrapped between words at this chat's
+/// width, with Chat Omega and without; and Video Settings' warning of OpenGL.
+#[test]
+#[ignore = "GPU: wrapped chat and the OpenGL warning"]
+fn wrapped_chat_and_opengl_warning_render() -> Result<()> {
+    use crate::gui::{Gui, Screen};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/chat-wrap");
+    std::fs::create_dir_all(&dir)?;
+    let atlas = vanilla_test_atlas()?;
+    let terrain = crate::terrain::Terrain::empty();
+    let capture = |gui: &Gui, size, chat, name: &str| -> Result<()> {
+        let mut renderer =
+            pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, size))?;
+        renderer.update_camera(&Camera::new(&terrain));
+        let (mut ui, screen) = gui.build_layers(size, [0.; 2], &atlas.ui.glyph_widths, chat, None);
+        ui.append(screen);
+        renderer.replace_ui(&ui, true);
+        renderer.capture_image()?.save(dir.join(name))?;
+        Ok(())
+    };
+    let now = std::time::Instant::now();
+    let mut chat = std::collections::VecDeque::new();
+    for message in [
+        "§7[Admin] §cLeo§f: does anyone know where the big spruce forest north of spawn went, I was building a cabin there",
+        "<Alice> it is past the river, follow the road and turn left at https://example.com/map/forest",
+    ] {
+        let mut lines = crate::chat_links::tests::bukkit_wrap(message);
+        lines[0].insert_str(0, crate::chat_sender::MARK);
+        chat.extend(lines.into_iter().map(|line| (line, now)));
+    }
+    let mut gui = Gui::new(false);
+    gui.open_chat(false);
+    for (width, omega) in [(480, true), (480, false), (320, true)] {
+        gui.options.chat_width = width;
+        gui.options.chat_oxide_mark = omega;
+        let name = format!("chat-{width}-{omega}.png");
+        capture(&gui, (1920, 1080), Some(&chat), &name)?;
+    }
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::VideoSettings;
+    gui.options.graphics_backend = crate::settings::GraphicsBackend::OpenGl;
+    capture(&gui, (640, 480), None, "opengl.png")?;
+    gui.graphics_backend_override = Some(crate::settings::GraphicsBackend::Vulkan);
+    capture(&gui, (640, 480), None, "opengl-override.png")?;
+    // The three ways to have come to OpenGL, each with its own advice, at the smallest screen.
+    use crate::settings::GraphicsBackend::{Auto, OpenGl};
+    for (name, saved, launch) in [
+        ("saved", OpenGl, None),
+        ("auto", Auto, None),
+        ("launch", Auto, Some(OpenGl)),
+    ] {
+        let mut gui = Gui::new(true);
+        gui.startup_graphics_backend = saved;
+        gui.graphics_backend_override = launch;
+        gui.warn_of_opengl_launch();
+        // Ticked in one of them.
+        gui.options.opengl_warning = name != "auto";
+        capture(&gui, (640, 480), None, &format!("warning-{name}.png"))?;
+    }
+    Ok(())
+}
+
 /// Release 1.6.4's tab list: two columns for 33 players, a nickname in its colour, and the Oxide
 /// mark before the Oxide players' names; each player's head (a skin that came, and Beta's own
 /// before one has) and their connection's bars; and the mark in chat, white beside a coloured name

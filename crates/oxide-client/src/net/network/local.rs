@@ -526,6 +526,12 @@ impl Session {
         );
     }
 
+    /// The forest of `--benchmark-forest`, grown about the player.
+    pub fn build_benchmark_forest(&mut self, leaves: bool) {
+        let placed = self.with_world(|_, world| world.build_benchmark_forest(leaves));
+        println!("Benchmark: {} blocks of forest.", placed.unwrap_or(0));
+    }
+
     /// The scene of `--benchmark-engines`, built about the player.
     pub fn build_benchmark_engines(&mut self, count: usize, idle: bool) {
         let placed = self.with_world(|_, world| world.build_benchmark_engines(count, idle));

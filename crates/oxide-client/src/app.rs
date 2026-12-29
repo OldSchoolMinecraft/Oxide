@@ -351,6 +351,10 @@ impl App {
 
     fn renderer_opened(&mut self, renderer: Renderer) {
         self.hud.debug.set_adapter(renderer.adapter_info());
+        self.gui.opengl_active = renderer.adapter_info().backend == wgpu::Backend::Gl;
+        if self.gui.opengl_active && self.benchmark.is_none() && !self.options.entity_preview {
+            self.gui.warn_of_opengl_launch();
+        }
         if let Some(b) = &mut self.benchmark {
             b.set_gpu_vendor(renderer.adapter_info().vendor);
         }

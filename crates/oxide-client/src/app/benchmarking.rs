@@ -200,6 +200,9 @@ impl App {
                 if scenario.lights {
                     session.build_benchmark_lights();
                 }
+                if let Some(leaves) = scenario.forest {
+                    session.build_benchmark_forest(leaves);
+                }
                 if let Some((count, idle)) = scenario.engines {
                     session.build_benchmark_engines(count as usize, idle);
                 }

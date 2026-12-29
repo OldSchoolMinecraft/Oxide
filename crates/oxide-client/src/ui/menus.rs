@@ -488,7 +488,7 @@ pub fn catalog(
 }
 
 /// A row's tick box: ten pixels square, with the tick when the row is chosen.
-fn check_box(b: &mut Builder<'_>, x: f32, y: f32, checked: bool) {
+pub fn check_box(b: &mut Builder<'_>, x: f32, y: f32, checked: bool) {
     b.solid([x, y, 10., 10.], [160. / 255.; 3]);
     b.solid([x + 1., y + 1., 8., 8.], [0.; 3]);
     if checked {
