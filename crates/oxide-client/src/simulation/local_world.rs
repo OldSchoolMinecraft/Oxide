@@ -47,10 +47,44 @@ const TICKED: i32 = 9;
 const LIGHT_BACKLOG: usize = 20_000;
 /// Frames closer together than this are many: work can be left to the next.
 const MANY_FRAMES: Duration = Duration::from_millis(8);
+/// Frames further apart than this are few: each has whole ticks, for were one always under way
+/// the world would never load.
+const FEW_FRAMES: Duration = Duration::from_millis(25);
 /// With this many queued, `stream` installs no more chunks until the light catches up. Beta
 /// throws the whole queue away at a million, leaving the terrain unlit, and the Far Lands'
 /// overhangs queue several times what other terrain does, more still as the light spreads.
 const LIGHT_STALL: usize = 300_000;
+
+/// Where the player is and how they move, which the client says each frame.
+#[derive(Clone, Copy, PartialEq)]
+struct Pose {
+    feet: DVec3,
+    look: (f32, f32),
+    fall: (f32, i16),
+    on_ground: bool,
+    falling: bool,
+    y_size: f32,
+    motion: DVec3,
+}
+
+/// Where among the entities a tick is to go on, and the player last updated, by their place
+/// in the order and their ID.
+#[derive(Clone, Copy)]
+struct EntityCursor {
+    next: i32,
+    updated: (i32, i32),
+}
+
+/// The next step of a tick under way.
+#[derive(Clone, Copy)]
+enum Step {
+    Entities(EntityCursor),
+    /// The weather, mobs' spawning, the sky, autosave and time.
+    World,
+    Scheduled(block_update::DueTicks),
+    /// From which of the chunks on.
+    Random(usize),
+}
 
 pub struct LocalWorld {
     /// The session's terrain, held here while the world runs.
@@ -75,11 +109,19 @@ pub struct LocalWorld {
     /// Everybody's ears for a tick's cave sounds, kept so each needn't allocate its own list.
     listeners: Vec<DVec3>,
     last_frame: Option<Instant>,
+    /// A tick some of which is still to run: from where on, where the player was as it began,
+    /// and how long it has taken so far.
+    ticking_on: Option<(Step, Pose, Duration)>,
+    /// How long the last whole tick took, and the time between the last two frames.
+    last_tick: Duration,
+    frame_gap: Duration,
     /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
     extra: BTreeMap<ChunkKey, Tag>,
     generator: Arc<Generator>,
     /// Workers generating terrain ahead of installation.
     generating: generating::Generating,
+    /// The worker that lights and decorates new chunks.
+    settling: settling::Settling,
     /// Chunks generated on the game thread, and the time they took.
     generated_here: (u64, Duration),
     /// Chunk.isModified.
@@ -271,6 +313,8 @@ pub struct LocalWorld {
     /// The hit being dealt is one Creative mode does not stop (DamageSource.
     /// canHarmInCreative).
     harms_creative: bool,
+    /// The most health the player may have: Beta's 20, or what a mod set.
+    pub(crate) max_health: i16,
 }
 
 /// What happened to the player since the session last looked.
@@ -609,6 +653,7 @@ impl LocalWorld {
             extra: BTreeMap::new(),
             generator: Arc::new(generator(save.seed(), dimension)?),
             generating: generating::Generating::new(),
+            settling: settling::Settling::new(),
             generated_here: (0, Duration::ZERO),
             saving: saving::Saving::new(files)?,
             autosave: None,
@@ -626,6 +671,9 @@ impl LocalWorld {
             travels: 0,
             listeners: Vec::new(),
             last_frame: None,
+            ticking_on: None,
+            last_tick: Duration::ZERO,
+            frame_gap: Duration::from_millis(1),
             modified: BTreeSet::new(),
             occupied: BTreeSet::new(),
             saved_at: BTreeMap::new(),
@@ -717,6 +765,7 @@ impl LocalWorld {
             kept: None,
             creative: save.creative(),
             harms_creative: false,
+            max_health: 20,
             save,
         };
         // World's constructor: the saved player's dimension picks the world that opens.
@@ -898,14 +947,89 @@ impl LocalWorld {
     /// The chunks whose light is still being worked out.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn unlit(&self) -> std::collections::HashSet<ChunkKey> {
-        self.lights.chunks()
+        let mut unlit = self.lights.chunks();
+        self.settling.unlit(&mut unlit);
+        unlit
+    }
+
+    /// Grows the forest of `--benchmark-forest` about the player. Without `leaves` it is bare
+    /// trunks, and the leaves the world came with are taken away too. Gives the blocks of the
+    /// forest that stand.
+    pub(crate) fn build_benchmark_forest(&mut self, leaves: bool) -> usize {
+        let centre = self.player.feet.floor().as_ivec3();
+        let scene = {
+            let terrain = &self.terrain;
+            crate::benchmark::forest::scene(centre, leaves, |x, z| {
+                let block = |y| terrain.block(IVec3::new(x, y, z));
+                let y = (1..127).rev().find(|&y| {
+                    block::material::is_opaque_cube(block(y)) && block(y) != block::LOG
+                        || matches!(block(y), 8..=11)
+                })?;
+                (!matches!(block(y), 8..=11)).then_some(y)
+            })
+        };
+        if !leaves {
+            let mut found = Vec::new();
+            for (&(cx, cz), chunk) in &self.terrain.chunks {
+                for (index, _) in
+                    (chunk.block.iter().enumerate()).filter(|(_, id)| **id == block::LEAVES)
+                {
+                    let (x, z, y) = (index / 2048, index / 128 % 16, index % 128);
+                    found.push(IVec3::new(cx * 16 + x as i32, y as i32, cz * 16 + z as i32));
+                }
+            }
+            for at in found {
+                self.set_block(at, block::AIR, 0);
+            }
+        }
+        let mut placed = 0;
+        for (at, id, meta) in scene {
+            // Crowns grow round what stands already, as Beta's do.
+            if id == block::LEAVES && block::material::is_opaque_cube(self.terrain.block(at)) {
+                continue;
+            }
+            placed += usize::from(self.set_block(at, id, meta) && self.terrain.block(at) == id);
+        }
+        placed
+    }
+
+    /// Builds the rows of engines of `--benchmark-engines` about the player, telling the
+    /// mods of what is theirs as of blocks a player put down. Gives the engines standing.
+    pub(crate) fn build_benchmark_engines(&mut self, count: usize, idle: bool) -> usize {
+        let feet = self.player.feet.floor().as_ivec3();
+        let mut placed = 0;
+        for (at, id, meta, told) in crate::benchmark::engines::scene(feet, count, idle) {
+            self.set_block(at, id, meta);
+            if !told || self.terrain.block(at) != id {
+                continue;
+            }
+            placed += usize::from(id == crate::benchmark::engines::ENGINE);
+            self.mod_events.push(crate::content::WorldEvent::Placed {
+                at: at.to_array(),
+                block: (id, meta),
+                face: 1,
+                item: crate::inventory::ItemStack {
+                    id: u16::from(id),
+                    count: 1,
+                    damage: u16::from(meta),
+                },
+                yaw: 0.,
+                pitch: 0.,
+            });
+        }
+        placed
     }
 
     /// Whether the frames are coming fast enough for one to leave work to the next. Asked
     /// once a frame: it is told by how long ago it was last asked.
     pub(crate) fn frames_are_many(&mut self, now: Instant) -> bool {
         let last = self.last_frame.replace(now);
-        last.is_some_and(|last| now.saturating_duration_since(last) < MANY_FRAMES)
+        let Some(last) = last else {
+            return false;
+        };
+        let gap = now.saturating_duration_since(last);
+        self.frame_gap = gap.max(Duration::from_micros(1));
+        gap < MANY_FRAMES
     }
 
     /// Work in small batches so a run of expensive border strips also observes
@@ -928,12 +1052,156 @@ impl LocalWorld {
 
     /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and
     /// autosave, and scheduled and random ticks.
+    #[cfg(test)]
     pub(crate) fn tick(&mut self) -> Result<()> {
-        self.gather();
-        self.land_guests();
-        self.update_entities();
-        self.cheat_tick();
-        self.tick_tiles();
+        self.tick_until(None).map(|_| ())
+    }
+
+    /// Goes on with the tick under way, or begins one, until it is `until`: a little later, for
+    /// no step is cut short. True if some of it is left. A tick's own order is kept, cut
+    /// where time runs out, for as many frames to share: nothing else may be done to the
+    /// world until the last, or `finish_tick`.
+    pub(crate) fn tick_until(&mut self, until: Option<Instant>) -> Result<bool> {
+        let started = Instant::now();
+        let now = self.pose();
+        let (mut step, began, spent) = match self.ticking_on.take() {
+            Some(under_way) => under_way,
+            None => {
+                self.gather();
+                self.land_guests();
+                let from = self.begin_entities();
+                (Step::Entities(from), now, Duration::ZERO)
+            }
+        };
+        // The player moves on with every frame; the rest of the tick finds them where its
+        // beginning did.
+        self.set_pose(began);
+        let result = loop {
+            match self.tick_step(step, until) {
+                Ok(Some(next)) => step = next,
+                Ok(None) => break Ok(None),
+                Err(error) => break Err(error),
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                break Ok(Some(step));
+            }
+        };
+        // Unless it was the tick that moved them.
+        let left = self.pose();
+        if left == began {
+            self.set_pose(now);
+        }
+        let spent = spent + started.elapsed();
+        match result? {
+            Some(step) => {
+                self.ticking_on = Some((step, left, spent));
+                Ok(true)
+            }
+            None => {
+                self.last_tick = spent;
+                Ok(false)
+            }
+        }
+    }
+
+    /// One step of a tick, or as much of it as there is time for, and the one after it.
+    fn tick_step(&mut self, step: Step, until: Option<Instant>) -> Result<Option<Step>> {
+        Ok(Some(match step {
+            Step::Entities(from) => match self.update_some_entities(from, until) {
+                Some(from) => Step::Entities(from),
+                None => {
+                    self.cheat_tick();
+                    self.tick_tiles();
+                    Step::World
+                }
+            },
+            Step::World => {
+                self.tick_world();
+                Step::Scheduled(self.blocks(|b| b.due_ticks()))
+            }
+            Step::Scheduled(due) => match self.blocks(|b| b.run_some_ticks(due, until)) {
+                Some(due) => Step::Scheduled(due),
+                None => Step::Random(0),
+            },
+            Step::Random(from) => match self.tick_random(from, until) {
+                Some(next) => Step::Random(next),
+                None => {
+                    self.tick_journeys()?;
+                    return Ok(None);
+                }
+            },
+        }))
+    }
+
+    /// Runs what is left of a tick under way.
+    pub(crate) fn finish_tick(&mut self) -> Result<()> {
+        if self.ticking_on.is_some() {
+            self.tick_until(None)?;
+        }
+        Ok(())
+    }
+
+    /// Whether some of the entities have had this tick and others not.
+    pub(crate) fn mid_entities(&self) -> bool {
+        matches!(self.ticking_on, Some((Step::Entities(_), ..)))
+    }
+
+    /// Whether the frames are so far apart that each is to have its ticks whole.
+    pub(crate) fn frames_are_few(&self) -> bool {
+        self.frame_gap > FEW_FRAMES
+    }
+
+    /// The time between the last two frames.
+    pub(crate) fn frame_gap(&self) -> Duration {
+        self.frame_gap
+    }
+
+    /// How long a frame may give a tick, for one like the last to be done well before the
+    /// next is due.
+    pub(crate) fn tick_share(&self, many: bool) -> Duration {
+        let within = |ms| {
+            let frames = Duration::from_millis(ms).as_secs_f64() / self.frame_gap.as_secs_f64();
+            self.last_tick.div_f64(frames.max(1.))
+        };
+        if many {
+            within(25).max(Duration::from_micros(700))
+        } else {
+            within(40).max(Duration::from_millis(4))
+        }
+    }
+
+    /// Whether a tick is under way.
+    pub(crate) fn mid_tick(&self) -> bool {
+        self.ticking_on.is_some()
+    }
+
+    /// What the client tells the world of the player each frame.
+    fn pose(&self) -> Pose {
+        let player = &self.player;
+        Pose {
+            feet: player.feet,
+            look: (player.yaw, player.pitch),
+            fall: (player.fall_distance, player.air),
+            on_ground: self.on_ground,
+            falling: self.falling,
+            y_size: self.y_size,
+            motion: self.motion,
+        }
+    }
+
+    fn set_pose(&mut self, pose: Pose) {
+        let player = &mut self.player;
+        player.feet = pose.feet;
+        (player.yaw, player.pitch) = pose.look;
+        (player.fall_distance, player.air) = pose.fall;
+        self.on_ground = pose.on_ground;
+        self.falling = pose.falling;
+        self.y_size = pose.y_size;
+        self.motion = pose.motion;
+    }
+
+    /// World.tick as far as TickUpdates.
+    fn tick_world(&mut self) {
         // World.updateWeather: the Nether has none.
         if self.has_weather() {
             self.weather.update(&mut self.random);
@@ -974,7 +1242,11 @@ impl LocalWorld {
             self.mod_events
                 .push(crate::content::WorldEvent::WorldTick { time });
         }
-        self.blocks(|b| b.run_ticks());
+    }
+
+    /// World.updateBlocksAndPlayCaveSounds from the `from`th chunk on, until it is `until`,
+    /// and the chunk to go on with, if any are left.
+    fn tick_random(&mut self, from: usize, until: Option<Instant>) -> Option<usize> {
         let (centre, mut lcg) = (self.centre, self.lcg);
         // EntityLightningBolt sets fire only at difficulty Normal or Hard.
         let ignite = self.difficulty >= 2;
@@ -984,7 +1256,7 @@ impl LocalWorld {
         let mut listeners = std::mem::take(&mut self.listeners);
         listeners.clear();
         listeners.extend(self.present().map(|p| p.eyes()));
-        let bolts = self.blocks(|b| {
+        let (bolts, next) = self.blocks(|b| {
             b.random_ticks(
                 (centre, &guests),
                 &mut lcg,
@@ -992,6 +1264,8 @@ impl LocalWorld {
                 &mut seeds,
                 &mut cave,
                 &listeners,
+                from,
+                until,
             )
         });
         self.guest_centres = guests;
@@ -1001,6 +1275,11 @@ impl LocalWorld {
         self.lcg = lcg;
         self.strikes.extend(bolts.iter().map(|b| (b.at, b.seed)));
         self.bolts.extend(bolts);
+        next
+    }
+
+    /// The journeys to other dimensions a tick ends with.
+    fn tick_journeys(&mut self) -> Result<()> {
         if std::mem::take(&mut self.travelling) {
             self.leave()?;
             let title = if self.in_nether() {
@@ -1161,7 +1440,7 @@ impl LocalWorld {
                 self.softened = true;
             }
             WorldOrder::SetSlot { slot, stack } => {
-                if (9..45).contains(&slot) {
+                if (5..45).contains(&slot) {
                     let mut slots = inventory.slots;
                     slots[usize::from(slot)] = stack;
                     inventory.set_player_slots(slots);
@@ -1327,6 +1606,7 @@ impl LocalWorld {
         self.ticks = Ticks::default();
         self.saving.set_dimension(to)?;
         self.prefetch.clear();
+        self.settling.clear();
         self.stream_origin = None;
         self.generator = Arc::new(made);
         self.terrain.lighting.dimension = to;
@@ -1472,6 +1752,7 @@ mod seats;
     allow(unused_imports, reason = "the host server's, and the browser has none")
 )]
 pub(crate) use seats::{GUEST_VIEW, HOST, Someone};
+mod settling;
 mod spawning;
 #[cfg(test)]
 mod test_world;

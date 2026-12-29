@@ -82,8 +82,9 @@ impl Visibility {
         (self.0 >> (entered * 6)) as u8 & 0b11_1111
     }
     /// Flood-fills the section's see-through cells from every unvisited cell,
-    /// joining all faces each region touches.
-    pub fn of_section(chunk: &crate::chunk::Chunk, section: usize) -> Self {
+    /// joining all faces each region touches. Leaves are seen through unless they are
+    /// `whole_leaves`.
+    pub fn of_section(chunk: &crate::chunk::Chunk, section: usize, whole_leaves: bool) -> Self {
         use crate::chunk::CHUNK_HEIGHT;
         let base = section * 16;
         let cell = |x: usize, y: usize, z: usize| x | z << 4 | y << 8;
@@ -93,7 +94,9 @@ impl Visibility {
             for z in 0..16 {
                 let column = &chunk.block[(x * 16 + z) * CHUNK_HEIGHT + base..][..16];
                 for (y, &id) in column.iter().enumerate() {
-                    if crate::block::material::is_opaque_cube(id) {
+                    if crate::block::material::is_opaque_cube(id)
+                        || whole_leaves && id == crate::block::LEAVES
+                    {
                         blocked[cell(x, y, z)] = true;
                         opaque += 1;
                     }
@@ -376,6 +379,7 @@ pub struct Triangle {
     pub indices: [u32; 3],
     pub center: Vec3,
 }
+#[derive(Default)]
 pub struct WaterSource {
     pub mesh: Mesh,
     pub triangles: Vec<Triangle>,
@@ -429,6 +433,13 @@ pub struct WaterBatch {
     sort_scratch: Vec<u64>,
     triangles: Vec<[u32; 3]>,
     pub indices: Vec<u32>,
+    /// The sections in view as draws of indices that lie on the GPU beside their vertices,
+    /// each at three times its base: what is prepared in place of `indices` when `stored`.
+    pub draws: Vec<[u32; 5]>,
+    /// The GPU draws from a buffer of `draws` (`set_stored`).
+    can_store: bool,
+    /// How many indices are in view.
+    pub count: u32,
     /// Whether the colour draw keeps only the nearest surface at each pixel, as it does after
     /// Fancy's depth prepass (`set_nearest_only`). Then the order of the triangles does not
     /// change the picture, and they are not sorted.
@@ -471,24 +482,75 @@ fn sort_by_high_bits(keys: &mut Vec<u64>, scratch: &mut Vec<u64>) {
 impl WaterBatch {
     pub fn remove(&mut self, key: Option<SectionPos>) {
         if let Some(entry) = self.entries.remove(&key) {
-            self.free.push(entry.base..entry.base + entry.capacity);
-            self.free.sort_unstable_by_key(|r| r.start);
-            let mut merged: Vec<Range<u32>> = Vec::new();
-            for range in self.free.drain(..) {
-                if let Some(previous) = merged.last_mut()
-                    && previous.end == range.start
-                {
-                    previous.end = range.end;
-                } else {
-                    merged.push(range);
-                }
-            }
-            if let Some(range) = merged.pop_if(|r| r.end == self.end) {
-                self.end = range.start;
-            }
-            self.free = merged;
+            self.give_back(entry.base, entry.capacity);
             self.dirty = true;
         }
+    }
+    /// Frees room `reserve` gave.
+    pub fn give_back(&mut self, base: u32, capacity: u32) {
+        // `free` is in order, and no two of it touch.
+        let mut range = base..base + capacity;
+        let at = self.free.partition_point(|free| free.start < range.start);
+        if self
+            .free
+            .get(at)
+            .is_some_and(|next| next.start == range.end)
+        {
+            range.end = self.free.remove(at).end;
+        }
+        if at > 0 && self.free[at - 1].end == range.start {
+            range.start = self.free.remove(at - 1).start;
+        }
+        if range.end == self.end {
+            self.end = range.start;
+        } else {
+            let at = self.free.partition_point(|free| free.start < range.start);
+            self.free.insert(at, range);
+        }
+    }
+    /// How many vertices a section's water takes room for: its indices have theirs too, three
+    /// to a vertex.
+    fn room(source: &WaterSource) -> u32 {
+        let vertices = source.mesh.vertices.len();
+        vertices.max(source.mesh.indices.len().div_ceil(3)) as u32
+    }
+    /// Room for a section's water: its first vertex and how many. `None` at the limit.
+    pub fn reserve(&mut self, source: &WaterSource) -> Option<(u32, u32)> {
+        let capacity = Self::room(source).next_multiple_of(Self::SLOT);
+        if let Some(index) = (self.free.iter()).position(|r| r.end - r.start >= capacity) {
+            let base = self.free[index].start;
+            self.free[index].start += capacity;
+            if self.free[index].is_empty() {
+                self.free.remove(index);
+            }
+            return Some((base, capacity));
+        }
+        let base = self.end;
+        if (self.limit)
+            .is_some_and(|limit| u64::from(base) + u64::from(capacity) > u64::from(limit))
+        {
+            return None;
+        }
+        self.end += capacity;
+        Some((base, capacity))
+    }
+    /// Puts a section's water, which is at `base` in the room `reserve` gave, in place of what
+    /// it had.
+    pub fn install(
+        &mut self,
+        key: Option<SectionPos>,
+        base: u32,
+        capacity: u32,
+        source: WaterSource,
+    ) {
+        self.remove(key);
+        let entry = WaterEntry {
+            base,
+            capacity,
+            source,
+        };
+        self.entries.insert(key, entry);
+        self.dirty = true;
     }
     /// Slots are whole multiples of this many vertices (16 faces), so a section whose water
     /// changes a little keeps its slot. Rounding to a power of two instead wasted 40% of the
@@ -497,7 +559,7 @@ impl WaterBatch {
 
     /// Returns false when the water was left out because the buffer is at its limit.
     pub fn insert(&mut self, key: Option<SectionPos>, source: WaterSource) -> bool {
-        let size = source.mesh.vertices.len() as u32;
+        let size = Self::room(&source);
         if size == 0 {
             self.remove(key);
             return true;
@@ -510,34 +572,10 @@ impl WaterBatch {
             return true;
         }
         self.remove(key);
-        let capacity = size.next_multiple_of(Self::SLOT);
-        let base = if let Some(index) = self.free.iter().position(|r| r.end - r.start >= capacity) {
-            let base = self.free[index].start;
-            self.free[index].start += capacity;
-            if self.free[index].is_empty() {
-                self.free.remove(index);
-            }
-            base
-        } else {
-            let base = self.end;
-            if self
-                .limit
-                .is_some_and(|limit| u64::from(base) + u64::from(capacity) > u64::from(limit))
-            {
-                return false;
-            }
-            self.end += capacity;
-            base
+        let Some((base, capacity)) = self.reserve(&source) else {
+            return false;
         };
-        self.entries.insert(
-            key,
-            WaterEntry {
-                base,
-                capacity,
-                source,
-            },
-        );
-        self.dirty = true;
+        self.install(key, base, capacity, source);
         true
     }
     /// The sections drawn have changed though the view may not have.
@@ -583,12 +621,25 @@ impl WaterBatch {
         }
     }
 
+    /// Whether `draws` can stand in for `indices` where the order within them is no matter.
+    pub fn set_stored(&mut self, can_store: bool) {
+        if self.can_store != can_store {
+            self.can_store = can_store;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether what is in view is in `draws` and not in `indices`.
+    pub fn stored(&self) -> bool {
+        self.can_store && self.nearest_only
+    }
+
     #[cfg(test)]
     pub fn prepare(&mut self, position: Vec3, frustum: &Frustum, distance: f32) -> bool {
         self.prepare_where(position, frustum, distance, |_| true)
     }
 
-    /// Takes the water in view into `indices`; `drawn` says which columns are drawn at all.
+    /// Takes the water in view into `indices`, or `draws`; `drawn` says which columns are drawn at all.
     pub fn prepare_where(
         &mut self,
         position: Vec3,
@@ -637,6 +688,16 @@ impl WaterBatch {
         std::mem::swap(&mut self.visible, &mut self.visible_scratch);
         self.sort_position = Some(position);
         self.dirty = false;
+        if self.stored() {
+            self.draws.clear();
+            self.draws.extend(self.visible.iter().map(|key| {
+                let entry = &self.entries[key];
+                let count = entry.source.mesh.indices.len() as u32;
+                [count, 1, entry.base * 3, entry.base, 0]
+            }));
+            self.count = self.draws.iter().map(|draw| draw[0]).sum();
+            return true;
+        }
         if self.nearest_only {
             self.indices.clear();
             for key in &self.visible {
@@ -649,6 +710,7 @@ impl WaterBatch {
                         .flat_map(|triangle| triangle.indices.map(|i| i + entry.base)),
                 );
             }
+            self.count = self.indices.len() as u32;
             return true;
         }
         self.sort_keys.clear();
@@ -673,6 +735,7 @@ impl WaterBatch {
                 .iter()
                 .flat_map(|&key| self.triangles[key as u32 as usize]),
         );
+        self.count = self.indices.len() as u32;
         true
     }
 }

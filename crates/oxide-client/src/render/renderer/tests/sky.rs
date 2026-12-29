@@ -82,6 +82,7 @@ fn transparent_surfaces_and_overlays() -> Result<()> {
         &camera,
         renderer.size,
         0.,
+        256.,
     );
     upload_baked_clouds(&mut renderer, &cloud);
     renderer.atmosphere.enabled = true;
@@ -615,6 +616,66 @@ fn clouds_and_stars_render() -> Result<()> {
 }
 
 #[test]
+#[ignore = "GPU: draws the clouds of long views and writes pictures"]
+fn clouds_fill_long_views() -> Result<()> {
+    use glam::Vec3;
+    let mut atlas = Atlas::load(None, false)?;
+    // Cloud in every other square of 8 texels, so that any stretch of sky has some.
+    atlas.ui.layers[11] = image::RgbaImage::from_fn(256, 256, |x, y| {
+        image::Rgba([
+            255,
+            255,
+            255,
+            if (x / 8 + y / 8) % 2 == 0 { 255 } else { 0 },
+        ])
+    });
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/sky");
+    std::fs::create_dir_all(&dir)?;
+    let mut terrain = crate::terrain::Terrain::empty();
+    let mut camera = Camera::new(&terrain);
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 360)))?;
+    // Looking west, where Beta's Fancy clouds end soonest.
+    let eye = Vec3::new(5., 64., 5.);
+    camera.look_at(eye, eye + Vec3::new(-1., 0.1, 0.));
+    for fancy in [false, true] {
+        terrain.lighting.fancy = fancy;
+        for view in [256., 320., 512.] {
+            renderer.render_distance = view;
+            renderer.set_environment(&terrain, 6000, 0., camera.position);
+            renderer.update_camera(&camera);
+            let name = if fancy { "fancy" } else { "fast" };
+            let with = renderer.capture_image()?;
+            with.save(dir.join(format!("clouds-{name}-{view}.png")))?;
+            renderer.set_clouds(false);
+            renderer.update_camera(&camera);
+            let without = renderer.capture_image()?;
+            renderer.set_clouds(true);
+            if view == 256. {
+                continue;
+            }
+            // From where Beta's clouds end to nine tenths of the view, a band of the sky.
+            let row = |distance: f32| {
+                let at =
+                    camera.matrix(640. / 360.) * (eye + Vec3::new(-distance, 44.33, 0.)).extend(1.);
+                ((1. - at.y / at.w) * 180.) as u32
+            };
+            let rows = row(280.)..row(view * 0.9);
+            assert!(!rows.is_empty());
+            let clouded = rows
+                .clone()
+                .flat_map(|y| (0..640).map(move |x| (x, y)))
+                .filter(|&(x, y)| with.get_pixel(x, y) != without.get_pixel(x, y))
+                .count();
+            let share = clouded as f32 / (rows.len() * 640) as f32;
+            println!("{name} at {view}: rows {rows:?}, {share:.2} of them cloud");
+            assert!(share > 0.3, "{name} clouds end before {view} blocks");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "GPU: checks cloud cache uploads and matches CPU-baked cloud pixels"]
 fn cached_clouds_match_baked_geometry() -> Result<()> {
     use glam::Vec3;
@@ -662,6 +723,7 @@ fn cached_clouds_match_baked_geometry() -> Result<()> {
                 &camera,
                 renderer.size,
                 ticks,
+                256.,
             ),
             0,
             "advancing cloud drift must leave GPU geometry resident",
@@ -672,7 +734,7 @@ fn cached_clouds_match_baked_geometry() -> Result<()> {
             cached != renderer.capture_image()?,
             "fixture must show clouds at {y}"
         );
-        let mesh = crate::sky::clouds(camera.position, ticks, fancy, 108., size);
+        let mesh = crate::sky::clouds(camera.position, ticks, fancy, 108., size, 256.);
         upload_baked_clouds(&mut renderer, &mesh);
         let baked = renderer.capture_image()?;
         let mismatches = cached

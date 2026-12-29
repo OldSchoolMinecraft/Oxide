@@ -11,6 +11,10 @@ mod greedy;
 pub use greedy::GreedyStats;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no mods
 mod looks;
+mod order;
+#[cfg(test)]
+pub use order::Coat;
+pub use order::{COATS, Faces, Ways};
 #[cfg(not(target_arch = "wasm32"))]
 pub use looks::{BlockShape, Looks, NO_FACE, ShapeBox, set_looks};
 // What an item is drawn in: the browser has it too, without mods to colour any light.
@@ -381,17 +385,6 @@ pub(crate) fn item_grass_tint() -> [f32; 3] {
     crate::biome::rgb(ITEM_GRASS_TINT.load(Ordering::Relaxed))
 }
 
-/// Plain atlas faces (modes 0-2) on opaque tiles never discard a fragment.
-fn skips_alpha_test(vertex: &Vertex, opaque: &[u64; 8]) -> bool {
-    if vertex.mode == 2. {
-        return true;
-    }
-    let tile = vertex.atlas_tile();
-    (vertex.mode == 0. || vertex.mode == 1.)
-        && tile < ATLAS_TILES
-        && opaque[tile as usize / 64] >> (tile % 64) & 1 != 0
-}
-
 /// The way a triangle looks, for coloured light: 1 and 2 to +X and -X, 3 and 4 to +Y and -Y, 5
 /// and 6 to +Z and -Z, and 0 for one that lies across the axes.
 fn face_way([a, b, c]: [glam::Vec3; 3]) -> u32 {
@@ -410,19 +403,21 @@ pub struct PackedChunk {
     /// Integer world position the local positions are relative to, and in the fourth which
     /// section this is, for coloured light alone (`section_number`).
     pub origin: [f32; 4],
-    /// Triangles that skip the alpha test come first; the alpha-tested
-    /// remainder starts at `cutout_start`.
+    /// In the order of `faces`: what skips the alpha test comes first.
     pub indices: ChunkIndices,
-    pub cutout_start: u32,
+    pub faces: Faces,
+    pub ways: Ways,
 }
 impl PackedChunk {
-    pub fn new(mesh: &Mesh) -> Self {
+    /// Leaves cover the faces of the vertices from `covered` on.
+    pub fn new(mesh: &Mesh, covered: usize) -> Self {
         Self::with_opaque_tiles(
             mesh,
+            covered,
             &OPAQUE_TILES.each_ref().map(|t| t.load(Ordering::Relaxed)),
         )
     }
-    pub fn with_opaque_tiles(mesh: &Mesh, opaque: &[u64; 8]) -> Self {
+    pub fn with_opaque_tiles(mesh: &Mesh, covered: usize, opaque: &[u64; 8]) -> Self {
         let origin = mesh
             .vertices
             .iter()
@@ -430,47 +425,42 @@ impl PackedChunk {
             .reduce(glam::Vec3::min)
             .unwrap_or_default()
             .floor();
-        let mut vertices: Vec<_> = mesh
-            .vertices
-            .iter()
-            .map(|v| ChunkVertex {
-                // The high part and the origin are both near whole numbers, so
-                // their difference is exact before the remainder is added.
-                local: (glam::Vec3::from_array(v.position) - origin
-                    + glam::Vec3::from_array(v.position_low))
-                .to_array(),
-                uv: v.uv,
-                tint_mode: [v.tint[0], v.tint[1], v.tint[2], v.mode / 255.]
-                    .map(|c| (c * 255.).round().clamp(0., 255.) as u8),
-                shade: v.shade,
-                tile: v.tile,
-            })
-            .collect();
-        for triangle in mesh.indices.as_chunks::<3>().0 {
-            let corners = triangle.map(|i| glam::Vec3::from_array(vertices[i as usize].local));
-            let way = face_way(corners) as f32 * 1024.;
-            for &i in triangle {
-                let shade = &mut vertices[i as usize].shade;
-                // Once for each vertex: the second triangle of a quad shares two.
-                if *shade < 0. && ((-*shade) as u32 - 1) >> 10 & 7 == 0 {
-                    *shade -= way;
+        let (mut ordered, faces, ways) = order::ordered(mesh, covered, opaque);
+        // The vertices lie in the order of the triangles, for the card to read them one after
+        // another: an integrated one draws a forest a quarter faster for it.
+        let mut moved = vec![u32::MAX; mesh.vertices.len()];
+        let mut vertices: Vec<ChunkVertex> = Vec::with_capacity(mesh.vertices.len());
+        for triangle in ordered.as_chunks_mut::<3>().0 {
+            let local = |v: &Vertex| {
+                // The high part and the origin are both near whole numbers, so their
+                // difference is exact before the remainder is added.
+                glam::Vec3::from_array(v.position) - origin
+                    + glam::Vec3::from_array(v.position_low)
+            };
+            let corners = triangle.map(|i| local(&mesh.vertices[i as usize]));
+            let mut way = None;
+            for index in triangle {
+                let to = &mut moved[*index as usize];
+                if *to == u32::MAX {
+                    *to = vertices.len() as u32;
+                    let v = &mesh.vertices[*index as usize];
+                    let mut shade = v.shade;
+                    // The way of the first triangle it is a corner of.
+                    if shade < 0. {
+                        shade -= *way.get_or_insert_with(|| face_way(corners) as f32 * 1024.);
+                    }
+                    vertices.push(ChunkVertex {
+                        local: local(v).to_array(),
+                        uv: v.uv,
+                        tint_mode: [v.tint[0], v.tint[1], v.tint[2], v.mode / 255.]
+                            .map(|c| (c * 255.).round().clamp(0., 255.) as u8),
+                        shade,
+                        tile: v.tile,
+                    });
                 }
+                *index = *to;
             }
         }
-        // Apple and other tile-based GPUs drop hidden-surface removal for a
-        // whole pipeline that can discard, so opaque faces draw separately.
-        let mut ordered = Vec::with_capacity(mesh.indices.len());
-        let mut cutout = Vec::new();
-        for triangle in mesh.indices.chunks(3) {
-            if triangle.len() == 3 && skips_alpha_test(&mesh.vertices[triangle[0] as usize], opaque)
-            {
-                ordered.extend_from_slice(triangle);
-            } else {
-                cutout.extend_from_slice(triangle);
-            }
-        }
-        let cutout_start = ordered.len() as u32;
-        ordered.append(&mut cutout);
         let indices = if mesh.vertices.len() <= 1 << 16 {
             ChunkIndices::U16(ordered.iter().map(|&i| i as u16).collect())
         } else {
@@ -480,7 +470,8 @@ impl PackedChunk {
             vertices,
             origin: origin.extend(0.).to_array(),
             indices,
-            cutout_start,
+            faces,
+            ways,
         }
     }
     pub fn bytes(&self) -> usize {
@@ -530,16 +521,24 @@ pub fn mesh_sections(
         if cancelled() {
             return None;
         }
-        let mut prepared = PreparedChunk::new(&mesh);
+        let covered = std::mem::take(&mut climate.3);
+        let mut prepared = PreparedChunk::covered(mesh, covered);
         prepared.packed.origin[3] = section_number(key, section);
         meshed.push(MeshedSection {
             section: section as u8,
             greedy,
             prepared,
-            visibility: crate::render_scene::Visibility::of_section(chunk, section),
+            visibility: crate::render_scene::Visibility::of_section(
+                chunk, section, climate.2,
+            ),
         });
     }
     Some(meshed)
+}
+
+/// Whether faces of a mode are drawn after the solid ones, sorted: water, portals and ice.
+fn drawn_with_water(mode: f32) -> bool {
+    matches!(mode, 11. | 19. | 40.)
 }
 
 pub struct PreparedChunk {
@@ -554,14 +553,33 @@ pub struct PreparedChunk {
     pub portal: bool,
 }
 impl PreparedChunk {
+    #[cfg(test)]
     pub fn new(mesh: &Mesh) -> Self {
-        let (opaque, water) = mesh.split_water();
-        let bounds = crate::render_scene::Bounds::of(&opaque);
+        Self::covered(mesh.clone(), Mesh::default())
+    }
+    /// `new`, with the faces that leaves cover.
+    fn covered(mesh: Mesh, covered: Mesh) -> Self {
+        // Most sections have no water, and need no copy to be taken apart.
+        let (opaque, water) = if mesh.vertices.iter().any(|v| drawn_with_water(v.mode)) {
+            mesh.split_water()
+        } else {
+            (mesh, Mesh::default())
+        };
+        let from = opaque.vertices.len();
+        let all = (!covered.indices.is_empty()).then(|| {
+            let mut all = opaque.clone();
+            all.vertices.extend(covered.vertices);
+            all.indices
+                .extend(covered.indices.iter().map(|index| from as u32 + index));
+            all
+        });
+        let all = all.as_ref().unwrap_or(&opaque);
+        let bounds = crate::render_scene::Bounds::of(all);
         let sky_baked = opaque.vertices.iter().any(|v| v.shade >= 0.);
         let portal = water.vertices.iter().any(|v| v.mode == 19.);
         Self {
             portal,
-            packed: PackedChunk::new(&opaque),
+            packed: PackedChunk::new(all, from),
             opaque,
             water: crate::render_scene::WaterSource::new(water),
             bounds,
@@ -632,10 +650,14 @@ struct ColumnClimate(
     [Option<(f64, f64)>; 256],
     /// The colours of the lights near the blocks being meshed, when there are any.
     Option<Arc<LightColors>>,
+    /// Whether what is against leaves is hidden by them (`whole_leaves`), and those faces:
+    /// they are apart, for they are seen from inside the leaves alone.
+    bool,
+    Mesh,
 );
 impl Default for ColumnClimate {
     fn default() -> Self {
-        Self([None; 256], None)
+        Self([None; 256], None, false, Mesh::default())
     }
 }
 impl ColumnClimate {
@@ -908,6 +930,77 @@ pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u16, [f32; 3], f32) {
     }
 }
 
+/// Every tile the solid blocks are drawn with, a bit each.
+fn solid_tiles() -> [u64; 8] {
+    let mut tiles = [0; 8];
+    for id in (0..=255).filter(|&id| block::material::is_opaque_cube(id)) {
+        for (state, face) in (0..16).flat_map(|state| FACES.iter().map(move |face| (state, face))) {
+            let tile = usize::from(material(id, state, face).0);
+            if tile < ATLAS_TILES as usize {
+                tiles[tile / 64] |= 1 << (tile % 64);
+            }
+        }
+    }
+    tiles
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests, which share the tiles set: whether Fast leaves are whole.
+    static WHOLE_LEAVES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether leaves are whole: drawn with Fast's tiles, and those without a hole, so that what
+/// is against them cannot be seen through them. A texture pack's may have holes, and a mod may
+/// draw leaves its own way.
+fn whole_leaves(
+    terrain: &Terrain,
+    (cx, cz): ChunkPos,
+    models: Option<&BlockModels>,
+    looks: Option<&looks::Looks>,
+) -> bool {
+    #[cfg(test)]
+    if let Some(whole) = WHOLE_LEAVES.get() {
+        return whole && !terrain.lighting.fancy;
+    }
+    // Without merging a shader pack draws the terrain, and may move the leaves in the wind.
+    !terrain.lighting.fancy
+        && terrain.lighting.greedy
+        // Nor where a mod gave blocks of its own a look, each in its place.
+        && [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)].iter().all(|(dx, dz)| {
+            let chunk = terrain.chunks.get(&(cx + dx, cz + dz));
+            chunk.is_none_or(|chunk| chunk.looks.is_empty())
+        })
+        // Leaves have no face against a solid block, so those have to be solid indeed.
+        && (0..=255).all(|id| {
+            let changed = models.is_some_and(|models| models.get(id).is_some())
+                || looks.is_some_and(|looks| looks.shape(id).is_some());
+            !changed || id != block::LEAVES && !block::material::is_opaque_cube(id)
+        })
+        && {
+            static SOLID: crate::content::Table<[u64; 8]> = crate::content::Table::new();
+            let solid = SOLID.get(solid_tiles);
+            (solid.iter().zip(&OPAQUE_TILES))
+                .all(|(tiles, opaque)| tiles & !opaque.load(Ordering::Relaxed) == 0)
+        }
+        && [0, 1].into_iter().all(|state| {
+            let tile = usize::from(material(block::LEAVES, state, &FACES[0]).0 + 1);
+            OPAQUE_TILES[tile / 64].load(Ordering::Relaxed) >> (tile % 64) & 1 != 0
+        })
+}
+
+#[cfg(test)]
+pub(crate) fn leaves_are_whole(terrain: &Terrain, key: ChunkPos) -> bool {
+    whole_leaves(terrain, key, None, None)
+}
+#[cfg(test)]
+pub(crate) fn tiles_that_open_leaves(opaque: &[u64; 8]) -> Vec<usize> {
+    let solid = solid_tiles();
+    (0..512)
+        .filter(|tile| (solid[tile / 64] & !opaque[tile / 64]) >> (tile % 64) & 1 != 0)
+        .collect()
+}
+
 /// The tile, tint and mode of one face of a cube, or `None` when Fast leaves
 /// hide it against more leaves.
 fn face_material(
@@ -977,7 +1070,7 @@ impl Mesh {
         let mut water = Mesh::default();
         let mut remap = vec![u32::MAX; self.vertices.len()];
         for triangle in self.indices.as_chunks::<3>().0 {
-            let dst = if matches!(self.vertices[triangle[0] as usize].mode, 11. | 19. | 40.) {
+            let dst = if drawn_with_water(self.vertices[triangle[0] as usize].mode) {
                 &mut water
             } else {
                 &mut opaque
@@ -1092,6 +1185,7 @@ impl Mesh {
         let greedy = terrain.lighting.greedy && climate.1.is_none();
         let models = block_models();
         let modelled = |id: u8| models.as_deref().and_then(|models| models.get(id));
+        climate.2 = whole_leaves(terrain, (cx, cz), models.as_deref(), looks.as_deref());
         let mut rects = Vec::new();
         if greedy {
             assert!(
@@ -1277,7 +1371,7 @@ impl Mesh {
                 }
             }
         }
-        greedy::emit_rects(mesh, terrain, (cx, cz), &rects);
+        greedy::emit_rects(mesh, &mut climate.3, terrain, (cx, cz), &rects);
         stats
     }
 
@@ -1539,6 +1633,11 @@ impl Mesh {
             else {
                 continue;
             };
+            let covered = boundary
+                && climate.2
+                && id != block::LEAVES
+                && !drawn_with_water(mode)
+                && terrain.block(pos + face.normal) == block::LEAVES;
             let tile = tile_override.unwrap_or(tile);
             let base = self.vertices.len() as u32;
             let light = terrain.face_light_corners(pos, id, face.normal, &face.corners, !boundary);
@@ -1593,6 +1692,13 @@ impl Mesh {
             }
             self.indices
                 .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            if covered {
+                let vertices = self.vertices.split_off(base as usize);
+                self.indices.truncate(self.indices.len() - 6);
+                let base = climate.3.vertices.len() as u32;
+                climate.3.vertices.extend(vertices);
+                (climate.3.indices).extend([0, 1, 2, 0, 2, 3].map(|corner| base + corner));
+            }
         }
     }
 

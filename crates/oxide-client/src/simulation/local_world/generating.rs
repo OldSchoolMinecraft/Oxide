@@ -28,16 +28,16 @@ impl Generating {
     pub(super) fn new() -> Self {
         let (jobs, inbox) = channel::<Job>();
         let (outbox, made) = channel();
-        // Leave room for rendering, meshing and save I/O. Only the dequeue is
-        // serialized. If no worker starts, sends fail and we generate locally.
+        // Only the dequeue is serialized. If no worker starts, sends fail and we generate
+        // locally.
         let inbox = Arc::new(Mutex::new(inbox));
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        for i in 0..(cores / 3).clamp(1, 4) {
+        for i in 0..crate::threads::crew() {
             let inbox = inbox.clone();
             let outbox = outbox.clone();
             let _ = std::thread::Builder::new()
                 .name(format!("chunk-generation-{i}"))
                 .spawn(move || {
+                    crate::threads::step_back();
                     loop {
                         let Ok((generator, key)) = inbox.lock().unwrap().recv() else {
                             break;
@@ -118,6 +118,16 @@ impl Generating {
     pub(super) fn take(&mut self, generator: &Arc<Generator>, key: ChunkKey) -> Option<Arc<Chunk>> {
         let (g, chunk) = self.ready.remove(&key)?;
         Arc::ptr_eq(&g, generator).then_some(chunk)
+    }
+
+    /// Has a chunk `take` gave kept again.
+    pub(super) fn put_back(
+        &mut self,
+        generator: &Arc<Generator>,
+        key: ChunkKey,
+        chunk: Arc<Chunk>,
+    ) {
+        self.ready.insert(key, (generator.clone(), chunk));
     }
 
     /// Forgets made chunks `keep` doesn't want.

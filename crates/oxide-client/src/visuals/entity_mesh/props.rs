@@ -264,6 +264,63 @@ pub(crate) fn rest_faces(
     }
 }
 
+/// How one bone of a model is held for a frame, in place of how it rests.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PartPose {
+    /// Its turn, as ModelRenderer's rotateAngleX, Y and Z; the one it rests with if left out.
+    pub rotation: Option<[f32; 3]>,
+    /// Where its pivot is (rotationPointX, Y and Z); its own if left out. Its cubes go with it.
+    pub pivot: Option<[f32; 3]>,
+    /// How large it is about its pivot, each way.
+    pub scale: [f32; 3],
+    pub hidden: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for PartPose {
+    fn default() -> Self {
+        Self {
+            rotation: None,
+            pivot: None,
+            scale: [1.; 3],
+            hidden: false,
+        }
+    }
+}
+
+/// A model held as `pose` says, bone by bone: `rest_faces` for a model that moves. A hidden
+/// bone hides those that hang from it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn posed_faces(
+    model: &crate::emote::model::Model,
+    pose: impl Fn(usize, &crate::emote::model::ModelBone) -> PartPose,
+    mut each: impl FnMut([(Vec3, [f32; 2]); 4], f32),
+) {
+    let frame = Mat4::from_scale(Vec3::new(-1., -1., 1.) / 16.) * at([0., -24., 0.]);
+    let mut placed: Vec<Option<Mat4>> = Vec::with_capacity(model.bones.len());
+    for (number, bone) in model.bones.iter().enumerate() {
+        let held = pose(number, bone);
+        let parent = match bone.parent {
+            Some(parent) => placed[parent],
+            None => Some(frame),
+        };
+        let Some(parent) = parent.filter(|_| !held.hidden) else {
+            placed.push(None);
+            continue;
+        };
+        let own = at(held.pivot.unwrap_or(bone.pivot))
+            * turn(held.rotation.unwrap_or(bone.rotation))
+            * Mat4::from_scale(Vec3::from(held.scale))
+            * at(-Vec3::from(bone.pivot));
+        let matrix = parent * own;
+        placed.push(Some(matrix));
+        for cube in &bone.cubes {
+            each_face(matrix, cube, model.uv_size, &mut each);
+        }
+    }
+}
+
 /// The faces of one cube, each its corners with their places on the texture, and its shade.
 fn each_face(
     transform: Mat4,

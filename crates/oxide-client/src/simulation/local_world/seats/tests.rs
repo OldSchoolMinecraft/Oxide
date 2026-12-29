@@ -83,7 +83,7 @@ impl Party {
         loop {
             self.world.stream(Duration::from_millis(20))?;
             self.world.light(Duration::from_millis(20));
-            if self.world.stream_wanted.is_empty() {
+            if self.world.streamed() {
                 return Ok(());
             }
             assert!(Instant::now() < deadline, "never streamed in");

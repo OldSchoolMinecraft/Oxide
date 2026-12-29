@@ -91,6 +91,8 @@ impl Party {
 
     fn turn(&mut self) {
         self.host.poll().unwrap();
+        // A guest is told of whole ticks alone.
+        assert!(!self.host.guests_mid_tick());
         self.host.advance_remote_emotes(Instant::now());
         self.host
             .entities
@@ -788,6 +790,131 @@ fn a_mod_gives_to_the_guest_who_asked() {
     assert!(!heard(&party.host, "You hold"));
     let slots = &party.host.inventory.slots;
     assert!(!slots.iter().flatten().any(|s| s.id == 264 || s.id == 266));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A mod's creature stands before the guests as it does before the host, and what they do to
+/// it, and the mod to them for it, is theirs.
+#[test]
+fn a_mods_creature_is_met_by_a_guest() {
+    use crate::{
+        content::Installing,
+        entities::Kind,
+        local_world::Live,
+        mod_host::ModHost,
+        mod_pack::tests::scratch,
+        modding::{mod_events::HostView, mod_live},
+        world_mobs::{Species, Target},
+    };
+    let root = scratch("host-creature");
+    write_mod(
+        &root.join("local"),
+        "moas",
+        r#","capabilities":["content","world.read","world.write","player.move","player.read"]"#,
+        r#"
+        oxide.entities.add("moa", { width = 1.5, height = 2, health = 30, gait = "drift", mind = "none", despawns = false })
+        oxide.events.on("attack", function(id)
+            oxide.player.set_max_health(30)
+            oxide.player.heal(4)
+            oxide.entities.set(id, { target = 0, shown = { [1] = 0.25, [8] = 7 } })
+        end)
+        oxide.events.on("entity_used", function(id)
+            oxide.player.mount(id)
+        end)
+        oxide.events.on("player_hurt", function(amount)
+            oxide.chat.print("Hurt by " .. amount)
+        end)
+        return {}
+        "#,
+    );
+    let mut mods = ModHost::new(root.clone(), None, Vec::new());
+    let content = mods.take_content();
+    let _installed = Installing::new(content.unwrap_or_else(|| panic!("{:#?}", mods.log(20))));
+    let mut party = Party::new("creature");
+    let ann = party.join("Ann");
+    party.stand(ann, 3., 0.);
+    let id = party.id(ann);
+    let feet = party.base.as_dvec3() + DVec3::new(3.5, 1., 2.5);
+    let moa = party.world(|w| {
+        let species = Species::from_name("moas:moa").unwrap();
+        let mob = crate::world_mobs::new_mob(species, feet, 5, w);
+        w.add_entity(mob).unwrap()
+    });
+    let seen = |p: &Party| {
+        (p.guests[ann].session.entities.tracked.get(&moa)).map(|e| (e.kind.clone(), e.shown.1))
+    };
+    party.until("the moa", |p| seen(p).is_some());
+    let as_host = party.world(|w| w.entities[&moa].shown());
+    assert!(matches!(
+        as_host,
+        Kind::Modded {
+            width: 384,
+            height: 512,
+            body: true,
+            ..
+        }
+    ));
+    assert_eq!(seen(&party), Some((as_host, [0.; 8])));
+
+    let mut answer = |party: &mut Party| {
+        mods.world_events(party.host.take_local_mod_events());
+        let view = HostView {
+            in_world: true,
+            singleplayer: true,
+            ..HostView::default()
+        };
+        party.host.with_local(|world, inventory| {
+            let mut live = Live::new(world, inventory);
+            let _lent = mod_live::lend(&mut live);
+            mods.advance(view, false, Vec::new(), &[], 0.05);
+        });
+    };
+    let does = |party: &mut Party, attack: bool| {
+        let command = Command::Entity { id: moa, attack };
+        party.guests[ann].session.interact(command).unwrap();
+    };
+    does(&mut party, true);
+    party.until("the hit and what the mod made of it", |p| {
+        answer(p);
+        p.guests[ann].session.health >= 24
+            && seen(p).is_some_and(|(_, shown)| (shown[0], shown[7]) == (0.25, 7.))
+    });
+    party.world(|w| {
+        assert_eq!(w.player.health, 20);
+        let moa = w.entities[&moa].living().unwrap();
+        assert!(moa.health < 30);
+        assert_eq!(moa.target, Some(Target::Player(id)));
+    });
+    does(&mut party, false);
+    party.until("the ride", |p| {
+        answer(p);
+        p.guests[ann].session.vehicle == Some(moa)
+    });
+    party.world(|w| {
+        assert_eq!(w.entities[&moa].rider, Some(Target::Player(id)));
+        assert_eq!(w.vehicle, None);
+        w.as_player(id, |w| w.attack(3));
+    });
+    party.until("the words", |p| {
+        answer(p);
+        let chat = &p.guests[ann].session.chat;
+        chat.iter().any(|(line, _)| line.contains("Hurt by 3"))
+    });
+    assert!(
+        !party
+            .host
+            .chat
+            .iter()
+            .any(|(line, _)| line.contains("Hurt"))
+    );
+    // Taken away, it leaves its rider standing.
+    party.host.with_local(|world, inventory| {
+        use mod_live::LiveWorld as _;
+        assert!(Live::new(world, inventory).remove_creature(moa));
+    });
+    party.until("the moa's end", |p| {
+        seen(p).is_none() && p.guests[ann].session.vehicle.is_none()
+    });
     let _ = std::fs::remove_dir_all(&root);
 }
 

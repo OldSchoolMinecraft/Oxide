@@ -1,3 +1,5 @@
 Menus, UI and controls
 
 - [x] Match the Options sensitivity slider to Beta 1.7.3 Java.
+
+- [x] Add trackpad-friendly emote paging, click-to-move organization, whole-page ordering with undo, and persistent per-emote key bindings while preserving mouse scrolling.

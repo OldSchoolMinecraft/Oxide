@@ -119,6 +119,7 @@ pub enum Setting {
     /// One of the Music & Sounds screen's sliders.
     Volume(Category),
     InvertMouse,
+    InvertFrontMouse,
     Sensitivity,
     Difficulty,
     Graphics,
@@ -288,7 +289,7 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 8] = [
+    pub const OXIDE: [Self; 9] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
@@ -297,6 +298,7 @@ impl Setting {
         Self::CreativeMenu,
         Self::DroppedItems,
         Self::ChatOxideMark,
+        Self::InvertFrontMouse,
     ];
     /// The Raytraced Audio screen's sliders, in its order; its switch is over them.
     pub const RAYTRACED: [Self; 4] = [
@@ -377,6 +379,15 @@ pub enum GraphicsBackend {
     #[value(name = "opengl", alias = "gl")]
     OpenGl,
 }
+
+/// The renderers newer hardware does best with, on this system.
+pub const MODERN_RENDERERS: &str = if cfg!(target_os = "windows") {
+    "DX12 or Vulkan"
+} else if cfg!(target_os = "macos") {
+    "Metal"
+} else {
+    "Vulkan"
+};
 
 impl GraphicsBackend {
     pub fn key(self) -> &'static str {
@@ -503,6 +514,9 @@ pub struct Settings {
     /// How loud each [`Category`] is, in percent, in their order ([`Self::volume`]).
     pub volumes: [u8; Category::ALL.len()],
     pub invert_mouse: bool,
+    /// Looking up and down is the other way round in the front camera view, which faces the
+    /// player: the mouse then moves what is seen as it does in the other views.
+    pub invert_front_mouse: bool,
     pub sensitivity: f32,
     pub difficulty: u8,
     pub fancy: bool,
@@ -524,6 +538,7 @@ pub struct Settings {
     pub chat_opacity: u8,
     pub chat_focused_height: u8,
     pub chat_unfocused_height: u8,
+    /// How wide chat may be, in GUI pixels; a narrower screen makes it narrower.
     pub chat_width: u16,
     pub smooth_zoom: bool,
     pub fullscreen: bool,
@@ -567,6 +582,8 @@ pub struct Settings {
     /// An Oxide player's chat lines start with the Oxide mark, as their head does in the tab
     /// list. Off by default; the tab list and nameplates have the mark whatever this says.
     pub chat_oxide_mark: bool,
+    /// Launching with OpenGL says what it can do to performance, until the player asks it not to.
+    pub opengl_warning: bool,
     /// The note that names the item under the pointer is release 1.6.4's, a dark box with a
     /// purple edge, on every screen that has one; off, it is Beta's on every one (`tooltip`).
     pub modern_tooltips: bool,
@@ -634,6 +651,8 @@ pub struct Settings {
     pub language: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
+    /// Clip id to physical key name; bindings follow emotes when pages move.
+    pub emote_keys: BTreeMap<String, String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
     pub emote_wheel_version: u8,
     pub bindings: Vec<KeyCode>,
@@ -768,6 +787,7 @@ impl Default for Settings {
             graphics_backend: GraphicsBackend::Auto,
             volumes: [100; Category::ALL.len()],
             invert_mouse: false,
+            invert_front_mouse: false,
             sensitivity: 0.5,
             difficulty: 2,
             fancy: true,
@@ -786,7 +806,7 @@ impl Default for Settings {
             chat_opacity: 100,
             chat_focused_height: 180,
             chat_unfocused_height: 90,
-            chat_width: 320,
+            chat_width: 480,
             smooth_zoom: true,
             fullscreen: false,
             vsync: false,
@@ -805,6 +825,7 @@ impl Default for Settings {
             disable_osm_cosmetics: false,
             classic_walk: false,
             chat_oxide_mark: false,
+            opengl_warning: true,
             modern_tooltips: false,
             classic_creative: false,
             dropped_items_3d: false,
@@ -849,11 +870,14 @@ impl Default for Settings {
             render_scale: 100,
             texture_pack: String::new(),
             emote_wheel: Vec::new(),
+            emote_keys: BTreeMap::new(),
             emote_wheel_version: 0,
             bindings: CONTROLS.iter().map(|c| c.1).collect(),
         }
     }
 }
+/// The widest chat can be set, in GUI pixels.
+const MAX_CHAT_WIDTH: u16 = 640;
 pub const FRAME_LIMITS: [u16; 9] = [0, 30, 60, 90, 120, 144, 165, 240, 360];
 struct GraphicsLevel {
     name: &'static str,
@@ -964,7 +988,9 @@ impl Settings {
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
             Setting::ChatFocusedHeight => Some(f32::from(self.chat_focused_height - 20) / 160.),
             Setting::ChatUnfocusedHeight => Some(f32::from(self.chat_unfocused_height - 20) / 160.),
-            Setting::ChatWidth => Some(f32::from(self.chat_width - 20) / 300.),
+            Setting::ChatWidth => {
+                Some(f32::from(self.chat_width - 20) / f32::from(MAX_CHAT_WIDTH - 20))
+            }
             Setting::CloudHeight => Some(f32::from(self.cloud_height.saturating_sub(108)) / 148.),
             Setting::Fov => Some(f32::from(self.fov.saturating_sub(30)) / 80.),
             Setting::HandFov => Some(f32::from(self.hand_fov.saturating_sub(30)) / 80.),
@@ -1006,7 +1032,9 @@ impl Settings {
             Setting::ChatUnfocusedHeight => {
                 self.chat_unfocused_height = 20 + (value * 160.).round() as u8
             }
-            Setting::ChatWidth => self.chat_width = 20 + (value * 300.).round() as u16,
+            Setting::ChatWidth => {
+                self.chat_width = 20 + (value * f32::from(MAX_CHAT_WIDTH - 20)).round() as u16
+            }
             Setting::CloudHeight => self.cloud_height = 108 + (value * 148.).round() as u16,
             Setting::Fov => self.fov = 30 + (value * 80.).round() as u16,
             Setting::HandFov => self.hand_fov = 30 + (value * 80.).round() as u16,
@@ -1152,6 +1180,16 @@ impl Settings {
         let base = self.sensitivity * 0.6 + 0.2;
         f64::from(base * base * base * 8.)
     }
+    /// Which way the mouse's up and down turn the player: 1, or -1 inverted. The front view's
+    /// own setting turns round whatever Invert Mouse makes of the other views.
+    pub fn look_direction(&self, view: crate::camera::Perspective) -> f64 {
+        let front = view == crate::camera::Perspective::Front;
+        if self.invert_mouse != (front && self.invert_front_mouse) {
+            -1.
+        } else {
+            1.
+        }
+    }
     pub fn label(&self, setting: Setting) -> String {
         use Setting::*;
         let on = |v| if v { "ON" } else { "OFF" };
@@ -1228,6 +1266,9 @@ impl Settings {
                 value => format!("{}: {value}%", category.label()),
             },
             InvertMouse => format!("Invert mouse: {}", on(self.invert_mouse)),
+            InvertFrontMouse => {
+                format!("Invert Front View: {}", on(self.invert_front_mouse))
+            }
             Sensitivity => match self.sensitivity {
                 0. => "Sensitivity: *yawn*".into(),
                 1. => "Sensitivity: HYPERSPEED!!!".into(),
@@ -1472,6 +1513,7 @@ impl Settings {
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
+            InvertFrontMouse => self.invert_front_mouse = !self.invert_front_mouse,
             Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
@@ -1598,6 +1640,42 @@ impl Settings {
             }
         }
     }
+    /// Existing controls always win, including controls rebound after an emote was assigned.
+    pub fn emote_key_conflict(&self, key: KeyCode) -> Option<String> {
+        if matches!(
+            key,
+            KeyCode::Escape
+                | KeyCode::Enter
+                | KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        ) {
+            return Some("Reserved key".into());
+        }
+        self.bindings
+            .iter()
+            .position(|k| *k == key)
+            .map(|i| format!("Used by {}", CONTROLS[i].0))
+    }
+
+    pub fn emote_for_key(&self, key: KeyCode) -> Option<&str> {
+        if self.emote_key_conflict(key).is_some() {
+            return None;
+        }
+        let name = format!("{key:?}");
+        self.emote_keys
+            .iter()
+            .find(|(_, k)| **k == name)
+            .map(|(id, _)| id.as_str())
+    }
+
     pub fn bind(&mut self, index: usize, key: KeyCode) {
         if index >= self.bindings.len() {
             return;
@@ -1706,8 +1784,13 @@ impl Settings {
         s.chat_focused_height = s.chat_focused_height.max(20);
         number!(chat_unfocused_height, 180);
         s.chat_unfocused_height = s.chat_unfocused_height.max(20);
-        number!(chat_width, 320);
+        let chat_width = s.chat_width;
+        number!(chat_width, MAX_CHAT_WIDTH);
         s.chat_width = s.chat_width.max(20);
+        // 320 was the default and the widest there was: kept from then, it is the default.
+        if s.chat_width == 320 && !values.contains_key("wide_chat") {
+            s.chat_width = chat_width;
+        }
         boolean!(smooth_zoom, "smooth_zoom");
         number!(particles, 2);
         number!(chunk_uploads, 8);
@@ -1779,6 +1862,7 @@ impl Settings {
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(classic_walk, "classic_walk");
         boolean!(chat_oxide_mark, "chat_oxide_mark");
+        boolean!(opengl_warning, "opengl_warning");
         boolean!(modern_tooltips, "modern_tooltips");
         boolean!(classic_creative, "classic_creative");
         boolean!(dropped_items_3d, "dropped_items_3d");
@@ -1842,6 +1926,7 @@ impl Settings {
         }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
+        boolean!(invert_front_mouse, "invert_front_mouse");
         boolean!(fancy, "fancy");
         boolean!(smooth_lighting, "ao");
         boolean!(anaglyph, "anaglyph");
@@ -1863,6 +1948,11 @@ impl Settings {
         }
         if let Some(v) = values.get("emote_wheel") {
             s.emote_wheel = serde_json::from_str(v).unwrap_or_default();
+        }
+        if let Some(v) = values.get("emote_keys") {
+            s.emote_keys = serde_json::from_str(v).unwrap_or_default();
+            s.emote_keys
+                .retain(|id, key| !id.is_empty() && parse_key(key).is_some());
         }
         if let Some(v) = values.get("emote_wheel_version") {
             s.emote_wheel_version = v.parse().unwrap_or(0);
@@ -2017,12 +2107,14 @@ impl Settings {
         values.remove("sensitivity");
         values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
+        values.insert("wide_chat".into(), "true".into());
         for category in Category::ALL {
             values.insert(category.key().into(), self.volume(category).to_string());
         }
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(
             invert_mouse,
+            invert_front_mouse,
             difficulty,
             fancy,
             render_distance,
@@ -2067,6 +2159,7 @@ impl Settings {
             disable_osm_cosmetics,
             classic_walk,
             chat_oxide_mark,
+            opengl_warning,
             modern_tooltips,
             classic_creative,
             dropped_items_3d,
@@ -2149,6 +2242,10 @@ impl Settings {
         values.insert(
             "emote_wheel".into(),
             serde_json::to_string(&self.emote_wheel)?,
+        );
+        values.insert(
+            "emote_keys".into(),
+            serde_json::to_string(&self.emote_keys)?,
         );
         values.insert(
             "emote_wheel_version".into(),

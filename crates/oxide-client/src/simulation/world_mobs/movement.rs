@@ -104,6 +104,18 @@ impl Entity {
         walked
     }
 
+    /// The legs' swing after a move, as moveEntityWithHeading ends.
+    pub(super) fn swing_limbs(&mut self) {
+        let dx = self.position.x - self.previous.x;
+        let dz = self.position.z - self.previous.z;
+        let amount = ((dx * dx + dz * dz).sqrt() as f32 * 4.).min(1.);
+        let l = self.living_mut();
+        l.previous_limb_amount = l.limb_amount;
+        l.previous_limb_phase = l.limb_phase;
+        l.limb_amount += (amount - l.limb_amount) * 0.4;
+        l.limb_phase += l.limb_amount;
+    }
+
     fn on_ladder(&self, terrain: &Terrain) -> bool {
         // EntitySpider.isOnLadder: any wall it walks into.
         let l = self.living().expect("a mob");
@@ -148,12 +160,17 @@ impl Entity {
         boxes.extend(world.vehicles(original.expand(delta)));
         let (mut bb, mut moved) = crate::player::clip(original, delta, &boxes);
         let stepping = self.motion.grounded || wanted.y != moved.y && wanted.y < 0.;
+        // Entity.stepHeight: half a block, or what a mod's kind of creature says.
+        let step_height = self
+            .living()
+            .and_then(|l| l.species.modded())
+            .map_or(0.5, |kind| f64::from(kind.step));
         if stepping && y_size < 0.05 && (wanted.x != moved.x || wanted.z != moved.z) {
-            let up = DVec3::new(wanted.x, 0.5, wanted.z);
+            let up = DVec3::new(wanted.x, step_height, wanted.z);
             let mut boxes = colliders(terrain, original.expand(up));
             boxes.extend(world.vehicles(original.expand(up)));
             let (raised, step) = crate::player::clip(original, up, &boxes);
-            let mut down = -0.5;
+            let mut down = -step_height;
             for b in &boxes {
                 down = b.calc_y_delta(raised, down);
             }
@@ -285,10 +302,10 @@ impl Entity {
     /// hurts, with the landing sound. Chickens flutter, rider and all.
     pub(crate) fn fall(&mut self, distance: f32, world: &mut impl Surroundings) {
         // EntityChicken and EntityFlying.fall.
-        if matches!(
-            self.living().expect("a mob").species,
-            Species::Chicken | Species::Ghast
-        ) {
+        let species = self.living().expect("a mob").species;
+        if matches!(species, Species::Chicken | Species::Ghast)
+            || species.modded().is_some_and(|kind| !kind.fall_damage)
+        {
             return;
         }
         if let Some(rider) = self.rider {

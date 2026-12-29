@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::{
     block,
     chunk::{CHUNK_HEIGHT, Chunk},
+    chunk_map::ChunkMap,
 };
 use glam::{IVec3, Vec3};
 
@@ -159,7 +160,7 @@ pub struct Terrain {
     pub sign_revisions: BTreeMap<ChunkPos, u64>,
     pub(crate) sign_revision: u64,
     pub lighting: crate::lighting::Lighting,
-    pub chunks: BTreeMap<(i32, i32), Arc<Chunk>>,
+    pub chunks: ChunkMap,
     pub target: Vec3,
     pub width: f32,
 }
@@ -173,14 +174,14 @@ impl Terrain {
             sign_revisions: BTreeMap::new(),
             sign_revision: 0,
             lighting: crate::lighting::Lighting::default(),
-            chunks: BTreeMap::new(),
+            chunks: ChunkMap::new(),
             target: Vec3::ZERO,
             width: 16.,
         }
     }
 
     pub fn generate(seed: i64, center: (i32, i32), radius: i32) -> Self {
-        let mut chunks = BTreeMap::new();
+        let mut chunks = ChunkMap::new();
         for cz in center.1 - radius..=center.1 + radius {
             for cx in center.0 - radius..=center.0 + radius {
                 let mut chunk = Chunk::new();
@@ -480,8 +481,7 @@ impl Terrain {
                         self.chunks.len() < 2048 || self.chunks.contains_key(&(cx, cz)),
                         "Server exceeds the viewer's 2048 loaded-chunk limit"
                     );
-                    let chunk =
-                        Arc::make_mut(self.chunks.entry((cx, cz)).or_insert_with(Chunk::new));
+                    let chunk = Arc::make_mut(self.chunks.get_or_insert_with((cx, cz), Chunk::new));
                     for x in x0..x1 {
                         for z in z0..z1 {
                             let column = ((x - x0) * (z1 - z0) + z - z0) as usize;
@@ -531,7 +531,7 @@ impl Terrain {
                 self.chunks.len() < 2048 || self.chunks.contains_key(&key),
                 "Server exceeds the viewer's 2048 loaded-chunk limit"
             );
-            let chunk = Arc::make_mut(self.chunks.entry(key).or_insert_with(Chunk::new));
+            let chunk = Arc::make_mut(self.chunks.get_or_insert_with(key, Chunk::new));
             chunk.block.copy_from_slice(&region.data[..volume]);
             chunk.rebuild_special_blocks();
             chunk
@@ -557,7 +557,7 @@ impl Terrain {
                     self.chunks.len() < 2048 || self.chunks.contains_key(&key),
                     "Server exceeds the viewer's 2048 loaded-chunk limit"
                 );
-                let chunk = Arc::make_mut(self.chunks.entry(key).or_insert_with(Chunk::new));
+                let chunk = Arc::make_mut(self.chunks.get_or_insert_with(key, Chunk::new));
                 for y in 0..region.size.y {
                     let index = ((x * region.size.z + z) * region.size.y + y) as usize;
                     let pos = column + IVec3::new(0, y, 0);

@@ -1,45 +1,74 @@
 //! The last word of a process that runs out of memory. When an allocation fails, Rust's
 //! handler prints its size and aborts: no panic and no backtrace, whatever `RUST_BACKTRACE`
 //! says, so a player's log tells how much was asked for and nothing of where. This
-//! allocator hands every request to the system's, and when one fails it first writes to
+//! allocator hands every request to the one beneath it, and when one fails it first writes to
 //! the log what asked for it: the thread, and the stack. On Windows each frame is also
 //! given as a place in the executable, which the build's `.pdb` names even where the
 //! player has none: `llvm-symbolizer --obj=oxide-client.exe 0x140000000+<offset>`.
 
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
+    alloc::{GlobalAlloc, Layout},
     cell::Cell,
     fmt::Write as _,
 };
 
-/// The system's allocator, telling of a request it cannot meet.
+/// mimalloc, for the system's allocators take a lock to free what another thread made. The
+/// threads that load the world run behind the game's, and one that lost its core in there
+/// kept the game waiting for milliseconds.
+#[cfg(not(target_arch = "wasm32"))]
+static BENEATH: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[cfg(target_arch = "wasm32")]
+static BENEATH: std::alloc::System = std::alloc::System;
+
+/// How many times this thread has asked for memory, for the tests of what must not.
+#[cfg(test)]
+pub fn asked() -> u64 {
+    ASKED.with(Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASKED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts a request, in the tests alone.
+#[inline(always)]
+fn count() {
+    #[cfg(test)]
+    let _ = ASKED.try_with(|asked| asked.set(asked.get() + 1));
+}
+
+/// The allocator beneath, telling of a request it cannot meet.
 pub struct Reporting;
 
-// Forwards to the system allocator; only a null it gives back is looked at.
+// Forwards to the allocator beneath; only a null it gives back is looked at.
 unsafe impl GlobalAlloc for Reporting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let at = unsafe { System.alloc(layout) };
+        count();
+        let at = unsafe { BENEATH.alloc(layout) };
         if at.is_null() {
             failed(layout.size());
         }
         at
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let at = unsafe { System.alloc_zeroed(layout) };
+        count();
+        let at = unsafe { BENEATH.alloc_zeroed(layout) };
         if at.is_null() {
             failed(layout.size());
         }
         at
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let at = unsafe { System.realloc(ptr, layout, size) };
+        count();
+        let at = unsafe { BENEATH.realloc(ptr, layout, size) };
         if at.is_null() {
             failed(size);
         }
         at
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
+        unsafe { BENEATH.dealloc(ptr, layout) }
     }
 }
 
@@ -129,7 +158,7 @@ mod windows {
 mod tests {
     use std::alloc::{GlobalAlloc, Layout};
 
-    /// A request the system cannot meet comes back null, as it would without the report,
+    /// A request that cannot be met comes back null, as it would without the report,
     /// and the report says how much and where.
     #[test]
     fn a_request_that_fails_is_reported_and_still_fails() {

@@ -408,30 +408,27 @@ impl VoiceChat {
             self.capture_failed = None;
             return;
         }
-        if let Some(capture) = &self.capture
-            && let Some(error) = capture.failure()
-        {
-            eprintln!("Voice chat: {error}");
-            self.capture = None;
-            self.capture_failed = Some((now, error));
+        if let Some(capture) = &mut self.capture {
+            // Compare settings, not the device the OS substituted for a missing mic.
+            if capture.requested_device != device {
+                self.capture = None;
+            } else if let Some(error) = capture.failure(now) {
+                eprintln!("Voice chat: {error}");
+                self.capture = None;
+                self.capture_failed = Some((now, error));
+            } else {
+                return;
+            }
         }
-        // A different device was chosen: the open one goes.
         if self
-            .capture
+            .capture_failed
             .as_ref()
-            .is_some_and(|capture| !device.is_empty() && capture.device != device)
-        {
-            self.capture = None;
-            self.capture_failed = None;
-        }
-        if self.capture.is_some()
-            || self
-                .capture_failed
-                .as_ref()
-                .is_some_and(|(when, _)| now.duration_since(*when) < RETRY)
+            .is_some_and(|(when, _)| now.duration_since(*when) < RETRY)
         {
             return;
         }
+        // A previous worker may still be closing. Give each microphone its own meter and keys.
+        self.controls = Arc::default();
         match capture::Capture::start(device, self.controls.clone(), self.outlets.clone()) {
             Ok(capture) => {
                 self.capture = Some(capture);

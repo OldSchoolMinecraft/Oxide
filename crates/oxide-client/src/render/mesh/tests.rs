@@ -98,8 +98,7 @@ fn water_uvs_match_java() {
         for &[id, meta, x, y, z] in &blocks {
             let chunk = terrain
                 .chunks
-                .entry((x.div_euclid(16), z.div_euclid(16)))
-                .or_insert_with(Chunk::new);
+                .get_or_insert_with((x.div_euclid(16), z.div_euclid(16)), Chunk::new);
             Arc::make_mut(chunk).set_block(IVec3::new(x, y, z), id as u8, meta as u8);
         }
         let [_, _, x, y, z] = blocks[0];
@@ -252,8 +251,7 @@ fn packed_vertices_round_trip() {
         let key = (pos.x.div_euclid(16), pos.z.div_euclid(16));
         terrain
             .chunks
-            .entry(key)
-            .or_insert_with(crate::chunk::Chunk::new);
+            .get_or_insert_with(key, crate::chunk::Chunk::new);
     }
     for &(pos, id, meta) in &blocks {
         let key = (pos.x.div_euclid(16), pos.z.div_euclid(16));
@@ -267,7 +265,13 @@ fn packed_vertices_round_trip() {
         assert_eq!(packed.indices.len(), mesh.indices.len());
         let origin = glam::Vec3::from_slice(&packed.origin[..3]);
         assert_eq!(origin, origin.floor());
-        for (v, p) in mesh.vertices.iter().zip(&packed.vertices) {
+        // The triangles are in another order, and the vertices follow it.
+        let (order, ..) = order::ordered(mesh, usize::MAX, &[0; 8]);
+        let ChunkIndices::U16(indices) = &packed.indices else {
+            panic!("a small mesh");
+        };
+        for (&from, &to) in order.iter().zip(indices) {
+            let (v, p) = (&mesh.vertices[from as usize], &packed.vertices[usize::from(to)]);
             // The shader subtracts the camera before adding the parts, so
             // only rounding-level agreement is meaningful here.
             let position =
@@ -333,7 +337,7 @@ fn fixture(blocks: &[(IVec3, u8)]) -> Terrain {
         Arc::make_mut(chunk).set_block(pos, id, 0);
     }
     let mut terrain = Terrain::empty();
-    terrain.chunks = chunks;
+    terrain.chunks = chunks.into_iter().collect();
     terrain
 }
 
@@ -948,7 +952,7 @@ fn torch_light() -> LightColors {
 
 /// The stone at `pos` as its faces are with these lights about: each face's four corners.
 fn lit_faces(terrain: &Terrain, pos: IVec3, colors: Option<LightColors>) -> Vec<Vertex> {
-    let mut climate = ColumnClimate([None; 256], colors.map(Arc::new));
+    let mut climate = ColumnClimate([None; 256], colors.map(Arc::new), false, Mesh::default());
     let mut mesh = Mesh::default();
     mesh.block_box(
         terrain,
@@ -1136,13 +1140,13 @@ fn drawn(terrain: &Terrain, key: ChunkPos) -> Vec<u8> {
         let bounds = [prepared.bounds, prepared.water.bounds].map(|b| b.map(|b| (b.min, b.max)));
         bytes.extend(
             format!(
-                "{} {:?} {:?} {} {bounds:?} {:?} {}",
+                "{} {:?} {:?} {} {bounds:?} {:?} {:?}",
                 section.section,
                 section.visibility,
                 section.greedy,
                 prepared.sky_baked,
                 prepared.packed.origin,
-                prepared.packed.cutout_start,
+                prepared.packed.faces,
             )
             .bytes(),
         );
@@ -1255,7 +1259,7 @@ fn unseen_scene(liquids: u8, leaves: u8) -> (Terrain, Vec<ChunkPos>) {
     }
     let columns = cells.keys().copied().collect();
     let mut terrain = Terrain::empty();
-    terrain.chunks = cells;
+    terrain.chunks = cells.into_iter().collect();
     (terrain, columns)
 }
 
@@ -1539,7 +1543,7 @@ fn a_tile_below_betas_rows_survives_packing() {
             indices: vec![0, 1, 2],
             ..Mesh::default()
         };
-        let chunk = PackedChunk::with_opaque_tiles(&mesh, &[0; 8]);
+        let chunk = PackedChunk::with_opaque_tiles(&mesh, usize::MAX, &[0; 8]);
         for packed in &chunk.vertices {
             let code = (-packed.shade) as u32 - 1;
             assert_eq!(code & 3, 2);

@@ -14,6 +14,7 @@ mod render;
 mod save;
 mod settings;
 mod simulation;
+mod threads;
 mod ui;
 mod visuals;
 #[cfg(target_arch = "wasm32")]
@@ -98,10 +99,41 @@ struct Options {
     /// Fly the benchmark's route, streaming the world, instead of turning above spawn.
     #[arg(long, requires = "benchmark")]
     benchmark_flight: bool,
+    /// Turn the flown route back at the end of each pass, over land that was let go.
+    #[arg(long, requires = "benchmark_flight")]
+    benchmark_return: bool,
+    /// End the benchmark once the world has loaded: how long that took, and what it cost.
+    #[arg(long, requires = "benchmark")]
+    benchmark_load: bool,
+    /// Run the benchmark in a copy of the world kept in this folder, or keep the run's there
+    /// if there is none yet.
+    #[arg(long, value_name = "FOLDER", requires = "benchmark")]
+    benchmark_world: Option<PathBuf>,
+    /// Hold the benchmark to this many frames a second.
+    #[arg(long, value_name = "FPS", requires = "benchmark")]
+    benchmark_fps: Option<u16>,
     /// Build a night scene of torches, lava and lamps in the benchmark's world. With
     /// `--mod-dev` the benchmark runs with that mod.
     #[arg(long, requires = "benchmark")]
     benchmark_lights: bool,
+    /// Grow a dense forest about the spawn in the benchmark's world.
+    #[arg(long, requires = "benchmark")]
+    benchmark_forest: bool,
+    /// The benchmark's forest is bare trunks, and there is no leaf in the world: what its
+    /// leaves cost is the difference.
+    #[arg(long, requires = "benchmark_forest")]
+    benchmark_forest_bare: bool,
+    /// Run the benchmark with Fast graphics in place of Fancy.
+    #[arg(long, requires = "benchmark")]
+    benchmark_fast: bool,
+    /// Build this many BuildCraft engines, at work, in the benchmark's world. Needs
+    /// `--mod-dev mods/buildcraft`.
+    #[arg(long, value_name = "COUNT", requires_all = ["benchmark", "mod_dev"],
+        value_parser = clap::value_parser!(u32).range(0..=benchmark::engines::MOST as i64))]
+    benchmark_engines: Option<u32>,
+    /// The benchmark's engines stand idle: no power and nothing to give theirs to.
+    #[arg(long, requires = "benchmark_engines")]
+    benchmark_engines_idle: bool,
     /// Save a picture of a frame beside the benchmark's record, as a PNG of the same name.
     #[arg(long, requires = "benchmark")]
     benchmark_shot: bool,
@@ -220,12 +252,22 @@ fn main() -> Result<()> {
                 view: options.benchmark_view,
                 flight: options.benchmark_flight,
                 lights: options.benchmark_lights,
+                engines: (options.benchmark_engines)
+                    .map(|count| (count, options.benchmark_engines_idle)),
+                forest: (options.benchmark_forest).then_some(!options.benchmark_forest_bare),
+                fast: options.benchmark_fast,
                 mods: options.mod_dev.is_some() && !options.no_mods,
                 shaders: options.benchmark_shaders.is_some(),
+                back: options.benchmark_return,
+                load: options.benchmark_load,
+                saved: false,
             })
             .with_shot(options.benchmark_shot)
             .with_shaders(options.benchmark_shaders.clone())
-        });
+            .in_world(options.benchmark_world.clone())
+        })
+        .transpose()
+        .context("Preparing the benchmark's world")?;
     #[cfg(not(debug_assertions))]
     anyhow::ensure!(
         options.benchmark_shaders.is_none(),
@@ -261,6 +303,10 @@ fn main() -> Result<()> {
         let mut fixed = benchmark::settings(options.graphics_backend);
         if let Some(chunks) = options.benchmark_view {
             fixed.set_view_chunks(chunks);
+        }
+        fixed.fancy = !options.benchmark_fast;
+        if let Some(fps) = options.benchmark_fps {
+            fixed.frame_limit = fps;
         }
         if let Some(chunks) = options.benchmark_full {
             fixed.set_full_chunks(chunks);

@@ -1,11 +1,14 @@
 //! The emote wheel: held open by its key, steered by the mouse, and played on release. Each
 //! slot shows its emote playing, and dragging one slot onto another rearranges the wheel.
+//! Manage stays open for click-to-move organization, whole-page ordering and shortcuts.
 
 use crate::{
     emote::{Library, Playing},
     hud::Builder,
     mesh::Mesh,
 };
+mod organizer;
+
 use glam::Vec2;
 use std::f32::consts::TAU;
 use web_time::Instant;
@@ -126,6 +129,18 @@ impl Layout {
         self.trim();
     }
 
+    /// Moves a whole page, retaining the order and empty slots within every page.
+    fn move_page(&mut self, from: usize, to: usize) {
+        let pages = self.pages();
+        if from >= pages || to >= pages || from == to {
+            return;
+        }
+        self.slots.resize(pages * SLOTS, None);
+        let page: Vec<_> = self.slots.drain(from * SLOTS..(from + 1) * SLOTS).collect();
+        self.slots.splice(to * SLOTS..to * SLOTS, page);
+        self.trim();
+    }
+
     fn pages(&self) -> usize {
         self.slots.len().div_ceil(SLOTS).max(1)
     }
@@ -150,6 +165,11 @@ pub struct Wheel {
     grabbed: Option<usize>,
     /// When the wheel opened: its previews play from then.
     opened: Option<Instant>,
+    organizer: Option<organizer::Organizer>,
+    scroll_lines: f32,
+    scroll_pixels: f64,
+    scroll_at: Option<Instant>,
+    scrolled_gesture: bool,
 }
 impl Wheel {
     pub fn open(&mut self, now: Instant) {
@@ -158,23 +178,40 @@ impl Wheel {
         self.grabbed = None;
         self.opened = Some(now);
         self.page = 0;
+        self.organizer = None;
+        self.scroll_lines = 0.;
+        self.scroll_pixels = 0.;
+        self.scroll_at = None;
+        self.scrolled_gesture = false;
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.grabbed = None;
+        self.organizer = None;
     }
 
     /// Mouse movement in window pixels, at this GUI scale.
     pub fn moved(&mut self, dx: f64, dy: f64, scale: f32) {
-        self.pointer = (self.pointer + Vec2::new(dx as f32, dy as f32) / scale.max(1.))
-            .clamp_length_max(REACH);
+        let point = self.pointer + Vec2::new(dx as f32, dy as f32) / scale.max(1.);
+        self.pointer = if self.organizing() {
+            point.clamp(Vec2::new(-152., -116.), Vec2::new(152., 116.))
+        } else {
+            point.clamp_length_max(REACH)
+        };
     }
 
     /// The pages there are to turn to. While an emote is held there is an empty one after the
     /// last, to start a new page with it.
     fn pages(&self, layout: &Layout) -> usize {
-        layout.pages() + usize::from(self.grabbed.is_some())
+        layout.pages()
+            + usize::from(
+                self.grabbed.is_some()
+                    || self
+                        .organizer
+                        .as_ref()
+                        .is_some_and(|o| o.selected.is_some()),
+            )
     }
 
     /// Turns the page: scrolling down goes on, up goes back, round from either end.
@@ -183,13 +220,59 @@ impl Wheel {
         self.page = (self.page(layout) as i32 - steps).rem_euclid(pages) as usize;
     }
 
+    /// Mouse notches retain their full count. Pixel input turns once per gesture, after a
+    /// deliberate distance; a pause starts a fresh gesture. It never leaks into the hotbar.
+    pub fn wheel_input(
+        &mut self,
+        delta: winit::event::MouseScrollDelta,
+        layout: &Layout,
+        now: Instant,
+    ) {
+        use winit::event::MouseScrollDelta;
+        if self.organizer.as_ref().is_some_and(|o| o.binding.is_some()) {
+            return;
+        }
+        match delta {
+            MouseScrollDelta::LineDelta(_, y) => {
+                self.scroll_lines += y;
+                let steps = self.scroll_lines.trunc() as i32;
+                self.scroll_lines -= steps as f32;
+                self.scroll(steps, layout);
+            }
+            MouseScrollDelta::PixelDelta(p) => {
+                let delta = if p.y.abs() >= p.x.abs() { p.y } else { p.x };
+                if !delta.is_finite() || delta == 0. {
+                    return;
+                }
+                if self
+                    .scroll_at
+                    .is_none_or(|at| now.duration_since(at).as_millis() > 250)
+                {
+                    self.scroll_pixels = 0.;
+                    self.scrolled_gesture = false;
+                }
+                self.scroll_at = Some(now);
+                if !self.scrolled_gesture {
+                    if self.scroll_pixels.signum() != delta.signum() {
+                        self.scroll_pixels = 0.;
+                    }
+                    self.scroll_pixels += delta;
+                    if self.scroll_pixels.abs() >= 40. {
+                        self.scroll(self.scroll_pixels.signum() as i32, layout);
+                        self.scrolled_gesture = true;
+                    }
+                }
+            }
+        }
+    }
+
     fn page(&self, layout: &Layout) -> usize {
         self.page.min(self.pages(layout) - 1)
     }
 
     /// The slot of the page the pointer is over, counted clockwise from the top.
     fn slot(&self) -> Option<usize> {
-        if self.pointer.length() < DEAD_ZONE {
+        if self.organizing() || self.control().is_some() || self.pointer.length() < DEAD_ZONE {
             return None;
         }
         let turn = self.pointer.x.atan2(-self.pointer.y) / TAU;
@@ -206,8 +289,39 @@ impl Wheel {
         layout.get(self.hovered(layout)?)
     }
 
+    fn control(&self) -> Option<i32> {
+        let [x, y] = self.pointer.to_array();
+        if (-10. ..=7.).contains(&y) {
+            if (-29. ..=-15.).contains(&x) {
+                return Some(-1);
+            }
+            if (15. ..=29.).contains(&x) {
+                return Some(1);
+            }
+        }
+        if (-25. ..=25.).contains(&x) && (15. ..=28.).contains(&y) {
+            return Some(0);
+        }
+        None
+    }
+
     /// The mouse button going down picks up the emote under the pointer.
     pub fn press(&mut self, layout: &Layout) {
+        match self.control() {
+            Some(-1) => {
+                self.scroll(1, layout);
+                return;
+            }
+            Some(1) => {
+                self.scroll(-1, layout);
+                return;
+            }
+            Some(_) => {
+                self.organize();
+                return;
+            }
+            None => {}
+        }
         self.grabbed = self
             .hovered(layout)
             .filter(|&slot| layout.get(slot).is_some());
@@ -324,9 +438,9 @@ impl Wheel {
         if library.clips.is_empty() {
             b.center("No emotes", center.x, center.y - 4., [0.75; 3]);
         } else {
-            b.center("Page", center.x, center.y - 14., [0.75; 3]);
+            b.center("Page", center.x, center.y - 23., [0.75; 3]);
             b.center(
-                &format!("{} of {pages}", page + 1),
+                &format!("{}/{}", page + 1, pages),
                 center.x,
                 center.y - 4.,
                 [1., 1., 0.63],
@@ -339,16 +453,26 @@ impl Wheel {
                 b.solid([left + mark as f32 * 6., center.y + 9., 4., 4.], color);
             }
         }
+        for (label, x, y, width, action) in [
+            ("<", -29., -10., 14., -1),
+            (">", 15., -10., 14., 1),
+            ("Manage", -25., 15., 50., 0),
+        ] {
+            let hot = self.control() == Some(action);
+            b.solid(
+                [center.x + x, center.y + y, width, 13.],
+                if hot { [0.4; 3] } else { [0.18; 3] },
+            );
+            b.center(label, center.x + x + width / 2., center.y + y + 3., [1.; 3]);
+        }
         let below = center.y + OUTER + 4.;
         if below + 9. <= h {
             let hint = if self.grabbed.is_some() {
-                "Scroll to turn the page, let go on a slot"
-            } else if pages > 1 && cfg!(debug_assertions) {
-                "Scroll: next page. Drag: move. Right click: edit"
+                "Scroll / arrows: page. Let go on a slot"
             } else if pages > 1 {
-                "Scroll: next page. Drag: move an emote"
+                "Scroll / arrows: page. Manage: slots & keys"
             } else {
-                "Drag an emote to move it"
+                "Drag to move. Manage: slots & keys"
             };
             b.center(hint, center.x, below, [0.63; 3]);
         }

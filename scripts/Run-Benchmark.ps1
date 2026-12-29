@@ -13,7 +13,12 @@ param(
     [int] $View,
     [switch] $Flight,
     [switch] $Lights,
-    [switch] $Shot
+    [switch] $Shot,
+    # A mod folder to run, and so many of BuildCraft's engines set out (from mods/buildcraft
+    # unless Mod names another), standing idle with EnginesIdle.
+    [string] $Mod,
+    [ValidateRange(-1, 324)][int] $Engines = -1,
+    [switch] $EnginesIdle
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,6 +42,12 @@ try {
         if ($Flight) { $clientArguments += '--benchmark-flight' }
         if ($Lights) { $clientArguments += '--benchmark-lights' }
         if ($Shot) { $clientArguments += '--benchmark-shot' }
+        if ($Engines -ge 0) {
+            if (-not $Mod) { $Mod = 'mods/buildcraft' }
+            $clientArguments += @('--benchmark-engines', $Engines.ToString())
+        }
+        if ($Mod) { $clientArguments += @('--mod-dev', $Mod) }
+        if ($EnginesIdle) { $clientArguments += '--benchmark-engines-idle' }
         Write-Host "Benchmark run $run of $Runs -> $record"
         & $client @clientArguments
         if ($LASTEXITCODE -eq 2) { $invalid++ }

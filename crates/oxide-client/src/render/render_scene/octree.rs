@@ -189,6 +189,12 @@ impl SectionOctree {
         }
     }
 
+    /// The bounds of a section's leaf.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bounds(&self, leaf: u32) -> Bounds {
+        self.nodes[leaf as usize].bounds
+    }
+
     /// Calls `visit` for every section in view with its leaf and its bounds. Leaves get exactly the test of
     /// [`section_visible`]; branches are skipped or trusted only with `MARGIN`.
     pub fn visit(&self, view: &View, mut visit: impl FnMut(SectionPos, u32, Bounds)) -> CullStats {

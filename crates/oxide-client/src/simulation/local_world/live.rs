@@ -19,9 +19,298 @@ impl<'a> Live<'a> {
             guest: None,
         }
     }
+
+    /// Runs `f` as the player the mods are told of; `None` once they have left.
+    fn acting<R>(&mut self, f: impl FnOnce(&mut LocalWorld) -> R) -> Option<R> {
+        self.world.as_player(self.guest.unwrap_or(HOST), f)
+    }
+}
+
+/// A creature as the mods read it.
+fn creature_of(id: i32, e: &Entity) -> Option<crate::modding::mod_live::Creature> {
+    let l = e.living()?;
+    let who = |target: Target| match target {
+        Target::Player(_) => 0,
+        Target::Entity(id) => id,
+    };
+    let (width, height) = {
+        let bounds = e.mob_bounds();
+        let size = bounds.max - bounds.min;
+        (size.x as f32, size.y as f32)
+    };
+    Some(crate::modding::mod_live::Creature {
+        id,
+        name: l.species.saved_name(),
+        modded: matches!(l.species, crate::world_mobs::Species::Mod(_)),
+        position: e.position.to_array(),
+        motion: e.motion.velocity.to_array(),
+        yaw: e.yaw,
+        pitch: e.pitch,
+        size: (width, height),
+        health: l.health,
+        hurt: l.hurt_time,
+        dying: l.death_time,
+        on_ground: e.motion.grounded,
+        in_water: l.in_water(),
+        collided: l.collided(),
+        fire: e.fire,
+        ticks: l.ticks,
+        fall: e.fall_distance,
+        target: l.target.map(who),
+        rider: e.rider.map(who),
+        riding: e.riding,
+        flags: l.flags,
+        data: l.data.clone(),
+        shown: l.shown,
+        has_path: l.has_path(),
+        steering: l.steering(),
+    })
 }
 
 impl LiveWorld for Live<'_> {
+    fn spawn_creature(
+        &mut self,
+        name: &str,
+        at: DVec3,
+        yaw: f32,
+        data: Option<serde_json::Value>,
+    ) -> Option<i32> {
+        use crate::world_mobs::Species;
+        let species = Species::from_name(name)?;
+        // A kind no running mod adds has nothing to be.
+        if matches!(species, Species::Mod(_)) && species.modded().is_none() {
+            return None;
+        }
+        let seed = self.world.seed_entity();
+        let mut mob = crate::world_mobs::new_mob(species, at, seed, self.world);
+        mob.yaw = yaw;
+        mob.living_mut().data = data.map(std::sync::Arc::new);
+        self.world.add_entity(mob)
+    }
+
+    fn creatures(
+        &mut self,
+        owner: Option<&str>,
+        within: Option<(DVec3, DVec3)>,
+    ) -> Vec<crate::modding::mod_live::Creature> {
+        let inside =
+            |p: DVec3| within.is_none_or(|(min, max)| p.cmpge(min).all() && p.cmple(max).all());
+        self.world
+            .entities
+            .iter()
+            .filter(|(_, e)| !e.dead && inside(e.position))
+            .filter(|(_, e)| {
+                owner.is_none_or(|owner| {
+                    e.living()
+                        .and_then(|l| l.species.modded())
+                        .is_some_and(|kind| kind.owner == owner)
+                })
+            })
+            .filter_map(|(&id, e)| creature_of(id, e))
+            .collect()
+    }
+
+    fn creature(&mut self, id: i32) -> Option<crate::modding::mod_live::Creature> {
+        creature_of(id, self.world.entities.get(&id).filter(|e| !e.dead)?)
+    }
+
+    fn change_creature(
+        &mut self,
+        id: i32,
+        change: crate::modding::mod_live::CreatureChange,
+    ) -> bool {
+        let player = self.guest.unwrap_or(HOST);
+        // A path is found before the creature is borrowed: it reads the land.
+        let path = change.path.map(|to| {
+            let e = self
+                .world
+                .entities
+                .get(&id)
+                .filter(|e| e.living().is_some())?;
+            let bounds = e.mob_bounds();
+            let size = bounds.max - bounds.min;
+            crate::pathfinding::find(
+                &self.world.terrain,
+                e.position,
+                bounds.min,
+                (size.x as f32, size.y as f32),
+                DVec3::from_array(to?),
+                32.,
+                32.,
+            )
+        });
+        let Some(e) = self
+            .world
+            .entities
+            .get_mut(&id)
+            .filter(|e| !e.dead && e.living().is_some())
+        else {
+            return false;
+        };
+        if let Some(at) = change.position {
+            e.position = DVec3::from_array(at);
+        }
+        if let Some(motion) = change.motion {
+            e.motion.velocity = DVec3::from_array(motion);
+        }
+        if let Some(yaw) = change.yaw {
+            e.yaw = yaw;
+        }
+        if let Some(pitch) = change.pitch {
+            e.pitch = pitch;
+        }
+        if let Some(fire) = change.fire {
+            e.fire = fire;
+        }
+        if let Some(fall) = change.fall {
+            e.fall_distance = fall;
+        }
+        let l = e.living_mut();
+        if let Some(health) = change.health {
+            l.health = health;
+        }
+        l.steer(change.strafe, change.forward, change.jump);
+        if let Some(target) = change.target {
+            l.target = target.map(|target| match (target, l.target) {
+                // Mods know every player as 0: one it is after already stays the one.
+                (0, Some(Target::Player(now))) => Target::Player(now),
+                (0, _) => Target::Player(player),
+                (id, _) => Target::Entity(id),
+            });
+        }
+        if let Some(data) = change.data {
+            l.data = data.map(std::sync::Arc::new);
+        }
+        for (at, value) in change.shown {
+            if let Some(shown) = l.shown.get_mut(at) {
+                *shown = value;
+            }
+        }
+        if let Some(size) = change.size {
+            l.scale = Some(size);
+        }
+        if let Some(persistent) = change.persistent {
+            l.persistent = persistent;
+        }
+        if let Some(flags) = change.flags {
+            l.flags = flags;
+        }
+        if let Some(think) = change.think {
+            l.steered = !think;
+        }
+        if let Some(path) = path {
+            l.set_path(path);
+        }
+        true
+    }
+
+    fn remove_creature(&mut self, id: i32) -> bool {
+        let Some(e) = self
+            .world
+            .entities
+            .get_mut(&id)
+            .filter(|e| e.living().is_some())
+        else {
+            return false;
+        };
+        e.dead = true;
+        let riders = self.world.players().filter(|p| p.vehicle == Some(id));
+        for rider in riders.map(|p| p.id).collect::<Vec<_>>() {
+            self.world.unseat(Target::Player(rider));
+        }
+        true
+    }
+
+    fn hurt_creature(&mut self, id: i32, amount: i32, from: Option<DVec3>, player: bool) -> bool {
+        let hit = self.acting(|world| {
+            let Some(mut mob) = (world.entities.remove(&id)).filter(|e| e.living().is_some())
+            else {
+                return false;
+            };
+            let by = (from.is_some() || player).then(|| Attacker {
+                at: from.unwrap_or_else(|| world.eyes()),
+                who: player.then_some(world.me()),
+            });
+            mob.living_mut().mod_hit = true;
+            let hit = mob.attack_mob(by, amount, world);
+            mob.living_mut().mod_hit = false;
+            world.entities.insert(id, mob);
+            hit
+        });
+        hit.unwrap_or(false)
+    }
+
+    fn hurt_player(&mut self, amount: i32, from: Option<DVec3>, by: Option<i32>) -> bool {
+        let hit = self.acting(|world| {
+            let attacker = (from.is_some() || by.is_some()).then(|| Attacker {
+                at: from.unwrap_or(world.player.feet),
+                who: by.map(Target::Entity),
+            });
+            world.attack_by(attacker, amount, false)
+        });
+        hit.unwrap_or(false)
+    }
+
+    fn heal_player(&mut self, amount: i32) -> bool {
+        let healed = self.acting(|world| {
+            if world.player.health <= 0 {
+                return false;
+            }
+            world.heal(amount.clamp(0, 1000) as i16);
+            true
+        });
+        healed.unwrap_or(false)
+    }
+
+    fn set_max_health(&mut self, health: i32) -> bool {
+        self.acting(|world| {
+            world.max_health = health.clamp(1, 200) as i16;
+            world.player.health = world.player.health.min(world.max_health);
+        })
+        .is_some()
+    }
+
+    fn mount(&mut self, id: Option<i32>) -> bool {
+        self.acting(|world| world.mount_for_mod(id))
+            .unwrap_or(false)
+    }
+
+    fn mounted(&self) -> Option<i32> {
+        self.world.someone(self.guest.unwrap_or(HOST))?.vehicle
+    }
+
+    fn explode(&mut self, at: DVec3, size: f32, flaming: bool) -> bool {
+        if !self
+            .world
+            .terrain
+            .chunks
+            .contains_key(&chunk_of(at.floor().as_ivec3()))
+        {
+            return false;
+        }
+        self.world.explode(at, size.clamp(0., 16.), None, flaming);
+        true
+    }
+
+    fn strike(&mut self, at: IVec3) -> bool {
+        if !self.world.terrain.chunks.contains_key(&chunk_of(at)) {
+            return false;
+        }
+        let seed = self.world.entity_seeds.long();
+        let mut rand = JavaRandom::new(seed);
+        rand.long();
+        let left = rand.int(3) as i32 + 1;
+        self.world.strikes.push((at, seed));
+        self.world.bolts.push(world_tick::Bolt {
+            at,
+            seed,
+            rand,
+            flash: 2,
+            left,
+        });
+        true
+    }
+
     fn block(&self, at: IVec3) -> Option<(u8, u8)> {
         let loaded =
             (0..128).contains(&at.y) && self.world.terrain.chunks.contains_key(&chunk_of(at));

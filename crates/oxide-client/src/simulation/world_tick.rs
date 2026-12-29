@@ -10,6 +10,10 @@ use crate::{
     lighting,
 };
 use glam::{DVec3, IVec3};
+use web_time::Instant;
+
+/// How many chunks tick at random: those within 9 of a player's.
+const RANDOM_CHUNKS: usize = 19 * 19;
 
 /// EntityLightningBolt: where it struck, the seed of its own random (which the session's
 /// strike replays for its flashes), that random, its flash countdown and the flashes left.
@@ -258,7 +262,10 @@ impl<L: Level> Blocks<'_, L> {
     /// those and each only once, of the `others`: a cave sound when `cave` (soundCounter) runs
     /// out, lightning in storms, snow and ice in snowy biomes, then 80 random block ticks per
     /// chunk. `listeners` are the players' posX, posY (the eyes) and posZ. Lightning sets fire
-    /// when `ignite` is set; each bolt's random is seeded from `seeds`. Returns the bolts.
+    /// when `ignite` is set; each bolt's random is seeded from `seeds`. Begins with the `from`th
+    /// chunk and goes on until it is `until`. Returns the bolts and the chunk to go on with, or
+    /// `None` when all are done.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn random_ticks(
         &mut self,
         (first, others): (ChunkKey, &[ChunkKey]),
@@ -267,89 +274,97 @@ impl<L: Level> Blocks<'_, L> {
         seeds: &mut JavaRandom,
         cave: &mut i32,
         listeners: &[DVec3],
-    ) -> Vec<Bolt> {
+        from: usize,
+        until: Option<Instant>,
+    ) -> (Vec<Bolt>, Option<usize>) {
         let mut strikes = Vec::new();
-        if *cave > 0 {
+        if from == 0 && *cave > 0 {
             *cave -= 1;
         }
-        for (n, centre) in std::iter::once(&first).chain(others).enumerate() {
-            let before = std::iter::once(&first).chain(others).take(n);
-            for (dx, dz) in (-9..=9).flat_map(|dx| (-9..=9).map(move |dz| (dx, dz))) {
-                let chunk = (centre.0 + dx, centre.1 + dz);
-                let ticked = |c: &ChunkKey| (c.0 - chunk.0).abs().max((c.1 - chunk.1).abs()) <= 9;
-                if before.clone().any(ticked) || !self.level.loaded(chunk) {
-                    continue;
-                }
-                let base = IVec3::new(chunk.0 * 16, 0, chunk.1 * 16);
-                // A dark, sky-less air block near (but not right by) a player sounds.
-                if *cave == 0 {
-                    let v = next(lcg);
-                    let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
-                    if self.id(p) == block::AIR
-                        && i32::from(self.full_light(p)) <= self.rand(8)
-                        && self.saved_sky(p) == 0
-                    {
-                        let at = p.as_dvec3() + DVec3::splat(0.5);
-                        // World.getClosestPlayer within 8 blocks.
-                        let nearest = (listeners.iter())
-                            .map(|l| l.distance_squared(at))
-                            .fold(f64::INFINITY, f64::min);
-                        if nearest < 64. && nearest > 4. {
-                            let pitch = 0.8 + self.world_random.float() * 0.2;
-                            self.level.play_sound("ambient.cave.cave", 0.7, pitch, at);
-                            *cave = self.rand(12000) + 6000;
-                        }
-                    }
-                }
-                let weather = self.level.weather();
-                if self.rand(100_000) == 0 && weather.wet() && weather.stormy() {
-                    let v = next(lcg);
-                    let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
-                    let p = IVec3::new(x, self.top_solid(x, z), z);
-                    if self.rained_on(p) {
-                        let seed = seeds.long();
-                        let mut rand = JavaRandom::new(seed);
-                        rand.long();
-                        let left = rand.int(3) as i32 + 1;
-                        if ignite {
-                            self.lightning(p, &mut rand);
-                        }
-                        strikes.push(Bolt {
-                            at: p,
-                            seed,
-                            rand,
-                            flash: 2,
-                            left,
-                        });
-                    }
-                }
-                if self.rand(16) == 0 {
-                    let v = next(lcg);
-                    let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
-                    let p = IVec3::new(x, self.top_solid(x, z), z);
-                    if snowy(self.level.biome(x, z))
-                        && !self.level.hell()
-                        && (0..128).contains(&p.y)
-                        && self.saved_block(p) < 10
-                    {
-                        let below = self.id(p - IVec3::Y);
-                        if weather.wet()
-                            && self.air(p)
-                            && self.can_stay(p, block::SNOW)
-                            && below != block::ICE
-                            && solid(below)
-                        {
-                            self.set_notify(p, block::SNOW);
-                        }
-                        if below == block::WATER_STILL && self.meta(p - IVec3::Y) == 0 {
-                            self.set_notify(p - IVec3::Y, block::ICE);
-                        }
-                    }
-                }
-                self.random_blocks(chunk, base, lcg);
+        for at in from..RANDOM_CHUNKS * (1 + others.len()) {
+            if at > from && until.is_some_and(|until| Instant::now() >= until) {
+                return (strikes, Some(at));
             }
+            let (n, at) = (at / RANDOM_CHUNKS, at as i32 % RANDOM_CHUNKS as i32);
+            let near = |c: &ChunkKey, chunk: ChunkKey| {
+                (c.0 - chunk.0).abs().max((c.1 - chunk.1).abs()) <= 9
+            };
+            let centre = if n == 0 { first } else { others[n - 1] };
+            let chunk = (centre.0 + at / 19 - 9, centre.1 + at % 19 - 9);
+            // One near somebody before has had its turn.
+            let mut before = std::iter::once(&first).chain(others).take(n);
+            if before.any(|c| near(c, chunk)) || !self.level.loaded(chunk) {
+                continue;
+            }
+            let base = IVec3::new(chunk.0 * 16, 0, chunk.1 * 16);
+            // A dark, sky-less air block near (but not right by) a player sounds.
+            if *cave == 0 {
+                let v = next(lcg);
+                let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
+                if self.id(p) == block::AIR
+                    && i32::from(self.full_light(p)) <= self.rand(8)
+                    && self.saved_sky(p) == 0
+                {
+                    let at = p.as_dvec3() + DVec3::splat(0.5);
+                    // World.getClosestPlayer within 8 blocks.
+                    let nearest = (listeners.iter())
+                        .map(|l| l.distance_squared(at))
+                        .fold(f64::INFINITY, f64::min);
+                    if nearest < 64. && nearest > 4. {
+                        let pitch = 0.8 + self.world_random.float() * 0.2;
+                        self.level.play_sound("ambient.cave.cave", 0.7, pitch, at);
+                        *cave = self.rand(12000) + 6000;
+                    }
+                }
+            }
+            let weather = self.level.weather();
+            if self.rand(100_000) == 0 && weather.wet() && weather.stormy() {
+                let v = next(lcg);
+                let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
+                let p = IVec3::new(x, self.top_solid(x, z), z);
+                if self.rained_on(p) {
+                    let seed = seeds.long();
+                    let mut rand = JavaRandom::new(seed);
+                    rand.long();
+                    let left = rand.int(3) as i32 + 1;
+                    if ignite {
+                        self.lightning(p, &mut rand);
+                    }
+                    strikes.push(Bolt {
+                        at: p,
+                        seed,
+                        rand,
+                        flash: 2,
+                        left,
+                    });
+                }
+            }
+            if self.rand(16) == 0 {
+                let v = next(lcg);
+                let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
+                let p = IVec3::new(x, self.top_solid(x, z), z);
+                if snowy(self.level.biome(x, z))
+                    && !self.level.hell()
+                    && (0..128).contains(&p.y)
+                    && self.saved_block(p) < 10
+                {
+                    let below = self.id(p - IVec3::Y);
+                    if weather.wet()
+                        && self.air(p)
+                        && self.can_stay(p, block::SNOW)
+                        && below != block::ICE
+                        && solid(below)
+                    {
+                        self.set_notify(p, block::SNOW);
+                    }
+                    if below == block::WATER_STILL && self.meta(p - IVec3::Y) == 0 {
+                        self.set_notify(p - IVec3::Y, block::ICE);
+                    }
+                }
+            }
+            self.random_blocks(chunk, base, lcg);
         }
-        strikes
+        (strikes, None)
     }
     /// The 80 random block ticks of one chunk. Ids are read from one borrow of
     /// the chunk until a block that ticks: nothing writes between those reads,
@@ -529,38 +544,45 @@ impl<L: Level> Blocks<'_, L> {
             // Java then reads the grid the previous check left behind; these wait instead.
             return;
         }
-        let index = |d: IVec3| ((d.x + R) * 81 + (d.y + R) * 9 + d.z + R) as usize;
-        let cube = || {
-            (-R..=R).flat_map(|x| {
-                (-R..=R).flat_map(move |y| (-R..=R).map(move |z| IVec3::new(x, y, z)))
-            })
-        };
-        let mut grid = [-1i8; 729];
-        for d in cube() {
-            grid[index(d)] = match self.id(p + d) {
-                block::LOG => 0,
-                block::LEAVES => -2,
-                _ => -1,
-            };
-        }
-        for pass in 1..=4 {
-            for d in cube() {
-                if grid[index(d)] != pass - 1 {
-                    continue;
-                }
-                for s in AROUND {
-                    let n = d + s;
-                    if n.abs().max_element() <= R && grid[index(n)] == -2 {
-                        grid[index(n)] = pass;
-                    }
-                }
-            }
-        }
-        if grid[index(IVec3::ZERO)] >= 0 {
+        if self.log_near(p) {
             self.set_meta(p, meta & !8);
         } else {
             self.break_off(p);
         }
+    }
+    /// Whether a log is within four steps of the leaves at `p` through leaves. Java marks the
+    /// whole 9x9x9 cube with its distance from the logs and looks at the middle; the search
+    /// here goes out from the middle instead and stops at the first log, for the same answer
+    /// from a few of the reads: a path of four steps never leaves the cube.
+    fn log_near(&mut self, p: IVec3) -> bool {
+        const R: i32 = 4;
+        let index = |d: IVec3| ((d.x + R) * 81 + (d.y + R) * 9 + d.z + R) as usize;
+        // The places at most three steps away that leaves lead to, in the order found.
+        let mut found = [IVec3::ZERO; 63];
+        let (mut from, mut to) = (0, 1);
+        let mut seen = [false; 729];
+        seen[index(IVec3::ZERO)] = true;
+        for step in 1..=R {
+            let end = to;
+            for at in from..end {
+                for s in AROUND {
+                    let n = found[at] + s;
+                    if std::mem::replace(&mut seen[index(n)], true) {
+                        continue;
+                    }
+                    match self.id(p + n) {
+                        block::LOG => return true,
+                        block::LEAVES if step < R => {
+                            found[to] = n;
+                            to += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            from = end;
+        }
+        false
     }
     /// BlockCrops.updateTick: in light 9 or more, grow a stage with a chance that rises with
     /// farmland around, wet farmland most, and halves when crops crowd it.

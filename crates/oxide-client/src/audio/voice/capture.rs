@@ -23,6 +23,7 @@ use cpal::{
     FromSample, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
+use web_time::Instant;
 
 use super::{
     codec::{Encoder, FRAME},
@@ -97,81 +98,67 @@ pub struct Outlets {
 /// The microphone's thread, while it runs.
 pub struct Capture {
     stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-    /// Why it stopped, if it did on its own.
-    failure: Arc<Mutex<Option<String>>>,
-    /// The device it opened, by name.
-    pub device: String,
+    /// The setting that started this capture, even if the driver opened a fallback.
+    pub requested_device: String,
+    opening_since: Option<Instant>,
+    events: mpsc::Receiver<Result<String>>,
 }
 
 impl Capture {
-    /// Opens `device` (empty for the system's default) and starts listening.
+    pub(super) fn pending(device: &str, now: Instant) -> (Self, mpsc::Sender<Result<String>>) {
+        let (sender, events) = mpsc::channel();
+        let capture = Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            requested_device: device.to_owned(),
+            opening_since: Some(now),
+            events,
+        };
+        (capture, sender)
+    }
+
+    /// Start opening the microphone without waiting for the audio driver on the game thread.
     pub fn start(
         device: &str,
         controls: Arc<Controls>,
         outlets: Arc<Mutex<Outlets>>,
     ) -> Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let failure = Arc::new(Mutex::new(None));
-        // The device is opened on the thread; it says how that went before this returns.
-        let (opened, result) = mpsc::sync_channel::<Result<String>>(1);
-        let (thread_stop, thread_failure, wanted) =
-            (stop.clone(), failure.clone(), device.to_owned());
-        let thread = thread::Builder::new()
+        let (capture, events) = Self::pending(device, Instant::now());
+        let stop = capture.stop.clone();
+        let wanted = capture.requested_device.clone();
+        thread::Builder::new()
             .name("voice-capture".into())
             .spawn(move || {
-                if let Err(error) = run(&wanted, &controls, &outlets, &thread_stop, &opened) {
-                    // Opening failed (already said) or the device went away.
-                    *thread_failure.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(format!("{error:#}"));
-                    let _ = opened.try_send(Err(error));
+                if let Err(error) = run(&wanted, &controls, &outlets, &stop, &events) {
+                    let _ = events.send(Err(error));
                 }
-                controls.transmitting.store(false, Ordering::Relaxed);
-                controls.gate_open.store(false, Ordering::Relaxed);
-                controls
-                    .level_db
-                    .store(dsp::FLOOR_DB.to_bits(), Ordering::Relaxed);
             })
             .context("Could not start the microphone thread")?;
-        let device = match result.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(name)) => name,
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                return Err(error);
-            }
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                bail!("The microphone did not open in time");
-            }
-        };
-        Ok(Self {
-            stop,
-            thread: Some(thread),
-            failure,
-            device,
-        })
+        Ok(capture)
     }
 
-    /// Why the microphone stopped on its own (it was unplugged, say); `None` while it runs.
-    pub fn failure(&self) -> Option<String> {
-        self.failure
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .or_else(|| {
-                self.thread
-                    .as_ref()
-                    .filter(|t| t.is_finished())
-                    .map(|_| "The microphone stopped".into())
-            })
+    /// The worker reports one successful open and any subsequent failure.
+    pub fn failure(&mut self, now: Instant) -> Option<String> {
+        match self.events.try_recv() {
+            Ok(Ok(name)) => {
+                self.opening_since = None;
+                if !self.requested_device.is_empty() && name != self.requested_device {
+                    eprintln!("Voice chat: selected microphone unavailable, using system default");
+                }
+                None
+            }
+            Ok(Err(error)) => Some(format!("{error:#}")),
+            Err(mpsc::TryRecvError::Disconnected) => Some("The microphone stopped".into()),
+            Err(mpsc::TryRecvError::Empty) => self
+                .opening_since
+                .filter(|&since| now.duration_since(since) >= Duration::from_secs(5))
+                .map(|_| "The microphone did not open in time".into()),
+        }
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // The thread looks at the flag every tenth of a second; it is not waited for.
-        self.thread.take();
     }
 }
 
@@ -210,7 +197,7 @@ fn run(
     controls: &Controls,
     outlets: &Mutex<Outlets>,
     stop: &AtomicBool,
-    opened: &mpsc::SyncSender<Result<String>>,
+    opened: &mpsc::Sender<Result<String>>,
 ) -> Result<()> {
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
@@ -247,10 +234,15 @@ fn run(
         format => bail!("{name} gives samples as {format}, which voice chat cannot read"),
     }
     .with_context(|| format!("{name} cannot be opened"))?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     stream
         .play()
         .with_context(|| format!("{name} cannot be started"))?;
-    let _ = opened.try_send(Ok(name.clone()));
+    if opened.send(Ok(name.clone())).is_err() {
+        return Ok(());
+    }
 
     let mut talk = Talk::new(controls.bitrate.load(Ordering::Relaxed))?;
     let mut resampler = Resampler::new(rate);
@@ -265,7 +257,7 @@ fn run(
             Err(RecvTimeoutError::Disconnected) => bail!("{name} stopped working"),
         }
         let mut start = 0;
-        while pending.len() - start >= FRAME {
+        while pending.len() - start >= FRAME && !stop.load(Ordering::Relaxed) {
             let mut frame = [0.; FRAME];
             frame.copy_from_slice(&pending[start..start + FRAME]);
             start += FRAME;

@@ -26,6 +26,8 @@ pub struct Profile {
     pub online: u64,
     pub max: u64,
     pub cached: bool,
+    /// Told by the server itself, through HydraProtocol's list, and not by the Legacy Tracker.
+    pub hydra: bool,
     pub players: Vec<String>,
     pub icon: Option<Arc<RgbaImage>>,
 }
@@ -187,6 +189,10 @@ fn fetch_with(
 /// Other hostnames of a listed server, each with the name the catalogue gives it.
 const HOST_ALIASES: &[(&str, &str)] = &[("oldschoolminecraft.net", "os-mc.net")];
 
+/// Whether two addresses are the same server's, written differently.
+pub fn same_server(a: &str, b: &str) -> bool {
+    endpoint_key(a).is_some_and(|key| Some(key) == endpoint_key(b))
+}
 fn endpoint_key(host: &str) -> Option<String> {
     let value = crate::servers::address(host).ok()?.to_ascii_lowercase();
     let (host, port) = value.rsplit_once(':')?;
@@ -206,7 +212,7 @@ fn row_key(host: &str, port: u64) -> Option<String> {
     };
     endpoint_key(&endpoint)
 }
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     value
         .as_str()
         .unwrap_or("")
@@ -259,6 +265,7 @@ impl Directory {
             online: row["online"].as_u64().unwrap_or(0),
             max: row["max"].as_u64().unwrap_or(0),
             cached: self.cached,
+            hydra: false,
             players: row["players"]
                 .as_array()
                 .into_iter()

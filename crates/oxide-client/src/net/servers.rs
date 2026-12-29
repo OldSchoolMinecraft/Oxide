@@ -1,5 +1,5 @@
-//! Saved servers and asynchronous Legacy Tracker metadata.
-use crate::fs;
+//! Saved servers, the servers HydraProtocol's list has online, and asynchronous metadata.
+use crate::{fs, hydra_list::Listed};
 use anyhow::{Context, Result, ensure};
 use std::{
     path::Path,
@@ -136,25 +136,77 @@ pub enum Status {
     NotListed,
     Unavailable,
 }
-type Reply = Vec<Status>;
+struct Reply {
+    listed: Vec<Server>,
+    statuses: Vec<Status>,
+}
+/// What is known of each server, with the listed ones that are not featured or saved after
+/// those. `directory` is `None` when the Legacy Tracker cannot be reached.
 fn metadata(
-    directory: &crate::server_directory::Directory,
+    directory: Option<&crate::server_directory::Directory>,
+    online: &[Listed],
     featured: &[Server],
     saved: &[Server],
 ) -> Reply {
-    featured
+    use crate::server_directory::same_server;
+    let mut statuses: Vec<_> = featured
         .iter()
         .chain(saved)
         .map(|s| {
-            directory
-                .profile(&s.address)
-                .map_or(Status::NotListed, Status::Profile)
+            let tracked = directory.and_then(|d| d.profile(&s.address));
+            // The tracker's last answer from before says less than a server that is online now.
+            if let Some(profile) = tracked.as_ref().filter(|p| !p.cached) {
+                return Status::Profile(profile.clone());
+            }
+            match online
+                .iter()
+                .find(|l| same_server(&l.server.address, &s.address))
+            {
+                Some(listed) => Status::Profile(with_tracked(listed, tracked.as_deref())),
+                None => match (tracked, directory) {
+                    (Some(profile), _) => Status::Profile(profile),
+                    (None, Some(_)) => Status::NotListed,
+                    (None, None) => Status::Unavailable,
+                },
+            }
         })
-        .collect()
+        .collect();
+    let mut listed: Vec<Server> = vec![];
+    for row in online {
+        let address = &row.server.address;
+        if featured
+            .iter()
+            .chain(saved)
+            .chain(&listed)
+            .any(|s| same_server(&s.address, address))
+        {
+            continue;
+        }
+        let tracked = directory.and_then(|d| d.profile(address));
+        statuses.push(Status::Profile(with_tracked(row, tracked.as_deref())));
+        listed.push(row.server.clone());
+    }
+    Reply { listed, statuses }
+}
+/// A listed server's own profile, with the icon and players only the Legacy Tracker has.
+fn with_tracked(
+    listed: &Listed,
+    tracked: Option<&crate::server_directory::Profile>,
+) -> Arc<crate::server_directory::Profile> {
+    let mut profile = listed.profile.clone();
+    if let Some(tracked) = tracked {
+        profile.icon = tracked.icon.clone();
+        if !tracked.cached {
+            profile.players = tracked.players.clone();
+        }
+    }
+    Arc::new(profile)
 }
 pub struct Browser {
     pub saved: Vec<Server>,
     pub featured: Vec<Server>,
+    /// Servers running HydraProtocol that are online now, and neither featured nor saved.
+    pub listed: Vec<Server>,
     pub statuses: Vec<Status>,
     receiver: Option<mpsc::Receiver<Reply>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -165,6 +217,7 @@ impl Default for Browser {
         Self {
             saved: vec![],
             featured: featured(),
+            listed: vec![],
             statuses: vec![],
             receiver: None,
             wake: None,
@@ -183,10 +236,10 @@ impl Browser {
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Server> {
-        self.featured.iter().chain(self.saved.iter())
+        self.featured.iter().chain(&self.saved).chain(&self.listed)
     }
     pub fn len(&self) -> usize {
-        self.featured.len() + self.saved.len()
+        self.featured.len() + self.saved.len() + self.listed.len()
     }
     pub fn entry(&self, index: usize) -> Option<&Server> {
         self.entries().nth(index)
@@ -199,6 +252,10 @@ impl Browser {
             .checked_sub(self.featured.len())
             .filter(|&i| i < self.saved.len())
     }
+    /// Whether an entry is one of `listed`, which come and go as their servers do.
+    pub fn is_listed(&self, index: usize) -> bool {
+        (self.featured.len() + self.saved.len()..self.len()).contains(&index)
+    }
     pub fn refresh(&mut self, force: bool) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -210,6 +267,10 @@ impl Browser {
         let cancel = self.cancel.clone();
         let wake = self.wake.clone();
         crate::spawn_job(move || {
+            let online = crate::hydra_list::fetch().unwrap_or_else(|error| {
+                eprintln!("Server list: {error:#}");
+                vec![]
+            });
             let directory = crate::server_directory::fetch(
                 force,
                 &crate::settings::root().join("legacy-tracker-api-v1.json"),
@@ -217,10 +278,7 @@ impl Browser {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let reply = match directory {
-                Ok(directory) => metadata(&directory, &featured, &saved),
-                Err(_) => vec![Status::Unavailable; featured.len() + saved.len()],
-            };
+            let reply = metadata(directory.as_ref().ok(), &online, &featured, &saved);
             let _ = tx.send(reply);
             if let Some(wake) = wake {
                 wake();
@@ -232,8 +290,21 @@ impl Browser {
             return false;
         };
         self.receiver = None;
-        self.statuses = reply;
+        self.listed = reply.listed;
+        self.statuses = reply.statuses;
         true
+    }
+}
+#[cfg(test)]
+impl Browser {
+    /// Has the next poll find these servers listed, as a refresh does.
+    pub fn found_for_test(&mut self, listed: &[Server]) {
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        let statuses =
+            vec![Status::NotListed; self.featured.len() + self.saved.len() + listed.len()];
+        let listed = listed.to_vec();
+        tx.send(Reply { listed, statuses }).unwrap();
     }
 }
 #[cfg(test)]

@@ -445,3 +445,17 @@ fn third_person_pulls_in_at_walls() {
             < 1e-5
     );
 }
+
+/// The mouse is slowed the less the less the view is magnified, from Beta's quarter at the most.
+#[test]
+fn zoomed_mouse_keeps_up_with_the_magnification() {
+    let mut camera = Camera::new(&Terrain::empty());
+    assert!((camera.zoom_mouse_factor() - 0.25).abs() < 1e-9);
+    let mut last = camera.zoom_mouse_factor();
+    for _ in MIN_ZOOM..MAX_ZOOM {
+        camera.scroll_zoom(-1);
+        assert!(camera.zoom_mouse_factor() > last);
+        last = camera.zoom_mouse_factor();
+    }
+    assert!((0.6..0.7).contains(&last), "{last}");
+}

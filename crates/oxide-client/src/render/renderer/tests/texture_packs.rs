@@ -84,6 +84,7 @@ fn hd_sprite_and_cloud_side_walls() -> Result<()> {
             &camera,
             renderer.size,
             0.,
+            256.,
         );
         let image = renderer.capture_image()?;
         centers.push(*image.get_pixel(128, 128));
@@ -404,6 +405,7 @@ fn purebdcraft_pack_round_trip() -> Result<()> {
             &camera,
             renderer.size,
             0.,
+            256.,
         );
         let image = renderer.capture_image()?;
         image.save(dir.join(format!("purebdcraft-shovel-clouds-{name}.png")))?;
