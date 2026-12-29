@@ -195,7 +195,8 @@ impl Gui {
     /// How many of a server's five connection bars are lit, and whether they are crossed out:
     /// all of them for one the Legacy Tracker lists, three for its last answer kept from
     /// before, a run up and down them while it is asked (GuiSlotServer's "Polling.."), none
-    /// for one it does not list, and crossed out when the tracker cannot be reached.
+    /// for one it does not list, and crossed out when the tracker cannot be reached. A server
+    /// that says itself that it is online, through HydraProtocol, has all of them too.
     pub(super) fn server_signal(&self, index: usize) -> (usize, bool) {
         match self.servers.statuses.get(index) {
             Some(crate::servers::Status::Profile(profile)) => {
@@ -208,6 +209,36 @@ impl Gui {
             Some(crate::servers::Status::NotListed) => (0, false),
             _ => (0, true),
         }
+    }
+
+    /// Takes in what a refresh found. Listed servers may have come and gone in it, so what is
+    /// selected, open or pointed at stays with its server and not with its row.
+    pub fn poll_servers(&mut self, size: (u32, u32)) {
+        let address = |servers: &crate::servers::Browser, index: Option<usize>| {
+            index
+                .filter(|&i| servers.is_listed(i))
+                .and_then(|i| servers.entry(i))
+                .map(|server| server.address.clone())
+        };
+        let selected = address(&self.servers, self.server_selected);
+        let expanded = address(&self.servers, self.server_expanded);
+        if !self.servers.poll() {
+            return;
+        }
+        let row = |address: String| {
+            (0..self.servers.len()).find(|&i| {
+                self.servers.is_listed(i) && self.servers.entry(i).unwrap().address == address
+            })
+        };
+        if let Some(address) = selected {
+            self.server_selected = row(address);
+        }
+        if let Some(address) = expanded {
+            self.server_expanded = row(address);
+        }
+        self.server_last_click = None;
+        self.player_list_row = None;
+        self.clamp_server_scroll(size);
     }
 
     pub fn open_servers(&mut self) -> anyhow::Result<()> {
