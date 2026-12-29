@@ -90,10 +90,15 @@ impl Mapping {
         let shared = Arc::new(Shared::default());
         if local_port != 0 {
             let theirs = shared.clone();
-            // Without a thread there is simply no mapping.
-            let _ = std::thread::Builder::new()
+            let keeper = std::thread::Builder::new()
                 .name("p2p-nat".into())
                 .spawn(move || keep(local_port, &theirs, net));
+            // Without a thread there is simply no mapping.
+            if keeper.is_err() {
+                shared.set(None);
+            }
+        } else {
+            shared.set(None);
         }
         Mapping { shared }
     }
@@ -101,6 +106,11 @@ impl Mapping {
     /// Where the internet can reach the port, once the router has said so.
     pub fn external(&self) -> Option<SocketAddr> {
         self.shared.lock().external.map(SocketAddr::V4)
+    }
+
+    /// Whether the first search for a router that helps is still under way.
+    pub fn searching(&self) -> bool {
+        !self.shared.lock().answered
     }
 }
 
@@ -136,6 +146,8 @@ struct Shared {
 #[derive(Default)]
 struct State {
     external: Option<SocketAddrV4>,
+    /// Whether a router helps has been found out at least once.
+    answered: bool,
     /// The router is being asked to open the port, and may have.
     opening: bool,
     stop: bool,
@@ -156,6 +168,7 @@ impl Shared {
     fn set(&self, external: Option<SocketAddrV4>) {
         let mut state = self.lock();
         state.external = external;
+        state.answered = true;
         state.opening = false;
         drop(state);
         self.changed.notify_all();

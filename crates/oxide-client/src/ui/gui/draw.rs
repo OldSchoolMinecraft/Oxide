@@ -279,6 +279,7 @@ impl Gui {
                 | Screen::ItemsControls
                 | Screen::P2pWarning
                 | Screen::HostGame
+                | Screen::FriendsConnection
                 | Screen::OpenGlWarning
         ) || self.screen.is_shaders()
             || self.screen.minimap_settings().is_some()
@@ -335,6 +336,7 @@ impl Gui {
             Screen::VoicePlayers => self.draw_voice_players(b, w),
             Screen::P2pWarning
             | Screen::HostGame
+            | Screen::FriendsConnection
             | Screen::JoinFriend
             | Screen::JoinProgress
             | Screen::ModConsent => self.draw_friends(b, w, h),

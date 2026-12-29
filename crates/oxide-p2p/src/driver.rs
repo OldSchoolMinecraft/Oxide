@@ -5,7 +5,7 @@
 //! at small locked buffers ([`Pipe`], [`Shared`]).
 
 use crate::{
-    endpoint::{Control, Joining, Opened, Stage},
+    endpoint::{Control, Joining, Opened, Router, Stage},
     gate::{Gate, Gated},
     guest_side::GuestSide,
     host_side::{HostSide, Route},
@@ -157,8 +157,8 @@ pub(crate) enum Role {
         opened: Arc<Opened>,
         config: ServerConfig,
         mapping: Option<nat::Mapping>,
-        /// For the host's status: the address the router gave.
-        external: Arc<Mutex<Option<SocketAddr>>>,
+        /// For the host's status: how the router was asked.
+        router: Arc<Mutex<Router>>,
     },
     Guest {
         side: GuestSide,
@@ -620,10 +620,25 @@ impl Driver {
         self.look_at_addresses(now);
         self.look_after_relay(now);
         let packets = match &mut self.role {
-            Role::Host { side, opened, .. } => {
+            Role::Host {
+                side,
+                opened,
+                mapping,
+                router,
+                ..
+            } => {
                 let packets = side.tick(now);
                 let relay = self.link.as_ref().map(|link| link.state(now));
+                // Before the addresses are looked at again nothing newer is said of the router.
+                let external = mapping.as_ref().and_then(nat::Mapping::external);
+                let known = external.is_none_or(|external| self.addresses.contains(&external));
                 opened.note(relay, &self.addresses);
+                if known {
+                    *lock(router) = Router {
+                        searching: mapping.as_ref().is_some_and(nat::Mapping::searching),
+                        mapped: external.is_some(),
+                    };
+                }
                 packets
             }
             Role::Guest { side, .. } => side.tick(now),
@@ -639,9 +654,6 @@ impl Driver {
             return;
         }
         let external = self.role.mapping().and_then(nat::Mapping::external);
-        if let Role::Host { external: told, .. } = &self.role {
-            *lock(told) = external;
-        }
         let mapped = external.is_none_or(|external| self.addresses.contains(&external));
         let fresh = self
             .looked

@@ -209,7 +209,7 @@ impl Gui {
         } else if naming && self.name_focus {
             // GuiTextField.setMaxStringLength(32) on a world's name.
             32
-        } else if matches!(self.screen, Screen::HostGame | Screen::JoinFriend) {
+        } else if matches!(self.screen, Screen::FriendsConnection | Screen::JoinFriend) {
             self.friends_limit()
         } else {
             255
@@ -233,7 +233,9 @@ impl Gui {
                 continue;
             }
             // No invite or address has a space in it; a pasted one may have been wrapped.
-            if matches!(self.screen, Screen::HostGame | Screen::JoinFriend) && c.is_whitespace() {
+            if matches!(self.screen, Screen::FriendsConnection | Screen::JoinFriend)
+                && c.is_whitespace()
+            {
                 continue;
             }
             if self.field().encode_utf16().count() + c.len_utf16() <= limit {
@@ -299,7 +301,7 @@ impl Gui {
                 | Screen::Username
         ) {
             &mut self.input
-        } else if matches!(self.screen, Screen::HostGame | Screen::JoinFriend) {
+        } else if matches!(self.screen, Screen::FriendsConnection | Screen::JoinFriend) {
             self.friends_field()
         } else if self.screen == Screen::CreateWorld {
             if self.name_focus {

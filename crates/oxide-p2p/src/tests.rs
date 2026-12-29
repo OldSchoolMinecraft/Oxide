@@ -291,7 +291,8 @@ fn direct_connection() {
         host.status(),
         HostStatus {
             relay: RelayState::None,
-            mapped: false
+            mapped: false,
+            searching: false
         }
     );
     // Either side may open streams.

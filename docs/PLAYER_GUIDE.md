@@ -365,9 +365,10 @@ You can open a singleplayer world to friends, who join it straight from their ow
 server is needed: your game runs the world for everybody. Each of you needs the same version
 of Oxide with this feature. The browser version cannot host or join.
 
-**To host**, open your world, press Escape and choose **Open to Friends**, then **Start**. When
-the invite is ready, press **Copy Invite** and send it to your friends privately: whoever has it
-can try to join. **New Invite** makes the old one worthless. The screen lists your guests, whom
+**To host**, open your world, press Escape and choose **Open to Friends**, beside **Mods...**, then
+**Open World**. Nothing has to be filled in. Oxide first asks your router to let friends in, which
+can take some seconds; then press **Copy Invite** and send it to your friends privately: whoever has
+it can try to join. **New Invite** makes the old one worthless. The screen lists your guests, whom
 you can kick or ban. A ban also ends the invites given out before it, so copy the new one for
 the others. The world stays open until you press **Stop Hosting** or leave it, and it does not
 pause while it is open.
@@ -378,6 +379,9 @@ place and inventory for the next visit. It knows you by a key your game keeps, n
 name, so a new installation of Oxide starts you afresh.
 
 ### Your IP address
+
+A host chooses the kind of connection under **Open to Friends > Connection...**. A guest is only
+asked when the invite names a relay, or when Relay Only was chosen before.
 
 - **Connection: Direct** is the usual choice. You and the other side see each other's IP
   address, as may anybody the invite is passed on to. An IP address tells roughly where you are
@@ -393,7 +397,7 @@ Oxide says this before you first host or join.
 Oxide asks your router to let guests in (UPnP and NAT-PMP) and, with a relay, has both sides try
 to reach each other directly. Some networks allow neither, and then everything goes through
 the relay. **Oxide has no relay of its own**: somebody has to run one and give its address to
-the host, who types it into **Relay address**. The invite carries it to the guests. Without a
+the host, who types it into **Relay address** under **Connection...**. The invite carries it to the guests. Without a
 relay, a guest can only join if the host's router lets them in, or on the same network.
 
 The relay is a small program for a computer with a public address. Build and run it with:

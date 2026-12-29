@@ -253,6 +253,7 @@ fn nat_pmp_maps_renews_and_removes() {
     let pmp = pmp_router(&mut router, PUBLIC, 40_000, log.clone());
     let mapping = Mapping::start_with(25_599, move || net(Some(pmp), None));
     wait_for("mapping", || mapping.external().is_some());
+    assert!(!mapping.searching());
     assert_eq!(mapping.external(), Some(SocketAddr::from((PUBLIC, 40_000))));
     wait_for("renewal", || log.lock().unwrap().len() >= 3);
     drop(mapping);

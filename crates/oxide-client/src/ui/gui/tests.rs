@@ -857,16 +857,18 @@ fn server_background_and_refresh() {
         Action::ServerRefresh,
         Action::Main,
     ] {
-        // GuiMultiplayer's second row: 28 from the foot, 70 wide, and Cancel 75.
+        // What is done to the list, 28 from the foot.
         let b = buttons.iter().find(|b| b.action == action).unwrap();
-        assert_eq!(b.rect[1], 212.);
-        assert_eq!(b.rect[2], if action == Action::Main { 75. } else { 70. });
+        let width = if action == Action::Main { 60. } else { 58. };
+        assert_eq!(b.rect[1..], [212., width, 20.]);
     }
-    // And its first: 52 from the foot and 100 wide.
+    let add = buttons.iter().find(|b| b.action == Action::ServerAdd);
+    assert_eq!(add.unwrap().rect, [6., 212., 58., 20.]);
+    // The ways into a game: 52 from the foot and 100 wide.
     for (action, x) in [
         (Action::ServerJoin, 6.),
         (Action::DirectConnect, 110.),
-        (Action::ServerAdd, 214.),
+        (Action::Friends(FriendsAction::OpenJoin), 214.),
     ] {
         let b = buttons.iter().find(|b| b.action == action).unwrap();
         assert_eq!(b.rect, [x, 188., 100., 20.]);
@@ -2914,6 +2916,7 @@ fn friends_screens() -> Vec<(&'static str, super::Gui)> {
     let hosting = |guests, waiting| Hosting {
         status: long.clone(),
         invite_ready: true,
+        unmapped: guests == 0,
         guests: (0..guests)
             .map(|id| GuestRow {
                 id: id + 100,
@@ -2933,10 +2936,16 @@ fn friends_screens() -> Vec<(&'static str, super::Gui)> {
     for direct in [true, false] {
         screens.push(("warning", gui(Screen::P2pWarning, direct)));
         screens.push(("host form", gui(Screen::HostGame, direct)));
+        screens.push(("connection", gui(Screen::FriendsConnection, direct)));
+        screens.push(("join form, empty", gui(Screen::JoinFriend, direct)));
         let mut join = gui(Screen::JoinFriend, direct);
         join.friends.invite = format!("OXP1-{}", "Ab9_".repeat(149));
         join.focus(false);
         screens.push(("join form", join));
+        let mut relayed = gui(Screen::JoinFriend, direct);
+        relayed.friends.invite = "OXP1-abc".into();
+        relayed.friends.by = Some("relay.example.org:25571".into());
+        screens.push(("join form, relayed", relayed));
         for (guests, waiting) in [(0, 0), (2, 1), (16, 16)] {
             let mut host = gui(Screen::HostGame, direct);
             host.friends.hosting = Some(hosting(guests, waiting));
@@ -2966,6 +2975,7 @@ fn friends_screens() -> Vec<(&'static str, super::Gui)> {
         gui.friends.hosting = from.friends.hosting.clone();
         gui.friends.joining = from.friends.joining.clone();
         gui.friends.invite = from.friends.invite.clone();
+        gui.friends.by = from.friends.by.clone();
         gui.friends.notice = long.clone();
         screens.push((name, gui));
     }
@@ -3087,25 +3097,30 @@ fn friends_open_from_the_pause_menu_and_multiplayer() {
             .into_iter()
             .find(|b| b.action == open)
             .unwrap();
-        assert_eq!(button.rect, [60., 188., 200., 20.]);
+        assert_eq!(button.rect, [162., 116., 98., 20.]);
         button.label
     };
     assert_eq!(label(&gui), "Open to Friends");
     gui.friends.hosting = Some(Hosting::default());
-    assert_eq!(label(&gui), "Friends (0 here)");
+    assert_eq!(label(&gui), "Friends: 0 here");
     let guest = |id| GuestRow {
         id,
         name: "Bob".into(),
         detail: String::new(),
     };
     gui.friends.hosting.as_mut().unwrap().guests = vec![guest(2), guest(3)];
-    assert_eq!(label(&gui), "Friends (2 here)");
-    assert_eq!(gui.click([160., 198.], (320, 240)), Some(open));
-    for screen in [Screen::Multiplayer, Screen::DirectConnect] {
-        gui.screen = screen;
-        let join = Action::Friends(FriendsAction::OpenJoin);
-        assert_eq!(friends_button(&gui, join), Some(true), "{screen:?}");
-    }
+    assert_eq!(label(&gui), "Friends: 2 here");
+    assert_eq!(gui.click([210., 126.], (320, 240)), Some(open));
+    // Leaving stays the menu's last button, and nothing is below it.
+    let last = |gui: &Gui| {
+        let all = buttons(gui, 320., 240.);
+        let lowest = all.iter().max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+        lowest.unwrap().action
+    };
+    assert_eq!(last(&gui), Action::Disconnect);
+    gui.screen = Screen::Multiplayer;
+    let join = Action::Friends(FriendsAction::OpenJoin);
+    assert_eq!(friends_button(&gui, join), Some(true));
 }
 
 #[test]
@@ -3116,7 +3131,6 @@ fn the_warning_comes_once_before_playing_with_friends() {
     for (from, to) in [
         (Screen::Pause, Screen::HostGame),
         (Screen::Multiplayer, Screen::JoinFriend),
-        (Screen::DirectConnect, Screen::JoinFriend),
     ] {
         let mut gui = Gui::new(true);
         gui.screen = from;
@@ -3183,35 +3197,54 @@ fn friends_boxes_take_what_is_typed_and_pasted() {
     let start = Action::Friends(FriendsAction::StartHosting);
     let join = Action::Friends(FriendsAction::Join);
 
+    // Hosting itself asks for nothing: the relay has a screen of its own.
     gui.screen = Screen::Pause;
     gui.open_friends(Screen::HostGame);
+    assert!(!gui.screen.accepts_text());
+    assert_eq!(gui.friends_key(KeyCode::KeyA, size), Some(None));
+    let connection = Action::Friends(FriendsAction::OpenConnection);
+    assert_eq!(friends_button(&gui, connection), Some(true));
+    gui.open_friends(Screen::FriendsConnection);
     assert!(gui.screen.accepts_text());
     assert_eq!(gui.friends.relay, "relay.example", "the one kept");
     assert_eq!(gui.friends_key(KeyCode::KeyA, size), None);
     gui.text(":25571\n");
     assert_eq!(gui.friends.relay, "relay.example:25571");
-    assert_eq!(friends_button(&gui, start), Some(true));
-    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(start)));
+    let back = Action::Friends(FriendsAction::Back);
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(back)));
+    assert_eq!(gui.friends_key(KeyCode::Escape, size), Some(Some(back)));
     assert!(gui.keep_relay());
     assert_eq!(gui.options.p2p_relay, "relay.example:25571");
     assert!(!gui.keep_relay());
-    // Relay only and no relay: nothing to start with.
+    let select = Some(Action::Friends(FriendsAction::Select));
+    assert_eq!(gui.click([160., 115.], size), select);
+    // Its Done leads to the hosting screen, and that one's Back to the pause menu.
+    gui.close_friends();
+    assert_eq!(gui.screen, Screen::HostGame);
+    assert_eq!(friends_button(&gui, start), Some(true));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(start)));
+    // Relay only and no relay: nothing to start with, and it says where to give one.
+    gui.open_friends(Screen::FriendsConnection);
     gui.select_all();
     gui.backspace();
+    assert!(gui.keep_relay());
+    gui.close_friends();
     assert_eq!(friends_button(&gui, start), Some(false));
     assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
-    assert_eq!(gui.friends_privacy(), "Relay only needs a relay address.");
+    assert_eq!(
+        gui.friends_privacy(),
+        "Relay Only needs a relay address. Set it under Connection."
+    );
     gui.options.p2p_direct = true;
     assert_eq!(friends_button(&gui, start), Some(true));
     assert_eq!(gui.friends_privacy(), "Guests can see your IP address.");
+    gui.open_friends(Screen::FriendsConnection);
     gui.text(&"r".repeat(200));
     assert_eq!(gui.friends.relay.len(), 120);
     assert!(gui.friends.invite.is_empty());
-    let field = |i| Some(Action::Friends(FriendsAction::Select(i)));
-    assert_eq!(gui.click([160., 65.], size), field(1));
-    gui.select_friends_field(1);
-    assert_eq!(gui.friends.field, Field::Relay);
     gui.close_friends();
+    gui.close_friends();
+    assert_eq!(gui.screen, Screen::Pause);
 
     gui.screen = Screen::Multiplayer;
     gui.open_friends(Screen::JoinFriend);
@@ -3226,7 +3259,15 @@ fn friends_boxes_take_what_is_typed_and_pasted() {
     assert_eq!(gui.friends.relay.len(), 120, "the other box is left alone");
     assert_eq!(friends_button(&gui, join), Some(true));
     assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(join)));
-    assert_eq!(gui.click([160., 65.], size), field(0));
+    assert_eq!(gui.click([160., 65.], size), select);
+    // Direct or by a relay is asked only where the invite names a relay, or Relay Only is set.
+    let toggle = Action::Friends(FriendsAction::ToggleDirect);
+    assert_eq!(friends_button(&gui, toggle), None);
+    gui.friends.by = Some("relay.example:25571".into());
+    assert_eq!(friends_button(&gui, toggle), Some(true));
+    gui.friends.by = None;
+    gui.options.p2p_direct = false;
+    assert_eq!(friends_button(&gui, toggle), Some(true));
     gui.text(&"x".repeat(700));
     gui.text("END");
     assert_eq!(gui.friends.invite.len(), 600);
