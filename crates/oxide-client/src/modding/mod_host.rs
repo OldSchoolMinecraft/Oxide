@@ -2,8 +2,8 @@
 //! game. The game hands it a view of itself and the events; it hands back what the mods
 //! asked for. Everything a mod registered is held under the mod and goes when it stops.
 //!
-//! A mod that raises errors or overruns its time is given strikes and then stopped; a panic
-//! in the host itself switches every mod off rather than ending the game.
+//! A mod that raises errors is given strikes and then stopped, and one that is stuck is
+//! stopped the first time; a panic in the host itself switches every mod off rather than ending the game.
 
 use std::{
     cell::RefCell,
@@ -30,14 +30,19 @@ use crate::{ambient_particles::ModParticle, mesh::BlockModel};
 
 /// The game's tick, which the `tick` event follows.
 const TICK: f64 = 0.05;
-/// A callback's own time, and the time all the mods' callbacks share in one update or frame.
+/// How long one callback, a load and a `shutdown` may run. These are for scripts that are
+/// stuck, not slow ones: BuildCraft with hundreds of engines takes a few milliseconds a tick,
+/// and a mod that is stopped for being slow is worse for the player than a slow frame. The
+/// game stands still until the limit, so a mod that meets it is stopped the first time.
+/// `BATCH_LIMIT` is the time all the mods' callbacks share in one update or frame; once it
+/// is spent the rest wait for the next, and nobody is stopped for it.
 /// The tests run many at once on every core, and a test's thread can be kept waiting longer
 /// than a mod may run: there the limits are wide, so that only a runaway script meets them.
 /// What the limits do is tested with limits of the tests' own (`mod_api/tests.rs`).
-const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 8 });
+const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
 const BATCH_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 8 });
-const LOAD_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 2000 } else { 250 });
-const SHUTDOWN_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 50 });
+const LOAD_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 2000 } else { 10_000 });
+const SHUTDOWN_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 3000 });
 /// This many failed callbacks in this long stop a mod.
 const STRIKES: usize = 5;
 const STRIKE_WINDOW: Duration = Duration::from_secs(10);
@@ -737,6 +742,7 @@ impl ModHost {
     /// After a batch of the mod's callbacks: its log lines, what it asked for, its new
     /// bindings, and its errors, which may stop it.
     fn settle(&mut self, index: usize, errors: Vec<CallError>) {
+        self.stop_stuck();
         let state = self.slots[index].state.clone();
         let (log, commands, overflowed, rebinds) = {
             let mut state = state.borrow_mut();
@@ -844,6 +850,11 @@ impl ModHost {
         }
         self.resolve_bindings(index);
         for error in errors {
+            // It held the game for the whole of its limit, and would again at the next call.
+            if error.failure == Failure::Time {
+                self.fault(index, &error, "it was stuck");
+                return;
+            }
             self.console.push(Level::Error, &id, &error.message);
             let slot = &mut self.slots[index];
             if !slot.told {
@@ -867,6 +878,20 @@ impl ModHost {
             if slot.strikes.len() >= STRIKES {
                 self.fault(index, &error, "too many errors");
                 return;
+            }
+        }
+    }
+
+    /// Stops the mods that did not come back from a call another mod made to them.
+    fn stop_stuck(&mut self) {
+        for id in self.peers.stuck() {
+            let running = |slot: &Slot| slot.id == id && slot.vm.is_some();
+            if let Some(index) = self.slots.iter().position(running) {
+                let error = CallError {
+                    failure: Failure::Time,
+                    message: "it ran past its time limit in another mod's call".into(),
+                };
+                self.fault(index, &error, "it was stuck");
             }
         }
     }

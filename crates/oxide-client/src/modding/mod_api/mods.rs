@@ -15,8 +15,10 @@ use mlua::{Function, Lua, MultiValue, Table, Value, Variadic, WeakLua};
 use super::{Context, convert};
 use crate::modding::mod_events::MAX_EXPORTS;
 
-/// A call's own time in the mod it goes to; it counts against the caller's as well.
-const PEER_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2 });
+/// A call's own time in the mod it goes to; it counts against the caller's as well. It is
+/// less than a callback's (`mod_host::CALL_LIMIT`), so that a mod that is stuck in another's
+/// call is stopped before the one that called it runs out of its own.
+const PEER_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 const MAX_ARGUMENTS: usize = 16;
 
 /// The clock a VM's interrupt reads: when the call it is in must end, whether it has run
@@ -37,6 +39,9 @@ struct Peer {
     clock: Clock,
     /// It is waiting for another mod to answer a call of its own.
     waiting: Rc<Cell<bool>>,
+    /// It ran past its limit in another mod's call: it is called no more, and the host is to
+    /// stop it.
+    stuck: Rc<Cell<bool>>,
 }
 
 /// The running mods by id, as each of them reaches the others.
@@ -62,8 +67,16 @@ impl Peers {
                 exports: BTreeMap::new(),
                 clock,
                 waiting: Rc::default(),
+                stuck: Rc::default(),
             },
         );
+    }
+
+    /// The mods that ran past their limit in another's call, for the host to stop.
+    pub fn stuck(&self) -> Vec<String> {
+        let peers = self.0.borrow();
+        let stuck = peers.iter().filter(|(_, peer)| peer.stuck.get());
+        stuck.map(|(id, _)| id.clone()).collect()
     }
 
     /// The mod stopped: its functions go while its VM still stands. `deadline` is its VM's
@@ -151,7 +164,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                     .map(convert::to_json)
                     .collect::<mlua::Result<Vec<_>>>()?;
                 // Nothing stays borrowed while the other mod runs: it may call a third.
-                let (function, clock, caller) = {
+                let (function, clock, caller, stuck) = {
                     let peers = peers.0.borrow();
                     let Some(peer) = peers.get(&other) else {
                         return Err(mlua::Error::runtime(format!(
@@ -163,6 +176,9 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                             "{other} is in the middle of this call and cannot be called from it"
                         )));
                     }
+                    if peer.stuck.get() {
+                        return Err(mlua::Error::runtime(format!("{other} has stopped")));
+                    }
                     let Some(function) = peer.exports.get(&name) else {
                         return Err(mlua::Error::runtime(format!(
                             "{other} offers no function \"{name}\""
@@ -172,9 +188,10 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                         function.clone(),
                         peer.clock.clone(),
                         peers.get(&id).map(|own| own.waiting.clone()),
+                        peer.stuck.clone(),
                     )
                 };
-                let answer = run(&function, &clock, caller.as_deref(), &arguments);
+                let answer = run(&function, &clock, caller.as_deref(), &stuck, &arguments);
                 let answer = answer
                     .map_err(|error| mlua::Error::runtime(format!("{other}.{name}: {error}")))?;
                 answer
@@ -193,6 +210,7 @@ fn run(
     function: &Function,
     clock: &Clock,
     caller: Option<&Cell<bool>>,
+    stuck: &Cell<bool>,
     arguments: &[serde_json::Value],
 ) -> mlua::Result<Vec<serde_json::Value>> {
     let theirs = clock
@@ -211,7 +229,7 @@ fn run(
     clock.deadline.set(Some(Instant::now() + PEER_LIMIT));
     let answer = function.call::<MultiValue>(arguments);
     clock.deadline.set(None);
-    clock.late.set(false);
+    stuck.set(clock.late.replace(false));
     if let Some(caller) = caller {
         caller.set(false);
     }

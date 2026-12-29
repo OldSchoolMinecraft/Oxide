@@ -362,6 +362,11 @@ fn hostile_mods_end_in_a_clean_fault() {
                 r#"oxide.events.on("tick", function() while true do end end)"#,
             ),
             (
+                "loop.hidden",
+                "",
+                r#"oxide.events.on("tick", function() pcall(function() while true do end end) end)"#,
+            ),
+            (
                 "fine",
                 "",
                 r#"oxide.events.on("tick", function() print("fine ticked") end)"#,
@@ -387,15 +392,18 @@ fn hostile_mods_end_in_a_clean_fault() {
     }
     assert!(matches!(status(&host, "loop.load"), Status::Faulted(r) if r.contains("time limit")));
     assert!(matches!(status(&host, "memory"), Status::Faulted(r) if r.contains("memory")));
-    for _ in 0..STRIKES {
+    // Each is stopped the first time it is stuck, with no strikes given. In the game the one
+    // that ran first has spent the tick's time, and the other's turn comes in a later tick.
+    for _ in 0..STRIKES - 1 {
         step(&mut host, &in_world(), 0.05);
     }
     assert!(matches!(status(&host, "loop.tick"), Status::Faulted(r) if r.contains("time limit")));
+    assert!(matches!(status(&host, "loop.hidden"), Status::Faulted(r) if r.contains("time limit")));
     assert_eq!(status(&host, "fine"), Status::Enabled);
     assert!(logged(&host, "fine ticked"));
     // All of it within the limits' own time, not the scripts': three never stop loading, and
-    // one never ends a tick.
-    let limits = 3 * LOAD_LIMIT + STRIKES as u32 * CALL_LIMIT;
+    // two never end a tick.
+    let limits = 3 * LOAD_LIMIT + 2 * CALL_LIMIT;
     assert!(
         started.elapsed() < limits + Duration::from_secs(5),
         "{:?}",
