@@ -452,6 +452,12 @@ impl Camera {
     pub fn zoom_times(&self) -> u8 {
         if self.zoom > 1 { self.zoom_level } else { 1 }
     }
+    /// What the zoom leaves of the mouse's speed, by the magnification chosen. Beta's smooth
+    /// camera has a quarter, which suits the most there is, ten times; less magnification is
+    /// slowed less, along the power of it that comes to a quarter there and to 1 at none.
+    pub fn zoom_mouse_factor(&self) -> f64 {
+        f64::from(self.zoom_level).powf(0.25_f64.ln() / f64::from(MAX_ZOOM).ln())
+    }
     /// How much of half the window's height something as high as it is far off takes.
     pub fn magnification(&self) -> f32 {
         f32::from(self.zoom) / (self.fov.to_radians() / 2.).tan()

@@ -31,6 +31,19 @@ struct PendingClick {
     cursor_revision: u64,
     server_crafting_grid: Option<Vec<Option<ItemStack>>>,
 }
+/// What the player did over the open window, kept until its clicks can be sent.
+enum Queued {
+    Click {
+        slot: i16,
+        button: u8,
+        shift: bool,
+    },
+    /// A hotbar key, 0 to 8, pressed over a slot.
+    Swap {
+        slot: i16,
+        hotbar: u8,
+    },
+}
 #[derive(Default)]
 struct Drag {
     button: u8,
@@ -43,7 +56,7 @@ pub struct Inventory {
     cursor_revision: u64,
     retry_packets: std::collections::VecDeque<Vec<u8>>,
     hotbar_pickups: [Option<web_time::Instant>; 9],
-    queued_clicks: std::collections::VecDeque<(i16, u8, bool)>,
+    queued_clicks: std::collections::VecDeque<Queued>,
     drag: Option<Drag>,
     pub confirmed_crafts: Vec<(ItemStack, bool)>,
     /// What clicks outside the window threw, for singleplayer to drop (Container.slotClick).
@@ -217,7 +230,11 @@ impl Inventory {
             slots: vec![slot],
         });
         if self.queued_clicks.len() < 256 {
-            self.queued_clicks.push_back((slot, button, shift));
+            self.queued_clicks.push_back(Queued::Click {
+                slot,
+                button,
+                shift,
+            });
         }
     }
     fn gather_stack(&mut self) {
@@ -293,6 +310,16 @@ impl Inventory {
             }
         }
     }
+    /// A hotbar key, 0 to 8, pressed with the pointer over `slot` of the open window.
+    pub fn hotbar_key(&mut self, slot: i16, hotbar: u8) {
+        if slot < 0 || hotbar >= 9 {
+            return;
+        }
+        self.last_pickup_click = None;
+        if self.queued_clicks.len() < 256 {
+            self.queued_clicks.push_back(Queued::Swap { slot, hotbar });
+        }
+    }
     pub fn pointer_move(&mut self, slot: i16) {
         let Some(drag) = &mut self.drag else {
             return;
@@ -313,7 +340,11 @@ impl Inventory {
         }) && slot_accepts(w.kind, index, Some(held))
             && self.queued_clicks.len() < 256
         {
-            self.queued_clicks.push_back((slot, 1, false));
+            self.queued_clicks.push_back(Queued::Click {
+                slot,
+                button: 1,
+                shift: false,
+            });
         }
     }
     pub fn pointer_up(&mut self, button: u8) {
@@ -332,11 +363,15 @@ impl Inventory {
         if self.pending_clicks.len() >= 128 {
             return None;
         }
-        while let Some((slot, button, shift)) = self.queued_clicks.pop_front() {
-            let packet = if shift {
-                self.shift_click(slot, button)
-            } else {
-                self.click(slot, button, false)
+        while let Some(queued) = self.queued_clicks.pop_front() {
+            let packet = match queued {
+                Queued::Click {
+                    slot,
+                    button,
+                    shift: true,
+                } => self.shift_click(slot, button),
+                Queued::Click { slot, button, .. } => self.click(slot, button, false),
+                Queued::Swap { slot, hotbar } => self.swap_hotbar(slot as usize, hotbar),
             };
             if packet.is_some() {
                 return packet;
@@ -442,6 +477,47 @@ impl Inventory {
         }
         let packet = self.click(source as i16, 0, false)?;
         for slot in [target, source] {
+            if self.cursor.is_none() {
+                break;
+            }
+            if let Some(packet) = self.click(slot as i16, 0, false) {
+                self.retry_packets.push_back(packet);
+            }
+        }
+        Some(packet)
+    }
+    /// AbstractContainerMenu.doClick's SWAP: a slot and one of the hotbar's trade stacks. Beta
+    /// has no such click, so it is made out of ordinary ones, which any server knows. Nothing
+    /// is done with a stack on the cursor, or where the hotbar's cannot go. Two stacks of one
+    /// kind cannot trade places that way: the hotbar's is filled up from the other.
+    fn swap_hotbar(&mut self, slot: usize, hotbar: u8) -> Option<Vec<u8>> {
+        let w = self.window.as_ref()?;
+        let target = w.top_slots + 27 + usize::from(hotbar);
+        let there = w.slots.get(slot).copied()?;
+        let held = w.slots.get(target).copied()?;
+        if self.cursor.is_some() || slot == target {
+            return None;
+        }
+        let Some(held) = held else {
+            return self.move_stack(slot, target);
+        };
+        if !slot_accepts(w.kind, slot, Some(held)) {
+            return None;
+        }
+        let Some(there) = there else {
+            return self.move_stack(target, slot);
+        };
+        let full = crate::item_names::same_kind(there, held)
+            && held.count >= crate::registry::max_stack(held.id);
+        if full
+            || held.count > slot_limit(w.kind, slot)
+            || there.count > slot_limit(w.kind, target)
+            || self.pending_clicks.len() + 3 > 128
+        {
+            return None;
+        }
+        let packet = self.click(slot as i16, 0, false)?;
+        for slot in [target, slot] {
             if self.cursor.is_none() {
                 break;
             }

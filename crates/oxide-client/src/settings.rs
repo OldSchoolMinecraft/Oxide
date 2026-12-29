@@ -119,6 +119,7 @@ pub enum Setting {
     /// One of the Music & Sounds screen's sliders.
     Volume(Category),
     InvertMouse,
+    InvertFrontMouse,
     Sensitivity,
     Difficulty,
     Graphics,
@@ -288,7 +289,7 @@ impl Setting {
         )
     }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
-    pub const OXIDE: [Self; 8] = [
+    pub const OXIDE: [Self; 9] = [
         Self::MenuLogo,
         Self::DebugWatermark,
         Self::DiscordPresence,
@@ -297,6 +298,7 @@ impl Setting {
         Self::CreativeMenu,
         Self::DroppedItems,
         Self::ChatOxideMark,
+        Self::InvertFrontMouse,
     ];
     /// The Raytraced Audio screen's sliders, in its order; its switch is over them.
     pub const RAYTRACED: [Self; 4] = [
@@ -503,6 +505,9 @@ pub struct Settings {
     /// How loud each [`Category`] is, in percent, in their order ([`Self::volume`]).
     pub volumes: [u8; Category::ALL.len()],
     pub invert_mouse: bool,
+    /// Looking up and down is the other way round in the front camera view, which faces the
+    /// player: the mouse then moves what is seen as it does in the other views.
+    pub invert_front_mouse: bool,
     pub sensitivity: f32,
     pub difficulty: u8,
     pub fancy: bool,
@@ -764,6 +769,7 @@ impl Default for Settings {
             graphics_backend: GraphicsBackend::Auto,
             volumes: [100; Category::ALL.len()],
             invert_mouse: false,
+            invert_front_mouse: false,
             sensitivity: 0.5,
             difficulty: 2,
             fancy: true,
@@ -1146,6 +1152,16 @@ impl Settings {
         let base = self.sensitivity * 0.6 + 0.2;
         f64::from(base * base * base * 8.)
     }
+    /// Which way the mouse's up and down turn the player: 1, or -1 inverted. The front view's
+    /// own setting turns round whatever Invert Mouse makes of the other views.
+    pub fn look_direction(&self, view: crate::camera::Perspective) -> f64 {
+        let front = view == crate::camera::Perspective::Front;
+        if self.invert_mouse != (front && self.invert_front_mouse) {
+            -1.
+        } else {
+            1.
+        }
+    }
     pub fn label(&self, setting: Setting) -> String {
         use Setting::*;
         let on = |v| if v { "ON" } else { "OFF" };
@@ -1222,6 +1238,9 @@ impl Settings {
                 value => format!("{}: {value}%", category.label()),
             },
             InvertMouse => format!("Invert mouse: {}", on(self.invert_mouse)),
+            InvertFrontMouse => {
+                format!("Invert Front View: {}", on(self.invert_front_mouse))
+            }
             Sensitivity => match self.sensitivity {
                 0. => "Sensitivity: *yawn*".into(),
                 1. => "Sensitivity: HYPERSPEED!!!".into(),
@@ -1466,6 +1485,7 @@ impl Settings {
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
+            InvertFrontMouse => self.invert_front_mouse = !self.invert_front_mouse,
             Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
@@ -1864,6 +1884,7 @@ impl Settings {
         }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
+        boolean!(invert_front_mouse, "invert_front_mouse");
         boolean!(fancy, "fancy");
         boolean!(smooth_lighting, "ao");
         boolean!(anaglyph, "anaglyph");
@@ -2050,6 +2071,7 @@ impl Settings {
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(
             invert_mouse,
+            invert_front_mouse,
             difficulty,
             fancy,
             render_distance,

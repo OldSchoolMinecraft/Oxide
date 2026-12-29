@@ -1168,3 +1168,25 @@ fn emote_shortcuts_round_trip_and_yield_to_game_controls() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+fn front_view_has_a_mouse_direction_of_its_own() -> Result<()> {
+    use crate::camera::Perspective::{FirstPerson, Front, Rear};
+    let path = std::env::temp_dir().join(format!(
+        "oxide-front-mouse-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    let directions =
+        |options: &Settings| [FirstPerson, Rear, Front].map(|view| options.look_direction(view));
+    assert_eq!(directions(&options), [1., 1., 1.]);
+    options.change(Setting::InvertFrontMouse);
+    assert_eq!(directions(&options), [1., 1., -1.]);
+    options.change(Setting::InvertMouse);
+    assert_eq!(directions(&options), [-1., -1., 1.]);
+    options.save(&path)?;
+    assert_eq!(directions(&Settings::load(&path)), [-1., -1., 1.]);
+    std::fs::remove_file(&path)?;
+    Ok(())
+}
