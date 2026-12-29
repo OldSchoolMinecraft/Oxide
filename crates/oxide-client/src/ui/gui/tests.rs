@@ -2916,7 +2916,7 @@ fn friends_screens() -> Vec<(&'static str, super::Gui)> {
     let hosting = |guests, waiting| Hosting {
         status: long.clone(),
         invite_ready: true,
-        unmapped: guests == 0,
+        shut: (guests == 0).then(|| long.clone()),
         guests: (0..guests)
             .map(|id| GuestRow {
                 id: id + 100,
@@ -3237,7 +3237,13 @@ fn friends_boxes_take_what_is_typed_and_pasted() {
     );
     gui.options.p2p_direct = true;
     assert_eq!(friends_button(&gui, start), Some(true));
+    assert_eq!(
+        gui.friends_privacy(),
+        "Guests and the meeting server see your IP address."
+    );
+    gui.options.p2p_relay = "relay.example".into();
     assert_eq!(gui.friends_privacy(), "Guests can see your IP address.");
+    gui.options.p2p_relay.clear();
     gui.open_friends(Screen::FriendsConnection);
     gui.text(&"r".repeat(200));
     assert_eq!(gui.friends.relay.len(), 120);

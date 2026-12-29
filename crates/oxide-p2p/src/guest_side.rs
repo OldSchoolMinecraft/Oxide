@@ -126,6 +126,18 @@ impl GuestSide {
             .is_some_and(|relayed| now.saturating_duration_since(relayed.last) > RELAY_QUIET)
     }
 
+    /// The meeting server names the host's addresses.
+    pub fn introduced(&mut self, addresses: &[SocketAddr], now: Instant) {
+        self.may_be_at(addresses, now);
+    }
+
+    /// Whether there is a direct path that answers, so that nobody need be asked for one.
+    pub fn arrived(&self, now: Instant) -> bool {
+        self.direct
+            .as_ref()
+            .is_some_and(|direct| now.saturating_duration_since(direct.last) < DEAD)
+    }
+
     fn may_be_at(&mut self, addresses: &[SocketAddr], now: Instant) {
         if !self.allowed {
             return;

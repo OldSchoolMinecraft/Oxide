@@ -47,10 +47,14 @@ struct Guest {
     relay: Option<Used<u32>>,
     connection: Option<ConnectionHandle>,
     since: Instant,
-    /// Where the relay says the guest is, to open the way for its probes.
-    punch: Vec<SocketAddr>,
-    punches: u32,
-    next_punch: Instant,
+    punching: Option<Punching>,
+}
+
+/// Packets to where a guest is said to be, to open the way for its probes.
+struct Punching {
+    to: Vec<SocketAddr>,
+    left: u32,
+    next: Instant,
 }
 
 struct Used<T> {
@@ -67,6 +71,9 @@ pub(crate) struct HostSide {
     cookies: Cookies,
     /// Guests the relay told of who have not shown the invite yet.
     announced: HashMap<u32, (GuestId, Vec<SocketAddr>, Instant)>,
+    /// Guests the meeting server told of who have not reached us yet. It passes nothing on, so
+    /// the way is opened on its word alone, which it gives for those with the invite.
+    expected: HashMap<GuestId, Punching>,
 }
 
 impl HostSide {
@@ -77,11 +84,12 @@ impl HostSide {
             by_path: HashMap::new(),
             cookies: Cookies::new(),
             announced: HashMap::new(),
+            expected: HashMap::new(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.guests.is_empty()
+        self.guests.is_empty() && self.expected.is_empty()
     }
 
     /// Which guest sends QUIC on this path.
@@ -161,9 +169,21 @@ impl HostSide {
                 .as_ref()
                 .is_some_and(|relay| relay.to == channel)
         {
-            known.punch_at(addresses, now);
+            punch_at(&mut known.punching, addresses, now);
         } else if self.announced.len() < MAX_ANNOUNCED || self.announced.contains_key(&channel) {
             self.announced.insert(channel, (guest, addresses, now));
+        }
+    }
+
+    /// The meeting server says that somebody with the invite is looking for us.
+    pub fn expect(&mut self, id: GuestId, addresses: Vec<SocketAddr>, now: Instant) {
+        if let Some(guest) = self.guests.get_mut(&id) {
+            punch_at(&mut guest.punching, addresses, now);
+        } else if self.expected.len() < MAX_ANNOUNCED || self.expected.contains_key(&id) {
+            let mut punching = self.expected.remove(&id);
+            punch_at(&mut punching, addresses, now);
+            self.expected
+                .extend(punching.map(|punching| (id, punching)));
         }
     }
 
@@ -252,10 +272,10 @@ impl HostSide {
             relay: None,
             connection: None,
             since: now,
-            punch: Vec::new(),
-            punches: 0,
-            next_punch: now,
+            punching: None,
         });
+        // It is here, so nothing needs opening any more.
+        self.expected.remove(&id);
         let before = match path {
             Path::Direct(address) => take_path(&mut guest.direct, address, sequence, now)
                 .map(|old| old.map(Path::Direct)),
@@ -270,7 +290,7 @@ impl HostSide {
             && let Some((announced, addresses, _)) = self.announced.remove(&channel)
             && announced == id
         {
-            guest.punch_at(addresses, now);
+            punch_at(&mut guest.punching, addresses, now);
         }
         if let Some(before) = before
             && self.by_path.get(&before) == Some(&id)
@@ -300,27 +320,42 @@ impl HostSide {
                 .direct
                 .as_ref()
                 .is_some_and(|direct| now.saturating_duration_since(direct.last) < DEAD);
-            if guest.punches == 0 || reached || now < guest.next_punch {
-                continue;
+            if !reached && let Some(punching) = &mut guest.punching {
+                punching.tick(*id, now, &mut packets);
             }
-            guest.punches -= 1;
-            guest.next_punch = now + PUNCH_EVERY;
-            let punch = Packet::Punch { guest: *id }.encode();
-            let to = guest.punch.iter().map(|address| Path::Direct(*address));
-            packets.extend(to.map(|path| (path, punch.clone())));
         }
+        for (id, punching) in &mut self.expected {
+            punching.tick(*id, now, &mut packets);
+        }
+        self.expected.retain(|_, punching| punching.left > 0);
         packets
     }
 }
 
-impl Guest {
-    fn punch_at(&mut self, addresses: Vec<SocketAddr>, now: Instant) {
-        self.punch = addresses;
-        self.punch.retain(|address| sockets::possible(*address));
-        // Still at it means the same again, not twice as much.
-        self.punches = PUNCHES;
-        self.next_punch = self.next_punch.max(now);
+impl Punching {
+    fn tick(&mut self, guest: GuestId, now: Instant, packets: &mut Vec<(Path, Vec<u8>)>) {
+        if self.left == 0 || now < self.next {
+            return;
+        }
+        self.left -= 1;
+        self.next = now + PUNCH_EVERY;
+        let punch = Packet::Punch { guest }.encode();
+        let to = self.to.iter().map(|address| Path::Direct(*address));
+        packets.extend(to.map(|path| (path, punch.clone())));
     }
+}
+
+/// Begins to open the way to `addresses`. Still at it means the same again, not twice as much.
+fn punch_at(punching: &mut Option<Punching>, mut addresses: Vec<SocketAddr>, now: Instant) {
+    addresses.retain(|address| sockets::possible(*address));
+    let next = punching
+        .as_ref()
+        .map_or(now, |punching| punching.next.max(now));
+    *punching = Some(Punching {
+        to: addresses,
+        left: PUNCHES,
+        next,
+    });
 }
 
 /// What a host's cookie is about besides the path.

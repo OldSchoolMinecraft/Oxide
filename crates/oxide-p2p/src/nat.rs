@@ -75,6 +75,17 @@ fn local_towards(to: SocketAddrV4) -> Option<Ipv4Addr> {
     }
 }
 
+/// Why no router opened the port; the later ones say more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Trouble {
+    /// None answered as one that can: UPnP and NAT-PMP may be off in its settings.
+    Silent,
+    /// It answered and would not.
+    Refused,
+    /// The router has no public address itself, being behind another or the provider's NAT.
+    Private,
+}
+
 /// A UDP port kept open on the router for as long as this lives.
 pub struct Mapping {
     shared: Arc<Shared>,
@@ -95,10 +106,10 @@ impl Mapping {
                 .spawn(move || keep(local_port, &theirs, net));
             // Without a thread there is simply no mapping.
             if keeper.is_err() {
-                shared.set(None);
+                shared.set(Err(Trouble::Silent));
             }
         } else {
-            shared.set(None);
+            shared.set(Err(Trouble::Silent));
         }
         Mapping { shared }
     }
@@ -106,6 +117,11 @@ impl Mapping {
     /// Where the internet can reach the port, once the router has said so.
     pub fn external(&self) -> Option<SocketAddr> {
         self.shared.lock().external.map(SocketAddr::V4)
+    }
+
+    /// Why the last search opened nothing, if it did not.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.shared.lock().trouble
     }
 
     /// Whether the first search for a router that helps is still under way.
@@ -146,6 +162,7 @@ struct Shared {
 #[derive(Default)]
 struct State {
     external: Option<SocketAddrV4>,
+    trouble: Option<Trouble>,
     /// Whether a router helps has been found out at least once.
     answered: bool,
     /// The router is being asked to open the port, and may have.
@@ -165,9 +182,10 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set(&self, external: Option<SocketAddrV4>) {
+    fn set(&self, external: Result<SocketAddrV4, Trouble>) {
         let mut state = self.lock();
-        state.external = external;
+        state.external = external.ok();
+        state.trouble = external.err();
         state.answered = true;
         state.opening = false;
         drop(state);
@@ -305,35 +323,38 @@ fn keep(local_port: u16, shared: &Shared, net: impl Fn() -> Net) {
         let net = net();
         let deadline = Instant::now() + DISCOVERY_TIME;
         let give_up = |next| Instant::now() >= deadline || shared.give_up(next);
-        let Some(mut held) = discover(&net, local_port, &give_up) else {
-            shared.set(None);
-            if shared.wait(net.retry) {
-                break;
+        let mut held = match discover(&net, local_port, &give_up) {
+            Ok(held) => held,
+            Err(trouble) => {
+                shared.set(Err(trouble));
+                if shared.wait(net.retry) {
+                    break;
+                }
+                continue;
             }
-            continue;
         };
-        loop {
-            shared.set(Some(held.external));
+        let trouble = loop {
+            shared.set(Ok(held.external));
             if shared.wait(held.renew_after) {
                 held.route
                     .close(&net, local_port, held.external.port(), false);
-                break;
+                break Trouble::Silent;
             }
             let port = held.external.port();
             match held
                 .route
                 .open(&net, local_port, &[port], &|next| shared.give_up(next))
             {
-                Some(renewed) => held = renewed,
+                Ok(renewed) => held = renewed,
                 // A router that says no may still have the old one: that is taken back before the
                 // search starts over. Or it restarted, and somebody else has the port by now.
-                None => {
+                Err(trouble) => {
                     held.route.close(&net, local_port, port, true);
-                    break;
+                    break trouble;
                 }
             }
-        }
-        shared.set(None);
+        };
+        shared.set(Err(trouble));
     }
 }
 
@@ -356,25 +377,26 @@ enum Route {
     },
 }
 
-fn discover(net: &Net, local_port: u16, give_up: &dyn Fn(Next) -> bool) -> Option<Held> {
+fn discover(net: &Net, local_port: u16, give_up: &dyn Fn(Next) -> bool) -> Result<Held, Trouble> {
     // The same port outside if it is free, and otherwise any. NAT-PMP picks one for itself.
     let mut ports = [local_port; 4];
     for (at, port) in ports.iter_mut().enumerate().skip(1) {
         *port = 20_000 + (RandomState::new().hash_one(at) % 40_000) as u16;
     }
-    if let Some(held) = net
-        .pmp
-        .and_then(|router| Route::Pmp(router).open(net, local_port, &ports, give_up))
-    {
-        return Some(held);
+    let mut trouble = Trouble::Silent;
+    if let Some(router) = net.pmp {
+        match Route::Pmp(router).open(net, local_port, &ports, give_up) {
+            Ok(held) => return Ok(held),
+            Err(why) => trouble = why,
+        }
     }
     for location in search(net, give_up) {
         if give_up(Next::Look) {
-            return None;
+            return Err(trouble);
         }
         for (control, service) in describe(&location) {
             if give_up(Next::Look) {
-                return None;
+                return Err(trouble);
             }
             let Some(client) = local_towards(control.address) else {
                 continue;
@@ -384,12 +406,13 @@ fn discover(net: &Net, local_port: u16, give_up: &dyn Fn(Next) -> bool) -> Optio
                 service,
                 client,
             };
-            if let Some(held) = route.open(net, local_port, &ports, give_up) {
-                return Some(held);
+            match route.open(net, local_port, &ports, give_up) {
+                Ok(held) => return Ok(held),
+                Err(why) => trouble = trouble.max(why),
             }
         }
     }
-    None
+    Err(trouble)
 }
 
 impl Route {
@@ -400,33 +423,35 @@ impl Route {
         local_port: u16,
         ports: &[u16],
         give_up: &dyn Fn(Next) -> bool,
-    ) -> Option<Held> {
+    ) -> Result<Held, Trouble> {
         if give_up(Next::Look) {
-            return None;
+            return Err(Trouble::Silent);
         }
+        let public = |ip: Ipv4Addr| is_public(ip).then_some(ip).ok_or(Trouble::Private);
         // Where an answer to the opening itself is lost, the port may be open all the same.
         let (route, external, lease) = match self {
             Route::Pmp(router) => {
                 // The address first: if it is no use, nothing needs opening.
-                let ip = pmp_external(*router, net.pmp_waits).filter(|ip| is_public(*ip))?;
+                let ip = pmp_external(*router, net.pmp_waits).ok_or(Trouble::Silent)?;
+                let ip = public(ip)?;
                 if give_up(Next::Open) {
-                    return None;
+                    return Err(Trouble::Silent);
                 }
-                let wanted = *ports.first()?;
+                let wanted = *ports.first().ok_or(Trouble::Refused)?;
                 let Some((port, lease)) =
                     pmp_map(*router, local_port, wanted, LEASE, net.pmp_waits)
                 else {
                     self.close(net, local_port, wanted, true);
-                    return None;
+                    return Err(Trouble::Refused);
                 };
                 (self.clone(), SocketAddrV4::new(ip, port), lease)
             }
             Route::Upnp {
                 control, service, ..
             } => {
-                let ip = upnp_external(control, service).filter(|ip| is_public(*ip))?;
+                let ip = public(upnp_external(control, service).ok_or(Trouble::Refused)?)?;
                 // Asked again each time, since this machine may have been given another address.
-                let client = local_towards(control.address)?;
+                let client = local_towards(control.address).ok_or(Trouble::Silent)?;
                 let route = Route::Upnp {
                     control: control.clone(),
                     service,
@@ -436,14 +461,14 @@ impl Route {
                     Opened::At(port) => port,
                     Opened::Unknown(port) => {
                         route.close(net, local_port, port, true);
-                        return None;
+                        return Err(Trouble::Refused);
                     }
-                    Opened::No => return None,
+                    Opened::No => return Err(Trouble::Refused),
                 };
                 (route, SocketAddrV4::new(ip, port), LEASE)
             }
         };
-        Some(Held {
+        Ok(Held {
             route,
             external,
             renew_after: Duration::from_secs(u64::from(lease / 2))
@@ -806,8 +831,10 @@ fn upnp_map(
     ports: &[u16],
     give_up: &dyn Fn(Next) -> bool,
 ) -> Opened {
+    const NOT_AUTHORIZED: u32 = 606;
     const CONFLICT: u32 = 718;
-    const ONLY_PERMANENT: u32 = 725;
+    /// "Action failed", which some routers say of a port that is taken.
+    const FAILED: u32 = 501;
 
     let client = client.to_string();
     let inside = local_port.to_string();
@@ -833,9 +860,12 @@ fn upnp_map(
             };
             match reply {
                 Reply::Done(_) => return Opened::At(port),
-                // Some older routers only know mappings that last until they are removed.
-                Reply::Refused(ONLY_PERMANENT) if lease != "0" => lease = "0".into(),
                 Reply::Refused(CONFLICT) => break,
+                Reply::Refused(NOT_AUTHORIZED) => return Opened::No,
+                // Some routers only know mappings that last until they are removed. The code for
+                // that is 725, but not all of them use it.
+                Reply::Refused(_) if lease != "0" => lease = "0".into(),
+                Reply::Refused(FAILED) => break,
                 Reply::Refused(_) => return Opened::No,
             }
         }

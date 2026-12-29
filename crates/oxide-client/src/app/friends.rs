@@ -14,7 +14,7 @@ use {
         packs::Shelf,
     },
     gui::friends::{GuestRow, Hosting, Joining},
-    oxide_p2p::{Identity, Invite, Options, PathKind, PublicKey, RelayState, Stage},
+    oxide_p2p::{Identity, Invite, Options, PathKind, PublicKey, RelayState, Stage, nat::Trouble},
 };
 
 /// How often the screen of a hosted world is brought up to date.
@@ -63,6 +63,20 @@ fn banned(text: &str) -> std::collections::BTreeSet<[u8; 32]> {
         Some(key)
     };
     text.lines().filter_map(key).collect()
+}
+
+/// Why the router let nobody in, for a host whom the meeting server does not help either.
+#[cfg(not(target_arch = "wasm32"))]
+fn shut(trouble: Option<Trouble>) -> &'static str {
+    match trouble {
+        Some(Trouble::Private) => {
+            "Your router is behind another one, often your provider's, and cannot open a way in."
+        }
+        Some(Trouble::Refused) => "Your router was asked to open a way in and refused.",
+        Some(Trouble::Silent) | None => {
+            "Your router did not answer when asked to open a way in. UPnP may be off in its settings."
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -202,6 +216,7 @@ impl App {
                     invite,
                     name,
                     options: Options {
+                        meeting: Some(p2p::MEETING.into()),
                         direct: self.gui.options.p2p_direct,
                         nat: self.gui.options.p2p_direct,
                         ..Options::default()
@@ -254,6 +269,7 @@ impl App {
         let shelf = Shelf::new(&self.mods.shared())?;
         let options = Options {
             relay,
+            meeting: Some(p2p::MEETING.into()),
             direct,
             nat: direct,
             ..Options::default()
@@ -369,15 +385,20 @@ impl App {
         let status = door.status();
         let relayed = status.relay != RelayState::None;
         // Copied before the router has answered, it would be of use on this network alone.
-        let invite_ready = (relayed || !status.searching) && door.invite().is_some();
-        let unmapped = !relayed && !status.searching && !status.mapped;
+        // The meeting server knows where this game is whatever the router says.
+        let met = status.meeting == RelayState::Ready;
+        let invite_ready = (relayed || met || !status.searching) && door.invite().is_some();
+        // Until the meeting server has had its time to answer nothing is wrong yet.
+        let failed = matches!(status.meeting, RelayState::None | RelayState::Failed(_));
+        let shut = (!relayed && failed && !status.searching && !status.mapped)
+            .then(|| shut(status.trouble).to_owned());
         let direct = self.gui.options.p2p_direct;
         let status = match status.relay {
             RelayState::Connecting => "Connecting to the relay...".into(),
             RelayState::Failed(reason) => format!("Relay: {reason}"),
             RelayState::Ready if direct => "Your world is open, directly or by the relay".into(),
             RelayState::Ready => "Your world is open by the relay".into(),
-            RelayState::None if status.searching => {
+            RelayState::None if status.searching && !met => {
                 "Asking your router to let friends in...".into()
             }
             RelayState::None => "Your world is open".into(),
@@ -403,7 +424,7 @@ impl App {
         self.gui.friends.hosting = Some(Hosting {
             status,
             invite_ready,
-            unmapped,
+            shut,
             guests: guests.collect(),
             waiting: waiting.collect(),
         });

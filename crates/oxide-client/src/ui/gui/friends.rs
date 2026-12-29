@@ -20,14 +20,15 @@ const RED: [f32; 3] = [1., 0.4, 0.4];
 const GREEN: [f32; 3] = [0.5, 1., 0.5];
 
 /// What a player reads before they first play with others.
-const WARNING: [&str; 4] = [
-    "Playing together connects your game to the other players' games.",
+const WARNING: [&str; 5] = [
+    "Playing together connects your game to others'.",
     "With a direct connection, the other players (and anybody they give your invite to) can \
      see your IP address. It tells roughly where you are and can be used to attack your \
      connection. Only play with people you trust.",
-    "If you would rather not show it, both sides can choose Relay Only instead, where somebody \
-     runs a relay. Then only whoever runs it sees your address, which may be the host.",
-    "The host's mods run on the guests' games, in a sandbox.",
+    "Oxide's meeting server (micro.os-mc.net) sees both addresses too, but nothing of the game.",
+    "To hide yours, both sides can choose Relay Only. Then only whoever runs the relay sees it, \
+     which may be the host.",
+    "The host's mods run on guests' games in a sandbox.",
 ];
 const ABOUT_HOSTING: &str =
     "Friends can join this world from their own Oxide. You get an invite to send them.";
@@ -39,8 +40,9 @@ const HOW_TO_INVITE: [&str; 3] = [
     "2. Send it to your friends, and only to them",
     "3. They paste it in Multiplayer > Join a Friend",
 ];
-const UNMAPPED: &str = "Your router did not open a way in, so friends outside your network may \
-     not reach you. If they cannot, stop hosting and set a relay under Connection.";
+/// What follows from the router's being shut, after why it is.
+const SHUT: &str = "Oxide's meeting server cannot be reached either, so friends outside your \
+     network may not get in.";
 const MODS_NOTE: &str =
     "They come from the host and run in a sandbox, with no access to your files.";
 
@@ -79,8 +81,9 @@ pub struct Hosting {
     pub status: String,
     /// There is a way in, so the invite can be given out.
     pub invite_ready: bool,
-    /// No relay is used and the router opened no port, so friends elsewhere may not get in.
-    pub unmapped: bool,
+    /// Why the router opened no port, where neither a relay nor the meeting server makes up for
+    /// it, so that friends elsewhere may not get in.
+    pub shut: Option<String>,
     pub guests: Vec<GuestRow>,
     /// The names of those at the door, who are not in the world yet.
     pub waiting: Vec<String>,
@@ -419,6 +422,7 @@ impl Gui {
         let direct = self.options.p2p_direct;
         if self.screen == Screen::JoinFriend {
             return match &self.friends.by {
+                None if direct => "The host and the meeting server see your IP address.".into(),
                 _ if direct => "The host can see your IP address.".into(),
                 Some(relay) => format!(
                     "Whoever runs the relay {relay} can see your IP address. That may be the host."
@@ -429,7 +433,9 @@ impl Gui {
                     .into(),
             };
         }
-        let said = if direct {
+        let said = if direct && self.options.p2p_relay.trim().is_empty() {
+            "Guests and the meeting server see your IP address."
+        } else if direct {
             "Guests can see your IP address."
         } else if self.friends.hosting.is_none() && !self.friends_ready() {
             "Relay Only needs a relay address. Set it under Connection."
@@ -675,8 +681,8 @@ impl Gui {
                 b.center(step, middle, y, [1.; 3]);
                 y += 12.;
             }
-            if hosting.unmapped {
-                let hint = lines(UNMAPPED, b, WIDTH, 4);
+            if let Some(why) = &hosting.shut {
+                let hint = lines(&format!("{why} {SHUT}"), b, WIDTH, 5);
                 center_lines(b, &hint, middle, y + 8., GREY);
             }
         }

@@ -327,7 +327,9 @@ fn upnp_takes_another_port_and_a_permanent_lease() {
         },
         Log::default(),
     );
-    let held = discover(&net(None, Some(ssdp)), 25_599, &|_| false).unwrap();
+    let held = discover(&net(None, Some(ssdp)), 25_599, &|_| false)
+        .ok()
+        .unwrap();
     assert_eq!(*held.external.ip(), PUBLIC);
     assert!((20_000..60_000).contains(&held.external.port()) && held.external.port() != 25_599);
 }
@@ -337,10 +339,34 @@ fn a_router_that_refuses_gives_no_mapping() {
     let log = Log::default();
     let mut router = Router::default();
     let ssdp = upnp_router(&mut router, PUBLIC, IP1, |_, _| 606, log.clone());
-    assert!(discover(&net(None, Some(ssdp)), 25_599, &|_| false).is_none());
+    let found = discover(&net(None, Some(ssdp)), 25_599, &|_| false);
+    assert_eq!(found.err(), Some(Trouble::Refused));
     // It writes down what it did after answering, so it is waited for.
     drop(router);
     assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_router_with_its_own_word_for_no_leases_still_opens() {
+    // (what a lease gets, what the first port gets without one)
+    for (lease_code, taken_code) in [(402, 0), (501, 501), (725, 718)] {
+        let mut router = Router::default();
+        let ssdp = upnp_router(
+            &mut router,
+            PUBLIC,
+            IP1,
+            move |port, lease| match (port, lease) {
+                (_, 1..) => lease_code,
+                (25_599, _) => taken_code,
+                _ => 0,
+            },
+            Log::default(),
+        );
+        let held = discover(&net(None, Some(ssdp)), 25_599, &|_| false)
+            .ok()
+            .unwrap();
+        assert_eq!(held.external.port() == 25_599, taken_code == 0);
+    }
 }
 
 #[test]
@@ -360,7 +386,8 @@ fn a_private_outside_address_opens_nothing() {
         |_, _| 0,
         upnp_log.clone(),
     );
-    assert!(discover(&net(Some(pmp), Some(ssdp)), 25_599, &|_| false).is_none());
+    let found = discover(&net(Some(pmp), Some(ssdp)), 25_599, &|_| false);
+    assert_eq!(found.err(), Some(Trouble::Private));
     // It writes down what it did after answering, so it is waited for.
     drop(router);
     assert!(pmp_log.lock().unwrap().is_empty());
@@ -690,7 +717,7 @@ fn being_told_to_stop_is_heeded_between_devices() {
         found_at(format!("http://{http}/{at}"))
     });
     let stop = |_| described.load(Ordering::Relaxed) > 0;
-    assert!(discover(&net(None, Some(ssdp)), 25_599, &stop).is_none());
+    assert!(discover(&net(None, Some(ssdp)), 25_599, &stop).is_err());
     assert_eq!(described.load(Ordering::Relaxed), 1);
 }
 
@@ -711,7 +738,7 @@ fn nothing_is_opened_after_being_told_to_stop() {
         }
     });
     let give_up = |_| stop.load(Ordering::Relaxed);
-    assert!(discover(&net(Some(pmp), None), 25_599, &give_up).is_none());
+    assert!(discover(&net(Some(pmp), None), 25_599, &give_up).is_err());
     drop(router);
     assert!(!mapped.load(Ordering::Relaxed));
 }
@@ -730,14 +757,14 @@ fn a_mapping_whose_answer_is_lost_is_taken_back() {
         }
         _ => None,
     });
-    assert!(discover(&net(Some(pmp), None), 25_599, &|_| false).is_none());
+    assert!(discover(&net(Some(pmp), None), 25_599, &|_| false).is_err());
     drop(router);
     assert_eq!(log.lock().unwrap().last(), Some(&0));
 
     let log: Log<String> = Log::default();
     let mut router = Router::default();
     let ssdp = sulky_router(&mut router, log.clone(), "127.0.0.1", |_, _| {});
-    assert!(discover(&net(None, Some(ssdp)), 25_599, &|_| false).is_none());
+    assert!(discover(&net(None, Some(ssdp)), 25_599, &|_| false).is_err());
     drop(router);
     assert_eq!(
         *log.lock().unwrap(),

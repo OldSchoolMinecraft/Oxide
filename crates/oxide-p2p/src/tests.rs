@@ -291,8 +291,10 @@ fn direct_connection() {
         host.status(),
         HostStatus {
             relay: RelayState::None,
+            meeting: RelayState::None,
             mapped: false,
-            searching: false
+            searching: false,
+            trouble: None,
         }
     );
     // Either side may open streams.
@@ -302,6 +304,91 @@ fn direct_connection() {
     exchange(&ours, &theirs, &bytes(3_000_000, 5), &bytes(10, 6));
     assert!(guest.rtt() > Duration::ZERO && guest.rtt() < SECOND);
     assert!(guest.accept_stream(Duration::from_millis(10)).is_none());
+}
+
+fn meeting_at(port: u16) -> Options {
+    Options {
+        meeting: Some(format!("127.0.0.1:{port}")),
+        ..direct()
+    }
+}
+
+/// A meeting server, and a host there whose invite names only an address nobody is at, as a
+/// router's inside address is to friends elsewhere.
+fn introduced() -> (RunningRelay, Host, Invite) {
+    let server = relay_with(Limits {
+        introduce_only: true,
+        ..Limits::default()
+    });
+    let (host, mut invite) = open(meeting_at(server.port()));
+    assert!(invite.meets && !invite.uses_relay());
+    until("the meeting server", 5 * SECOND, || {
+        (host.status().meeting == RelayState::Ready).then_some(())
+    });
+    assert_eq!(host.status().relay, RelayState::None);
+    invite.addresses = vec!["192.0.2.1:9".parse().unwrap()];
+    (server, host, invite)
+}
+
+#[test]
+fn a_meeting_server_brings_the_two_together() {
+    let (server, host, invite) = introduced();
+    let options = meeting_at(server.port());
+    // Without it there is no way.
+    assert!(message(join(&invite, direct())).contains("does not answer"));
+    let (hosted, guest) = meet(&host, &invite, options);
+    assert_eq!(guest.path(), PathKind::Direct);
+    assert_eq!(hosted.path(), PathKind::Direct);
+    // Once they have met it is not needed.
+    drop(server);
+    let (ours, theirs) = streams(&guest, &hosted, 2);
+    exchange(&ours, &theirs, &bytes(1_000_000, 5), b"thanks");
+}
+
+#[test]
+fn what_works_without_the_meeting_server_still_does() {
+    let nobody = UdpSocket::bind(loopback(0)).unwrap();
+    let options = || meeting_at(nobody.local_addr().unwrap().port());
+    let (host, invite) = open(options());
+    let (_hosted, guest) = meet(&host, &invite, options());
+    assert_eq!(guest.path(), PathKind::Direct);
+    // Nor is a name that is not found the end of it.
+    let lost = || Options {
+        meeting: Some("nowhere.invalid".into()),
+        ..direct()
+    };
+    let (host, invite) = open(lost());
+    let (_hosted, guest) = meet(&host, &invite, lost());
+    assert_eq!(guest.path(), PathKind::Direct);
+}
+
+#[test]
+fn routers_that_stay_shut_are_told_of() {
+    let (server, host, invite) = introduced();
+    host.control().no_direct.store(true, Ordering::Relaxed);
+    let refused = message(join(&invite, meeting_at(server.port())));
+    assert!(refused.contains("your routers"), "{refused}");
+}
+
+#[test]
+fn a_relay_only_guest_is_no_guest_of_the_meeting_server() {
+    let (server, _host, invite) = introduced();
+    let options = Options {
+        direct: false,
+        ..meeting_at(server.port())
+    };
+    assert!(message(join(&invite, options)).contains("turned off"));
+}
+
+#[test]
+fn a_guest_who_arrived_leaves_the_meeting_server_alone() {
+    let (server, host, invite) = introduced();
+    let between = Between::new(loopback(server.port()));
+    let (_hosted, _guest) = meet(&host, &invite, meeting_at(between.port));
+    thread::sleep(SECOND / 2);
+    let before = between.told_server().len();
+    thread::sleep(3 * SECOND);
+    assert_eq!(between.told_server().len(), before);
 }
 
 /// Whether any of the packets has one of the addresses in it, in the clear.

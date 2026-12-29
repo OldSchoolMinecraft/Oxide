@@ -31,6 +31,11 @@ pub const GAME: u8 = 2;
 pub const HYDRA: u8 = 3;
 pub const PACK: u8 = 4;
 
+/// Where two games on different networks are told of each other, so that their routers let them
+/// through: an `oxide-relay --introduce-only`, which sees both addresses and nothing of the game.
+/// Neither asks it for anything with Relay Only, or where the host uses a relay.
+pub const MEETING: &str = "micro.os-mc.net:25571";
+
 /// What stands where a server's address would: in the window's title, for Discord and for
 /// mods. The address of a friend's game, or the invite to it, is nobody else's business.
 pub const LABEL: &str = "a friend's world";
