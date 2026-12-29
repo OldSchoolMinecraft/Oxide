@@ -283,6 +283,7 @@ fn a_mods_seen_through_shapes_show_over_the_clouds_behind_them() -> Result<()> {
             &camera,
             renderer.size,
             0.,
+            256.,
         );
         super::upload_baked_clouds(renderer, &cloud);
         renderer.atmosphere.enabled = true;

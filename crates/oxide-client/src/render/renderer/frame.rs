@@ -32,9 +32,10 @@ impl Renderer {
         self.stats.scaled_scene_size = self.active_scaled_scene().map(|scene| scene.size);
         let atmosphere_started = web_time::Instant::now();
         let ticks = self.atmosphere.started.elapsed().as_secs_f64() * 20.;
+        let view = self.land_reach();
         self.stats.cloud_mesh_upload_bytes =
             self.atmosphere
-                .update(&self.device, &self.queue, camera, self.size, ticks);
+                .update(&self.device, &self.queue, camera, self.size, ticks, view);
         self.stats.atmosphere_ms = atmosphere_started.elapsed().as_secs_f64() * 1000.;
         let position = camera.precise_position();
         let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
@@ -91,10 +92,7 @@ impl Renderer {
         // A mod may move the land's fog (NoFog: from the eye to a thousand far planes);
         // the sky's stays, as it does in NoFog's setupFog.
         // The land beyond the chunks takes the fog out with it; the sky's stays.
-        #[cfg(not(target_arch = "wasm32"))]
-        let land = self.lod_reach().unwrap_or(self.render_distance);
-        #[cfg(target_arch = "wasm32")]
-        let land = self.render_distance;
+        let land = self.land_reach();
         let reach = self.render_distance * self.weather_fog;
         let (near, far) = self.mod_fog.unwrap_or((0.25, 1.));
         let fog_end = land * self.weather_fog * far;
@@ -155,6 +153,14 @@ impl Renderer {
         {
             stereo.targets = None;
         }
+    }
+    /// How far the land is seen, in blocks: the chunks, or the land beyond them.
+    fn land_reach(&self) -> f32 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(reach) = self.lod_reach() {
+            return reach;
+        }
+        self.render_distance
     }
     pub(super) fn view(&self) -> View<'_> {
         View {
