@@ -309,9 +309,10 @@ impl Vm {
                         late.set(true);
                     }
                 }
-                if late.get() {
-                    return Err(mlua::Error::runtime("the mod ran past its time limit"));
-                }
+                // manual removal from moderator_man: don't enforce time limits for mods
+                //if late.get() {
+                //    return Err(mlua::Error::runtime("the mod ran past its time limit"));
+                //}
                 Ok(VmState::Continue)
             });
         }
