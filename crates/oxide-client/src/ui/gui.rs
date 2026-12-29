@@ -1631,6 +1631,10 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
             "Start the chat lines of players on Oxide with \u{e000}, before their rank and \
              name. The tab list and nameplates always show it.",
         ),
+        (Screen::OxideSettings, Action::Change(Setting::InvertFrontMouse)) => Some(
+            "Turn the mouse's up and down round in the camera view that faces you, emotes \
+             included. The other views keep to Invert Mouse.",
+        ),
         (Screen::VideoSettings, Action::ToggleSmoothLighting) => {
             video_hint(Setting::SmoothLighting)
         }

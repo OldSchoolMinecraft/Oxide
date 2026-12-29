@@ -416,7 +416,7 @@ fn chat_omega_is_an_option() {
     );
 }
 
-/// Chat Omega has the eighth row of Oxide Settings to itself, over Done; Discord Status says
+/// Chat Omega and Invert Front View share the eighth row of Oxide Settings, over Done; Discord Status says
 /// why it shows nothing when the pointer is over it.
 #[test]
 fn chat_omega_sits_in_oxide_settings() {
@@ -435,6 +435,15 @@ fn chat_omega_sits_in_oxide_settings() {
             .find(|button| button.action == Action::SettingsDone)
             .expect("Done");
         assert!(omega.rect[1] + 20. <= done.rect[1] && done.rect[1] + 20. <= h);
+        let front = all
+            .iter()
+            .find(|button| button.action == Action::Change(Setting::InvertFrontMouse))
+            .expect("an Invert Front View button");
+        assert_eq!(front.label, "Invert Front View: OFF");
+        assert_eq!(
+            front.rect,
+            [omega.rect[0] + 160., omega.rect[1], omega.rect[2], 20.]
+        );
         for button in &all {
             if button.action != omega.action {
                 assert!(

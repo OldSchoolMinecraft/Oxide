@@ -211,11 +211,7 @@ impl App {
                 *last = to;
                 if self.touch_in_game() && self.captured {
                     let factor = self.gui.options.mouse_factor();
-                    let invert = if self.gui.options.invert_mouse {
-                        -1.
-                    } else {
-                        1.
-                    };
+                    let invert = self.gui.options.look_direction(self.viewed());
                     self.look(f64::from(dx) * factor, f64::from(dy) * factor * invert);
                 }
             }

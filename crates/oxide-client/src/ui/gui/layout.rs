@@ -597,9 +597,9 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Screen::Performance if i >= 1 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
             // beside Credits, the pets beside Discord, Classic Walk beside the item
-            // tooltips, the Creative menu beside the dropped items, and Chat Omega alone
-            // on the eighth row, under the audio screens.
-            Screen::OxideSettings if i == 7 => 14,
+            // tooltips, the Creative menu beside the dropped items, and Chat Omega and
+            // Invert Front View on the eighth row, under the audio screens.
+            Screen::OxideSettings if i >= 7 => i + 7,
             Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             _ => i,

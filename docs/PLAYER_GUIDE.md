@@ -501,6 +501,8 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   In a furnace, Shift-click puts smeltable items and fuel in their own slots. In your
   inventory, it puts armour on if you wear nothing there yet. It is always the Shift key,
   wherever you have put Sneak.
+- **Hotbar keys in a container:** point at a slot and press 1–9 to swap it with that hotbar slot.
+  If both hold the same item, the hotbar's stack is filled up from the other.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
   singleplayer world lists the commands.
 - **Lua mods:** the title screen's **Mods** button switches them on and off. See the
@@ -511,8 +513,9 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   frame limit, low latency, particles, clouds and entity shadows.
 - **Multiplayer Settings:** the chat's size, width, height, opacity and colors, and whether links
   can be clicked.
-- **Oxide Settings:** 3D dropped items, the classic walking animation, the title screen's logo
-  and **Chat Omega**.
+- **Oxide Settings:** 3D dropped items, the classic walking animation, the title screen's logo,
+  **Chat Omega** and **Invert Front View**, which turns the mouse's up and down round in the
+  camera view that faces you.
 - **Statistics and achievements** are on the pause menu.
 - **Other Oxide players** have a white Ω on servers that run HydraProtocol: before their name
   over their head, and before their head in the player list. Your own row in the list has it on
