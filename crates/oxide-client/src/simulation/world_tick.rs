@@ -10,6 +10,10 @@ use crate::{
     lighting,
 };
 use glam::{DVec3, IVec3};
+use web_time::Instant;
+
+/// How many chunks tick at random: those within 9 of the player's.
+pub(crate) const RANDOM_CHUNKS: usize = 19 * 19;
 
 /// EntityLightningBolt: where it struck, the seed of its own random (which the session's
 /// strike replays for its flashes), that random, its flash countdown and the flashes left.
@@ -258,7 +262,9 @@ impl<L: Level> Blocks<'_, L> {
     /// when `cave` (soundCounter) runs out, lightning in storms, snow and ice in snowy biomes,
     /// then 80 random block ticks per chunk. `listener` is the player's posX, posY (the eyes)
     /// and posZ. Lightning sets fire when `ignite` is set; each bolt's random is seeded from
-    /// `seeds`. Returns the bolts.
+    /// `seeds`. Begins with the `from`th chunk and goes on until it is `until`. Returns the bolts
+    /// and the chunk to go on with, `RANDOM_CHUNKS` when all are done.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn random_ticks(
         &mut self,
         centre: ChunkKey,
@@ -267,84 +273,88 @@ impl<L: Level> Blocks<'_, L> {
         seeds: &mut JavaRandom,
         cave: &mut i32,
         listener: Option<DVec3>,
-    ) -> Vec<Bolt> {
+        from: usize,
+        until: Option<Instant>,
+    ) -> (Vec<Bolt>, usize) {
         let mut strikes = Vec::new();
-        if *cave > 0 {
+        if from == 0 && *cave > 0 {
             *cave -= 1;
         }
-        for dx in -9..=9 {
-            for dz in -9..=9 {
-                let chunk = (centre.0 + dx, centre.1 + dz);
-                if !self.level.loaded(chunk) {
-                    continue;
-                }
-                let base = IVec3::new(chunk.0 * 16, 0, chunk.1 * 16);
-                // A dark, sky-less air block near (but not right by) the player sounds.
-                if *cave == 0 {
-                    let v = next(lcg);
-                    let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
-                    if self.id(p) == block::AIR
-                        && i32::from(self.full_light(p)) <= self.rand(8)
-                        && self.saved_sky(p) == 0
-                    {
-                        let at = p.as_dvec3() + DVec3::splat(0.5);
-                        let near = listener.filter(|l| l.distance_squared(at) < 64.);
-                        if near.is_some_and(|l| l.distance_squared(at) > 4.) {
-                            let pitch = 0.8 + self.world_random.float() * 0.2;
-                            self.level.play_sound("ambient.cave.cave", 0.7, pitch, at);
-                            *cave = self.rand(12000) + 6000;
-                        }
-                    }
-                }
-                let weather = self.level.weather();
-                if self.rand(100_000) == 0 && weather.wet() && weather.stormy() {
-                    let v = next(lcg);
-                    let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
-                    let p = IVec3::new(x, self.top_solid(x, z), z);
-                    if self.rained_on(p) {
-                        let seed = seeds.long();
-                        let mut rand = JavaRandom::new(seed);
-                        rand.long();
-                        let left = rand.int(3) as i32 + 1;
-                        if ignite {
-                            self.lightning(p, &mut rand);
-                        }
-                        strikes.push(Bolt {
-                            at: p,
-                            seed,
-                            rand,
-                            flash: 2,
-                            left,
-                        });
-                    }
-                }
-                if self.rand(16) == 0 {
-                    let v = next(lcg);
-                    let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
-                    let p = IVec3::new(x, self.top_solid(x, z), z);
-                    if snowy(self.level.biome(x, z))
-                        && !self.level.hell()
-                        && (0..128).contains(&p.y)
-                        && self.saved_block(p) < 10
-                    {
-                        let below = self.id(p - IVec3::Y);
-                        if weather.wet()
-                            && self.air(p)
-                            && self.can_stay(p, block::SNOW)
-                            && below != block::ICE
-                            && solid(below)
-                        {
-                            self.set_notify(p, block::SNOW);
-                        }
-                        if below == block::WATER_STILL && self.meta(p - IVec3::Y) == 0 {
-                            self.set_notify(p - IVec3::Y, block::ICE);
-                        }
-                    }
-                }
-                self.random_blocks(chunk, base, lcg);
+        for at in from..RANDOM_CHUNKS {
+            if at > from && until.is_some_and(|until| Instant::now() >= until) {
+                return (strikes, at);
             }
+            let (dx, dz) = (at as i32 / 19 - 9, at as i32 % 19 - 9);
+            let chunk = (centre.0 + dx, centre.1 + dz);
+            if !self.level.loaded(chunk) {
+                continue;
+            }
+            let base = IVec3::new(chunk.0 * 16, 0, chunk.1 * 16);
+            // A dark, sky-less air block near (but not right by) the player sounds.
+            if *cave == 0 {
+                let v = next(lcg);
+                let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
+                if self.id(p) == block::AIR
+                    && i32::from(self.full_light(p)) <= self.rand(8)
+                    && self.saved_sky(p) == 0
+                {
+                    let at = p.as_dvec3() + DVec3::splat(0.5);
+                    let near = listener.filter(|l| l.distance_squared(at) < 64.);
+                    if near.is_some_and(|l| l.distance_squared(at) > 4.) {
+                        let pitch = 0.8 + self.world_random.float() * 0.2;
+                        self.level.play_sound("ambient.cave.cave", 0.7, pitch, at);
+                        *cave = self.rand(12000) + 6000;
+                    }
+                }
+            }
+            let weather = self.level.weather();
+            if self.rand(100_000) == 0 && weather.wet() && weather.stormy() {
+                let v = next(lcg);
+                let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
+                let p = IVec3::new(x, self.top_solid(x, z), z);
+                if self.rained_on(p) {
+                    let seed = seeds.long();
+                    let mut rand = JavaRandom::new(seed);
+                    rand.long();
+                    let left = rand.int(3) as i32 + 1;
+                    if ignite {
+                        self.lightning(p, &mut rand);
+                    }
+                    strikes.push(Bolt {
+                        at: p,
+                        seed,
+                        rand,
+                        flash: 2,
+                        left,
+                    });
+                }
+            }
+            if self.rand(16) == 0 {
+                let v = next(lcg);
+                let (x, z) = (base.x + (v & 15), base.z + (v >> 8 & 15));
+                let p = IVec3::new(x, self.top_solid(x, z), z);
+                if snowy(self.level.biome(x, z))
+                    && !self.level.hell()
+                    && (0..128).contains(&p.y)
+                    && self.saved_block(p) < 10
+                {
+                    let below = self.id(p - IVec3::Y);
+                    if weather.wet()
+                        && self.air(p)
+                        && self.can_stay(p, block::SNOW)
+                        && below != block::ICE
+                        && solid(below)
+                    {
+                        self.set_notify(p, block::SNOW);
+                    }
+                    if below == block::WATER_STILL && self.meta(p - IVec3::Y) == 0 {
+                        self.set_notify(p - IVec3::Y, block::ICE);
+                    }
+                }
+            }
+            self.random_blocks(chunk, base, lcg);
         }
-        strikes
+        (strikes, RANDOM_CHUNKS)
     }
     /// The 80 random block ticks of one chunk. Ids are read from one borrow of
     /// the chunk until a block that ticks: nothing writes between those reads,

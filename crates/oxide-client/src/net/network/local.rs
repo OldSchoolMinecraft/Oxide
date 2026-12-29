@@ -5,11 +5,9 @@ use super::*;
 
 /// What loading and light may take of a frame together while frames are many. Whatever is
 /// left is a frame or two behind, sooner than an eye can tell.
-const MANY_FRAMES_SHARE: Duration = Duration::from_micros(1200);
-
-/// Whether one tick is due, and no more than one: ticks that have piled up run together.
-fn late(now: Instant, next_tick: Instant) -> bool {
-    now >= next_tick && now < next_tick + Duration::from_millis(50)
+/// Frames further apart give more, up to 2 ms, for the world to load as fast.
+fn many_frames_share(gap: Duration) -> Duration {
+    (gap * 3 / 10).clamp(Duration::from_micros(1200), Duration::from_millis(2))
 }
 
 impl Session {
@@ -148,16 +146,22 @@ impl Session {
                 // its share of every one, and the world loads as fast as ever.
                 let many = world.frames_are_many(stream_started);
                 let due = !session.paused && stream_started >= session.next_tick;
-                // So do the parts of the tick, with nothing else between them. A pause
-                // or a slow frame has it whole.
-                if world.mid_tick() && !(many && !session.paused) {
+                // So do the parts of the tick, with nothing else between them: one that takes
+                // long, as when sand falls all about, is no stutter either. A pause or a
+                // very slow frame has it whole.
+                let few = world.frames_are_few();
+                if session.paused || few {
                     world.finish_tick()?;
                 }
                 let ticking = world.mid_tick();
-                if !(many && (due || ticking)) {
+                if !(many && due || ticking) {
                     world.light_aside();
                     // Keep room in the frame for lighting, meshing and uploads.
-                    world.stream(Duration::from_millis(2))?;
+                    world.stream(if many {
+                        many_frames_share(world.frame_gap())
+                    } else {
+                        Duration::from_millis(2)
+                    })?;
                 }
                 let now = Instant::now();
                 let mut timing = crate::frame_metrics::LocalTiming {
@@ -172,22 +176,19 @@ impl Session {
                     timing.stream_ms += now.elapsed().as_secs_f64() * 1000.;
                 } else if session.paused {
                     session.next_tick = now;
-                } else if many && (ticking || late(now, session.next_tick)) {
-                    if !ticking {
-                        session.next_tick += Duration::from_millis(50);
-                    }
-                    timing.ticks = u32::from(!world.tick_some()?);
-                    timing.tick_ms = now.elapsed().as_secs_f64() * 1000.;
                 } else {
+                    let until = now + world.tick_share(many);
                     timing.ticks =
-                        run_local_tick_batch(&mut session.next_tick, now, || world.tick())?;
+                        run_local_ticks(&mut session.next_tick, ticking, now, until, |until| {
+                            world.tick_until((!few).then_some(until))
+                        })?;
                     timing.tick_ms = now.elapsed().as_secs_f64() * 1000.;
                 }
                 let light_started = Instant::now();
                 let spent = light_started - stream_started;
                 if !world.mid_tick() {
                     world.light(if many {
-                        MANY_FRAMES_SHARE.saturating_sub(spent)
+                        many_frames_share(world.frame_gap()).saturating_sub(spent)
                     } else {
                         Duration::from_millis(3)
                     });
@@ -241,7 +242,8 @@ impl Session {
             ticked,
             self.entities.tracked.len(),
         );
-        if self.shown != Some(shown) {
+        // Nor are they shown while some have had this tick and others not.
+        if self.shown != Some(shown) && !world.mid_entities() {
             mirror_entities(&mut self.entities, world, ticked);
             // What the store holds now, should mirroring have added to it.
             self.shown = Some((shown.0, shown.1, self.entities.tracked.len()));

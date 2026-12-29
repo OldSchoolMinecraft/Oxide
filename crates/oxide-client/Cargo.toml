@@ -39,6 +39,9 @@ arboard = { version = "3.7.0", default-features = false }
 # Lua mods (src/modding): the Luau VM, built from source, so a C++ compiler is needed.
 # No `luau-jit`: mods are untrusted and the interpreter is the sandbox. Native only.
 mlua = { version = "=0.12.3", default-features = false, features = ["luau"] }
+# The allocator (src/alloc_report.rs): memory one thread made and another lets go of, as
+# chunks and meshes are, costs neither a wait for the other. C, built from source.
+mimalloc = { version = "0.1", default-features = false }
 # Voice chat (src/audio/voice): Opus in pure Rust, so no C library to build, and the
 # microphone through the same cpal rodio already plays through.
 opus-pure = "=0.2.6"

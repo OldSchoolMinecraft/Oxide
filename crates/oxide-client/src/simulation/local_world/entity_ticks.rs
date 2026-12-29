@@ -44,7 +44,14 @@ impl LocalWorld {
 
     /// World.updateEntities: every entity in the order it joined, those joining meanwhile
     /// included, each with the chunks 32 blocks around it loaded; the player in its place.
+    #[cfg(test)]
     pub(super) fn update_entities(&mut self) {
+        let from = self.begin_entities();
+        self.update_some_entities(from, None);
+    }
+
+    /// What comes before any entity's update, and where those begin.
+    pub(super) fn begin_entities(&mut self) -> EntityCursor {
         self.update_bolts();
         self.loaded_areas.clear();
         self.boat_ids = Some(
@@ -54,9 +61,32 @@ impl LocalWorld {
                 .map(|(&id, _)| id)
                 .collect(),
         );
-        let mut cursor = i32::MIN;
-        let mut player = false;
-        loop {
+        EntityCursor {
+            next: i32::MIN,
+            player: false,
+        }
+    }
+
+    /// Updates the entities from `from` on in their order until it is `until`, and tells where
+    /// to go on, if any are left.
+    pub(super) fn update_some_entities(
+        &mut self,
+        from: EntityCursor,
+        until: Option<Instant>,
+    ) -> Option<EntityCursor> {
+        /// The clock is looked at after this many.
+        const LOOK: usize = 8;
+        let EntityCursor {
+            next: mut cursor,
+            mut player,
+        } = from;
+        for count in 1.. {
+            if count % LOOK == 0 && until.is_some_and(|until| Instant::now() >= until) {
+                return Some(EntityCursor {
+                    next: cursor,
+                    player,
+                });
+            }
             let next = self.entities.range(cursor..).next().map(|(&id, _)| id);
             if !player && next.is_none_or(|id| id >= self.player_order) {
                 // Its pickups may take the entity that was next.
@@ -75,6 +105,7 @@ impl LocalWorld {
             }
         }
         self.boat_ids = None;
+        None
     }
 
     /// World.updateEntities: a rider waits for its mount's update, unless the mount is dead
