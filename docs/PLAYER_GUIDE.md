@@ -47,7 +47,7 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | Tab (hold) | List the players online |
 | Tab (in chat) | Complete a player's name; press again for the next |
 | Left Ctrl | Zoom |
-| B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll to turn the page, drag an emote to move it |
+| B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll or use arrows to turn pages; Manage arranges slots and shortcuts |
 | M, X, C | Minimap settings, large map, add waypoint |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
@@ -64,9 +64,24 @@ Hold **B** for the emote wheel. Other Oxide players see your emotes on servers t
 HydraProtocol.
 
 The wheel opens on its first page, which holds the emotes you use most; every other emote is
-on the pages after it. Scroll to turn the page: the middle of the wheel shows which one you are
-on. To rearrange, press an emote and drag it onto another slot; scroll while holding it to drop
-it on another page.
+on the pages after it. Mouse-wheel scrolling still turns pages, including multiple notches.
+You can also click **< / >** in the middle, or press **Left / Right** or **Page Up / Page Down**.
+Trackpad swipes turn one page after a deliberate movement; continuing momentum does not race
+through pages. Pause briefly before another swipe. Dragging slots still works as before.
+
+Click **Manage** in the wheel (or press **Enter**) for an organizer that stays open after you
+release B. Click an emote, navigate to any page, then click its destination: occupied slots swap,
+and empty slots receive it. An extra **New page** is available while an emote is selected.
+**Cancel selection** leaves it in place. **Move page < / >** moves the entire page, and
+**Make first** sets the page that opens with the wheel. **Undo move** reverses recent slot or
+page moves. Changes save automatically; **Done** or **Escape** closes the organizer.
+
+Each emote has a **Bind key** button. Click it and press a key for direct access during gameplay,
+without opening the wheel. Existing game controls, mod keys, SinglePlayerCommands bindings and
+other emote shortcuts are protected from conflicts. **Escape** cancels binding; **Delete** or
+**Backspace** clears it. Shortcuts stay with their emotes when pages move, ignore key repeat,
+and do not activate while typing in menus or chat. If a game control later takes a shortcut's
+key, that game control wins; choose another emote key in Manage.
 
 Some emotes are held when they end, such as a drink or a smoke. You can walk and crouch with
 them. Choose the same emote again for another sip or puff, and tap your Sneak key to put it away.
@@ -339,6 +354,11 @@ lists, three for its last answer kept from before, none for one it does not list
 out when it cannot be reached. The arrow beside a slot opens the server's full description
 under it, with **Auto Login...** for that server.
 
+After the featured servers and your own come the servers that are online now, run the
+HydraProtocol plugin and have chosen to be listed. They come and go as they start and stop, so
+to keep one, add it with **Add server**. Server owners turn this on with
+`server-list.enabled` in the plugin's config.
+
 ## Playing with friends
 
 You can open a singleplayer world to friends, who join it straight from their own Oxide. No
@@ -550,6 +570,8 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   In a furnace, Shift-click puts smeltable items and fuel in their own slots. In your
   inventory, it puts armour on if you wear nothing there yet. It is always the Shift key,
   wherever you have put Sneak.
+- **Hotbar keys in a container:** point at a slot and press 1–9 to swap it with that hotbar slot.
+  If both hold the same item, the hotbar's stack is filled up from the other.
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
   singleplayer world lists the commands.
 - **Lua mods:** the title screen's **Mods** button switches them on and off. See the
@@ -560,8 +582,9 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   frame limit, low latency, particles, clouds and entity shadows.
 - **Multiplayer Settings:** the chat's size, width, height, opacity and colors, and whether links
   can be clicked.
-- **Oxide Settings:** 3D dropped items, the classic walking animation, the title screen's logo
-  and **Chat Omega**.
+- **Oxide Settings:** 3D dropped items, the classic walking animation, the title screen's logo,
+  **Chat Omega** and **Invert Front View**, which turns the mouse's up and down round in the
+  camera view that faces you.
 - **Statistics and achievements** are on the pause menu.
 - **Other Oxide players** have a white Ω on servers that run HydraProtocol: before their name
   over their head, and before their head in the player list. Your own row in the list has it on

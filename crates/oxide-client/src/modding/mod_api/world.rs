@@ -6,7 +6,7 @@
 use std::cell::Cell;
 
 use glam::{DVec3, IVec3};
-use mlua::{IntoLuaMulti, Lua, MultiValue, Table};
+use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Variadic};
 
 use super::{
     Context,
@@ -42,6 +42,23 @@ pub(super) fn entity_row(lua: &Lua, entity: &EntityView) -> mlua::Result<Table> 
     row.raw_set("y", entity.position[1])?;
     row.raw_set("z", entity.position[2])?;
     row.raw_set("yaw", entity.yaw)?;
+    if let Some(pose) = &entity.pose {
+        row.raw_set("body_yaw", pose.body_yaw)?;
+        row.raw_set("head_turn", pose.head_turn)?;
+        row.raw_set("pitch", pose.pitch)?;
+        row.raw_set("limb_phase", pose.limb_phase)?;
+        row.raw_set("limb_amount", pose.limb_amount)?;
+        row.raw_set("hurt", pose.hurt)?;
+        row.raw_set("dying", pose.death)?;
+        row.raw_set("health", pose.health)?;
+        row.raw_set("flags", pose.flags)?;
+        row.raw_set("burning", pose.burning)?;
+        row.raw_set("partial", pose.partial)?;
+        if entity.kind == "mod" {
+            row.raw_set("shown", pose.shown.1.to_vec())?;
+            row.raw_set("shown_before", pose.shown.0.to_vec())?;
+        }
+    }
     Ok(row)
 }
 
@@ -63,19 +80,20 @@ type Read = fn(&WorldView, i32, i32, i32) -> Option<(u8, u8)>;
 /// world, where no chunk is loaded, or before the game has filled the blocks in.
 fn block_reader(lua: &Lua, context: &Context, read: Read) -> mlua::Result<mlua::Function> {
     let context = context.clone();
-    lua.create_function(move |lua, (x, y, z): (f64, f64, f64)| {
+    lua.create_function(move |_, (x, y, z): (f64, f64, f64)| {
         context.state.borrow_mut().reads_world = true;
         let view = context.view.borrow();
         let (Some(world), true) = (&view.blocks, view.in_world) else {
-            return Ok(MultiValue::new());
+            return Ok(Variadic::new());
         };
         let (Some(x), Some(y), Some(z)) = (coordinate(x), coordinate(y), coordinate(z)) else {
-            return Ok(MultiValue::new());
+            return Ok(Variadic::new());
         };
-        match read(world, x, y, z) {
-            Some(pair) => pair.into_lua_multi(lua),
-            None => Ok(MultiValue::new()),
-        }
+        Ok(
+            read(world, x, y, z).map_or_else(Variadic::new, |(first, second)| {
+                [first, second].into_iter().collect()
+            }),
+        )
     })
 }
 

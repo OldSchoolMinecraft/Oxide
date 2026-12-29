@@ -685,7 +685,7 @@ fn far_lands_meshing_benchmark() {
                         phases[2][run] += ms(t);
                         let t = std::time::Instant::now();
                         std::hint::black_box(crate::render_scene::Visibility::of_section(
-                            chunk, section,
+                            chunk, section, false,
                         ));
                         phases[3][run] += ms(t);
                         if run == 0 {
@@ -722,4 +722,48 @@ fn far_lands_meshing_benchmark() {
             );
         }
     }
+}
+
+/// Fast leaves without a hole hide what is against them: every face left out for them lies
+/// flat against such a leaf, and every other is as it was.
+#[test]
+fn only_what_whole_leaves_cover_is_left_out() {
+    use super::super::WHOLE_LEAVES;
+    let mut left_out = 0;
+    for seed in 10..18 {
+        for greedy in [true, false] {
+            let terrain = fuzzed(seed, seed % 2 == 0, false);
+            WHOLE_LEAVES.set(Some(false));
+            let all = coverage(&whole_mesh(&terrain, greedy));
+            WHOLE_LEAVES.set(Some(true));
+            let shown = coverage(&whole_mesh(&terrain, greedy));
+            WHOLE_LEAVES.set(None);
+            // Both are in order: what is not in one after the other has been left out.
+            let mut shown = shown.into_iter().peekable();
+            for face in all {
+                if shown.next_if_eq(&face).is_some() {
+                    continue;
+                }
+                let [axis, up, u, w, plane] = face[..5].try_into().unwrap();
+                assert_eq!(plane % 16, 0, "it is flat against the next block");
+                let mut leaf = IVec3::ZERO;
+                leaf[axis as usize] = (plane / 16 - 1 + up) as i32;
+                leaf[(axis as usize + 1) % 3] = u as i32;
+                leaf[(axis as usize + 2) % 3] = w as i32;
+                assert_eq!(terrain.block(leaf), block::LEAVES, "nothing hides {face:?}");
+                let mut behind = leaf;
+                behind[axis as usize] -= if up == 1 { 1 } else { -1 };
+                assert_ne!(terrain.block(behind), block::LEAVES);
+                left_out += 1;
+            }
+            assert_eq!(shown.next(), None, "a face is not as it was");
+            // In Fancy they are seen through, whatever the tiles.
+            let fancy = fuzzed(seed, true, true);
+            let expected = coverage(&whole_mesh(&fancy, greedy));
+            WHOLE_LEAVES.set(Some(true));
+            assert_eq!(coverage(&whole_mesh(&fancy, greedy)), expected);
+            WHOLE_LEAVES.set(None);
+        }
+    }
+    assert!(left_out > 1000, "{left_out} left out");
 }

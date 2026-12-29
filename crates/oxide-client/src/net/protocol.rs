@@ -1,6 +1,7 @@
 //! Beta 1.7.3 protocol 14, Alpha 1.2.6 (protocol 6) in `alpha` and Beta 1.1_02 (protocol 8)
 //! in `beta11`. None frames its packets: known, unused packets must still be consumed exactly
 //! to find the next packet.
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use crate::entities::{Kind, Metadata, Update};
@@ -225,21 +226,73 @@ fn item(read: &mut impl Read) -> Result<Option<ItemStack>> {
     }))
 }
 
-fn metadata(read: &mut impl Read) -> Result<Metadata> {
-    let mut values = Metadata::new();
+/// How a mod's creature is told of to a guest, whose game runs the same mods: as a mob of no
+/// kind of Beta's, with what it is in metadata Beta has no use for. Its number is each game's
+/// own, so it goes by name.
+pub(crate) mod creature {
+    pub(crate) const KIND: u8 = 0;
+    pub(crate) const NAME: u8 = 31;
+    pub(crate) const WIDTH: u8 = 30;
+    pub(crate) const HEIGHT: u8 = 29;
+    pub(crate) const BODY: u8 = 28;
+    /// The first of eight.
+    pub(crate) const SHOWN: u8 = 20;
+}
+
+/// An entity's metadata: Beta's bytes, and the rest of what tells of a mod's creature.
+#[derive(Default)]
+struct AllMetadata {
+    bytes: Metadata,
+    name: Option<String>,
+    shorts: BTreeMap<u8, u16>,
+    floats: BTreeMap<u8, f32>,
+}
+
+impl AllMetadata {
+    /// The mod's creature this is, if it is one of a mod that runs here.
+    fn modded(&self) -> Option<Kind> {
+        Some(Kind::Modded {
+            number: crate::content::mob_called(self.name.as_deref()?)?,
+            width: *self.shorts.get(&creature::WIDTH)?,
+            height: *self.shorts.get(&creature::HEIGHT)?,
+            body: *self.bytes.get(&creature::BODY)? != 0,
+        })
+    }
+    fn shown(&self) -> Option<[f32; 8]> {
+        let mut shown = [0.; 8];
+        for (at, value) in shown.iter_mut().enumerate() {
+            let float = self.floats.get(&(creature::SHOWN + at as u8))?;
+            *value = Some(*float).filter(|float| float.is_finite())?;
+        }
+        Some(shown)
+    }
+}
+
+fn all_metadata(read: &mut impl Read) -> Result<AllMetadata> {
+    let mut values = AllMetadata::default();
     for _ in 0..=32 {
         let header = byte(read)?;
         if header == 127 {
             return Ok(values);
         }
+        let index = header & 31;
         match header >> 5 {
             0 => {
-                values.insert(header & 31, byte(read)?);
+                values.bytes.insert(index, byte(read)?);
             }
-            1 => skip(read, 2)?,
-            2 | 3 => skip(read, 4)?,
+            1 => {
+                values.shorts.insert(index, read.read_java_short()? as u16);
+            }
+            2 => skip(read, 4)?,
+            3 => {
+                let bits = read.read_java_int()? as u32;
+                values.floats.insert(index, f32::from_bits(bits));
+            }
             4 => {
-                read.read_java_string16(32767)?;
+                let text = read.read_java_string16(32767)?;
+                if index == creature::NAME {
+                    values.name = Some(text);
+                }
             }
             5 => skip(read, 5)?,
             6 => skip(read, 12)?,
@@ -595,10 +648,15 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
             let position = fixed_position(read)?;
             let yaw = angle(read)?;
             let pitch = angle(read)?;
-            let metadata = metadata(read)?;
+            let mut all = all_metadata(read)?;
+            let modded = (kind == creature::KIND).then(|| all.modded()).flatten();
+            if modded.is_some() {
+                all.bytes.remove(&creature::BODY);
+            }
+            let metadata = all.bytes;
             Packet::Entity(Update::Spawn {
                 id,
-                kind: Kind::Mob(kind),
+                kind: modded.unwrap_or(Kind::Mob(kind)),
                 position,
                 yaw,
                 pitch,
@@ -718,10 +776,17 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
             entity: read.read_java_int()?,
             vehicle: read.read_java_int()?,
         },
-        40 => Packet::Entity(Update::Metadata {
-            id: read.read_java_int()?,
-            values: metadata(read)?,
-        }),
+        40 => {
+            let id = read.read_java_int()?;
+            let all = all_metadata(read)?;
+            Packet::Entity(match all.shown() {
+                Some(values) => Update::Shown { id, values },
+                None => Update::Metadata {
+                    id,
+                    values: all.bytes,
+                },
+            })
+        }
         54 => Packet::BlockAction {
             pos: IVec3::new(
                 read.read_java_int()?,

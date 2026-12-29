@@ -991,25 +991,8 @@ impl Queue {
     }
 }
 
-/// Puts the thread behind the game's own: the far land takes what time they leave.
-fn step_back() {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentThread() -> *mut std::ffi::c_void;
-            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
-        }
-        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
-        // SAFETY: the calls take the calling thread's own pseudo handle and no pointers.
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        }
-    }
-}
-
 fn work(queue: &Queue, done: &mpsc::Sender<Done>) {
-    step_back();
+    crate::threads::step_back();
     while let Some(job) = queue.next() {
         let result = match job {
             Job::Tile {

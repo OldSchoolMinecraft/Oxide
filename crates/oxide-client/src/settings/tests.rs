@@ -403,6 +403,31 @@ fn full_detail_is_kept_and_leaves_no_far_land_where_it_covers_the_view() -> Resu
     Ok(())
 }
 
+/// The old widest, which was the default too, becomes the wider default once; a width chosen
+/// before is kept, and so is 320 chosen since.
+#[test]
+fn chat_width_grows_from_the_old_default() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-chat-width-{}.txt", std::process::id()));
+    for (saved, loaded) in [("320", 480), ("200", 200)] {
+        std::fs::write(&path, format!("chat_width:{saved}\n"))?;
+        assert_eq!(Settings::load(&path).chat_width, loaded);
+    }
+    let mut options = Settings::default();
+    assert_eq!(options.chat_width, 480);
+    options.chat_width = 320;
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path).chat_width, 320);
+    assert!(options.opengl_warning, "warned of until asked not to");
+    options.opengl_warning = false;
+    options.set_slider(Setting::ChatWidth, 1.);
+    assert_eq!(options.chat_width, 640);
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path).chat_width, 640);
+    assert_eq!(options.slider(Setting::ChatWidth), Some(1.));
+    assert!(!Settings::load(&path).opengl_warning);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
 #[test]
 fn performance_options_round_trip() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-performance-{}.txt", std::process::id()));
@@ -1159,5 +1184,58 @@ fn playing_with_friends_is_kept() -> Result<()> {
     assert!(edited.p2p_relay.starts_with("abrr") && edited.p2p_relay.len() == RELAY_LENGTH);
     assert!(edited.p2p_direct && !edited.p2p_warned);
     std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn emote_shortcuts_round_trip_and_yield_to_game_controls() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-emote-keys-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    options.emote_keys.insert("wave".into(), "KeyK".into());
+    options
+        .emote_keys
+        .insert("custom:bow".into(), "KeyJ".into());
+    options.save(&path)?;
+    let mut restored = Settings::load(&path);
+    assert_eq!(restored, options);
+    assert_eq!(restored.emote_for_key(KeyCode::KeyK), Some("wave"));
+    restored.bind(0, KeyCode::KeyK);
+    assert_eq!(restored.emote_for_key(KeyCode::KeyK), None);
+    assert!(
+        restored
+            .emote_key_conflict(KeyCode::KeyK)
+            .unwrap()
+            .contains("Forward")
+    );
+    std::fs::write(
+        &path,
+        "emote_keys:{\"wave\":\"UnknownKey\",\"clap\":\"KeyJ\"}\n",
+    )?;
+    let restored = Settings::load(&path);
+    assert_eq!(restored.emote_keys.len(), 1);
+    assert_eq!(restored.emote_for_key(KeyCode::KeyJ), Some("clap"));
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn front_view_has_a_mouse_direction_of_its_own() -> Result<()> {
+    use crate::camera::Perspective::{FirstPerson, Front, Rear};
+    let path = std::env::temp_dir().join(format!(
+        "oxide-front-mouse-options-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut options = Settings::load(&path);
+    let directions =
+        |options: &Settings| [FirstPerson, Rear, Front].map(|view| options.look_direction(view));
+    assert_eq!(directions(&options), [1., 1., 1.]);
+    options.change(Setting::InvertFrontMouse);
+    assert_eq!(directions(&options), [1., 1., -1.]);
+    options.change(Setting::InvertMouse);
+    assert_eq!(directions(&options), [-1., -1., 1.]);
+    options.save(&path)?;
+    assert_eq!(directions(&Settings::load(&path)), [-1., -1., 1.]);
+    std::fs::remove_file(&path)?;
     Ok(())
 }

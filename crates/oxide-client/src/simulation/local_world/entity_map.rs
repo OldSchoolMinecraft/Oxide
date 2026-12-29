@@ -22,6 +22,12 @@ const STALE: usize = 4096;
 /// paintings. Arrows, snowballs, eggs, hooks and dropped items are never among them, so they
 /// are not indexed.
 pub(super) fn solid(kind: &Kind) -> bool {
+    // A mod's creature without a body is in nobody's way.
+    if let Kind::Mob(living) = kind
+        && living.species.modded().is_some_and(|kind| !kind.body)
+    {
+        return false;
+    }
     matches!(
         kind,
         Kind::Mob(_)

@@ -37,6 +37,8 @@ Beta 1.1_02 and Alpha 1.2.6 servers.
 You also get HD texture packs, skins and cloaks, Minecraft 1.6.4's translations, controller support,
 SinglePlayerCommands and [more](docs/PLAYER_GUIDE.md#more-features). Other Oxide players see your pet
 and emotes on servers that run HydraProtocol.
+The emote wheel keeps mouse scrolling and adds clickable page controls, a persistent page
+organizer, and per-emote shortcuts. See [emote controls](docs/PLAYER_GUIDE.md#emotes).
 
 ## New in v1.2.0
 

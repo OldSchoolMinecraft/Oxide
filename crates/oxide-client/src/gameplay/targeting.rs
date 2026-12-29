@@ -120,6 +120,18 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
     }
     let (width, height) = match kind {
         Kind::Player(_) => (0.6, 1.8),
+        // A mod's creature: the size its mod gave it; nothing to point at without a body.
+        Kind::Modded {
+            width,
+            height,
+            body,
+            ..
+        } => {
+            if !body {
+                return None;
+            }
+            (f64::from(*width) / 256., f64::from(*height) / 256.)
+        }
         Kind::Mob(id) => match id {
             48 | 49 | 50 | 51 | 54 | 57 => (0.6, 1.8),
             52 => (1.4, 0.9),

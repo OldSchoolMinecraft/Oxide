@@ -48,10 +48,21 @@ impl Session {
 
     /// The world's tick is over: the guests' turn. In `run_local`, with the world at hand.
     pub(super) fn run_guests(&mut self, world: &mut LocalWorld, ticks: u32) {
+        // With nobody here yet a tick may be shared out among frames; whoever comes waits
+        // for the end of it.
+        if world.mid_tick() {
+            return;
+        }
         if let Some(mut server) = self.hosting.take() {
             server.run(world, ticks);
             self.hosting = Some(server);
         }
+    }
+
+    /// Guests are here and a tick has been left half done, which it never should be.
+    #[cfg(test)]
+    pub(crate) fn guests_mid_tick(&self) -> bool {
+        (self.local.as_ref()).is_some_and(|world| !world.alone() && world.mid_tick())
     }
 
     /// Tells the guests of what a command did, before the host's own game takes the word of it.

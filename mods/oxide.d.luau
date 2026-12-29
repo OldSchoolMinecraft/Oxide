@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.11. Written by the client from its API list
+-- The Oxide mod API, version 0.13. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type Movement = {
@@ -16,6 +16,14 @@ export type Movement = {
 	fly: boolean?,
 	-- Whether falls hurt, in singleplayer. They do if left out.
 	fall_damage: boolean?,
+	-- How many times as fast the player digs, in singleplayer: a tool that quickens as it wears.
+	dig: number?,
+	-- How far the player reaches, blocks and creatures alike, from 1 to 32 blocks, in singleplayer: Beta's is 4 blocks, and 3 for creatures.
+	reach: number?,
+	-- Whether being under water takes the player's breath, in singleplayer. It does if left out.
+	drown: boolean?,
+	-- Whether fire and lava leave the player unhurt, in singleplayer. Off if left out.
+	fireproof: boolean?,
 }
 
 export type View = {
@@ -369,6 +377,14 @@ export type Look = {
 	yaw: number?,
 	pitch: number?,
 	roll: number?,
+	-- Models: how many times their size along each of their own axes, over `scale`: a creature squashed as it lands.
+	sx: number?,
+	sy: number?,
+	sz: number?,
+	-- Models: an image they wear in place of their own, laid out the same: a creature's other coat.
+	texture: Image?,
+	-- Models: how each part named is held, in place of how it rests: `{ rx, ry, rz }` its turn in radians as ModelRenderer's rotateAngleX, Y and Z, with `x`, `y`, `z` for where its pivot is, `scale` (or `sx`, `sy`, `sz`) for its size about the pivot and `hide`; or false for a part not drawn. What hangs from a part goes with it.
+	pose: { [string]: any }?,
 }
 
 export type WorldCanvas = {
@@ -378,14 +394,78 @@ export type WorldCanvas = {
 	box: (self: WorldCanvas, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: Look?) -> (),
 	-- A four-cornered shape, seen from both sides. `corners` holds 20 numbers: `x`, `y`, `z`, `u`, `v` for each corner in order round the shape. With nil for the image it is filled with the colour.
 	quad: (self: WorldCanvas, image: Image?, corners: { number }, look: Look?) -> (),
+	-- Many such shapes at once, 20 numbers each one after another in a list, or as f64s in a buffer: a tenth of what as many `w:quad`s cost. What stands still or moves the same way each time is better placed (`render.place`), which costs nothing a frame.
+	quads: (self: WorldCanvas, image: Image?, corners: { number } | buffer, look: Look?) -> (),
 	-- An image that always faces the camera, its middle at a place, `width` by `height` blocks.
 	image: (self: WorldCanvas, image: Image, x: number, y: number, z: number, width: number, height: number, look: Look?) -> (),
 	-- A line of text that always faces the camera, its middle at a place, as large as a player's name times `scale`.
 	text: (self: WorldCanvas, x: number, y: number, z: number, text: string, look: Look?) -> (),
 	-- An item, its middle at a place, as one lying on the ground is drawn: a block that is a whole cube as a little cube of it, anything else as its icon facing the camera; `scale` is how many blocks across, a quarter if left out. `item` is an id, `{ id, count, damage }` or a stack as `inventory.slots` gives one: the items in a pipe.
 	item: (self: WorldCanvas, item: number | { [any]: any }, x: number, y: number, z: number, look: Look?) -> (),
-	-- A model from `oxide.assets.model`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size.
+	-- A model from `oxide.assets.model` or `oxide.assets.parts`, its foot at a place, turned by `yaw`, `pitch` and `roll` in degrees and `scale` times its size. A creature standing where `entities.list` has it takes `yaw = body_yaw + 180`. `pose` holds it another way than it rests.
 	model: (self: WorldCanvas, model: Model, x: number, y: number, z: number, look: Look?) -> (),
+}
+
+export type Shape = {
+	-- How many quads it has.
+	quads: number,
+}
+
+export type ShapePart = {
+	-- What it wears; a plain colour if left out.
+	image: Image?,
+	-- Each 20 numbers as `w:quad` takes them, in blocks from the shape's middle.
+	quads: { { number } },
+	-- The same quads as they are at phase 1, `quads` being as at 0: each corner goes straight from the one to the other, its place on the image too, so that a tank fills by its phase. Not with a track.
+	goals: { { number } }?,
+	-- Where the part is by the thing's phase: up to four steps `{ phase, x, y, z }` in the order of their phases, how far it is from where its quads say. It goes straight from one to the next, and stays at the first before and at the last after.
+	track: { { number } }?,
+	-- `{ from, to }`: the phases it is drawn at, both among them. Always if left out.
+	shown: { number }?,
+}
+
+export type PlacedLook = {
+	-- In `0xRRGGBB`, over the image if there is one; white if left out.
+	color: number?,
+	-- From 0 to 1, the default. Below 1 it is seen through.
+	alpha: number?,
+	-- How bright it is: a number from 0 to 1 (the default), `"world"` for as bright as a block at its place would be, or `{ x, y, z }` for as bright as one there. The game keeps up with the world's light by itself.
+	light: (number | string | { number })?,
+	-- It shows through whatever is before it, and through fog.
+	through: boolean?,
+	-- Shapes: the side their up points to, from 0 to 5: down, up (the default), north, south, west, east.
+	facing: number?,
+	-- Shapes: where in their parts' tracks they are; 0 if left out.
+	phase: number?,
+	-- How far from the player it is drawn, in blocks along each axis; however far if left out.
+	reach: number?,
+	-- Off to place it unseen.
+	shown: boolean?,
+	-- Lines and edges: how wide, in blocks.
+	width: number?,
+	-- Boxes without an image: the edges alone.
+	edges: boolean?,
+	-- Items: how many blocks across, a quarter if left out.
+	scale: number?,
+}
+
+export type Placed = {
+	-- Puts it at another place; with a fourth number it glides there from where it was last sent, taking so many seconds: 0.05 for a tick. A box or a line takes its two corners, six numbers, and then the seconds.
+	move: (self: Placed, x: number, y: number, z: number, ...number) -> boolean,
+	-- Sets its phase, or has it go from one to another in so many seconds.
+	phase: (self: Placed, from: number, to: number?, seconds: number?) -> boolean,
+	-- Gives it another shape.
+	shape: (self: Placed, shape: Shape) -> boolean,
+	-- How bright it is, as in its look.
+	light: (self: Placed, light: number | string | { number }) -> boolean,
+	-- Its colour, how much of it shows, or both.
+	color: (self: Placed, color: number?, alpha: number?) -> boolean,
+	-- Turns a shape's up to a side.
+	face: (self: Placed, facing: number) -> boolean,
+	-- Whether it is drawn.
+	show: (self: Placed, shown: boolean) -> boolean,
+	-- Takes it away for good.
+	remove: (self: Placed) -> boolean,
 }
 
 export type Screen = {
@@ -483,7 +563,9 @@ export type FormSpec = {
 	closed: ((reason: string, form: Form) -> ())?,
 }
 
-export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number }
+export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number, body_yaw: number?, head_turn: number?, pitch: number?, limb_phase: number?, limb_amount: number?, hurt: number?, dying: number?, health: number?, flags: number?, burning: boolean?, partial: number?, shown: { number }?, shown_before: { number }? }
+
+export type Creature = { id: number, name: string, mod: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, yaw: number, pitch: number, width: number, height: number, health: number, hurt: number, dying: number, on_ground: boolean, in_water: boolean, collided: boolean, fire: number, ticks: number, fall: number, target: number?, rider: number?, riding: number?, flags: number, data: any, shown: { number }, has_path: boolean, strafe: number, forward: number, jumping: boolean }
 
 export type Item = { id: number, count: number, damage: number, name: string?, max_damage: number? }
 
@@ -627,7 +709,7 @@ declare oxide: {
 		form: (form: FormSpec) -> Form,
 	},
 	assets: {
-		-- An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 64 images and maps, 16 MiB decoded, none over 1024 pixels a side.
+		-- An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 256 images and maps, 16 MiB decoded, none over 1024 pixels a side.
 		image: (path: string, options: { filter: string? }?) -> Image,
 		-- One of the game's own sheets, as the texture pack in use has it: `gui` (buttons, the hotbar), `icons` (hearts, the crosshair), `items` or `terrain`. Its parts are told by `u0` to `v1`, in shares of the sheet. It counts as none of the mod's images.
 		game: (sheet: string) -> Image,
@@ -657,7 +739,7 @@ declare oxide: {
 		biome: (x: number, z: number) -> (string?, number?, number?),
 		-- The height just above a column's highest block, or with `solid` its highest that stops the player; 0 for an empty column, nil where no chunk is loaded.
 		height: (x: number, z: number, solid: boolean?) -> number?,
-		-- The first block a ray from a place in a direction meets, as the game picks the block looked at; nil if it meets none. `reach` is 5 blocks if left out, 128 at most. With `liquids`, still water and lava stop it.
+		-- The first block a ray from a place in a direction meets, as the game picks the block looked at; nil if it meets none. `reach` is 5 blocks if left out, 128 at most. With `liquids`, still water and lava stop it. The hit's `side` is the face met, `bottom`, `top`, `north`, `south`, `west` or `east`, and `hit_x`, `hit_y`, `hit_z` the very place on it.
 		raycast: (x: number, y: number, z: number, dx: number, dy: number, dz: number, reach: number?, options: { liquids: boolean? }?) -> Hit?,
 		-- The boxes of a block that stop the player, each six numbers: the least x, y and z, then the greatest. Empty for air and plants; nil where no chunk is loaded.
 		boxes: (x: number, y: number, z: number) -> { { number } }?,
@@ -733,9 +815,19 @@ declare oxide: {
 		world: (name: string, draw: (w: WorldCanvas) -> ()) -> (),
 		-- Removes such a layer. True if there was one.
 		remove: (name: string) -> boolean,
+		-- A shape for `render.place`, kept on the graphics card: made once, it can stand in any number of places at next to no cost. What is seen through lies over what was drawn before it: shapes are drawn in the order they were made. Each part is quads on one image that move together. At most 4096 quads a shape, and 65536 in all of a mod's shapes at once; one no longer held or standing is let go.
+		shape: (parts: { ShapePart }) -> Shape,
+		-- Stands a shape in the world, its middle at a place, until it is taken away (`Placed:remove`) or the mod stops. The game draws it each frame without calling the mod: a machine is placed when it is loaded and told of what changes as it changes, not drawn by a layer of `render.world`. Things stay when the player leaves the world: take them away on `leave`. A mod has at most 65536 standing.
+		place: (shape: Shape, x: number, y: number, z: number, look: PlacedLook?) -> Placed,
+		-- Stands an item in the world, drawn as `w:item` draws it, `scale` blocks across.
+		place_item: (item: number | { [any]: any }, x: number, y: number, z: number, look: PlacedLook?) -> Placed,
+		-- Stands a box between two corners. With an image each face wears it once a block, in pieces along its longest side: a beam. Without, it is filled with the colour, or with `edges` its twelve edges are drawn.
+		place_box: (image: Image?, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed,
+		-- Stands a line, drawn as `w:line` draws it, `width` blocks wide.
+		place_line: (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed,
 	},
 	entities: {
-		-- The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object` or `painting`), `x`, `y`, `z`, `yaw` in degrees, for a player `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). The first call may give none: the game fills the list while a mod reads it.
+		-- The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it.
 		list: () -> { Entity },
 	},
 	inventory: {
@@ -767,7 +859,7 @@ declare oxide: {
 		list: () -> { { id: string, name: string, version: string } },
 		-- Lets the other mods call a function of this one by `name`; nil takes it back. A mod offers at most 64.
 		export: (name: string, offered: ((...any) -> ...any)?) -> (),
-		-- Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 8 ms at most, and that time is the caller's too. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`.
+		-- Calls a function another mod offers and returns what it returns. What passes is copied, as plain data, 16 values at most each way. It runs in the other mod, for 2 seconds at most, and that time is the caller's too; a mod that runs past it is stopped. Raises an error if the mod is not running, offers no such function, fails, or is itself waiting for this call. Load after a mod by naming it in `depends`.
 		call: (id: string, name: string, ...any) -> ...any,
 	},
 	blocks: {
@@ -775,7 +867,7 @@ declare oxide: {
 		add: (id: number, block: { [string]: any }?) -> (),
 	},
 	items: {
-		-- Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage; or `tile`, with `tiles` by damage, draws it from the terrain atlas (Beta's tiles or `oxide.assets.tile`) as a sapling's item is drawn, which leaves the sheet of items for others. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. `shape` draws it as boxes in a slot, in the hand, dropped and worn, as a block's item is: boxes as `blocks.shape` takes them, `{ boxes = ..., states = ... }` with `states` by damage up to 15, each face's tile the box's or, for an item drawn from the terrain atlas (`tile`), its own. A mod adds at most 512.
+		-- Adds an item, by a number from 360 to 31999 that is not 2256 or 2257: nil takes it away. `name`, `names` by damage and `subtypes` are as a block's. `icon` is its picture, a tile from `oxide.assets.item_tile`, with `icons` by damage; or `tile`, with `tiles` by damage, draws it from the terrain atlas (Beta's tiles or `oxide.assets.tile`) as a sapling's item is drawn, which leaves the sheet of items for others. `stack` is how many stack (64 if left out) and `durability` how much use it takes. `tool` is `{ kind, speed, level }`: it digs what Beta's tool of that kind and level digs, at its own speed, and the mods' blocks made for its kind. `attack` is what a hit with it takes in half hearts, `food` what eating it heals, `places` a block it puts down (an id, or `{ id, metadata }`), `fuel` the ticks it burns, `handheld` has it held by its handle as a tool is, and `usable` has its use told as `item_used` and nothing else done with the click. `armor` has it worn: `{ slot, points, like }`, `slot` one of `head`, `chest`, `legs` and `feet`, `points` what it keeps off as Beta's armour does (a helmet's and boots' 3, a chestplate's 8 and leggings' 6 if left out), wearing out by its `durability`, and `like` the armour of Beta's it is drawn as on the body (`leather`, `chain`, `iron`, `diamond` or `gold`; iron if left out). `shape` draws it as boxes in a slot, in the hand, dropped and worn, as a block's item is: boxes as `blocks.shape` takes them, `{ boxes = ..., states = ... }` with `states` by damage up to 15, each face's tile the box's or, for an item drawn from the terrain atlas (`tile`), its own. A mod adds at most 512.
 		add: (id: number, item: { [string]: any }?) -> (),
 		-- Takes the use of an item for the mod's own: when the player uses `item` on `block`, or anywhere at all if no block is given, the game does nothing with the click but tell the mods (`item_used`). It may be one of Beta's items: a bucket of water on glowstone, say. A mod takes at most 256.
 		claim: (item: number, block: number?) -> (),
@@ -837,6 +929,48 @@ declare oxide: {
 		items: (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> { { [string]: any } },
 		-- Takes an item or a stuck arrow that `world.items` found out of a singleplayer world, at once, and gives back its stack. nil when it is gone, outside the game's turn, or when the mod has asked too much at once.
 		take: (entity: number) -> { [string]: any }?,
+	},
+	entities: {
+		-- Adds a kind of creature to singleplayer, by a name of the mod's own (`moa`; 1 to 32 of `a-z`, `0-9` and `_`): nil takes it away. The game moves it, lets the player point at it and hit it, has it burn, drown and fall as Beta's creatures do, saves it with its chunk and shows it in `entities.list`; the mod draws it (`oxide.render.world`, `w:model`) and tells it what to do (`entities.mine`, `entities.set`) each `world_tick`. `width` and `height` are its box (0.6 by 1.8 if left out), `health` what it starts with (10), `speed` Beta's moveSpeed (0.7), `strength` what its hit takes (2) and `step` how high a step it walks up without a jump (0.5 of a block, 2 at most). `mind` is what the game thinks for it: `none` (the default: the mod steers it), `animal` (it strolls and looks about, as a pig) or `monster` (it also hunts the player it sees and hits them when near, as a zombie). `gait` is how it moves: `walk` (the default: weight, steps, swimming), `fly` (no weight, slowed by the air, as a ghast), `drift` (where its speed takes it, stopped by blocks) or `ghost` (through anything). `monster` has it gone in Peaceful and its hits grow with the difficulty; `fireproof`, `breathes_water`, `knockback` (true), `despawns` (true: far from the player it is gone) and `fall_damage` (true) are as they read. `body = false` is for what only flies about: nothing can point at it, bump into it or shoot it. `invulnerable` has nothing hurt it but the mod: a hit is told (`entity_attacked`) and `entities.hurt` does what the mod decides. `drops` is what it leaves, `{ item, count, damage }` or a list of them, `count` a number or `{ least, most }`; `sounds` is `{ idle, hurt, death }` by Beta's names, at `volume`. A mod adds at most 64, and the mods together 255.
+		add: (name: string, kind: { [string]: any }?) -> (),
+		-- Puts a creature in a singleplayer world, its feet at a place, while the game runs the mod (its events, `tick` and timers): one of the mod's own kinds by its name, another mod's as `mod:name`, or one of Beta's by Beta's name (`Pig`, `Zombie`). `data` is plain data kept with it, as `storage.set` takes, 16 KiB at most written out, and saved with it. Gives its id, or nil where no chunk is loaded, outside the game's turn, or when the mod has 512 of its own in the world.
+		spawn: (name: string, x: number, y: number, z: number, options: { yaw: number?, data: any }?) -> number?,
+		-- The mod's own creatures in the singleplayer world, as they are this tick, while the game runs the mod; empty outside its turn. Each has `id`, `name` (`mod:name`), `x`, `y`, `z` (its feet), its speed `vx`, `vy`, `vz` in blocks a tick, `yaw` and `pitch` in degrees, `width`, `height`, `health`, `hurt` and `dying` (Beta's hurtTime and deathTime), `on_ground`, `in_water`, `collided` (it walked into something), `fire`, `ticks` it has lived, `fall` (how far it has fallen), `target` and `rider` (0 for the player, or an entity's id), `riding`, `flags`, `data`, `shown` (eight numbers of the mod's own, for how it is drawn), `has_path`, and its steering `strafe`, `forward` and `jumping`.
+		mine: () -> { Creature },
+		-- Every creature in a box of a singleplayer world, 128 blocks a side at most, Beta's and the mods', as `entities.mine` gives them (`name` is Beta's for Beta's: `Pig`); what a thing a mod throws may hit. Empty outside the game's turn.
+		near: (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) -> { Creature },
+		-- One creature by its id, as `entities.mine` gives it; nil when it is gone or outside the game's turn.
+		get: (id: number) -> Creature?,
+		-- Changes a creature in a singleplayer world, at once, while the game runs the mod: only what is given. `x`, `y`, `z` move it; `vx`, `vy`, `vz` are its speed (10 at most each way); `yaw`, `pitch`, `health`, `fire`, `fall` and `flags` are as `entities.mine` reads them. `strafe`, `forward` (each from -1 to 1 as a player's keys are) and `jump` steer one that walks or flies, for this tick: the game moves it by them at its kind's speed. `target` is `"player"`, an entity's id, or false for nobody: a `monster` goes after it. `path` is `{ x, y, z }`, a place it walks to by the game's own path finding as far as 32 blocks, or false. `data` replaces what is kept with it (false for none), `shown = { [n] = number }` sets some of its eight shown numbers, `width` and `height` give it a box of its own, `persistent` keeps it from going when the player is far away, and `think = false` has the game leave a creature with a mind to its mod, until it is true again: one being ridden. False for no such creature, outside the game's turn, or when the mod has asked too much at once.
+		set: (id: number, change: { [string]: any }) -> boolean,
+		-- Takes a creature out of a singleplayer world, leaving nothing behind. False as `entities.set` is.
+		remove: (id: number) -> boolean,
+		-- Hits a creature for `amount` half hearts, Beta's or a mod's, as a blow from the place `{ x, y, z }` does: thrown back from there, red for half a second, and unharmed by a second hit as weak within that time. With `player` it is the player's doing, as their sword's is: a monster turns on them. It is the one thing that hurts an `invulnerable` kind. False if it took nothing, and as `entities.set` is.
+		hurt: (id: number, amount: number, from: { number }?, player: boolean?) -> boolean,
+	},
+	player: {
+		-- Hits the player for `amount` half hearts in singleplayer, before their armour takes its share, while the game runs the mod: from a place, which throws them back, and by the entity `by` if one did it. Creative mode takes nothing. False if they took nothing, on a server, or outside the game's turn.
+		hurt: (amount: number, options: { x: number?, y: number?, z: number?, by: number? }?) -> boolean,
+		-- Gives the player half hearts back in singleplayer, up to the most they may have. False for the dead, on a server, or outside the game's turn.
+		heal: (amount: number) -> boolean,
+		-- The most health the player may have in singleplayer, in half hearts: Beta's is 20, and 200 the most. It lasts until the world is left, so set it again at `join`; the game's own hearts show the first 20. False on a server or outside the game's turn.
+		set_max_health: (health: number) -> boolean,
+		-- Sets the player on a creature's back in singleplayer, as on a saddled pig, or with nil (or the creature they ride) down again. The creature goes where it goes: a mod steers its own by the player's keys (`input.is_down`, `entities.set`). False as `player.hurt` is.
+		mount: (id: number?) -> boolean,
+		-- The id of what the player rides in singleplayer, while the game runs the mod; nil for nothing.
+		mounted: () -> number?,
+	},
+	world: {
+		-- An explosion at a place in a singleplayer world, at once, while the game runs the mod: TNT's size is 4, a creeper's 3, and 16 the most; with `flaming` it leaves fire. False where no chunk is loaded or outside the game's turn.
+		explode: (x: number, y: number, z: number, size: number, flaming: boolean?) -> boolean,
+		-- A lightning bolt at a block of a singleplayer world, as a storm's: seen and heard, and it harms what stands there. False as `world.explode` is.
+		strike: (x: number, y: number, z: number) -> boolean,
+	},
+	assets: {
+		-- A model made of parts as Beta's own are (ModelRenderer), for `w:model`: a creature's model ported box for box. `texture` is an image from `oxide.assets.image`, counted `width` by `height` texels (64 by 32 if left out). `parts` lists them, each `{ name, pivot = { x, y, z }, rotation = { x, y, z }, parent, boxes }`: the pivot is setRotationPoint's, in sixteenths of a block with y downwards from 24 at the feet, the rotation in radians, `parent` the name of an earlier part it turns with, and each box `{ x, y, z, width, height, depth, u = , v = , inflate = , mirror = }` as addBox takes it, from the pivot, unfolded on the texture from `u`, `v`. 64 parts of 32 boxes at most.
+		parts: (model: { [string]: any }) -> Model,
+	},
+	world: {
 		-- Has a block of a singleplayer world be another, the blocks beside it told as when a player places one; 0 is air. While the game runs the mod (its events, `tick` and timers) it is done at once, and `world.block` reads it back; otherwise after the script returns. False on a server, whose world is its own, outside a world, or when the mod has asked too much at once.
 		set_block: (x: number, y: number, z: number, id: number, metadata: number?) -> boolean,
 		-- Has every block of the box between two corners be one block, in a singleplayer world: 32768 blocks at most. False as `world.set_block` is.
@@ -855,7 +989,7 @@ declare oxide: {
 	inventory: {
 		-- Gives the player an item in singleplayer: an id, or `{ id, count, damage }`. What does not fit is dropped at their feet. False on a server or outside a world.
 		give: (item: number | { number }) -> boolean,
-		-- Puts an item in one of the player's slots in singleplayer, by Beta's numbers from 9 to 44 (36 to 44 the hotbar), or empties it with nil. False on a server or outside a world.
+		-- Puts an item in one of the player's slots in singleplayer, by Beta's numbers from 5 to 44 (5 to 8 the armour from the head down, 36 to 44 the hotbar), or empties it with nil. False on a server or outside a world.
 		set: (slot: number, item: (number | { number })?) -> boolean,
 	},
 }

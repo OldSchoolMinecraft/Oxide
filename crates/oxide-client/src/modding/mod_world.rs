@@ -9,11 +9,13 @@ use glam::{DVec3, Vec3};
 
 use super::{
     mod_events::CameraView,
-    mod_ui::{self, Image, MAX_BATCHES, MAX_VERTICES, Material, Source},
+    mod_ui::{self, Image, MAX_BATCHES, Material, Source},
 };
 
 /// How far from the eye a mod may draw: past the furthest land.
 const REACH: f64 = 4096.;
+/// The corners a mod may draw in the world in one frame: a herd of its creatures and more.
+pub const MAX_WORLD_VERTICES: usize = 80_000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -52,7 +54,7 @@ pub struct Look {
 }
 
 impl Look {
-    fn pass(self) -> Pass {
+    pub fn pass(self) -> Pass {
         if self.through {
             Pass::Through
         } else if self.alpha >= 1. {
@@ -131,7 +133,9 @@ impl WorldList {
             .batches
             .last()
             .is_some_and(|batch| batch.material == material && batch.pass == pass);
-        if self.vertices.len() + 4 > MAX_VERTICES || !fits && self.batches.len() >= MAX_BATCHES {
+        if self.vertices.len() + 4 > MAX_WORLD_VERTICES
+            || !fits && self.batches.len() >= MAX_BATCHES
+        {
             self.overflowed = true;
             return;
         }
@@ -212,6 +216,61 @@ impl WorldList {
                 }
             }
         }
+    }
+
+    /// A box between two corners wearing `image` on its six faces, once a block along each.
+    /// Along its longest side it is made of pieces a block long, the last cut short. A box
+    /// with no inside is not drawn.
+    pub fn tiled(&mut self, image: Image, low: DVec3, high: DVec3, look: Look) {
+        let size = high - low;
+        if !(size.min_element() > 0. && size.max_element() <= REACH) {
+            return;
+        }
+        let axis = (0..3).fold(
+            0,
+            |long, axis| {
+                if size[axis] > size[long] { axis } else { long }
+            },
+        );
+        let mut from = low;
+        while from[axis] < high[axis] - 1e-6 {
+            let mut to = high;
+            to[axis] = (from[axis] + 1.).min(high[axis]);
+            self.wrapped(image, from, to, look);
+            from[axis] = to[axis];
+        }
+    }
+
+    fn wrapped(&mut self, image: Image, a: DVec3, b: DVec3, look: Look) {
+        let size = (b - a).as_vec3();
+        let corner = |n: usize| {
+            DVec3::new(
+                if n & 1 == 0 { a.x } else { b.x },
+                if n & 2 == 0 { a.y } else { b.y },
+                if n & 4 == 0 { a.z } else { b.z },
+            )
+        };
+        for (face, wide, high) in [
+            ([0, 1, 3, 2], size.x, size.y),
+            ([5, 4, 6, 7], size.x, size.y),
+            ([4, 0, 2, 6], size.z, size.y),
+            ([1, 5, 7, 3], size.z, size.y),
+            ([2, 3, 7, 6], size.x, size.z),
+            ([4, 5, 1, 0], size.x, size.z),
+        ] {
+            let uvs = [[0., high], [wide, high], [wide, 0.], [0., 0.]];
+            self.quad(
+                Source::Texture(image.texture),
+                image.linear,
+                std::array::from_fn(|n| (corner(face[n]), uvs[n])),
+                look,
+            );
+        }
+    }
+
+    /// Where the frame is seen from.
+    pub fn eye(&self) -> DVec3 {
+        self.eye
     }
 
     /// A place `x` to the right of `center` and `y` above it, as the camera sees them.
@@ -376,13 +435,20 @@ impl WorldList {
         }
     }
 
-    /// A model standing at `foot`, turned and sized by `place`.
-    pub fn model(&mut self, model: &StillModel, foot: DVec3, place: glam::Mat3, look: Look) {
-        for (corners, shade) in &model.faces {
+    /// A model's faces wearing `image`, standing at `foot`, turned and sized by `place`.
+    pub fn faces(
+        &mut self,
+        image: Image,
+        faces: &[Face],
+        foot: DVec3,
+        place: glam::Mat3,
+        look: Look,
+    ) {
+        for (corners, shade) in faces {
             let dim = |shift: u32| ((look.rgb >> shift & 255) as f32 * shade).min(255.) as u32;
             self.quad(
-                Source::Texture(model.image.texture),
-                model.image.linear,
+                Source::Texture(image.texture),
+                image.linear,
                 corners.map(|(at, uv)| (foot + (place * at).as_dvec3(), uv)),
                 Look {
                     rgb: dim(16) << 16 | dim(8) << 8 | dim(0),
@@ -400,10 +466,13 @@ pub struct WorldComposite {
     pub vertices: Vec<WorldVertex>,
     pub indices: Vec<u32>,
     pub batches: Vec<WorldBatch>,
+    /// The shapes each mod has standing.
+    pub standing: Vec<super::mod_placed::Seen>,
 }
 
 impl WorldComposite {
     pub fn clear(&mut self) {
+        self.standing.clear();
         self.vertices.clear();
         self.indices.clear();
         self.batches.clear();

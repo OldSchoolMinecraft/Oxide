@@ -103,13 +103,40 @@ fn vs_terrain(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
 // mode in the fourth byte. The integer chunk origin is the
 // high position part and the local offset the low part.
 @vertex
-fn vs_chunk(@location(0) local: vec3<f32>, @location(1) uv: vec2<f32>,
+fn vs_chunk_any(@location(0) local: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) tint_mode: vec4<f32>, @location(3) shade: f32, @location(5) tile: u32,
     @location(6) origin: vec4<f32>) -> VertexOut {
     let light = terrain_light(shade, tile);
     let mode = round(tint_mode.a * 255.0);
     return terrain_vertex(origin.xyz, uv, tint_mode.rgb, light.shade, mode,
         light.tile, local);
+}
+
+// What the chunks' own two shaders read of a corner, and no more: a forest has a million, and
+// the card keeps each of these for every one.
+struct ChunkOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) relative: vec3<f32>,
+    @location(1) uv_shade: vec3<f32>,
+    @location(2) lit_tint: vec3<f32>,
+    // The tile, and the mode above it.
+    @location(3) @interpolate(flat) tile_mode: u32,
+}
+
+// `vs_chunk_any` for `fs_chunk_opaque` and `fs_chunk_holed`.
+@vertex
+fn vs_chunk(@location(0) local: vec3<f32>, @location(1) uv: vec2<f32>,
+    @location(2) tint_mode: vec4<f32>, @location(3) shade: f32, @location(5) tile: u32,
+    @location(6) origin: vec4<f32>) -> ChunkOut {
+    let light = terrain_light(shade, tile);
+    let relative = terrain_relative(origin.xyz, local);
+    var out: ChunkOut;
+    out.position = camera.relative_view_projection*vec4(relative,1.0);
+    out.relative = relative;
+    out.uv_shade = vec3(uv, floor(light.shade*255.0)/255.0);
+    out.lit_tint = floor(clamp(tint_mode.rgb*light.shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
+    out.tile_mode = light.tile | u32(round(tint_mode.a * 255.0)) << 16u;
+    return out;
 }
 
 @vertex
@@ -523,20 +550,31 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
 // hidden-surface removal for them. Packed chunk modes carry no white flash
 // or hurt tint.
 @fragment
-fn fs_chunk_opaque(in: VertexOut) -> @location(0) vec4<f32> {
+fn fs_chunk_opaque(in: ChunkOut) -> @location(0) vec4<f32> {
     var color = vec4(in.lit_tint, 1.0);
-    if in.mode < 1.5 {
-        let uv = select(in.uv, fract(in.uv), in.uv > vec2(1.0));
-        let base = sample_tile(in.tile, uv).rgb;
+    let mode = in.tile_mode >> 16u;
+    if mode < 2u {
+        let uv = select(in.uv_shade.xy, fract(in.uv_shade.xy), in.uv_shade.xy > vec2(1.0));
+        let base = sample_tile(in.tile_mode & 0xFFFFu, uv).rgb;
         color = vec4(base * in.lit_tint, 1.0);
-        if in.mode > 0.5 {
+        if mode == 1u {
             let overlay = sample_tile(38u, uv);
-            color = vec4(mix(base * in.shade, overlay.rgb * in.lit_tint, overlay.a), 1.0);
+            color = vec4(mix(base * in.uv_shade.z, overlay.rgb * in.lit_tint, overlay.a), 1.0);
         }
     }
-    let terrain = any(in.fog_relative != vec3(0.0));
-    let fog = fog_amount(select(in.distance, length(in.fog_relative), terrain));
+    let fog = fog_amount(length(in.relative));
     return vec4(mix(color.rgb, camera.fog.rgb, fog), 1.0);
+}
+
+// Chunk faces in mode 0 on tiles with holes, leaves above all: the same colour as fs_terrain
+// gives them, by none of its other ways.
+@fragment
+fn fs_chunk_holed(in: ChunkOut) -> @location(0) vec4<f32> {
+    let uv = in.uv_shade.xy;
+    let texel = sample_tile(in.tile_mode & 0xFFFFu, select(uv, fract(uv), uv > vec2(1.0)));
+    if texel.a < 0.1 {discard;}
+    let fog = fog_amount(length(in.relative));
+    return vec4(mix(texel.rgb * in.lit_tint, camera.fog.rgb, fog), 1.0);
 }
 
 @fragment
@@ -852,27 +890,34 @@ fn mod_sky_color(in: ModSkyVertex) -> vec4<f32> {
     alpha*=in.color.a*atmosphere.stars.z;
     return vec4(color*alpha,select(0.0,min(alpha,1.0),(in.bits & 32u) != 0u));
 }
+// A cloud's face can be as long as the view, so its distance is measured at each pixel.
+struct CloudVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) relative: vec3<f32>,
+}
 @vertex
-fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(3) shade: f32) -> SkyVertex {
+fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(3) shade: f32) -> CloudVertex {
     let origin = atmosphere.cloud_origin;
     let tex = atmosphere.cloud_uv;
     let relative = vec3((position.x - origin.x) * origin.w,
                         origin.y + position.y,
                         (position.z - origin.z) * origin.w);
-    var out: SkyVertex;
+    var out: CloudVertex;
     out.position = camera.relative_view_projection * vec4(relative, 1.0);
     out.uv = select(uv / tex.z + tex.xy, (uv + tex.xy) / tex.z, origin.w == 12.0);
     out.shade = shade;
-    out.distance = length(relative);
+    out.relative = relative;
     return out;
 }
 @fragment
-fn fs_clouds(in: SkyVertex) -> @location(0) vec4<f32> {
+fn fs_clouds(in: CloudVertex) -> @location(0) vec4<f32> {
     let texel=textureLoad(ui_textures,vec2<i32>(floor(fract(in.uv)*f32(textureDimensions(ui_textures).x))),11,0);
     let alpha=texel.a*atmosphere.cloud.a;
     if alpha<0.1 {discard;}
     let tint=floor(clamp(atmosphere.cloud.rgb*in.shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    let fog=fog_amount(in.distance);
+    let fog=fog_amount(length(in.relative));
     return vec4(mix(texel.rgb*tint,camera.fog.rgb,fog),alpha);
 }
 

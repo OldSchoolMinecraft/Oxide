@@ -17,6 +17,7 @@ mod commands;
 mod content;
 mod convert;
 mod core;
+mod creatures;
 mod fog;
 mod input;
 mod inventory;
@@ -24,7 +25,9 @@ mod live;
 mod lod;
 mod models;
 mod mods;
+mod placed;
 mod player;
+mod raw;
 pub mod registry;
 mod render;
 mod sky;
@@ -103,6 +106,12 @@ impl Budget {
 /// what the machine was doing meanwhile.
 const BUSY_TURNS: u32 = 20_000;
 const STALL_ALLOWANCE: Duration = Duration::from_millis(100);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has called into a mod, for the tests of what must not.
+    pub static CALLS: Cell<u64> = const { Cell::new(0) };
+}
 
 struct Timer {
     handle: u32,
@@ -300,6 +309,8 @@ impl Vm {
                         late.set(true);
                     }
                 }
+                // The host's limits are seconds long: a slow mod never meets them, and one
+                // that is stuck would hold the game for good.
                 if late.get() {
                     return Err(mlua::Error::runtime("the mod ran past its time limit"));
                 }
@@ -365,6 +376,7 @@ impl Vm {
         content::install(&lua, &oxide, &context)?;
         tiles::install(&lua, &oxide, &context)?;
         live::install(&lua, &oxide, &context)?;
+        creatures::install(&lua, &oxide, &context)?;
         {
             let state = context.state.borrow();
             let clock = mods::Clock {
@@ -377,6 +389,7 @@ impl Vm {
         }
         mods::install(&lua, &oxide, &context)?;
         render::install(&lua, &oxide, &context)?;
+        placed::install(&lua, &oxide, &context)?;
         ui::install_forms(&lua, &oxide)?;
         let canvas = ui::canvas(&lua, &context)?;
         let world_canvas = render::canvas(&lua, &context)?;
@@ -463,6 +476,8 @@ impl Vm {
         self.late.set(false);
         self.turns.set(0);
         self.deadline.set(Some(started + budget.per_call));
+        #[cfg(test)]
+        CALLS.with(|calls| calls.set(calls.get() + 1));
         let result = function.call::<R>(arguments);
         self.deadline.set(None);
         // A call that was kept waiting past its own limit is charged its limit, no more:
@@ -471,6 +486,13 @@ impl Vm {
             .left
             .saturating_sub(started.elapsed().min(budget.per_call));
         let value = match result {
+            // A script may catch the error of its last call and return all the same; it was
+            // stuck no less for that.
+            Ok(_) if self.late.get() => {
+                let error = mlua::Error::runtime("the mod ran past its time limit");
+                errors.push(self.describe(&error));
+                None
+            }
             Ok(value) => Some(value),
             Err(error) => {
                 errors.push(self.describe(&error));
@@ -742,6 +764,67 @@ impl Vm {
                             let [x, y, z] = at;
                             self.call(&handler, (x, y, z), budget, errors);
                         }
+                        WorldEvent::EntityHurt {
+                            id,
+                            name,
+                            amount,
+                            by,
+                            health,
+                            ..
+                        } => {
+                            let by = creatures::attacker(&self.lua, by);
+                            self.call(&handler, (id, name, amount, by, health), budget, errors);
+                        }
+                        WorldEvent::EntityAttacked {
+                            id,
+                            name,
+                            amount,
+                            by,
+                            from,
+                            ..
+                        } => {
+                            let by = creatures::attacker(&self.lua, by);
+                            let [x, y, z] = match from {
+                                Some([x, y, z]) => [Some(x), Some(y), Some(z)],
+                                None => [None; 3],
+                            };
+                            self.call(&handler, (id, name, amount, by, x, y, z), budget, errors);
+                        }
+                        WorldEvent::EntityDied {
+                            id,
+                            name,
+                            at,
+                            by,
+                            data,
+                            shown,
+                            ..
+                        } => {
+                            let by = creatures::attacker(&self.lua, by);
+                            let data = data
+                                .and_then(|data| convert::from_json(&self.lua, &data).ok())
+                                .unwrap_or(mlua::Value::Nil);
+                            let [x, y, z] = at;
+                            self.call(
+                                &handler,
+                                (id, name, x, y, z, by, data, shown.to_vec()),
+                                budget,
+                                errors,
+                            );
+                        }
+                        WorldEvent::EntityUsed { id, name, item, .. } => {
+                            self.call(&handler, (id, name, held(item)), budget, errors);
+                        }
+                        WorldEvent::PlayerHurt { amount, by, health } => {
+                            self.call(&handler, (amount, by, health), budget, errors);
+                        }
+                        WorldEvent::PlayerAttack {
+                            id,
+                            name,
+                            item,
+                            health,
+                        } => {
+                            self.call(&handler, (id, name, held(item), health), budget, errors);
+                        }
                     }
                 }
                 // Each handler has a copy of its own.
@@ -875,6 +958,16 @@ impl Vm {
         for layer in layers {
             self.call(&layer, &self.world_canvas, budget, errors);
         }
+    }
+
+    /// What the mod has standing in the world, for this frame. The script is not called.
+    pub fn show_things(&self) {
+        let mut state = self.context.state.borrow_mut();
+        let state = &mut *state;
+        let view = self.context.view.borrow();
+        state.things.look(&view, state.world_draw.eye());
+        state.things.list(view.now, &mut state.world_draw);
+        state.reads_world |= state.things.reads_world();
     }
 
     /// Runs the mod's HUD layers, which fill its draw list.

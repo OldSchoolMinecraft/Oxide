@@ -198,6 +198,7 @@ impl Atmosphere {
         camera: &Camera,
         size: (u32, u32),
         ticks: f64,
+        view: f32,
     ) -> usize {
         if !self.enabled {
             return 0;
@@ -208,6 +209,7 @@ impl Atmosphere {
             self.fancy_clouds,
             self.dimension_clouds.flatten().unwrap_or(self.height),
             self.texture_size,
+            view,
         );
         // A mod's sky: its stars turned as it says, or as the game turns its own.
         let default_sky;

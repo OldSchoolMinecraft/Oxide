@@ -809,6 +809,11 @@ impl Session {
             }
             // Container.slotClick outside the window: EntityPlayer.dropPlayerItem.
             let thrown = std::mem::take(&mut self.inventory.thrown);
+            // Asked every frame, mostly with nothing to do: that is no reason to hurry a tick
+            // under way.
+            if thrown.is_empty() && self.inventory.window.is_none() {
+                return Ok(());
+            }
             self.with_world(|session, world| {
                 world.store_window(&session.inventory);
                 thrown.into_iter().for_each(|stack| world.throw(stack));
@@ -1481,25 +1486,27 @@ impl Session {
     }
 }
 
-fn run_local_tick_batch(
+/// Goes on with the tick under way and runs those that are due, until it is `until`. What is
+/// left is for the next frame. `step` has one go on until then, beginning it if need be, and
+/// says whether some of it is left. Gives how many were ended.
+fn run_local_ticks(
     next_tick: &mut Instant,
+    mut under_way: bool,
     now: Instant,
-    mut tick: impl FnMut() -> Result<()>,
+    until: Instant,
+    mut step: impl FnMut(Instant) -> Result<bool>,
 ) -> Result<u32> {
     const INTERVAL: Duration = Duration::from_millis(50);
     const MAX_TICKS: u32 = 10;
-    const BUDGET: Duration = Duration::from_millis(4);
-    // Keep due ticks for the next update when this one uses its budget.
-    *next_tick = (*next_tick).max(now - INTERVAL * MAX_TICKS);
     let mut ran = 0;
-    for _ in 0..MAX_TICKS {
-        if *next_tick > now {
-            break;
+    while under_way || *next_tick <= now && ran < MAX_TICKS {
+        if !under_way {
+            // Any further behind than this is let go.
+            *next_tick = (*next_tick).max(now - INTERVAL * MAX_TICKS) + INTERVAL;
         }
-        tick()?;
-        ran += 1;
-        *next_tick += INTERVAL;
-        if now.elapsed() >= BUDGET {
+        under_way = step(until)?;
+        ran += u32::from(!under_way);
+        if under_way || Instant::now() >= until {
             break;
         }
     }

@@ -84,6 +84,7 @@ seat! {
     kept: Option<[Option<ItemStack>; 40]>,
     harms_creative: bool,
     landing: Option<Landing>,
+    max_health: i16,
 }
 
 /// A player as anybody may look at them, whether they are acting or not.
@@ -325,6 +326,7 @@ impl LocalWorld {
             kept: None,
             harms_creative: false,
             landing: Some(landing),
+            max_health: 20,
         };
         self.seats.insert(id, seat);
         self.gather();

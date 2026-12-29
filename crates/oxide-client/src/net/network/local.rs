@@ -3,6 +3,13 @@
 
 use super::*;
 
+/// What loading and light may take of a frame together while frames are many. Whatever is
+/// left is a frame or two behind, sooner than an eye can tell.
+/// Frames further apart give more, up to 2 ms, for the world to load as fast.
+fn many_frames_share(gap: Duration) -> Duration {
+    (gap * 3 / 10).clamp(Duration::from_micros(1200), Duration::from_millis(2))
+}
+
 impl Session {
     /// Native singleplayer: a session playing `world` itself.
     pub fn singleplayer(mut world: LocalWorld) -> Self {
@@ -37,6 +44,17 @@ impl Session {
     /// The singleplayer world's portal timer, which decides travel.
     pub fn local_portal_time(&self) -> Option<(f32, f32)> {
         self.local.as_ref().map(|world| world.portal_time)
+    }
+
+    /// Whether the singleplayer world will have a chunk at `key` in a moment.
+    pub fn awaits(&self, key: (i32, i32)) -> bool {
+        !self.terrain.chunks.contains_key(&key)
+            && (self.local.as_ref()).is_some_and(|world| world.awaits(key))
+    }
+
+    /// Whether every chunk of the view is in the singleplayer world.
+    pub fn loaded(&self) -> bool {
+        self.local.as_ref().is_none_or(|world| world.streamed())
     }
 
     pub fn is_local(&self) -> bool {
@@ -85,6 +103,19 @@ impl Session {
     }
     /// Runs `f` on the local world with the session's terrain in it, then shows what changed.
     pub(super) fn with_world<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self, &mut LocalWorld) -> R,
+    ) -> Option<R> {
+        // A tick under way comes first: nothing is done to the world in the midst of one.
+        self.with_world_as_it_is(|session, world| {
+            if let Err(error) = world.finish_tick() {
+                eprintln!("A tick could not be finished: {error:#}");
+            }
+            f(session, world)
+        })
+    }
+    /// `with_world`, for a tick to go on.
+    fn with_world_as_it_is<R>(
         &mut self,
         f: impl FnOnce(&mut Self, &mut LocalWorld) -> R,
     ) -> Option<R> {
@@ -140,7 +171,7 @@ impl Session {
     /// Minecraft.runGameLoop: load nearby chunks, run due ticks unless paused, then update lighting.
     pub(super) fn run_local(&mut self) -> Result<()> {
         let result = self
-            .with_world(|session, world| {
+            .with_world_as_it_is(|session, world| {
                 world.player.slots = session.inventory.slots;
                 world.selected = session.inventory.selected;
                 world.sneaking = session.sneaking;
@@ -151,9 +182,23 @@ impl Session {
                 // its share of every one, and the world loads as fast as ever.
                 let many = world.frames_are_many(stream_started);
                 let due = !session.paused && stream_started >= session.next_tick;
-                if !(many && due) {
+                // So do the parts of the tick, with nothing else between them: one that takes
+                // long, as when sand falls all about, is no stutter either. A pause or a
+                // very slow frame has it whole. So have guests: they are told of a tick, and act,
+                // once it is over, and this frame takes what happened in it.
+                let whole = world.frames_are_few() || !world.alone();
+                if session.paused || whole {
+                    world.finish_tick()?;
+                }
+                let ticking = world.mid_tick();
+                if !(many && due || ticking) {
+                    world.light_aside();
                     // Keep room in the frame for lighting, meshing and uploads.
-                    world.stream(Duration::from_millis(2))?;
+                    world.stream(if many {
+                        many_frames_share(world.frame_gap())
+                    } else {
+                        Duration::from_millis(2)
+                    })?;
                 }
                 let now = Instant::now();
                 let mut timing = crate::frame_metrics::LocalTiming {
@@ -169,17 +214,22 @@ impl Session {
                 } else if session.paused {
                     session.next_tick = now;
                 } else {
+                    let until = now + world.tick_share(many);
                     timing.ticks =
-                        run_local_tick_batch(&mut session.next_tick, now, || world.tick())?;
+                        run_local_ticks(&mut session.next_tick, ticking, now, until, |until| {
+                            world.tick_until((!whole).then_some(until))
+                        })?;
                     timing.tick_ms = now.elapsed().as_secs_f64() * 1000.;
                 }
                 let light_started = Instant::now();
                 let spent = light_started - stream_started;
-                world.light(if many {
-                    Duration::from_millis(3).saturating_sub(spent)
-                } else {
-                    Duration::from_millis(3)
-                });
+                if !world.mid_tick() {
+                    world.light(if many {
+                        many_frames_share(world.frame_gap()).saturating_sub(spent)
+                    } else {
+                        Duration::from_millis(3)
+                    });
+                }
                 timing.light_ms = light_started.elapsed().as_secs_f64() * 1000.;
                 session.local_timing = timing;
                 #[cfg(not(target_arch = "wasm32"))]
@@ -235,7 +285,8 @@ impl Session {
             ticked,
             self.entities.tracked.len(),
         );
-        if self.shown != Some(shown) {
+        // Nor are they shown while some have had this tick and others not.
+        if self.shown != Some(shown) && !world.mid_entities() {
             mirror_entities(&mut self.entities, world, ticked);
             // What the store holds now, should mirroring have added to it.
             self.shown = Some((shown.0, shown.1, self.entities.tracked.len()));
@@ -525,6 +576,18 @@ impl Session {
         );
     }
 
+    /// The forest of `--benchmark-forest`, grown about the player.
+    pub fn build_benchmark_forest(&mut self, leaves: bool) {
+        let placed = self.with_world(|_, world| world.build_benchmark_forest(leaves));
+        println!("Benchmark: {} blocks of forest.", placed.unwrap_or(0));
+    }
+
+    /// The scene of `--benchmark-engines`, built about the player.
+    pub fn build_benchmark_engines(&mut self, count: usize, idle: bool) {
+        let placed = self.with_world(|_, world| world.build_benchmark_engines(count, idle));
+        println!("Benchmark: {} engines placed.", placed.unwrap_or(0));
+    }
+
     /// World.saveWorld(true) when leaving a singleplayer world.
     pub fn save_local(&mut self) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -596,6 +659,7 @@ fn mirror_entities(store: &mut crate::entities::Entities, world: &LocalWorld, ti
                 fuse: l.fuse,
                 wolf: l.wolf_pose(),
                 powered: l.powered,
+                shown: (l.previous_shown, l.shown),
             },
         );
     }

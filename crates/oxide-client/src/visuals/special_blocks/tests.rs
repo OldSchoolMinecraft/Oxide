@@ -20,10 +20,10 @@ fn block_scenes_match_java() {
             }
         }
         for &[id, meta, x, y, z] in &blocks {
-            let chunk = terrain
-                .chunks
-                .entry((x.div_euclid(16), z.div_euclid(16)))
-                .or_insert_with(crate::chunk::Chunk::new);
+            let chunk = terrain.chunks.get_or_insert_with(
+                (x.div_euclid(16), z.div_euclid(16)),
+                crate::chunk::Chunk::new,
+            );
             Arc::make_mut(chunk).set_block(IVec3::new(x, y, z), id as u8, meta as u8);
         }
         let [id, meta, x, y, z] = blocks[0];

@@ -89,6 +89,57 @@ fn nothing_opens_without_a_server_with_voice_chat() {
     assert_eq!(voice.status(&off).line, "Voice chat is off.");
 }
 
+#[test]
+fn a_missing_microphone_keeps_the_fallback_across_updates() {
+    let now = Instant::now();
+    let wanted = "Unplugged headset";
+    let (capture, worker) = capture::Capture::pending(wanted, now);
+    let mut voice = VoiceChat {
+        capture: Some(capture),
+        ..VoiceChat::default()
+    };
+    // Simulate a slow driver, then a successful open of the laptop's default device.
+    for frame in 1..=600 {
+        if frame == 20 {
+            worker.send(Ok("Built-in microphone".into())).unwrap();
+        }
+        voice.update_capture(true, wanted, now + Duration::from_millis(frame * 10));
+    }
+    // The original worker must still own this capture, even past the opening deadline.
+    worker.send(Err(anyhow::anyhow!("disconnected"))).unwrap();
+    let failed = now + Duration::from_secs(7);
+    voice.update_capture(true, wanted, failed);
+    assert!(voice.capture.is_none());
+    assert_eq!(voice.capture_failed, Some((failed, "disconnected".into())));
+    voice.update_capture(true, wanted, failed + Duration::from_secs(1));
+    assert!(
+        voice.capture.is_none(),
+        "retry delay applies to real failures"
+    );
+}
+
+#[test]
+fn pending_microphone_times_out_or_can_be_cancelled() {
+    let now = Instant::now();
+    let mut voice = VoiceChat::default();
+    let (capture, worker) = capture::Capture::pending("", now);
+    voice.capture = Some(capture);
+    voice.update_capture(true, "", now + Duration::from_secs(4));
+    assert!(voice.capture.is_some());
+    voice.update_capture(true, "", now + Duration::from_secs(5));
+    assert!(voice.capture.is_none());
+    assert!(voice.capture_failed.is_some());
+    assert!(worker.send(Ok("Late device".into())).is_err());
+
+    voice.update_capture(false, "", now + Duration::from_secs(6));
+    assert!(voice.capture_failed.is_none());
+    let (capture, worker) = capture::Capture::pending("", now);
+    voice.capture = Some(capture);
+    voice.update_capture(false, "", now);
+    assert!(voice.capture.is_none());
+    assert!(worker.send(Ok("Cancelled device".into())).is_err());
+}
+
 /// The bitrate is the Quality setting's, no more than the server allows.
 #[test]
 fn the_bitrate_follows_quality_and_the_server() {
