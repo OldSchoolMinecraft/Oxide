@@ -852,27 +852,34 @@ fn mod_sky_color(in: ModSkyVertex) -> vec4<f32> {
     alpha*=in.color.a*atmosphere.stars.z;
     return vec4(color*alpha,select(0.0,min(alpha,1.0),(in.bits & 32u) != 0u));
 }
+// A cloud's face can be as long as the view, so its distance is measured at each pixel.
+struct CloudVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) relative: vec3<f32>,
+}
 @vertex
-fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(3) shade: f32) -> SkyVertex {
+fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(3) shade: f32) -> CloudVertex {
     let origin = atmosphere.cloud_origin;
     let tex = atmosphere.cloud_uv;
     let relative = vec3((position.x - origin.x) * origin.w,
                         origin.y + position.y,
                         (position.z - origin.z) * origin.w);
-    var out: SkyVertex;
+    var out: CloudVertex;
     out.position = camera.relative_view_projection * vec4(relative, 1.0);
     out.uv = select(uv / tex.z + tex.xy, (uv + tex.xy) / tex.z, origin.w == 12.0);
     out.shade = shade;
-    out.distance = length(relative);
+    out.relative = relative;
     return out;
 }
 @fragment
-fn fs_clouds(in: SkyVertex) -> @location(0) vec4<f32> {
+fn fs_clouds(in: CloudVertex) -> @location(0) vec4<f32> {
     let texel=textureLoad(ui_textures,vec2<i32>(floor(fract(in.uv)*f32(textureDimensions(ui_textures).x))),11,0);
     let alpha=texel.a*atmosphere.cloud.a;
     if alpha<0.1 {discard;}
     let tint=floor(clamp(atmosphere.cloud.rgb*in.shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    let fog=fog_amount(in.distance);
+    let fog=fog_amount(length(in.relative));
     return vec4(mix(texel.rgb*tint,camera.fog.rgb,fog),alpha);
 }
 

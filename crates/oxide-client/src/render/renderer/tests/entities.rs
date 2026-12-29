@@ -1477,6 +1477,7 @@ fn nameplates_keep_depth_against_clouds() -> Result<()> {
                     &camera,
                     renderer.size,
                     0.,
+                    256.,
                 );
                 upload_baked_clouds(&mut renderer, &cloud);
                 let image = renderer.capture_image()?;
