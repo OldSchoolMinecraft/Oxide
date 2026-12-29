@@ -101,6 +101,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         Screen::VoicePlayers => voice_menu::voice_players_buttons(gui, &mut add, w, h),
         Screen::P2pWarning
         | Screen::HostGame
+        | Screen::FriendsConnection
         | Screen::JoinFriend
         | Screen::JoinProgress
         | Screen::ModConsent => friends::friends_buttons(gui, &mut add, w, h),
@@ -283,63 +284,52 @@ fn server_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             );
         }
     }
-    // Beside the title, for both rows under the list are full; the browser cannot join one.
-    if !cfg!(target_arch = "wasm32") {
-        add(
-            [w / 2. + 64., 6., 90., 20.],
-            "Join a Friend",
-            true,
-            Action::Friends(FriendsAction::OpenJoin),
-        );
-    }
-    // GuiMultiplayer.initGuiControls: Join, Direct Connect and Add in a row 52 from the foot,
-    // then Edit, Delete, Refresh and Cancel 28 from it.
-    add(
-        [w / 2. - 154., h - 52., 100., 20.],
-        "Join Server",
-        gui.server_selected.is_some(),
-        Action::ServerJoin,
-    );
-    add(
-        [w / 2. - 50., h - 52., 100., 20.],
-        "Direct Connect",
-        true,
-        Action::DirectConnect,
-    );
-    add(
-        [w / 2. + 54., h - 52., 100., 20.],
-        "Add server",
-        true,
-        Action::ServerAdd,
-    );
+    // GuiMultiplayer.initGuiControls has Join, Direct Connect and Add in a row 52 from the foot,
+    // then Edit, Delete, Refresh and Cancel 28 from it. Here the first row has every way into a
+    // game, a friend's too, and Add is with what else is done to the list. The browser cannot
+    // join a friend, and keeps the original's rows.
+    let friends = !cfg!(target_arch = "wasm32");
     let editable = gui
         .server_selected
         .and_then(|i| gui.servers.saved_index(i))
         .is_some();
-    add(
-        [w / 2. - 154., h - 28., 70., 20.],
-        "Edit",
-        editable,
-        Action::ServerEdit,
-    );
-    add(
-        [w / 2. - 74., h - 28., 70., 20.],
-        "Delete",
-        editable,
-        Action::ServerDelete,
-    );
-    add(
-        [w / 2. + 80., h - 28., 75., 20.],
-        "Cancel",
-        true,
-        Action::Main,
-    );
-    add(
-        [w / 2. + 4., h - 28., 70., 20.],
-        "Refresh",
-        true,
-        Action::ServerRefresh,
-    );
+    let left = w / 2. - 154.;
+    let mut ways = vec![
+        (
+            "Join Server",
+            gui.server_selected.is_some(),
+            Action::ServerJoin,
+        ),
+        ("Direct Connect", true, Action::DirectConnect),
+    ];
+    let mut list = vec![
+        ("Edit", editable, Action::ServerEdit),
+        ("Delete", editable, Action::ServerDelete),
+        ("Refresh", true, Action::ServerRefresh),
+        ("Cancel", true, Action::Main),
+    ];
+    if friends {
+        let join = Action::Friends(FriendsAction::OpenJoin);
+        ways.push(("Join a Friend", true, join));
+        list.insert(0, ("Add", true, Action::ServerAdd));
+    } else {
+        ways.push(("Add server", true, Action::ServerAdd));
+    }
+    for (i, (label, enabled, action)) in ways.into_iter().enumerate() {
+        let x = left + i as f32 * 104.;
+        add([x, h - 52., 100., 20.], label, enabled, action);
+    }
+    let (step, width) = if friends { (62., 58.) } else { (78., 74.) };
+    for (i, (label, enabled, action)) in list.into_iter().enumerate() {
+        let x = left + i as f32 * step;
+        // The last one ends where the row above does.
+        let width = if action == Action::Main {
+            left + 308. - x
+        } else {
+            width
+        };
+        add([x, h - 28., width, 20.], label, enabled, action);
+    }
 }
 
 fn save_login_buttons(add: &mut Add<'_>, w: f32, h: f32) {
@@ -446,14 +436,6 @@ fn direct_connect_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::ServerBack,
     );
-    if !cfg!(target_arch = "wasm32") {
-        add(
-            [x, top + 156., 200., 20.],
-            "Join a Friend",
-            true,
-            Action::Friends(FriendsAction::OpenJoin),
-        );
-    }
 }
 
 fn death_buttons(add: &mut Add<'_>, w: f32, h: f32) {
@@ -495,7 +477,18 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     );
     // Beta leaves this row empty; the browser build has no mods.
     if !cfg!(target_arch = "wasm32") {
-        add([x, y + 72., 200., 20.], "Mods...", true, Action::Mods);
+        // A world of this client's own can be opened to friends, from where later versions
+        // have Open to LAN.
+        let width = if gui.own_world { 98. } else { 200. };
+        add([x, y + 72., width, 20.], "Mods...", true, Action::Mods);
+        if gui.own_world {
+            add(
+                [x + 102., y + 72., 98., 20.],
+                &friends::pause_label(gui),
+                true,
+                Action::Friends(FriendsAction::OpenHost),
+            );
+        }
     }
     add([x, y + 96., 98., 20.], "Options...", true, Action::Options);
     add(
@@ -514,15 +507,6 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::Disconnect,
     );
-    // Only a world of this client's own can be opened, and not from the browser.
-    if gui.own_world && !cfg!(target_arch = "wasm32") {
-        add(
-            [x, y + 144., 200., 20.],
-            &friends::pause_label(gui),
-            true,
-            Action::Friends(FriendsAction::OpenHost),
-        );
-    }
 }
 
 /// GuiScreenOptionsSounds.initGui (release 1.8.9): the master volume across both columns, the

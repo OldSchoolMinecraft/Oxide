@@ -25,10 +25,22 @@ const WARNING: [&str; 4] = [
     "With a direct connection, the other players (and anybody they give your invite to) can \
      see your IP address. It tells roughly where you are and can be used to attack your \
      connection. Only play with people you trust.",
-    "With \"Relay Only\", the players do not see each other's address. Only whoever runs the \
-     relay does, which may be the host.",
+    "If you would rather not show it, both sides can choose Relay Only instead, where somebody \
+     runs a relay. Then only whoever runs it sees your address, which may be the host.",
     "The host's mods run on the guests' games, in a sandbox.",
 ];
+const ABOUT_HOSTING: &str =
+    "Friends can join this world from their own Oxide. You get an invite to send them.";
+const HOW_TO_JOIN: &str =
+    "Your friend opens their world, presses Copy Invite and sends it to you. Paste it here.";
+/// What a host does next, until somebody has joined.
+const HOW_TO_INVITE: [&str; 3] = [
+    "1. Press Copy Invite",
+    "2. Send it to your friends, and only to them",
+    "3. They paste it in Multiplayer > Join a Friend",
+];
+const UNMAPPED: &str = "Your router did not open a way in, so friends outside your network may \
+     not reach you. If they cannot, stop hosting and set a relay under Connection.";
 const MODS_NOTE: &str =
     "They come from the host and run in a sandbox, with no access to your files.";
 
@@ -41,8 +53,6 @@ pub struct Friends {
     pub by: Option<String>,
     /// The relay to host through, as host or host:port; empty for none.
     pub relay: String,
-    /// Which of the two boxes has the keys.
-    pub field: Field,
     /// The screen these were opened from, which they go back to.
     pub returns: Option<Screen>,
     /// This player's world is open to friends.
@@ -63,19 +73,14 @@ pub struct Friends {
     pub(super) entered: Option<Instant>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Field {
-    #[default]
-    Invite,
-    Relay,
-}
-
 /// The world this player has open to friends.
 #[derive(Clone, Debug, Default)]
 pub struct Hosting {
     pub status: String,
     /// There is a way in, so the invite can be given out.
     pub invite_ready: bool,
+    /// No relay is used and the router opened no port, so friends elsewhere may not get in.
+    pub unmapped: bool,
     pub guests: Vec<GuestRow>,
     /// The names of those at the door, who are not in the world yet.
     pub waiting: Vec<String>,
@@ -120,12 +125,14 @@ pub enum FriendsAction {
     Join,
     CancelJoin,
     AllowMods,
+    /// How friends reach this world, with the relay's address, for those who need one.
+    OpenConnection,
     /// Direct connections, or a relay only.
     ToggleDirect,
     AcceptWarning,
     Back,
-    /// The box clicked takes the keys: 0 the invite, 1 the relay.
-    Select(usize),
+    /// The box clicked takes the keys.
+    Select,
 }
 
 /// A scrolling list of whole rows between two heights.
@@ -168,13 +175,19 @@ impl List {
     }
 }
 
-/// The top that the Open to Friends screen, before hosting, and Join a Friend hang from.
+/// The top that the screens before hosting and joining hang from.
 fn form_top(h: f32) -> f32 {
     (h / 6.).floor()
 }
-/// Their text box.
-fn form_box(w: f32, h: f32) -> [f32; 4] {
-    [w / 2. - 100., form_top(h) + 16., 200., 20.]
+/// The text box of the screen that has one: the relay's under the kind of connection, the
+/// invite's at the top.
+fn form_box(screen: Screen, w: f32, h: f32) -> [f32; 4] {
+    let down = if screen == Screen::FriendsConnection {
+        66.
+    } else {
+        16.
+    };
+    [w / 2. - 100., form_top(h) + down, 200., 20.]
 }
 
 /// `text` between words in at most `most` lines, the last cut short when there is more.
@@ -204,6 +217,7 @@ impl Screen {
             self,
             Self::P2pWarning
                 | Self::HostGame
+                | Self::FriendsConnection
                 | Self::JoinFriend
                 | Self::JoinProgress
                 | Self::ModConsent
@@ -218,7 +232,7 @@ fn friend(action: FriendsAction) -> Action {
 /// The pause menu's button, which says how many are here while the world is open.
 pub(super) fn pause_label(gui: &Gui) -> String {
     match &gui.friends.hosting {
-        Some(hosting) => format!("Friends ({} here)", hosting.guests.len()),
+        Some(hosting) => format!("Friends: {} here", hosting.guests.len()),
         None => "Open to Friends".into(),
     }
 }
@@ -230,19 +244,13 @@ pub(super) fn friends_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         add([x, y, 98., 20.], left.0, left.1, friend(left.2));
         add([x + 102., y, 98., 20.], right.0, right.1, right.2);
     };
-    let form = |add: &mut Add<'_>, go: (&str, F)| {
-        let top = form_top(h);
-        let toggle = if gui.options.p2p_direct {
-            "Connection: Direct"
-        } else {
-            "Connection: Relay Only"
-        };
-        let direct = friend(F::ToggleDirect);
-        add([x, top + 44., 200., 20.], toggle, true, direct);
-        let ready = gui.friends_ready();
-        add([x, top + 144., 200., 20.], go.0, ready, friend(go.1));
-        add([x, top + 168., 200., 20.], "Back", true, friend(F::Back));
+    let top = form_top(h);
+    let connection = if gui.options.p2p_direct {
+        "Connection: Direct"
+    } else {
+        "Connection: Relay Only"
     };
+    let ready = gui.friends_ready();
     match gui.screen {
         Screen::P2pWarning => pair(
             add,
@@ -250,10 +258,27 @@ pub(super) fn friends_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             ("I Understand", true, F::AcceptWarning),
             ("Cancel", true, friend(F::Back)),
         ),
-        Screen::JoinFriend => form(add, ("Join", F::Join)),
+        Screen::JoinFriend => {
+            if gui.join_has_choice() {
+                let toggle = friend(F::ToggleDirect);
+                add([x, top + 44., 200., 20.], connection, true, toggle);
+            }
+            add([x, top + 144., 200., 20.], "Join", ready, friend(F::Join));
+            add([x, top + 168., 200., 20.], "Back", true, friend(F::Back));
+        }
+        Screen::FriendsConnection => {
+            let toggle = friend(F::ToggleDirect);
+            add([x, top, 200., 20.], connection, true, toggle);
+            add([x, top + 168., 200., 20.], "Done", true, friend(F::Back));
+        }
         Screen::HostGame => {
             let Some(hosting) = &gui.friends.hosting else {
-                form(add, ("Start", F::StartHosting));
+                let open = friend(F::StartHosting);
+                add([x, top + 120., 200., 20.], "Open World", ready, open);
+                let more = friend(F::OpenConnection);
+                let connection = format!("{connection}...");
+                add([x, top + 144., 200., 20.], &connection, true, more);
+                add([x, top + 168., 200., 20.], "Back", true, friend(F::Back));
                 return;
             };
             pair(
@@ -324,35 +349,26 @@ impl Gui {
         self.screen = screen;
         self.friends.scroll = 0;
         self.friends.grab = None;
-        self.friends.field = if screen == Screen::HostGame {
-            if self.friends.hosting.is_none() {
-                self.friends.relay = self.options.p2p_relay.clone();
-            }
-            Field::Relay
-        } else {
-            Field::Invite
-        };
+        if screen == Screen::FriendsConnection {
+            self.friends.relay = self.options.p2p_relay.clone();
+        }
         self.focus(false);
     }
-    /// Back to where these screens were opened from.
+    /// Back to where these screens were opened from, or from the connection's to the one it
+    /// belongs to.
     pub fn close_friends(&mut self) {
+        if self.screen == Screen::FriendsConnection {
+            self.show_friends(Screen::HostGame);
+            return;
+        }
         self.screen = self.friends.returns.take().unwrap_or(Screen::Main);
         self.friends.next = None;
         self.friends.notice.clear();
         self.focus(false);
     }
-    /// The box that was clicked takes the keys.
-    pub fn select_friends_field(&mut self, field: usize) {
-        self.friends.field = if field == 0 {
-            Field::Invite
-        } else {
-            Field::Relay
-        };
-        self.focus(false);
-    }
     /// Takes the relay typed for hosting into the options; whether that changed them.
     pub fn keep_relay(&mut self) -> bool {
-        if self.screen != Screen::HostGame || self.friends.hosting.is_some() {
+        if self.screen != Screen::FriendsConnection {
             return false;
         }
         let relay = crate::settings::relay_text(&self.friends.relay);
@@ -365,30 +381,38 @@ impl Gui {
     pub(super) fn replaces_invite(&self, text: &str) -> bool {
         self.screen == Screen::JoinFriend && text.trim_start().starts_with("OXP1-")
     }
-    /// The box with the keys, for `field`.
+    /// The text of the screen's box, for `field`.
     pub(super) fn friends_field(&mut self) -> &mut String {
-        match self.friends.field {
-            Field::Invite => &mut self.friends.invite,
-            Field::Relay => &mut self.friends.relay,
+        if self.screen == Screen::FriendsConnection {
+            &mut self.friends.relay
+        } else {
+            &mut self.friends.invite
         }
     }
     pub(super) fn friends_limit(&self) -> usize {
-        match self.friends.field {
-            Field::Invite => INVITE_LENGTH,
-            Field::Relay => RELAY_LENGTH,
+        if self.screen == Screen::FriendsConnection {
+            RELAY_LENGTH
+        } else {
+            INVITE_LENGTH
         }
+    }
+    /// Direct or by a relay is only a question to a guest whose invite names a relay, or who
+    /// chose Relay Only before and may have to go back on it.
+    fn join_has_choice(&self) -> bool {
+        self.friends.by.is_some() || !self.options.p2p_direct
     }
     /// Whether what was typed and chosen is enough to start hosting, or to join.
     fn friends_ready(&self) -> bool {
         match self.screen {
-            Screen::HostGame => self.options.p2p_direct || !self.friends.relay.trim().is_empty(),
+            Screen::HostGame => {
+                self.options.p2p_direct || !self.options.p2p_relay.trim().is_empty()
+            }
             _ => !self.friends.invite.trim().is_empty(),
         }
     }
-    /// The screen has a box to type in. The guests' list takes its place while hosting.
+    /// The screen has a box to type in.
     fn friends_typing(&self) -> bool {
-        self.screen == Screen::JoinFriend
-            || self.screen == Screen::HostGame && self.friends.hosting.is_none()
+        matches!(self.screen, Screen::JoinFriend | Screen::FriendsConnection)
     }
     /// What the choice of connection shows of this player to the others.
     pub(super) fn friends_privacy(&self) -> std::borrow::Cow<'static, str> {
@@ -408,7 +432,7 @@ impl Gui {
         let said = if direct {
             "Guests can see your IP address."
         } else if self.friends.hosting.is_none() && !self.friends_ready() {
-            "Relay only needs a relay address."
+            "Relay Only needs a relay address. Set it under Connection."
         } else {
             "Guests cannot see your IP address; the relay can."
         };
@@ -450,8 +474,8 @@ impl Gui {
     /// A press at `p` that is no button's: a text box, or the list's scroll bar.
     pub(super) fn friends_press(&mut self, p: [f32; 2], w: f32, h: f32) -> Option<Action> {
         if self.friends_typing() {
-            let field = usize::from(self.screen == Screen::HostGame);
-            return inside(p, form_box(w, h)).then_some(friend(FriendsAction::Select(field)));
+            let clicked = inside(p, form_box(self.screen, w, h));
+            return clicked.then_some(friend(FriendsAction::Select));
         }
         let list = self.friends_list(h).filter(|list| list.most() > 0)?;
         let (track, thumb) = list.bar(w, self.friends.scroll);
@@ -512,7 +536,8 @@ impl Gui {
             })),
             KeyCode::Enter | KeyCode::NumpadEnter => Some(match self.screen {
                 Screen::P2pWarning => Some(friend(F::AcceptWarning)),
-                Screen::HostGame if self.friends_typing() && self.friends_ready() => {
+                Screen::FriendsConnection => Some(friend(F::Back)),
+                Screen::HostGame if self.friends.hosting.is_none() && self.friends_ready() => {
                     Some(friend(F::StartHosting))
                 }
                 Screen::JoinFriend if self.friends_ready() => Some(friend(F::Join)),
@@ -548,27 +573,10 @@ impl Gui {
             Screen::P2pWarning => self.draw_p2p_warning(b, w, h),
             Screen::HostGame => match &self.friends.hosting {
                 Some(hosting) => self.draw_hosting(b, w, h, hosting),
-                None => self.draw_friends_form(
-                    b,
-                    w,
-                    h,
-                    "Open to Friends",
-                    if self.options.p2p_direct {
-                        "Relay address (optional)"
-                    } else {
-                        "Relay address"
-                    },
-                    &self.friends.relay,
-                ),
+                None => self.draw_host_form(b, w, h),
             },
-            Screen::JoinFriend => self.draw_friends_form(
-                b,
-                w,
-                h,
-                "Join a Friend",
-                "Your friend's invite",
-                &self.friends.invite,
-            ),
+            Screen::FriendsConnection => self.draw_connection(b, w, h),
+            Screen::JoinFriend => self.draw_join_form(b, w, h),
             Screen::JoinProgress => self.draw_join_progress(b, w, h),
             Screen::ModConsent => self.draw_mod_consent(b, w, h),
             _ => {}
@@ -588,24 +596,62 @@ impl Gui {
         center_lines(b, &notice, w / 2., h - 48., RED);
     }
 
-    /// Open to Friends before it is open, and Join a Friend: a text box, the connection's
-    /// toggle, and what that shows of the player.
-    fn draw_friends_form(
-        &self,
-        b: &mut Builder<'_>,
-        w: f32,
-        h: f32,
-        title: &str,
-        label: &str,
-        text: &str,
-    ) {
+    /// Open to Friends before it is open: what it does, and what it shows of the player.
+    fn draw_host_form(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let top = form_top(h);
-        b.center(title, w / 2., top - 22., [1.; 3]);
-        let [x, y, ..] = form_box(w, h);
-        b.text(label, x, top + 3., [160. / 255.; 3]);
-        self.text_field(b, x, y, text, true);
+        b.center("Open to Friends", w / 2., top - 22., [1.; 3]);
+        let about = lines(ABOUT_HOSTING, b, WIDTH, 3);
+        let y = center_lines(b, &about, w / 2., top, [1.; 3]);
         let privacy = lines(&self.friends_privacy(), b, WIDTH, 2);
-        center_lines(b, &privacy, w / 2., top + 69., GREY);
+        center_lines(b, &privacy, w / 2., y + 8., GREY);
+        let notice = lines(self.friends_notice(), b, WIDTH, 5);
+        center_lines(b, &notice, w / 2., top + 68., RED);
+    }
+
+    /// The connection's screen: straight or by a relay, and the relay's address.
+    fn draw_connection(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let top = form_top(h);
+        b.center("Connection", w / 2., top - 22., [1.; 3]);
+        let (kind, label, relay) = if self.options.p2p_direct {
+            (
+                "Friends connect straight to your game and can see your IP address.",
+                "Relay address (optional)",
+                "Leave this empty unless friends cannot reach you. A relay is a program that \
+                 somebody has to run.",
+            )
+        } else {
+            (
+                "Everything goes through a relay. It can see your IP address; guests cannot.",
+                "Relay address",
+                "A relay is a program that somebody has to run. Oxide has none of its own.",
+            )
+        };
+        let kind = lines(kind, b, WIDTH, 2);
+        center_lines(b, &kind, w / 2., top + 26., GREY);
+        let [x, y, ..] = form_box(self.screen, w, h);
+        b.text(label, x, y - 13., [160. / 255.; 3]);
+        self.text_field(b, x, y, &self.friends.relay, true);
+        let relay = lines(relay, b, WIDTH, 3);
+        center_lines(b, &relay, w / 2., y + 27., GREY);
+        let notice = lines(self.friends_notice(), b, WIDTH, 4);
+        center_lines(b, &notice, w / 2., y + 60., RED);
+    }
+
+    fn draw_join_form(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let top = form_top(h);
+        b.center("Join a Friend", w / 2., top - 22., [1.; 3]);
+        let [x, y, ..] = form_box(self.screen, w, h);
+        b.text("Your friend's invite", x, y - 13., [160. / 255.; 3]);
+        self.text_field(b, x, y, &self.friends.invite, true);
+        let choice = self.join_has_choice();
+        let says = if self.friends.invite.is_empty() && !choice {
+            HOW_TO_JOIN.into()
+        } else {
+            self.friends_privacy()
+        };
+        let says = lines(&says, b, WIDTH, 2);
+        let down = if choice { 69. } else { 44. };
+        center_lines(b, &says, w / 2., top + down, GREY);
         let notice = lines(self.friends_notice(), b, WIDTH, 5);
         center_lines(b, &notice, w / 2., top + 94., RED);
     }
@@ -624,7 +670,15 @@ impl Gui {
         center_lines(b, &notice, middle, 42., color);
         let left = middle - WIDTH / 2.;
         if hosting.guests.is_empty() {
-            b.center("Nobody has joined yet", middle, 110., GREY);
+            let mut y = 94.;
+            for step in HOW_TO_INVITE {
+                b.center(step, middle, y, [1.; 3]);
+                y += 12.;
+            }
+            if hosting.unmapped {
+                let hint = lines(UNMAPPED, b, WIDTH, 4);
+                center_lines(b, &hint, middle, y + 8., GREY);
+            }
         }
         if let Some(list) = self.friends_list(h) {
             for (row, y) in list.rows(self.friends.scroll) {

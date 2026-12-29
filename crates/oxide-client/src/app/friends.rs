@@ -152,8 +152,9 @@ impl App {
                 self.gui.options.p2p_direct = !self.gui.options.p2p_direct;
                 self.persist_options();
             }
+            FriendsAction::OpenConnection => self.gui.open_friends(gui::Screen::FriendsConnection),
             FriendsAction::Back => self.gui.close_friends(),
-            FriendsAction::Select(field) => self.gui.select_friends_field(field),
+            FriendsAction::Select => self.gui.focus(false),
             FriendsAction::StartHosting => {
                 self.start_hosting()?;
                 self.party.shown = None;
@@ -234,7 +235,7 @@ impl App {
         let direct = self.gui.options.p2p_direct;
         let relay = Some(self.gui.options.p2p_relay.trim().to_owned()).filter(|r| !r.is_empty());
         if !direct && relay.is_none() {
-            bail!("Relay only needs a relay address.");
+            bail!("Relay Only needs a relay address. Set it under Connection.");
         }
         let name = self.options.username.clone();
         if !p2p::valid_name(&name) {
@@ -365,17 +366,21 @@ impl App {
             return;
         };
         let door = server.door();
-        let invite_ready = door.invite().is_some();
         let status = door.status();
+        let relayed = status.relay != RelayState::None;
+        // Copied before the router has answered, it would be of use on this network alone.
+        let invite_ready = (relayed || !status.searching) && door.invite().is_some();
+        let unmapped = !relayed && !status.searching && !status.mapped;
         let direct = self.gui.options.p2p_direct;
         let status = match status.relay {
             RelayState::Connecting => "Connecting to the relay...".into(),
             RelayState::Failed(reason) => format!("Relay: {reason}"),
-            RelayState::Ready if direct => "Open to friends, directly or by the relay".into(),
-            RelayState::Ready => "Open to friends by the relay".into(),
-            RelayState::None if status.mapped => "Open to friends".into(),
-            // The invite holds only what this game knows of itself.
-            RelayState::None => "Open; friends elsewhere may need a relay to reach you".into(),
+            RelayState::Ready if direct => "Your world is open, directly or by the relay".into(),
+            RelayState::Ready => "Your world is open by the relay".into(),
+            RelayState::None if status.searching => {
+                "Asking your router to let friends in...".into()
+            }
+            RelayState::None => "Your world is open".into(),
         };
         let guests = server.listed().into_iter().map(|guest| {
             let way = match guest.path {
@@ -398,6 +403,7 @@ impl App {
         self.gui.friends.hosting = Some(Hosting {
             status,
             invite_ready,
+            unmapped,
             guests: guests.collect(),
             waiting: waiting.collect(),
         });

@@ -80,6 +80,16 @@ pub struct HostStatus {
     pub relay: RelayState,
     /// The router opened a port to this host.
     pub mapped: bool,
+    /// The router is still being asked for one, for the first time. An invite made meanwhile
+    /// without a relay lacks the address that friends elsewhere need.
+    pub searching: bool,
+}
+
+/// What came of asking the router for a port.
+#[derive(Clone, Copy)]
+pub(crate) struct Router {
+    pub searching: bool,
+    pub mapped: bool,
 }
 
 /// What joining is at.
@@ -291,7 +301,7 @@ pub struct Host {
     key: PublicKey,
     relay: Option<String>,
     direct: bool,
-    external: Arc<Mutex<Option<SocketAddr>>>,
+    router: Arc<Mutex<Router>>,
     running: Running,
 }
 
@@ -324,7 +334,10 @@ impl Host {
         let link = relay
             .is_some()
             .then(|| RelayLink::new(Asker::Host(Arc::new(identity)), Instant::now()));
-        let external = Arc::new(Mutex::new(None));
+        let router = Arc::new(Mutex::new(Router {
+            searching: options.direct && options.nat,
+            mapped: false,
+        }));
         let running = start(
             &options,
             relay.clone(),
@@ -336,7 +349,7 @@ impl Host {
                 opened: opened.clone(),
                 config: server,
                 mapping: mapping(&options, sockets),
-                external: external.clone(),
+                router: router.clone(),
             },
         )?;
         Ok(Self {
@@ -344,7 +357,7 @@ impl Host {
             key,
             relay,
             direct: options.direct,
-            external,
+            router,
             running,
         })
     }
@@ -373,9 +386,11 @@ impl Host {
     }
 
     pub fn status(&self) -> HostStatus {
+        let router = *lock(&self.router);
         HostStatus {
             relay: lock(&self.opened.status).relay.clone(),
-            mapped: lock(&self.external).is_some(),
+            mapped: router.mapped,
+            searching: router.searching,
         }
     }
 

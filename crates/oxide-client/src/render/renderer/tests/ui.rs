@@ -176,8 +176,9 @@ fn friends_screens_render() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let long = "The connection to the relay was lost and could not be made again ".repeat(8);
     let hosting = |guests: i32, waiting: usize| Hosting {
-        status: "Open to friends, through relay.example.com".into(),
-        invite_ready: guests > 0,
+        status: "Your world is open".into(),
+        invite_ready: true,
+        unmapped: waiting == 0,
         guests: (0..guests)
             .map(|i| GuestRow {
                 id: i + 2,
@@ -221,6 +222,9 @@ fn friends_screens_render() -> Result<()> {
     };
     let mut invited = Friends::default();
     invited.invite = format!("OXP1-{}", "Ab9_WmQ".repeat(40));
+    let mut relayed = Friends::default();
+    relayed.invite = invited.invite.clone();
+    relayed.by = Some("relay.example.org:25571".into());
     let mut states: Vec<(&str, Screen, Friends)> = vec![
         ("pause", Screen::Pause, Friends::default()),
         ("pause-hosting", Screen::Pause, host(hosting(2, 0))),
@@ -231,7 +235,10 @@ fn friends_screens_render() -> Result<()> {
         ("host-0", Screen::HostGame, host(hosting(0, 0))),
         ("host-3", Screen::HostGame, host(hosting(3, 1))),
         ("host-16", Screen::HostGame, host(hosting(16, 9))),
+        ("connection", Screen::FriendsConnection, Friends::default()),
+        ("join-empty", Screen::JoinFriend, Friends::default()),
         ("join", Screen::JoinFriend, invited),
+        ("join-relayed", Screen::JoinFriend, relayed),
         ("progress", Screen::JoinProgress, join(progress(None))),
         (
             "progress-bar",

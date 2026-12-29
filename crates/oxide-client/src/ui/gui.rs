@@ -105,6 +105,8 @@ pub enum Screen {
     /// typed or pasted; its joining under way; and the mods the friend's world would run here.
     P2pWarning,
     HostGame,
+    /// How friends reach this player's world: straight, or by a relay, and by which.
+    FriendsConnection,
     JoinFriend,
     JoinProgress,
     ModConsent,
@@ -148,7 +150,7 @@ impl Screen {
                 | Self::Pets
                 | Self::AddWaypoint
                 | Self::Username
-                | Self::HostGame
+                | Self::FriendsConnection
                 | Self::JoinFriend
         )
     }
@@ -495,6 +497,7 @@ impl Gui {
             | Screen::Respawning
             | Screen::EmoteEditor
             | Screen::HostGame
+            | Screen::FriendsConnection
             | Screen::Mod => true,
             Screen::P2pWarning => self.friends.returns == Some(Screen::Pause),
             screen if screen.minimap_settings().is_some() => {
@@ -1735,9 +1738,9 @@ pub(crate) fn beta_character(c: char) -> bool {
 
 mod draw;
 pub mod friends;
-#[cfg(test)]
-use friends::{Field, GuestRow, Hosting, Joining};
 pub use friends::{Friends, FriendsAction};
+#[cfg(test)]
+use friends::{GuestRow, Hosting, Joining};
 mod input;
 mod layout;
 mod server_list;
