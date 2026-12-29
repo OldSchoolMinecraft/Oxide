@@ -9,6 +9,18 @@ pub fn crew() -> usize {
 
 /// Puts the calling thread behind the game's own: it takes what time they leave.
 pub fn step_back() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+        }
+        const PRIO_PROCESS: i32 = 0;
+        const BEHIND: i32 = 10;
+        // SAFETY: the call takes no pointers. On Linux a `who` of 0 is the calling thread alone.
+        unsafe {
+            setpriority(PRIO_PROCESS, 0, BEHIND);
+        }
+    }
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]

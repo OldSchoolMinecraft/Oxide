@@ -24,7 +24,7 @@ use crate::{block_update::Level, block_update::MadeTicks, terrain::Dirty};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{Condvar, Mutex, MutexGuard, TryLockError},
 };
 
 /// How many arrivals may stand in line: enough that the workers have something to do until
@@ -54,6 +54,9 @@ const LIGHT_ASIDE: usize = 256;
 const LIGHT_REACH: i32 = 2;
 const LIGHT_SIGHT: i32 = 4;
 const LIGHT_JOBS: usize = 6;
+/// How long the game thread tries for what the workers share before it leaves it for the next
+/// frame.
+const SOON: Duration = Duration::from_micros(20);
 /// The worker's stack: twice the game thread's, for a spring's nested flow.
 const STACK: usize = 16 << 20;
 
@@ -926,6 +929,65 @@ impl Shared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    /// The board, for the game thread, which never waits long for it: a worker that holds it
+    /// may have lost its core to another, and not get it back for some milliseconds. What
+    /// was put off comes first.
+    fn board_soon(&self, late: &mut Late) -> Option<MutexGuard<'_, Board>> {
+        let started = Instant::now();
+        let mut board = loop {
+            match self.board.try_lock() {
+                Ok(board) => break board,
+                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) if started.elapsed() < SOON => std::hint::spin_loop(),
+                Err(TryLockError::WouldBlock) => return None,
+            }
+        };
+        if !late.is_empty() {
+            late.tell(&mut board);
+            self.work.notify_all();
+        }
+        Some(board)
+    }
+}
+
+/// What the game thread has done that the board is still to be told of, for when it is free.
+/// Till then the workers go on with what they know, and what comes of it is checked as ever.
+#[derive(Default)]
+struct Late {
+    /// Arrivals the world has taken, what each left, and what is done with.
+    took: Vec<(u64, Vec<ChunkKey>)>,
+    old: Vec<Arc<Chunk>>,
+    /// New ones to stand in line, given what is about them after all of `took` was taken.
+    slots: Vec<Slot>,
+    lamps: Vec<Lamp>,
+    /// hellRNG as the world has it.
+    hell: Option<JavaRandom>,
+}
+
+impl Late {
+    fn is_empty(&self) -> bool {
+        self.took.is_empty()
+            && self.old.is_empty()
+            && self.slots.is_empty()
+            && self.lamps.is_empty()
+    }
+
+    fn tell(&mut self, board: &mut Board) {
+        for (id, left) in self.took.drain(..) {
+            board.took(id, left);
+        }
+        board.old.append(&mut self.old);
+        for mut slot in self.slots.drain(..) {
+            slot.seen = board.taken;
+            board.push(slot);
+        }
+        board.lamps_out += self.lamps.len();
+        board.lamps.extend(self.lamps.drain(..));
+        if let Some(hell) = self.hell.take() {
+            board.hell = Some(hell);
+        }
+    }
 }
 
 fn work(shared: &Shared) {
@@ -978,6 +1040,7 @@ pub(super) struct Settling {
     lamps: usize,
     /// And how many boxes that was, of which some may be done.
     lamp_boxes: usize,
+    late: Late,
     /// Chunks the world has written to since it last looked at the line.
     touched: Vec<ChunkKey>,
     /// The sky's darkening, the leaves' setting and the mods' content as those in line have
@@ -1010,6 +1073,7 @@ impl Settling {
             missed: 0,
             lamps: 0,
             lamp_boxes: 0,
+            late: Late::default(),
             touched: Vec::new(),
             given: Default::default(),
             taken: 0,
@@ -1021,6 +1085,20 @@ impl Settling {
     /// Whether the workers have `key`, so that nobody else need fetch it.
     pub(super) fn has(&self, key: ChunkKey) -> bool {
         self.saves.contains_key(&key)
+    }
+
+    /// Has a worker free a chunk that has left the world, which takes time too.
+    pub(super) fn let_go(&mut self, chunk: Arc<Chunk>) {
+        if self.workers > 0 {
+            self.late.old.push(chunk);
+        }
+    }
+
+    /// Tells the workers what was put off, if they can be told now.
+    pub(super) fn tell(&mut self) {
+        if !self.late.is_empty() {
+            self.shared.board_soon(&mut self.late);
+        }
     }
 
     /// Whether any arrival is in line.
@@ -1040,7 +1118,10 @@ impl Settling {
 
     /// Lets everything in line go: the world it was to join is left.
     pub(super) fn clear(&mut self) {
-        self.shared.board().clear();
+        let mut board = self.shared.board();
+        self.late.tell(&mut board);
+        board.clear();
+        drop(board);
         self.saves.clear();
         self.missed = 0;
         self.touched.clear();
@@ -1071,15 +1152,19 @@ impl LocalWorld {
     }
 
     /// Has what the world has changed under those in line done again, wherever they stand.
-    fn keep_up(&mut self) {
-        let touched = std::mem::take(&mut self.settling.touched);
+    /// False if the board could not be had, and it is to be seen to in the next frame.
+    fn keep_up(&mut self) -> bool {
         let now = Instant::now();
         let given = (self.sky_subtracted, self.fancy, crate::content::epoch());
         if !self.settling.busy() {
-            return;
+            self.settling.touched.clear();
+            return true;
         }
         let shared = self.settling.shared.clone();
-        let mut board = shared.board();
+        let Some(mut board) = shared.board_soon(&mut self.settling.late) else {
+            return false;
+        };
+        let touched = std::mem::take(&mut self.settling.touched);
         let mut spoilt: HashSet<_> = touched.into_iter().collect();
         board.stir(&spoilt, now);
         let mut back = Vec::new();
@@ -1109,6 +1194,7 @@ impl LocalWorld {
         if work {
             shared.work.notify_all();
         }
+        true
     }
 
     /// Has the workers work out the light, where there is a lot of it, and takes in what they
@@ -1119,7 +1205,9 @@ impl LocalWorld {
             return;
         }
         if self.settling.lamps > 0 {
-            let mut board = shared.board();
+            let Some(mut board) = shared.board_soon(&mut self.settling.late) else {
+                return;
+            };
             let lit = std::mem::take(&mut board.lit);
             board.lamps_out -= lit.len();
             self.settling.lamps = board.lamps_out;
@@ -1150,11 +1238,8 @@ impl LocalWorld {
             .collect();
         self.settling.lamps = lamps.len();
         self.settling.lamp_boxes = lamps.iter().map(|lamp| lamp.boxes.len()).sum();
-        let mut board = shared.board();
-        board.lamps_out += lamps.len();
-        board.lamps.extend(lamps);
-        drop(board);
-        shared.work.notify_all();
+        self.settling.late.lamps.extend(lamps);
+        shared.board_soon(&mut self.settling.late);
     }
 
     fn take_light(&mut self, lit: Lit) {
@@ -1184,10 +1269,14 @@ impl LocalWorld {
     /// Takes in what the workers have settled, first in line first, until `budget` is spent
     /// since `started`: one at least, if it is there.
     pub(super) fn take_settled(&mut self, started: Instant, budget: Duration) {
-        self.keep_up();
+        if !self.keep_up() {
+            return;
+        }
         let shared = self.settling.shared.clone();
         while self.settling.busy() {
-            let mut board = shared.board();
+            let Some(mut board) = shared.board_soon(&mut self.settling.late) else {
+                return;
+            };
             let Some(at) = board.next_over() else {
                 return;
             };
@@ -1256,19 +1345,18 @@ impl LocalWorld {
                 let left = left(key, &settled);
                 let mut old = slot.job.chunk.map_or_else(Vec::new, |chunk| vec![chunk]);
                 let rest = self.take_arrival(key, saved, *settled, &mut old);
-                let mut board = shared.board();
-                board.took(id, left);
-                board.hell = self.generator.hell.as_ref().map(|hell| hell.random());
-                board.old.extend(old);
-                board.old.extend(
+                let late = &mut self.settling.late;
+                late.took.push((id, left));
+                late.hell = self.generator.hell.as_ref().map(|hell| hell.random());
+                late.old.extend(old);
+                late.old.extend(
                     slot.job
                         .around
                         .cells
                         .into_iter()
                         .filter_map(|was| was.chunk),
                 );
-                board
-                    .old
+                late.old
                     .extend(rest.chunks.into_iter().filter_map(|look| look.was));
             }
             if started.elapsed() >= budget {
@@ -1414,17 +1502,14 @@ impl LocalWorld {
         }
         let count = slots.len();
         if count > 0 {
-            let mut board = shared.board();
-            board.hell = self.generator.hell.as_ref().map(|hell| hell.random());
-            if board.line.is_empty() {
+            if self.settling.saves.len() == count {
+                // None were in line.
                 self.settling.given = (self.sky_subtracted, self.fancy, crate::content::epoch());
             }
-            for mut slot in slots {
-                slot.seen = board.taken;
-                board.push(slot);
-            }
-            drop(board);
-            shared.work.notify_all();
+            let late = &mut self.settling.late;
+            late.hell = self.generator.hell.as_ref().map(|hell| hell.random());
+            late.slots.extend(slots);
+            shared.board_soon(late);
         }
         Some(count)
     }

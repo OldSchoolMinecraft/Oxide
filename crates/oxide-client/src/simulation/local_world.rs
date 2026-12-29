@@ -47,6 +47,9 @@ const TICKED: i32 = 9;
 const LIGHT_BACKLOG: usize = 20_000;
 /// Frames closer together than this are many: work can be left to the next.
 const MANY_FRAMES: Duration = Duration::from_millis(8);
+/// Frames further apart than this are few: each has whole ticks, for were one always under way
+/// the world would never load.
+const FEW_FRAMES: Duration = Duration::from_millis(25);
 /// With this many queued, `stream` installs no more chunks until the light catches up. Beta
 /// throws the whole queue away at a million, leaving the terrain unlit, and the Far Lands'
 /// overhangs queue several times what other terrain does, more still as the light spreads.
@@ -64,6 +67,24 @@ struct Pose {
     motion: DVec3,
 }
 
+/// Where among the entities a tick is to go on, and whether the player has had theirs.
+#[derive(Clone, Copy)]
+struct EntityCursor {
+    next: i32,
+    player: bool,
+}
+
+/// The next step of a tick under way.
+#[derive(Clone, Copy)]
+enum Step {
+    Entities(EntityCursor),
+    /// The weather, mobs' spawning, the sky, autosave and time.
+    World,
+    Scheduled(block_update::DueTicks),
+    /// From which of the chunks on.
+    Random(usize),
+}
+
 pub struct LocalWorld {
     /// The session's terrain, held here while the world runs.
     pub(crate) terrain: Terrain,
@@ -76,9 +97,12 @@ pub struct LocalWorld {
     stream_wanted: BTreeSet<(i32, ChunkKey)>,
     stream_departures: Vec<ChunkKey>,
     last_frame: Option<Instant>,
-    /// A tick some of whose parts are still to run: the next one, and where the player was
-    /// as it began.
-    ticking_on: Option<(u8, Pose)>,
+    /// A tick some of which is still to run: from where on, where the player was as it began,
+    /// and how long it has taken so far.
+    ticking_on: Option<(Step, Pose, Duration)>,
+    /// How long the last whole tick took, and the time between the last two frames.
+    last_tick: Duration,
+    frame_gap: Duration,
     /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
     extra: BTreeMap<ChunkKey, Tag>,
     generator: Arc<Generator>,
@@ -620,6 +644,8 @@ impl LocalWorld {
             stream_departures: Vec::new(),
             last_frame: None,
             ticking_on: None,
+            last_tick: Duration::ZERO,
+            frame_gap: Duration::from_millis(1),
             modified: BTreeSet::new(),
             occupied: BTreeSet::new(),
             saved_at: BTreeMap::new(),
@@ -919,7 +945,12 @@ impl LocalWorld {
     /// once a frame: it is told by how long ago it was last asked.
     pub(crate) fn frames_are_many(&mut self, now: Instant) -> bool {
         let last = self.last_frame.replace(now);
-        last.is_some_and(|last| now.saturating_duration_since(last) < MANY_FRAMES)
+        let Some(last) = last else {
+            return false;
+        };
+        let gap = now.saturating_duration_since(last);
+        self.frame_gap = gap.max(Duration::from_micros(1));
+        gap < MANY_FRAMES
     }
 
     /// Work in small batches so a run of expensive border strips also observes
@@ -942,47 +973,121 @@ impl LocalWorld {
 
     /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and
     /// autosave, and scheduled and random ticks.
+    #[cfg(test)]
     pub(crate) fn tick(&mut self) -> Result<()> {
-        self.tick_some()?;
-        self.finish_tick()
+        self.tick_until(None).map(|_| ())
     }
 
-    /// The next part of a tick, a new one's first if none is under way. False once the last
-    /// is done. The parts are a tick's own order cut in three, for as many frames to share:
-    /// nothing else may be done to the world until the last, or `finish_tick`.
-    pub(crate) fn tick_some(&mut self) -> Result<bool> {
-        let Some((part, began)) = self.ticking_on.take() else {
-            self.tick_entities();
-            self.ticking_on = Some((1, self.pose()));
-            return Ok(true);
+    /// Goes on with the tick under way, or begins one, until it is `until`: a little later, for
+    /// no step is cut short. True if some of it is left. A tick's own order is kept, cut
+    /// where time runs out, for as many frames to share: nothing else may be done to the
+    /// world until the last, or `finish_tick`.
+    pub(crate) fn tick_until(&mut self, until: Option<Instant>) -> Result<bool> {
+        let started = Instant::now();
+        let now = self.pose();
+        let (mut step, began, spent) = match self.ticking_on.take() {
+            Some(under_way) => under_way,
+            None => {
+                self.centre = current_chunk(self.player.feet);
+                let from = self.begin_entities();
+                (Step::Entities(from), now, Duration::ZERO)
+            }
         };
         // The player moves on with every frame; the rest of the tick finds them where its
-        // first part did.
-        let now = self.pose();
+        // beginning did.
         self.set_pose(began);
-        let result = if part == 1 {
-            self.tick_scheduled();
-            Ok(true)
-        } else {
-            self.tick_random().map(|()| false)
+        let result = loop {
+            match self.tick_step(step, until) {
+                Ok(Some(next)) => step = next,
+                Ok(None) => break Ok(None),
+                Err(error) => break Err(error),
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                break Ok(Some(step));
+            }
         };
         // Unless it was the tick that moved them.
         let left = self.pose();
         if left == began {
             self.set_pose(now);
         }
-        if part == 1 {
-            self.ticking_on = Some((2, left));
+        let spent = spent + started.elapsed();
+        match result? {
+            Some(step) => {
+                self.ticking_on = Some((step, left, spent));
+                Ok(true)
+            }
+            None => {
+                self.last_tick = spent;
+                Ok(false)
+            }
         }
-        result
+    }
+
+    /// One step of a tick, or as much of it as there is time for, and the one after it.
+    fn tick_step(&mut self, step: Step, until: Option<Instant>) -> Result<Option<Step>> {
+        Ok(Some(match step {
+            Step::Entities(from) => match self.update_some_entities(from, until) {
+                Some(from) => Step::Entities(from),
+                None => {
+                    self.cheat_tick();
+                    self.tick_tiles();
+                    Step::World
+                }
+            },
+            Step::World => {
+                self.tick_world();
+                Step::Scheduled(self.blocks(|b| b.due_ticks()))
+            }
+            Step::Scheduled(due) => match self.blocks(|b| b.run_some_ticks(due, until)) {
+                Some(due) => Step::Scheduled(due),
+                None => Step::Random(0),
+            },
+            Step::Random(from) => match self.tick_random(from, until) {
+                world_tick::RANDOM_CHUNKS => {
+                    self.tick_journeys()?;
+                    return Ok(None);
+                }
+                next => Step::Random(next),
+            },
+        }))
     }
 
     /// Runs what is left of a tick under way.
     pub(crate) fn finish_tick(&mut self) -> Result<()> {
-        while self.ticking_on.is_some() {
-            self.tick_some()?;
+        if self.ticking_on.is_some() {
+            self.tick_until(None)?;
         }
         Ok(())
+    }
+
+    /// Whether some of the entities have had this tick and others not.
+    pub(crate) fn mid_entities(&self) -> bool {
+        matches!(self.ticking_on, Some((Step::Entities(_), ..)))
+    }
+
+    /// Whether the frames are so far apart that each is to have its ticks whole.
+    pub(crate) fn frames_are_few(&self) -> bool {
+        self.frame_gap > FEW_FRAMES
+    }
+
+    /// The time between the last two frames.
+    pub(crate) fn frame_gap(&self) -> Duration {
+        self.frame_gap
+    }
+
+    /// How long a frame may give a tick, for one like the last to be done well before the
+    /// next is due.
+    pub(crate) fn tick_share(&self, many: bool) -> Duration {
+        let within = |ms| {
+            let frames = Duration::from_millis(ms).as_secs_f64() / self.frame_gap.as_secs_f64();
+            self.last_tick.div_f64(frames.max(1.))
+        };
+        if many {
+            within(25).max(Duration::from_micros(700))
+        } else {
+            within(40).max(Duration::from_millis(4))
+        }
     }
 
     /// Whether a tick is under way.
@@ -1015,16 +1120,8 @@ impl LocalWorld {
         self.motion = pose.motion;
     }
 
-    /// World.updateEntities.
-    fn tick_entities(&mut self) {
-        self.centre = current_chunk(self.player.feet);
-        self.update_entities();
-        self.cheat_tick();
-        self.tick_tiles();
-    }
-
     /// World.tick as far as TickUpdates.
-    fn tick_scheduled(&mut self) {
+    fn tick_world(&mut self) {
         // World.updateWeather: the Nether has none.
         if self.has_weather() {
             self.weather.update(&mut self.random);
@@ -1068,24 +1165,32 @@ impl LocalWorld {
             self.mod_events
                 .push(crate::content::WorldEvent::WorldTick { time });
         }
-        self.blocks(|b| b.run_ticks());
     }
 
-    /// World.updateBlocksAndPlayCaveSounds, and what the tick ends with.
-    fn tick_random(&mut self) -> Result<()> {
+    /// World.updateBlocksAndPlayCaveSounds from the `from`th chunk on, until it is `until`,
+    /// and the chunk to go on with.
+    fn tick_random(&mut self, from: usize, until: Option<Instant>) -> usize {
         let (centre, mut lcg) = (self.centre, self.lcg);
         // EntityLightningBolt sets fire only at difficulty Normal or Hard.
         let ignite = self.difficulty >= 2;
         let mut seeds = std::mem::replace(&mut self.entity_seeds, JavaRandom::new(0));
         let mut cave = self.cave;
         let listener = Some(self.eyes());
-        let bolts = self
-            .blocks(|b| b.random_ticks(centre, &mut lcg, ignite, &mut seeds, &mut cave, listener));
+        let (bolts, next) = self.blocks(|b| {
+            b.random_ticks(
+                centre, &mut lcg, ignite, &mut seeds, &mut cave, listener, from, until,
+            )
+        });
         self.cave = cave;
         self.entity_seeds = seeds;
         self.lcg = lcg;
         self.strikes.extend(bolts.iter().map(|b| (b.at, b.seed)));
         self.bolts.extend(bolts);
+        next
+    }
+
+    /// The journeys to other dimensions a tick ends with.
+    fn tick_journeys(&mut self) -> Result<()> {
         if std::mem::take(&mut self.travelling) {
             self.leave()?;
             let title = if self.in_nether() {

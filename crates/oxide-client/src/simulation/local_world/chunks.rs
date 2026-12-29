@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::settings::{KEEP_EXTRA_CHUNKS, MAX_VIEW_CHUNKS};
+use std::collections::HashMap;
 
 /// Keep the traditional square nearby. At extended distances skip the corners
 /// beyond radial fog. Count from the closest edges so walking across the
@@ -14,6 +15,30 @@ fn within(key: ChunkKey, centre: ChunkKey, radius: i32, rounded: bool) -> bool {
         return false;
     }
     !rounded || (x - 1).max(0).pow(2) + (z - 1).max(0).pow(2) <= radius * radius
+}
+
+/// The keys of everything filed by its block (`tile_key`) in a chunk's columns, among others of
+/// the chunks to either side along Z, which are to be told apart.
+fn columns((x, _): ChunkKey) -> std::ops::RangeInclusive<(i32, i32, i32)> {
+    (x * 16, i32::MIN, i32::MIN)..=(x * 16 + 15, i32::MAX, i32::MAX)
+}
+
+/// What of `map` is in the chunk, in its order.
+fn in_chunk<T>(
+    map: &BTreeMap<(i32, i32, i32), T>,
+    key: ChunkKey,
+) -> impl Iterator<Item = (IVec3, &T)> {
+    map.range(columns(key))
+        .filter(move |((_, _, z), _)| z >> 4 == key.1)
+        .map(|(&(x, y, z), value)| (IVec3::new(x, y, z), value))
+}
+
+/// Takes what is in the chunk out of `map`.
+fn take_chunk<T>(map: &mut BTreeMap<(i32, i32, i32), T>, key: ChunkKey) -> Vec<(IVec3, T)> {
+    let places: Vec<_> = in_chunk(map, key).map(|(p, _)| p).collect();
+    (places.into_iter())
+        .filter_map(|p| Some((p, map.remove(&tile_key(p))?)))
+        .collect()
 }
 
 impl LocalWorld {
@@ -240,7 +265,29 @@ impl LocalWorld {
             .collect()
     }
 
+    /// The chunk each entity stands in, and those in each, in their order.
+    fn entities_by_chunk(&self) -> HashMap<ChunkKey, Vec<i32>> {
+        let mut found: HashMap<_, Vec<_>> = HashMap::new();
+        for (&id, entity) in &self.entities {
+            let key = chunk_of(entity.position.floor().as_ivec3());
+            found.entry(key).or_default().push(id);
+        }
+        found
+    }
+
     fn chunk_snapshot(&self, key: ChunkKey) -> Option<saving::ChunkSnapshot> {
+        let standing = (self.entities.iter())
+            .filter(|(_, e)| chunk_of(e.position.floor().as_ivec3()) == key)
+            .map(|(&id, _)| id);
+        self.snapshot_with(key, standing)
+    }
+
+    /// The chunk as it is to be saved, with the entities `standing` in it.
+    fn snapshot_with(
+        &self,
+        key: ChunkKey,
+        standing: impl IntoIterator<Item = i32>,
+    ) -> Option<saving::ChunkSnapshot> {
         let chunk = self.terrain.chunks.get(&key)?.clone();
         let mut extra = self
             .extra
@@ -250,38 +297,29 @@ impl LocalWorld {
         // Chunk.entities: those standing in this chunk, after the kinds Oxide keeps as NBT.
         let mut entities = extra.list("Entities").to_vec();
         entities.extend(
-            self.entities
-                .values()
-                .filter(|e| !e.dead && e.saved() && chunk_of(e.position.floor().as_ivec3()) == key)
+            (standing.into_iter())
+                .filter_map(|id| self.entities.get(&id))
+                .filter(|e| !e.dead && e.saved())
                 .map(Entity::to_nbt),
         );
         extra.set("Entities", Tag::List(10, entities));
         let mut tiles = extra.list("TileEntities").to_vec();
-        tiles.extend(
-            self.tiles
-                .iter()
-                .map(|(&(x, y, z), tile)| (IVec3::new(x, y, z), tile))
-                .filter(|(p, _)| chunk_of(*p) == key)
-                .map(|(p, tile)| tile.to_nbt(p)),
-        );
-        tiles.extend(
-            (self.mod_tiles.iter())
-                .filter(|&(&(x, _, z), _)| chunk_of(IVec3::new(x, 0, z)) == key)
-                .map(|(&(x, y, z), tile)| {
-                    let mut tag = vec![
-                        ("id".into(), Tag::String(crate::content::MOD_TILE_ID.into())),
-                        ("x".into(), Tag::Int(x)),
-                        ("y".into(), Tag::Int(y)),
-                        ("z".into(), Tag::Int(z)),
-                        ("mod".into(), Tag::String(tile.owner.clone())),
-                        ("data".into(), Tag::String(tile.data.to_string())),
-                    ];
-                    if let Some(look) = self.terrain.look(IVec3::new(x, y, z)) {
-                        tag.push(("look".into(), Tag::String(look.to_json().to_string())));
-                    }
-                    Tag::Compound(tag)
-                }),
-        );
+        tiles.extend(in_chunk(&self.tiles, key).map(|(p, tile)| tile.to_nbt(p)));
+        tiles.extend(in_chunk(&self.mod_tiles, key).map(|(p, tile)| {
+            let IVec3 { x, y, z } = p;
+            let mut tag = vec![
+                ("id".into(), Tag::String(crate::content::MOD_TILE_ID.into())),
+                ("x".into(), Tag::Int(x)),
+                ("y".into(), Tag::Int(y)),
+                ("z".into(), Tag::Int(z)),
+                ("mod".into(), Tag::String(tile.owner.clone())),
+                ("data".into(), Tag::String(tile.data.to_string())),
+            ];
+            if let Some(look) = self.terrain.look(p) {
+                tag.push(("look".into(), Tag::String(look.to_json().to_string())));
+            }
+            Tag::Compound(tag)
+        }));
         extra.set("TileEntities", Tag::List(10, tiles));
         Some(saving::ChunkSnapshot {
             key,
@@ -401,7 +439,7 @@ impl LocalWorld {
         Ok(())
     }
 
-    fn collect_unloads(&mut self) -> Result<()> {
+    pub(super) fn collect_unloads(&mut self) -> Result<()> {
         let mut failure = None;
         self.unloading
             .retain(|&key, pending| match saving::poll_write(&pending.reply) {
@@ -417,7 +455,7 @@ impl LocalWorld {
 
     /// Replan only after movement or a settings change. In particular, a full
     /// save queue must not cause another scan of thousands of chunks each frame.
-    fn plan_stream(&mut self) {
+    pub(super) fn plan_stream(&mut self) {
         let radius = self.view.min(self.chunk_limit);
         let window = (self.centre, radius);
         if self.stream_origin == Some(window) {
@@ -454,7 +492,12 @@ impl LocalWorld {
     }
 
     /// Spread both save snapshots and renderer invalidations over frames.
-    fn unload_some(&mut self, started: Instant, budget: Duration) -> Result<()> {
+    pub(super) fn unload_some(&mut self, started: Instant, budget: Duration) -> Result<()> {
+        if self.stream_departures.is_empty() {
+            return Ok(());
+        }
+        // Looked for once for all that leave now: nothing moves in between.
+        let mut standing = self.entities_by_chunk();
         for _ in 0..saving::DEPARTURES {
             let Some(&key) = self.stream_departures.last() else {
                 break;
@@ -466,8 +509,10 @@ impl LocalWorld {
                 .autosave
                 .as_ref()
                 .is_some_and(|save| save.keys.contains(&key));
+            let left = standing.remove(&key).unwrap_or_default();
             if (autosaving || self.needs_saving(key, true))
-                && let Some(snapshot) = self.chunk_snapshot(key).map(Arc::new)
+                && let Some(snapshot) =
+                    (self.snapshot_with(key, left.iter().copied())).map(Arc::new)
             {
                 let Some(reply) = self.saving.write_chunk(snapshot.clone())? else {
                     // The outgoing chunk is still live. Resume after the worker
@@ -483,49 +528,39 @@ impl LocalWorld {
             self.modified.remove(&key);
             self.occupied.remove(&key);
             self.saved_at.remove(&key);
-            self.terrain.chunks.remove(&key);
+            if let Some(chunk) = self.terrain.chunks.remove(&key) {
+                self.settling.let_go(chunk);
+            }
             self.loaded_areas.clear();
             // Chunk.onChunkUnload: its entities leave the world.
-            let left: Vec<i32> = self
-                .entities
-                .iter()
-                .filter(|(_, e)| chunk_of(e.position.floor().as_ivec3()) == key)
-                .map(|(&id, _)| id)
-                .collect();
             for id in left {
                 self.entities.remove(&id);
                 self.gone.push((id, false));
             }
-            self.tiles
-                .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
-            self.serials
-                .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
-            self.mod_power
-                .retain(|&(x, _, z)| chunk_of(IVec3::new(x, 0, z)) != key);
-            let leaving: Vec<_> = (self.mod_tiles.keys())
-                .filter(|&&(x, _, z)| chunk_of(IVec3::new(x, 0, z)) == key)
+            take_chunk(&mut self.tiles, key);
+            take_chunk(&mut self.serials, key);
+            let powered: Vec<_> = (self.mod_power.range(columns(key)))
+                .filter(|(_, _, z)| z >> 4 == key.1)
                 .copied()
                 .collect();
-            for at in leaving {
-                if let Some(tile) = self.mod_tiles.remove(&at) {
-                    self.mod_events
-                        .push(crate::content::WorldEvent::TileUnloaded {
-                            at: [at.0, at.1, at.2],
-                            owner: tile.owner,
-                        });
-                }
+            for at in powered {
+                self.mod_power.remove(&at);
             }
-            self.terrain
-                .pistons
-                .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
-            self.terrain
-                .spawners
-                .retain(|&(x, _, z), _| chunk_of(IVec3::new(x, 0, z)) != key);
+            for (at, tile) in take_chunk(&mut self.mod_tiles, key) {
+                self.mod_events
+                    .push(crate::content::WorldEvent::TileUnloaded {
+                        at: at.to_array(),
+                        owner: tile.owner,
+                    });
+            }
+            take_chunk(&mut self.terrain.pistons, key);
+            take_chunk(&mut self.terrain.spawners, key);
             self.terrain.unload_signs(key);
             self.extra.remove(&key);
             self.changed.insert(key);
             self.stream_departures.pop();
         }
+        self.settling.tell();
         Ok(())
     }
 

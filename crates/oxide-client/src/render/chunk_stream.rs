@@ -2,7 +2,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
@@ -41,6 +41,8 @@ const MAX_UPLOADS: usize = 8;
 /// workers to mesh a hundred.
 const AHEAD: usize = 160;
 const QUEUE: usize = 96;
+/// How long a frame goes on handing out jobs, beyond one for each worker.
+const DISPATCH_SHARE: Duration = Duration::from_micros(300);
 /// How far an arrival's decoration and light change the columns about it.
 const HOLD: i32 = 2;
 /// How often the columns held for their neighbours are looked at again without cause.
@@ -73,6 +75,31 @@ pub struct StreamStats {
     pub mesh_ms: f64,
     /// Plain-cube faces of the last accepted column and the quads they became.
     pub greedy: crate::mesh::GreedyStats,
+}
+
+/// Gives `stream` what has changed in `session`'s world since the last frame, and holds back
+/// what would only be meshed again while it loads. `changed` is told of each column.
+pub fn note_changes(
+    stream: &mut ChunkStream,
+    session: &mut crate::network::Session,
+    mut changed: impl FnMut(&Terrain, ChunkPos),
+) {
+    let loading = session.is_local() && !session.loaded();
+    let dirty = std::mem::take(&mut session.dirty);
+    let came: Vec<_> = dirty
+        .iter()
+        .filter(|(_, all)| *all == u8::MAX)
+        .map(|d| d.0)
+        .collect();
+    for (key, sections) in dirty {
+        stream.invalidate_sections(&session.terrain, key, sections);
+        changed(&session.terrain, key);
+        if loading && session.terrain.chunks.contains_key(&key) {
+            stream.hold(key, |near| session.awaits(near));
+        }
+    }
+    stream.came(&came, |near| session.awaits(near));
+    stream.look_again(|near| session.awaits(near));
 }
 
 /// Lets go, on the worker, of what only shader packs draw.
@@ -115,6 +142,8 @@ impl Jobs {
 pub struct ChunkStream {
     workers: Vec<JoinHandle<()>>,
     jobs: Arc<Jobs>,
+    /// Jobs still to be put where the workers find them.
+    unsent: Vec<Job>,
     /// Jobs whose results haven't been received yet.
     out: usize,
     /// `AHEAD` and `QUEUE`, or less for tests.
@@ -171,6 +200,7 @@ impl ChunkStream {
         let mut stream = Self {
             workers: Vec::new(),
             jobs,
+            unsent: Vec::new(),
             out: 0,
             ahead: MAX_UPLOADS,
             queue: 0,
@@ -359,39 +389,63 @@ impl ChunkStream {
             0 => 0,
             workers => workers + self.queue,
         };
-        let mut given = false;
+        let started = Instant::now();
+        let mut given = 0;
         while self.running.len() < limit && self.out < most {
             let Some((key, revision, sections)) = self.next_pending() else {
                 break;
             };
+            // What the player did is meshed at once; the land goes on in the next frame.
+            if given >= self.workers.len().max(1)
+                && started.elapsed() >= DISPATCH_SHARE
+                && !self.interactive.contains(&key)
+            {
+                break;
+            }
             let cancelled = Arc::new(AtomicBool::new(false));
-            let job = Job {
+            self.unsent.push(Job {
                 key,
                 revision,
                 sections,
                 terrain: terrain.meshing_snapshot(key),
                 cancelled: Arc::clone(&cancelled),
-            };
-            if let Some(waiting) = &mut *self.jobs.waiting() {
+            });
+            given += 1;
+            self.out += 1;
+            self.running.insert(key, revision);
+            self.cancellation.insert(key, cancelled);
+        }
+        self.send();
+        if self.workers.iter().any(JoinHandle::is_finished) {
+            return Err(anyhow!("Chunk mesh worker stopped"));
+        }
+        Ok(())
+    }
+
+    /// Puts the jobs where the workers find them. A worker may have lost its core with the lock
+    /// held, so the game thread does not wait for it: what it cannot put there now goes with
+    /// the next frame's.
+    fn send(&mut self) {
+        if self.unsent.is_empty() {
+            return;
+        }
+        let mut waiting = match self.jobs.waiting.try_lock() {
+            Ok(waiting) => waiting,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Some(waiting) = &mut *waiting {
+            for job in self.unsent.drain(..) {
                 // What the player did is not kept waiting behind the land.
-                if self.interactive.contains(&key) {
+                if self.interactive.contains(&job.key) {
                     waiting.push_front(job);
                 } else {
                     waiting.push_back(job);
                 }
             }
-            given = true;
-            self.out += 1;
-            self.running.insert(key, revision);
-            self.cancellation.insert(key, cancelled);
         }
-        if given {
-            self.jobs.work.notify_all();
-        }
-        if self.workers.iter().any(JoinHandle::is_finished) {
-            return Err(anyhow!("Chunk mesh worker stopped"));
-        }
-        Ok(())
+        drop(waiting);
+        self.jobs.work.notify_all();
     }
 
     /// The web build's meshing, without workers: the nearest pending columns, edited ones

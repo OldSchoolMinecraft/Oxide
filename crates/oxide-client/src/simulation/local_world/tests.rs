@@ -48,7 +48,7 @@ fn profile_local_stream() -> Result<()> {
     Ok(())
 }
 
-/// A tick over three frames does what a whole one does, whatever the client says of the
+/// A tick over many frames does what a whole one does, whatever the client says of the
 /// player in between, and what it said is not forgotten.
 #[test]
 fn a_tick_in_parts_is_the_whole_tick() {
@@ -68,12 +68,23 @@ fn a_tick_in_parts_is_the_whole_tick() {
             light_queue::drain(world);
             let world = &mut parts.0;
             world.player.feet = at(0);
-            for frame in 1..=3 {
-                let more = world.tick_some().unwrap();
-                assert_eq!((more, world.mid_tick()), (frame < 3, frame < 3));
-                world.player.feet = at(frame);
+            let mut frame = 0;
+            loop {
+                // No time at all, now and then a little, and once in a while the rest of it.
+                let until = match (tick + frame) % 7 {
+                    6 if frame > 20 => None,
+                    n => Some(Instant::now() + Duration::from_micros(n as u64 / 3 * 20)),
+                };
+                let more = world.tick_until(until).unwrap();
+                assert_eq!(more, world.mid_tick());
+                frame += 1;
+                world.player.feet = at(frame.min(3));
                 world.player.yaw = frame as f32;
+                if !more {
+                    break;
+                }
             }
+            assert!(frame > 3, "it was cut in parts");
             light_queue::drain(world);
             assert_eq!(world.player.feet, at(3), "the newer place is kept");
         }
@@ -160,6 +171,72 @@ fn stage_costs() -> Result<()> {
             ms(start.elapsed())
         );
     }
+    drop(world);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// Leaving a loaded world of many chests and dropped items behind all at once: how long each
+/// frame is kept by the chunks that go.
+/// cargo test --release -p oxide-client profile_unloading -- --ignored --nocapture
+#[test]
+#[ignore]
+fn profile_unloading() -> Result<()> {
+    let dir =
+        std::env::temp_dir().join(format!("oxide-leaving-{}-{}", std::process::id(), clock()));
+    let radius = std::env::var("OXIDE_PROFILE_RADIUS").map_or(16, |v| v.parse().unwrap());
+    let mut world =
+        LocalWorld::open_seeded(&dir, "Leaving", "173", 0, &AtomicBool::new(false), 173)?;
+    world.set_view(radius, radius);
+    while !world.streamed() {
+        world.stream(Duration::from_millis(5))?;
+        world.light(Duration::from_millis(5));
+    }
+    let keys: Vec<_> = world.terrain.chunks.keys().copied().collect();
+    for &(x, z) in &keys {
+        for n in 0..4 {
+            let p = IVec3::new(x * 16 + 2 + n * 3, 126, z * 16 + 5);
+            world.set_block(p, block::CHEST, 0);
+            let stack = ItemStack {
+                id: 4,
+                count: 1,
+                damage: 0,
+            };
+            world.new_item(p.as_dvec3() + DVec3::Y, stack, None, 10);
+        }
+    }
+    light_queue::drain(&mut world);
+    let (tiles, entities) = (world.tiles.len(), world.entities.len());
+    world.player.feet.x += 16. * f64::from(4 * radius);
+    let left = |world: &LocalWorld| {
+        (keys.iter())
+            .filter(|key| world.terrain.chunks.contains_key(key))
+            .count()
+    };
+    let mut frames = Vec::new();
+    let start = Instant::now();
+    while left(&world) > 0 {
+        let frame = Instant::now();
+        world.collect_unloads()?;
+        world.centre = current_chunk(world.player.feet);
+        world.plan_stream();
+        world.unload_some(frame, Duration::from_millis(1))?;
+        frames.push(frame.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(120));
+        std::thread::sleep(Duration::from_micros(700));
+    }
+    let spent: Duration = frames.iter().sum();
+    frames.sort_unstable();
+    println!(
+        "{} chunks, {tiles} chests, {entities} entities gone in {:?}: {} frames, {:.1} us a chunk, p50 {:?}, p99 {:?}, max {:?}",
+        keys.len(),
+        start.elapsed(),
+        frames.len(),
+        spent.as_secs_f64() * 1e6 / keys.len() as f64,
+        frames[frames.len() / 2],
+        frames[(frames.len() - 1) * 99 / 100],
+        frames.last().unwrap(),
+    );
     drop(world);
     std::fs::remove_dir_all(dir)?;
     Ok(())

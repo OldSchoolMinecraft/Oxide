@@ -5,18 +5,30 @@ fn tick_budget_defers_after_stall() -> Result<()> {
     let mut next_tick = now - interval * 30;
     let mut ticks = 0;
     for remaining in (0..=10).rev() {
-        let ran = run_local_tick_batch(&mut next_tick, now, || {
+        // Ticks that begin once the time is spent: one, whole, and the rest later.
+        let ran = run_local_ticks(&mut next_tick, false, now, now, |_| {
             ticks += 1;
-            Ok(())
+            Ok(false)
         })?;
         assert_eq!(ran, 1);
         assert_eq!(ticks, 11 - remaining);
         assert_eq!(next_tick, now + interval - interval * remaining);
     }
-    let ran = run_local_tick_batch(&mut next_tick, now, || {
+    let ran = run_local_ticks(&mut next_tick, false, now, now, |_| {
         panic!("a tick before its deadline");
     })?;
     assert_eq!(ran, 0);
+    // A tick in parts is counted once, at its end, and takes one interval.
+    let now = next_tick;
+    let mut left = 3;
+    for part in 1..=3 {
+        let ran = run_local_ticks(&mut next_tick, part > 1, now, now, |_| {
+            left -= 1;
+            Ok(left > 0)
+        })?;
+        assert_eq!(ran, u32::from(part == 3));
+        assert_eq!(next_tick, now + interval);
+    }
     Ok(())
 }
 
@@ -4818,5 +4830,79 @@ fn a_liquid_the_server_settles_is_not_meshed_again() -> Result<()> {
         Packet::Blocks(vec![(pos, block::WATER_MOVING, 1)]),
     )?;
     assert_ne!(s.dirty.sections(&(0, 0)), 0);
+    Ok(())
+}
+
+/// What loading a new world costs the game thread, frame by frame, as the client goes about
+/// it but with nothing drawn: chunks joining the world, light, ticks, and handing out meshes.
+/// `OXIDE_PROFILE_RADIUS` is the view, `OXIDE_PROFILE_RUNS` how many worlds are loaded, and
+/// `OXIDE_PROFILE_REST_US` how long a frame leaves to drawing.
+/// cargo test --release -p oxide-client profile_loading -- --ignored --nocapture
+#[test]
+#[ignore]
+fn profile_loading() -> Result<()> {
+    let number = |name, or| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+    let radius = number("OXIDE_PROFILE_RADIUS", 32);
+    let rest = Duration::from_micros(number("OXIDE_PROFILE_REST_US", 700) as u64);
+    for run in 0..number("OXIDE_PROFILE_RUNS", 1) {
+        let dir = std::env::temp_dir().join(format!("oxide-loading-{}-{run}", std::process::id()));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let world = LocalWorld::open_seeded(&dir, "Loading", "173", 0, &cancel, 173)?;
+        let mut session = Session::singleplayer(world);
+        session.set_view(radius, radius + 2);
+        let mut stream = crate::chunk_stream::ChunkStream::configured(0)?;
+        let center = session.terrain.chunks.keys().next().copied().unwrap();
+        let mut parts: [Vec<f64>; 5] = Default::default();
+        let (mut meshed, start) = (0, Instant::now());
+        loop {
+            let frame = Instant::now();
+            session.run_local()?;
+            let meshing = Instant::now();
+            crate::chunk_stream::note_changes(&mut stream, &mut session, |_, _| {});
+            meshed += stream.upload_ready_within(Duration::from_micros(120), 192, |_, mesh| {
+                drop(mesh);
+            })?;
+            stream.dispatch(&session.terrain, center)?;
+            let ms = |t: Duration| t.as_secs_f64() * 1000.;
+            let timing = session.local_timing;
+            for (part, took) in parts.iter_mut().zip([
+                ms(frame.elapsed()),
+                timing.stream_ms,
+                timing.light_ms,
+                timing.tick_ms,
+                ms(meshing.elapsed()),
+            ]) {
+                part.push(took);
+            }
+            if session.loaded() && stream.stats().pending <= 8 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(120));
+            std::thread::sleep(rest);
+        }
+        println!(
+            "run {run}: view {radius}, {} chunks, {meshed} meshes, {:.2} s, {} frames",
+            session.terrain.chunks.len(),
+            start.elapsed().as_secs_f64(),
+            parts[0].len()
+        );
+        let names = ["all", "stream", "light", "tick", "meshes"];
+        for (name, mut part) in names.into_iter().zip(parts) {
+            part.sort_unstable_by(f64::total_cmp);
+            let at = |q: usize| part[(part.len() - 1) * q / 1000];
+            let over = |ms: f64| part.iter().filter(|&&v| v > ms).count();
+            println!(
+                "  {name:<7} p50 {:.3} p99 {:.3} p99.9 {:.3} max {:.3} ms, over 1.5: {}, over 4: {}",
+                at(500),
+                at(990),
+                at(999),
+                at(1000),
+                over(1.5),
+                over(4.)
+            );
+        }
+        drop(session);
+        std::fs::remove_dir_all(dir)?;
+    }
     Ok(())
 }

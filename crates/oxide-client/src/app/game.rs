@@ -214,27 +214,13 @@ impl App {
         }
         if let (Some(stream), Some(renderer)) = (&mut self.chunk_stream, &mut self.renderer) {
             let chunk_started = Instant::now();
-            let loading = session.is_local() && !session.loaded();
-            let dirty = std::mem::take(&mut session.dirty);
-            let came: Vec<_> = dirty
-                .iter()
-                .filter(|(_, all)| *all == u8::MAX)
-                .map(|d| d.0)
-                .collect();
-            for (key, sections) in dirty {
-                stream.invalidate_sections(&session.terrain, key, sections);
+            chunk_stream::note_changes(stream, session, |terrain, key| {
                 #[cfg(not(target_arch = "wasm32"))]
-                self.mod_draw.glow_chunk(&session.terrain, key);
-                if session.terrain.chunks.contains_key(&key) {
-                    if loading {
-                        stream.hold(key, |near| session.awaits(near));
-                    }
-                } else {
+                self.mod_draw.glow_chunk(terrain, key);
+                if !terrain.chunks.contains_key(&key) {
                     renderer.remove_chunk(key);
                 }
-            }
-            stream.came(&came, |near| session.awaits(near));
-            stream.look_again(|near| session.awaits(near));
+            });
             // Budgets are soft: an individual chunk upload is atomic. Never
             // wait for meshing, and leave excess completed jobs for next frame.
             let budget = UPLOAD_SHARE * u32::from(self.gui.options.chunk_uploads);
