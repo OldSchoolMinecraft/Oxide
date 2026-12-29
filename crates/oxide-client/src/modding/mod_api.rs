@@ -309,10 +309,11 @@ impl Vm {
                         late.set(true);
                     }
                 }
-                // manual removal from moderator_man: don't enforce time limits for mods
-                //if late.get() {
-                //    return Err(mlua::Error::runtime("the mod ran past its time limit"));
-                //}
+                // The host's limits are seconds long: a slow mod never meets them, and one
+                // that is stuck would hold the game for good.
+                if late.get() {
+                    return Err(mlua::Error::runtime("the mod ran past its time limit"));
+                }
                 Ok(VmState::Continue)
             });
         }
@@ -485,6 +486,13 @@ impl Vm {
             .left
             .saturating_sub(started.elapsed().min(budget.per_call));
         let value = match result {
+            // A script may catch the error of its last call and return all the same; it was
+            // stuck no less for that.
+            Ok(_) if self.late.get() => {
+                let error = mlua::Error::runtime("the mod ran past its time limit");
+                errors.push(self.describe(&error));
+                None
+            }
             Ok(value) => Some(value),
             Err(error) => {
                 errors.push(self.describe(&error));
