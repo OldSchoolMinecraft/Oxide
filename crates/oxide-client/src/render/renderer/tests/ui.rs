@@ -823,7 +823,7 @@ fn server_dropdown_details_render() -> Result<()> {
         gui.servers.saved = vec![Server::new("My Beta server", "localhost:25566")];
         gui.servers.statuses=vec![Status::Profile(Arc::new(crate::server_directory::Profile {
             description:"Welcome to our Beta survival community! Build with friends, explore the old world and enjoy classic Minecraft. ".repeat(4),
-            version:"Beta 1.7.3".into(),online:12,max:50,cached:true,icon:None,
+            version:"Beta 1.7.3".into(),online:12,max:50,cached:true,hydra:false,icon:None,
             players:vec!["Alice".into(),"Bob".into(),"Steve".into()],
         })),Status::NotListed,Status::Unavailable];
         for state in ["collapsed", "expanded", "scrolled"] {
@@ -875,7 +875,11 @@ fn legacy_tracker_server_list_render() -> Result<()> {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(gui.servers.len(), 7, "API lookup must not add servers");
+    assert_eq!(
+        gui.servers.len() - gui.servers.listed.len(),
+        7,
+        "The Legacy Tracker must not add servers"
+    );
     assert!(matches!(gui.servers.statuses[4], Status::NotListed));
     assert_eq!(gui.servers.statuses.len(), gui.servers.len());
     let Status::Profile(profile) = &gui.servers.statuses[0] else {
@@ -1137,6 +1141,7 @@ fn menus_inventory_water_leaves_and_string_render() -> Result<()> {
             online: 12,
             max: 100,
             cached: false,
+            hydra: false,
             icon: None,
             players: vec![],
         },
@@ -2426,6 +2431,7 @@ fn option_hints_and_player_list_render() -> Result<()> {
             online: 7,
             max: 100,
             cached: false,
+            hydra: false,
             icon: None,
             players: [
                 "Notch",

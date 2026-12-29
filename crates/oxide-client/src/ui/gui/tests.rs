@@ -782,6 +782,7 @@ fn server_dropdown_never_joins() {
             online: 2,
             max: 20,
             cached: true,
+            hydra: false,
             icon: None,
             players: vec!["Alice".into(), "Bob".into()],
         },
@@ -920,6 +921,7 @@ fn player_count_hover_scrolls_names() {
             online: 50,
             max: 100,
             cached: false,
+            hydra: false,
             icon: None,
             players: (0..50).map(|i| format!("Player_{i:02}")).collect(),
         },
@@ -1768,6 +1770,7 @@ fn player_list_is_drawn_in_the_tooltips_box() {
         online: 3,
         max: 20,
         cached: false,
+        hydra: false,
         players: vec!["Notch".into(), "jeb_".into(), "Dinnerbone".into()],
         icon: None,
     };
@@ -2261,6 +2264,48 @@ fn missing_textures_buttons_fit_and_offer_legacypack() {
 }
 
 #[test]
+fn a_listed_server_keeps_its_selection_as_others_come_and_go() {
+    use super::*;
+    let server = |name: &str| crate::servers::Server::new(name, &format!("{name}.net"));
+    let size = (320, 240);
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Multiplayer;
+    gui.servers.saved = vec![server("saved")];
+    gui.servers.found_for_test(&[server("a"), server("b")]);
+    gui.poll_servers(size);
+    assert_eq!(gui.servers.len(), 5);
+    gui.server_selected = Some(4);
+    gui.server_action(Action::ServerDetails(4)).unwrap();
+    // It can be joined, and is not the player's to change.
+    let enabled = |gui: &Gui, action| {
+        let buttons = buttons(gui, 320., 240.);
+        buttons.iter().find(|b| b.action == action).unwrap().enabled
+    };
+    assert!(enabled(&gui, Action::ServerJoin));
+    assert!(!enabled(&gui, Action::ServerEdit) && !enabled(&gui, Action::ServerDelete));
+    assert!(gui.server_action(Action::ServerEdit).is_err());
+
+    gui.servers
+        .found_for_test(&[server("c"), server("d"), server("b")]);
+    gui.poll_servers(size);
+    assert_eq!(
+        (gui.server_selected, gui.server_expanded),
+        (Some(5), Some(5))
+    );
+    // Gone offline: nothing is selected in its place.
+    gui.scroll_servers(100, size);
+    gui.servers.found_for_test(&[server("c")]);
+    gui.poll_servers(size);
+    assert_eq!((gui.server_selected, gui.server_expanded), (None, None));
+    assert!(gui.server_scroll <= gui.server_max_scroll(240.));
+    // A saved one's stays where it is.
+    gui.server_selected = Some(2);
+    gui.servers.found_for_test(&[]);
+    gui.poll_servers(size);
+    assert_eq!(gui.server_selected, Some(2));
+}
+
+#[test]
 fn server_connection_bars_say_how_the_tracker_fares() {
     use super::*;
     let profile = |cached| {
@@ -2270,6 +2315,7 @@ fn server_connection_bars_say_how_the_tracker_fares() {
             online: 1,
             max: 20,
             cached,
+            hydra: false,
             icon: None,
             players: vec!["Alice".into()],
         }))

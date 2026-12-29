@@ -354,6 +354,11 @@ lists, three for its last answer kept from before, none for one it does not list
 out when it cannot be reached. The arrow beside a slot opens the server's full description
 under it, with **Auto Login...** for that server.
 
+After the featured servers and your own come the servers that are online now, run the
+HydraProtocol plugin and have chosen to be listed. They come and go as they start and stop, so
+to keep one, add it with **Add server**. Server owners turn this on with
+`server-list.enabled` in the plugin's config.
+
 ## Item tooltips
 
 **Options > Oxide Settings > Item Tooltips** chooses how the name of the item under the pointer

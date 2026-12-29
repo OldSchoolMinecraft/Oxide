@@ -501,7 +501,7 @@ impl Gui {
     /// selected one in a grey box filled black, and in each a name, a line of description
     /// with the player count at its right, and the address. What the Legacy Tracker adds is
     /// kept in that shape: the server's icon at the slot's left, as later releases put it, a
-    /// star for a featured server, its version, and its connection drawn as GuiSlotServer's
+    /// star for a featured server (one from HydraProtocol's list has none), its version, and its connection drawn as GuiSlotServer's
     /// bars.
     fn draw_server_list(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let bottom = server_list_bottom(h);
@@ -658,6 +658,7 @@ impl Gui {
             return;
         };
         let note = match self.servers.statuses.get(i) {
+            Some(crate::servers::Status::Profile(p)) if p.hydra => "Online with HydraProtocol",
             Some(crate::servers::Status::Profile(p)) if p.cached => "Legacy Tracker's last answer",
             Some(crate::servers::Status::Profile(_)) => "Listed on Legacy Tracker",
             Some(crate::servers::Status::Pending) => "Polling..",
