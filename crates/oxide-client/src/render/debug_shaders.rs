@@ -6,6 +6,7 @@ use std::{
 };
 
 pub(crate) mod abi;
+pub(crate) mod overrides;
 pub(crate) mod prism;
 pub(crate) mod terrain_pack;
 

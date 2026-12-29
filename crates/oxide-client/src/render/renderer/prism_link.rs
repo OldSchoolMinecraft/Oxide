@@ -39,6 +39,9 @@ pub(super) struct LinkOptions<'a> {
     /// Fixed-function blending. OpenGL 2 applies one blend function to every
     /// draw buffer, each with its own source alpha.
     pub blend: Option<wgpu::BlendState>,
+    /// The pack's own blending by output, in place of `blend`. The outer
+    /// `None`, and an output past the end, keep `blend`.
+    pub blend_overrides: &'a [Option<Option<wgpu::BlendState>>],
     /// Face culling for geometry in the pack's clip space.
     pub cull: Option<wgpu::Face>,
     pub front_face: wgpu::FrontFace,
@@ -295,7 +298,8 @@ pub(super) fn link(
         .as_array()
         .context("Missing write attachments")?
         .iter()
-        .map(|attachment| {
+        .enumerate()
+        .map(|(output, attachment)| {
             let attachment = attachment
                 .as_str()
                 .context("Expected color attachment name")?;
@@ -304,7 +308,12 @@ pub(super) fn link(
                     .formats
                     .get(attachment)
                     .context("Missing write attachment format")?,
-                blend: options.blend,
+                blend: options
+                    .blend_overrides
+                    .get(output)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(options.blend),
                 write_mask: options.color_writes,
             }))
         })

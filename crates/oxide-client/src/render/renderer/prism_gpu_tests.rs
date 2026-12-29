@@ -48,6 +48,7 @@ fn link_pass(
             depth,
             depth_write: true,
             blend: None,
+            blend_overrides: &[],
             cull: None,
             front_face: Default::default(),
             color_writes: wgpu::ColorWrites::ALL,

@@ -4437,3 +4437,199 @@ fn pack_reads_ids_material_maps_and_uniforms() -> Result<()> {
     println!("entityId follows entity.properties per mob");
     Ok(())
 }
+
+/// A pack Oxide owns that uses each shaders.properties setting that changes
+/// how a program draws. Every program writes constants, so a wrong image, a
+/// wrong size or a missing blend reads back as another number.
+fn settings_pack(root: &Path) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = root.join(format!("owned-settings-{}.zip", std::process::id()));
+    let vertex = "#version 120\nvarying vec2 uv;\n\
+        void main(){uv=gl_MultiTexCoord0.xy;gl_Position=ftransform();}";
+    let terrain = "#version 120\n/* DRAWBUFFERS:01 */\n\
+        void main(){gl_FragData[0]=vec4(1.0);gl_FragData[1]=vec4(0.0,0.5,0.0,0.0);}";
+    let water = "#version 120\n/* DRAWBUFFERS:2 */\n\
+        void main(){gl_FragData[0]=vec4(0.5);}";
+    let deferred = "#version 120\n/* DRAWBUFFERS:8 */\n\
+        void main(){gl_FragData[0]=vec4(1.0);}";
+    let composite = "#version 120\nuniform sampler2D colortex8;varying vec2 uv;\n\
+        const vec4 colortex1ClearColor = vec4(0.25, 0.0, 0.0, 1.0);\n\
+        const vec4 colortex8ClearColor = vec4(0.25, 0.5, 0.75, 1.0);\n\
+        /* DRAWBUFFERS:459 */\n\
+        void main(){gl_FragData[0]=vec4(0.5,0.0,0.0,1.0);gl_FragData[1]=vec4(0.25);\n\
+        gl_FragData[2]=texture2D(colortex8,uv);}";
+    let composite1 = "#version 120\n/* DRAWBUFFERS:4 */\n\
+        void main(){gl_FragData[0]=vec4(0.0,0.5,0.0,1.0);}";
+    let composite2 = "#version 120\n/* DRAWBUFFERS:45 */\n\
+        void main(){gl_FragData[0]=vec4(0.0,0.0,0.25,0.0);gl_FragData[1]=vec4(0.75);}";
+    let composite3 = "#version 120\nuniform sampler2D colortex4;uniform sampler2D colortex5;\n\
+        varying vec2 uv;\n/* DRAWBUFFERS:67 */\n\
+        void main(){gl_FragData[0]=texture2D(colortex5,uv);\n\
+        gl_FragData[1]=texture2D(colortex4,uv);}";
+    let composite4 = "#version 120\nuniform sampler2D colortex5;varying vec2 uv;\n\
+        /* DRAWBUFFERS:3 */\nvoid main(){gl_FragData[0]=texture2D(colortex5,uv);}";
+    let composite5 = "#version 120\n/* DRAWBUFFERS:4 */\n\
+        void main(){gl_FragData[0]=vec4(1.0);}";
+    let fixed = "#version 120\n/* RENDERTARGETS: 10 */\n\
+        void main(){gl_FragData[0]=vec4(gl_FragCoord.xy/vec2(64.0,32.0),0.0,1.0);}";
+    let relative = "#version 120\n/* RENDERTARGETS: 11 */\n\
+        void main(){gl_FragData[0]=vec4(gl_FragCoord.xy/vec2(160.0,60.0),0.0,1.0);}";
+    let final_fragment = "#version 120\nuniform sampler2D colortex4;varying vec2 uv;\n\
+        void main(){gl_FragColor=vec4(texture2D(colortex4,uv).rgb,1.0);}";
+    let properties = "blend.gbuffers_terrain.colortex1=ONE ONE ONE ONE\n\
+        blend.gbuffers_water=off\n\
+        blend.composite2.colortex4=ONE ONE ONE ONE\n\
+        scale.composite1=0.5 0.25 0.5\nscale.composite5=0.5\n\
+        flip.composite2.colortex5=false\nflip.composite3.colortex5=true\n\
+        flip.composite_pre.colortex8=true\n\
+        size.buffer.colortex0=16 16\n\
+        size.buffer.colortex10=64 32\nsize.buffer.colortex11=0.5 0.25\n";
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path)?);
+    for (name, fragment) in [
+        ("gbuffers_terrain", terrain),
+        ("gbuffers_water", water),
+        ("deferred", deferred),
+        ("composite", composite),
+        ("composite1", composite1),
+        ("composite2", composite2),
+        ("composite3", composite3),
+        ("composite4", composite4),
+        ("composite5", composite5),
+        ("composite6", fixed),
+        ("composite7", relative),
+        ("final", final_fragment),
+    ] {
+        for (stage, body) in [("vsh", vertex), ("fsh", fragment)] {
+            zip.start_file(
+                format!("shaders/{name}.{stage}"),
+                zip::write::SimpleFileOptions::default(),
+            )?;
+            zip.write_all(body.as_bytes())?;
+        }
+    }
+    zip.start_file(
+        "shaders/shaders.properties",
+        zip::write::SimpleFileOptions::default(),
+    )?;
+    zip.write_all(properties.as_bytes())?;
+    zip.finish()?;
+    Ok(path)
+}
+
+/// `blend.`, `scale.`, `flip.`, `size.buffer.` and `colortexNClearColor` do
+/// what the shader loaders do with them.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "GPU: unattended shader tests run on Linux/Vulkan only"
+)]
+fn pack_settings_change_how_programs_draw() -> Result<()> {
+    let Some(_turn) = super::super::prism_tests::can_run("pack_settings_change_how_programs_draw")
+    else {
+        return Ok(());
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/shaderpack-tests");
+    std::fs::create_dir_all(&root)?;
+    let archive = settings_pack(&root)?;
+    let candidate = crate::debug_shaders::load(&archive, 0);
+    let _ = std::fs::remove_file(&archive);
+    let candidate = candidate?;
+    let pack = candidate
+        .terrain
+        .as_ref()
+        .with_context(|| candidate.note.clone())?;
+    assert!(
+        pack.notes
+            .iter()
+            .any(|note| note.starts_with("size.buffer.colortex0 is not used")),
+        "{:?}",
+        pack.notes
+    );
+
+    let mut terrain = platform(false);
+    {
+        let chunk = terrain.chunks.get_mut(&(0, 0)).context("Fixture chunk")?;
+        let chunk = std::sync::Arc::get_mut(chunk).context("Fixture chunk owner")?;
+        chunk.set_block(IVec3::new(8, 60, 8), 9, 0);
+    }
+    let mut renderer = pollster::block_on(Renderer::new_with_backend(
+        None,
+        &Mesh::default(),
+        &Atlas::load(None, true)?,
+        (320, 240),
+        GraphicsBackend::Vulkan,
+        false,
+    ))?;
+    renderer.replace_chunk((0, 0), &Mesh::build_chunk(&terrain, (0, 0)));
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(8., 68., 12.), Vec3::new(8., 61., 8.));
+    renderer.set_environment(&terrain, 6000, 0., camera.position);
+    renderer.install_debug_shaders(&candidate)?;
+    renderer.update_camera(&camera);
+    renderer.update_water(&camera);
+    // Twice: a frame must not start from what the last one drew.
+    renderer.capture_image()?;
+    renderer.capture_image()?;
+
+    let check = |name: &str, pixel: (u32, u32), expected: [f32; 4]| -> Result<()> {
+        let color = texel(&renderer, name, pixel)?;
+        assert!(
+            color
+                .iter()
+                .zip(expected)
+                .all(|(channel, expected)| (channel - expected).abs() < 0.01),
+            "{name} at {pixel:?}: {color:?}, not {expected:?}"
+        );
+        Ok(())
+    };
+    // Terrain adds to the clear colour; what it does not cover keeps it.
+    let ground = pixel_of(&renderer, &camera, Vec3::new(5.5, 61., 8.5));
+    check("color1_gbuffers_terrain", ground, [0.25, 0.5, 0., 1.])?;
+    let attachments = &renderer
+        .prism_terrain
+        .as_ref()
+        .context("Terrain pipeline")?
+        .debug_attachments;
+    let bare = read_colors(&renderer, &attachments["color1_gbuffers_terrain"])?
+        .into_iter()
+        .filter(|color| (color[0] - 0.25).abs() < 0.01 && color[1] == 0. && color[3] == 1.)
+        .count();
+    assert!(bare > 0, "No texel shows colortex1's clear colour");
+    // Blended water would leave a quarter here.
+    let water = pixel_of(&renderer, &camera, Vec3::new(8.5, 60.9, 8.5));
+    check("color2_gbuffers_water", water, [0.5; 4])?;
+
+    // Fullscreen programs are checked in OpenGL's coordinates, from the bottom.
+    let drawn = |name: &str, (x, y): (u32, u32), expected| {
+        check(name, (x, attachments[name].height() - 1 - y), expected)
+    };
+    // composite2 adds to what composite drew, two versions back.
+    drawn("color7_composite3", (20, 20), [0.5, 0., 0.25, 1.])?;
+    drawn("color7_composite3", (160, 180), [0.5, 0., 0.25, 1.])?;
+    // composite5 covers a quarter of the image composite1 drew a part of.
+    drawn("color4_composite5", (20, 20), [1.; 4])?;
+    drawn("color4_composite5", (159, 119), [1.; 4])?;
+    drawn("color4_composite5", (160, 120), [0., 0.5, 0., 1.])?;
+    drawn("color4_composite5", (80, 239), [0., 0.5, 0., 1.])?;
+    drawn("color4_composite5", (79, 239), [0.; 4])?;
+    drawn("color4_composite5", (240, 239), [0.; 4])?;
+    drawn("color4_composite5", (300, 20), [0.; 4])?;
+
+    // Unflipped, composite2's version stays unread until composite3 swaps.
+    drawn("color6_composite3", (160, 120), [0.25; 4])?;
+    drawn("color3_composite4", (160, 120), [0.75; 4])?;
+    // Swapped before composite, the image nothing drew to shows its colour.
+    drawn("color9_composite", (160, 120), [0.25, 0.5, 0.75, 1.])?;
+
+    for (name, size) in [
+        ("color0_gbuffers_terrain", (320, 240)),
+        ("color10_composite6", (64, 32)),
+        ("color11_composite7", (160, 60)),
+    ] {
+        let image = &attachments[name];
+        assert_eq!((image.width(), image.height()), size, "{name}");
+    }
+    drawn("color10_composite6", (63, 31), [0.992, 0.984, 0., 1.])?;
+    drawn("color11_composite7", (159, 59), [0.997, 0.992, 0., 1.])?;
+    Ok(())
+}

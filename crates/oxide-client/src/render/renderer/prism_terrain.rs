@@ -2,6 +2,7 @@
 use super::{Bounds, ChunkMesh, Renderer, Vertex, draw_dynamic};
 use crate::{
     camera::{Camera, WORLD_FAR, WORLD_NEAR},
+    debug_shaders::overrides::Viewport,
     debug_shaders::terrain_pack::{
         BLACK, CELESTIAL, ENTITIES, HAND, LABELS, LABELS_BACK, LABELS_GHOST, LIGHTNING, LINES,
         LINES_EARLY, OPAQUE_DEPTH, PARTICLES, Pack, Program, SCENE_DEPTH, SHADOW_DEPTH,
@@ -682,55 +683,52 @@ const SHADOW_ENTITIES: &str = "shadow_entities";
 const WHITE: &str = "white";
 
 /// What a colour attachment holds before the first pass of a frame draws.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Clear {
     /// colortex0 starts as the fog colour, as OptiFine and Iris clear it.
     Fog,
-    /// colortex1 starts as white.
-    White,
-    Zero,
+    Color([f32; 4]),
 }
 
 impl Clear {
-    fn of(pass: &str, attachment: &str) -> Self {
-        // Composites write every pixel. The loader rules matter where scene
-        // geometry leaves pixels untouched.
-        let shared = matches!(
-            pass,
-            SKY | SUNRISE
-                | CELESTIAL
-                | STARS
-                | "gbuffers_terrain"
-                | ENTITIES
-                | SPIDER_EYES
-                | PARTICLES
-                | HAND
-                | "gbuffers_water"
-                | WEATHER
-                | LINES
-                | LINES_EARLY
-                | LABELS_GHOST
-                | LABELS_BACK
-                | LABELS
-                | SIGN_TEXT
-                | LIGHTNING
-        );
-        if shared && attachment.starts_with("color0_") {
-            Self::Fog
-        } else if shared && attachment.starts_with("color1_") {
-            Self::White
-        } else {
-            Self::Zero
+    /// The buffer's own `colortexNClearColor`, or the loaders' default:
+    /// colortex1 starts white and the others zero.
+    fn of(attachment: &str, colors: &BTreeMap<usize, [f32; 4]>) -> Self {
+        let index = color_index(attachment);
+        match (index, index.and_then(|index| colors.get(&index))) {
+            (_, Some(&color)) => Self::Color(color),
+            (Some(0), None) => Self::Fog,
+            (Some(1), None) => Self::Color([1.; 4]),
+            _ => Self::Color([0.; 4]),
         }
     }
 
     fn color(self, fog: wgpu::Color) -> wgpu::Color {
         match self {
             Self::Fog => fog,
-            Self::White => wgpu::Color::WHITE,
-            Self::Zero => wgpu::Color::TRANSPARENT,
+            Self::Color(color) => {
+                let [r, g, b, a] = color.map(f64::from);
+                wgpu::Color { r, g, b, a }
+            }
         }
     }
+}
+
+/// The colour buffer behind an attachment name: `color4_composite1` is 4.
+fn color_index(attachment: &str) -> Option<usize> {
+    let (index, _) = attachment.strip_prefix("color")?.split_once('_')?;
+    index.parse().ok()
+}
+
+/// Fills an image with one colour, in a pass of its own.
+fn clear_image(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, color: wgpu::Color) {
+    let mut attachment = color_attachment(view);
+    attachment.ops.load = wgpu::LoadOp::Clear(color);
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Prism buffer clear"),
+        color_attachments: &[Some(attachment)],
+        ..Default::default()
+    });
 }
 
 struct ColorTarget {
@@ -747,6 +745,8 @@ struct Pass {
     colors: Vec<ColorTarget>,
     /// Owned vertices and their count, for passes that draw no scene mesh.
     vertices: Option<(wgpu::Buffer, u32)>,
+    /// `scale.<program>`: the part of the targets it draws to, in pixels.
+    viewport: Option<[f32; 4]>,
     before: Vec<Transfer>,
     /// Images this pass both samples and draws into, and the copies it
     /// samples instead. Each is copied before the pass begins.
@@ -909,6 +909,9 @@ impl Pass {
             }),
             ..Default::default()
         });
+        if let Some([x, y, width, height]) = self.viewport {
+            pass.set_viewport(x, y, width, height, 0., 1.);
+        }
         pass.set_pipeline(&self.gpu.pipeline);
         for (index, group) in self.gpu.bindings.iter().enumerate() {
             pass.set_bind_group(index as u32, group, &[]);
@@ -1057,6 +1060,8 @@ pub(super) struct Pipeline {
     /// Copied when a frame ends: a kept colour buffer's last image, and the
     /// image the next frame reads it from.
     history: Vec<(wgpu::Texture, wgpu::Texture)>,
+    /// Untouched buffers that show the fog's colour, which changes.
+    fog_clears: Vec<wgpu::TextureView>,
     lightmap: wgpu::Texture,
     /// The sky darkening and Brightness setting the lightmap was drawn for.
     lightmap_light: Option<(u8, u8)>,
@@ -1232,7 +1237,8 @@ impl Pipeline {
             }
             used.extend(writes(program)?);
             for name in &program.sampling.mipmaps {
-                mip_sizes.insert(name, mip_count(size));
+                let dims = color_index(name).map_or(size, |index| buffer_size(&pack, index, size));
+                mip_sizes.insert(name, mip_count(dims));
             }
         }
         for name in &pack.shadow.mipmaps {
@@ -1302,8 +1308,14 @@ impl Pipeline {
             let dims = if name.starts_with("shadow") {
                 (shadow_size, shadow_size)
             } else {
-                size
+                color_index(name).map_or(size, |index| buffer_size(&pack, index, size))
             };
+            ensure!(
+                dims.0.max(dims.1) <= device.limits().max_texture_dimension_2d,
+                "{name} is {}x{}, larger than this GPU allows",
+                dims.0,
+                dims.1
+            );
             let mips = mip_sizes.get(name).copied().unwrap_or(1);
             ensure!(
                 mips <= mip_count(dims),
@@ -1332,6 +1344,26 @@ impl Pipeline {
         for (name, dims, mips, format) in descriptors {
             textures.insert(name.into(), texture(device, name, dims, mips, format));
         }
+        // What a pack reads of a buffer nothing has drawn to, and what a
+        // buffer it never clears holds in the first frame.
+        let mut fog_clears = Vec::new();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for (name, image) in &textures {
+            if !(name.starts_with("color")
+                && (name.ends_with("_clear") || name.ends_with("_history")))
+            {
+                continue;
+            }
+            let clear = Clear::of(name, &pack.clear_colors);
+            for mip in 0..image.mip_level_count() {
+                let view = mip_view(image, mip);
+                clear_image(&mut encoder, &view, clear.color(fog_color(renderer)));
+                if clear == Clear::Fog && name.ends_with("_clear") {
+                    fog_clears.push(view);
+                }
+            }
+        }
+        queue.submit([encoder.finish()]);
         for (output, previous) in &pack.loaded_outputs {
             let texture = textures.get(previous).context("Missing loaded G-buffer")?;
             textures.insert(output.clone(), texture.clone());
@@ -1542,6 +1574,7 @@ impl Pipeline {
                     // behind a bolt does not draw over it.
                     depth_write: !matches!(name, WEATHER | LABELS_BACK | SIGN_TEXT) && !lines,
                     blend: state.blend,
+                    blend_overrides: &program.drawing.blend,
                     cull: state.cull,
                     front_face: PACK_FRONT_FACE,
                     color_writes: wgpu::ColorWrites::ALL,
@@ -1571,6 +1604,7 @@ impl Pipeline {
                         depth: Some(DEPTH),
                         depth_write: true,
                         blend: None,
+                        blend_overrides: &[],
                         cull: state.cull,
                         front_face: PACK_FRONT_FACE,
                         color_writes: wgpu::ColorWrites::empty(),
@@ -1586,6 +1620,7 @@ impl Pipeline {
                     uniforms: uniforms.clone(),
                     colors: Vec::new(),
                     vertices: None,
+                    viewport: None,
                     before: Vec::new(),
                     snapshots: Vec::new(),
                 });
@@ -1631,6 +1666,7 @@ impl Pipeline {
                         depth: Some(DEPTH),
                         depth_write: true,
                         blend: None,
+                        blend_overrides: &program.drawing.blend,
                         cull: None,
                         front_face: PACK_FRONT_FACE,
                         color_writes: wgpu::ColorWrites::ALL,
@@ -1658,6 +1694,7 @@ impl Pipeline {
                     uniforms: uniforms.clone(),
                     colors: Vec::new(),
                     vertices: None,
+                    viewport: None,
                     before: Vec::new(),
                     snapshots: Vec::new(),
                 });
@@ -1680,9 +1717,13 @@ impl Pipeline {
                 .map(|n| ColorTarget {
                     view: mip_view(&textures[n], 0),
                     load: pack.loaded_outputs.contains_key(n),
-                    clear: Clear::of(name, n),
+                    clear: Clear::of(n, &pack.clear_colors),
                 })
                 .collect();
+            let viewport = program.drawing.viewport.and_then(|part| {
+                let index = color_index(program.info["writes"][0].as_str()?)?;
+                Some(viewport_pixels(part, buffer_size(&pack, index, size)))
+            });
             let vertices = if geometry {
                 None
             } else if name == SKY {
@@ -1862,6 +1903,7 @@ impl Pipeline {
                 uniforms,
                 colors,
                 vertices,
+                viewport,
                 before,
                 snapshots,
             });
@@ -1900,6 +1942,7 @@ impl Pipeline {
             opaque_shadow_depth_copy,
             all_shadow_copy,
             history,
+            fog_clears,
             lightmap,
             lightmap_light: None,
             entity_shadow,
@@ -2774,6 +2817,9 @@ impl Pipeline {
             .map_or(self.passes.len(), |limit| limit.min(self.passes.len()))];
         #[cfg(not(test))]
         let passes = &self.passes;
+        for view in &self.fog_clears {
+            clear_image(encoder, view, fog_color(renderer));
+        }
         for (index, pass) in passes.iter().enumerate() {
             #[cfg(test)]
             if let Some(timer) = &self.pass_timer {
@@ -3395,6 +3441,26 @@ fn packed_vertices(
         }),
         vertices.len() as u32,
     ))
+}
+
+/// The size of a colour buffer's images.
+fn buffer_size(pack: &Pack, index: usize, screen: (u32, u32)) -> (u32, u32) {
+    pack.sizes.get(&index).map_or(screen, |[width, height]| {
+        (width.pixels(screen.0), height.pixels(screen.1))
+    })
+}
+
+/// Whole pixels, at least one, inside the target. Pack images hold OpenGL's
+/// bottom row first, so its offsets apply as they are.
+fn viewport_pixels(part: Viewport, (width, height): (u32, u32)) -> [f32; 4] {
+    let side = |offset: f32, size: u32| {
+        let start = ((size as f32 * offset) as u32).min(size - 1);
+        let length = ((size as f32 * part.scale) as u32).clamp(1, size - start);
+        (start as f32, length as f32)
+    };
+    let (x, width) = side(part.offset[0], width);
+    let (y, height) = side(part.offset[1], height);
+    [x, y, width, height]
 }
 
 fn mip_count((w, h): (u32, u32)) -> u32 {

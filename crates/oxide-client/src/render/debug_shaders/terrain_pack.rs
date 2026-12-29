@@ -1,4 +1,5 @@
 //! Build the explicit Prism import contract for the terrain-only renderer.
+use super::overrides::{Blend, BufferSize, Overrides, Viewport};
 use super::{
     PackOptions,
     prism::{Command, run},
@@ -314,6 +315,15 @@ pub(crate) struct Program {
     pub vertex: String,
     pub fragment: String,
     pub sampling: ColorSampling,
+    pub drawing: Drawing,
+}
+
+/// What shaders.properties changes about how one pass draws.
+#[derive(Default)]
+pub(crate) struct Drawing {
+    /// By output. The outer `None` keeps the fixed-function state.
+    pub blend: Vec<Option<Blend>>,
+    pub viewport: Option<Viewport>,
 }
 
 pub(crate) struct ColorSampling {
@@ -338,6 +348,10 @@ pub(crate) struct Pack {
     /// Colour buffers the pack keeps from one frame to the next: the image
     /// that holds a frame's last version, and the one the next frame reads.
     pub history: Vec<(String, String)>,
+    /// `size.buffer` by colour buffer; the rest have the screen's size.
+    pub sizes: BTreeMap<usize, BufferSize>,
+    /// `colortexNClearColor` by colour buffer.
+    pub clear_colors: BTreeMap<usize, [f32; 4]>,
     /// Attachments sampled with GL_REPEAT.
     pub repeat: BTreeSet<String>,
     /// What the pack asked for that is not supplied, for the menu.
@@ -436,6 +450,9 @@ impl Pack {
             fancy_clouds,
             textures: texture_paths,
             history,
+            drawing,
+            sizes,
+            clear_colors,
             notes,
         } = contract(&report, dimension, options)?;
         let mut notes = notes;
@@ -481,33 +498,36 @@ impl Pack {
         let programs = passes
             .iter()
             .zip(expected)
-            .zip(sampling.into_iter().zip(sources))
+            .zip(sampling.into_iter().zip(sources).zip(drawing))
             .enumerate()
-            .map(|(index, ((info, expected), (sampling, source)))| {
-                for field in ["name", "writes"] {
-                    ensure!(
-                        info[field] == expected[field],
-                        "Prism changed the planned program {field}"
-                    );
-                }
-                // The importer keeps only the samplers the program declares.
-                let offered = expected["reads"].as_object().context("Missing reads")?;
-                for (name, attachment) in info["reads"].as_object().context("Missing reads")? {
-                    ensure!(
-                        offered.get(name) == Some(attachment)
-                            || expected["derive"]["shadow_reads"].get(name) == Some(attachment)
-                            || expected["derive"]["fallback_read"] == *attachment,
-                        "Prism changed the planned read {name}"
-                    );
-                }
-                Ok(Program {
-                    source,
-                    info: info.clone(),
-                    vertex: super::text(&output.join(format!("pass-{index}.vert.wgsl")))?,
-                    fragment: super::text(&output.join(format!("pass-{index}.frag.wgsl")))?,
-                    sampling,
-                })
-            })
+            .map(
+                |(index, ((info, expected), ((sampling, source), drawing)))| {
+                    for field in ["name", "writes"] {
+                        ensure!(
+                            info[field] == expected[field],
+                            "Prism changed the planned program {field}"
+                        );
+                    }
+                    // The importer keeps only the samplers the program declares.
+                    let offered = expected["reads"].as_object().context("Missing reads")?;
+                    for (name, attachment) in info["reads"].as_object().context("Missing reads")? {
+                        ensure!(
+                            offered.get(name) == Some(attachment)
+                                || expected["derive"]["shadow_reads"].get(name) == Some(attachment)
+                                || expected["derive"]["fallback_read"] == *attachment,
+                            "Prism changed the planned read {name}"
+                        );
+                    }
+                    Ok(Program {
+                        source,
+                        info: info.clone(),
+                        vertex: super::text(&output.join(format!("pass-{index}.vert.wgsl")))?,
+                        fragment: super::text(&output.join(format!("pass-{index}.frag.wgsl")))?,
+                        sampling,
+                        drawing,
+                    })
+                },
+            )
             .collect::<Result<_>>()?;
         Ok(Self {
             programs,
@@ -520,6 +540,8 @@ impl Pack {
             smoothing,
             textures,
             history,
+            sizes,
+            clear_colors,
             repeat,
             notes,
             custom_uniforms,
@@ -1006,7 +1028,7 @@ fn pack_image(archive: &Path, path: &str) -> Result<image::RgbaImage> {
 /// Colour buffers a pack can address.
 const COLOR_BUFFERS: usize = 16;
 
-fn color_slot(name: &str) -> Option<usize> {
+pub(super) fn color_slot(name: &str) -> Option<usize> {
     [
         "gcolor",
         "gdepth",
@@ -1065,6 +1087,10 @@ struct Contract {
     /// Pack image files by attachment name.
     textures: BTreeMap<String, String>,
     history: Vec<(String, String)>,
+    /// In pass order, as `sources`.
+    drawing: Vec<Drawing>,
+    sizes: BTreeMap<usize, BufferSize>,
+    clear_colors: BTreeMap<usize, [f32; 4]>,
     notes: Vec<String>,
 }
 
@@ -1203,7 +1229,9 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         .as_u64()
         .unwrap_or(64)
         .try_into()?;
-    let mut notes = Vec::new();
+    let overrides = Overrides::parse(&report["properties"]);
+    let folder = directory["directory"].as_str().unwrap_or_default();
+    let mut notes = overrides.notes.clone();
     let mut formats: BTreeMap<String, &'static str> = BTreeMap::from([
         ("atlas".into(), "rgba8unorm"),
         ("normals".into(), "rgba8unorm"),
@@ -1253,8 +1281,18 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
     let mut latest = Vec::new();
     let mut color_formats = Vec::new();
     let mut kept = Vec::new();
+    let mut clear_colors = BTreeMap::new();
     for index in 0..COLOR_BUFFERS {
         let format = color_format(constant(directory, &format!("colortex{index}Format")))?;
+        if let Some(color) = constant(directory, &format!("colortex{index}ClearColor")).as_array()
+            && let Ok(color) = color
+                .iter()
+                .map(|channel| channel.as_f64().map_or(0., |channel| channel as f32))
+                .collect::<Vec<_>>()
+                .try_into()
+        {
+            clear_colors.insert(index, color);
+        }
         color_formats.push(format);
         // A buffer the pack does not clear starts each frame as the last
         // frame left it.
@@ -1435,10 +1473,11 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
     let mut passes = Vec::new();
     let mut sources = Vec::new();
     let mut loaded_outputs = BTreeMap::new();
-    // The image that holds each colour buffer's latest version this frame,
-    // once a pass has drawn it. Geometry passes draw into that image
-    // instead of starting a new version.
-    let mut owner: [Option<String>; COLOR_BUFFERS] = Default::default();
+    let mut buffers = Buffers::new(latest);
+    let mut drawing = Vec::new();
+    // Each pass's colour buffers, for the sizes at the end.
+    let mut targets_by_pass = Vec::new();
+    let mut stage = "";
     let mut sampling = Vec::new();
     let mut after: Option<String> = None;
     let mut translucent = false;
@@ -1452,6 +1491,17 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         let name = name.as_str();
         if name == "gbuffers_water" {
             translucent = true;
+        }
+        // `composite_pre` and the like stand for swaps before a stage's first
+        // program.
+        let group = stage_group(name);
+        if matches!(group, "prepare" | "deferred" | "composite") && group != stage {
+            stage = group;
+            for index in 0..COLOR_BUFFERS {
+                if overrides.flip(folder, &format!("{group}_pre"), index) == Some(true) {
+                    buffers.swap(index);
+                }
+            }
         }
         let (vertex, fragment, fragment_stage) = if default {
             (format!("{source}.vsh"), format!("{source}.fsh"), None)
@@ -1522,7 +1572,7 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         // Every sampler the pass could declare, and what feeds it here.
         let mut reads = BTreeMap::<String, String>::new();
         for index in 0..COLOR_BUFFERS {
-            reads.insert(format!("colortex{index}"), latest[index].clone());
+            reads.insert(format!("colortex{index}"), buffers.read[index].0.clone());
         }
         for (index, alias) in [
             "gcolor",
@@ -1537,7 +1587,7 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         .iter()
         .enumerate()
         {
-            reads.insert((*alias).into(), latest[index].clone());
+            reads.insert((*alias).into(), buffers.read[index].0.clone());
         }
         // Before the translucent pass has drawn, both camera depths are the
         // opaque one.
@@ -1579,7 +1629,6 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
                 }
             }
         }
-        let group = stage_group(name);
         for ((stage, sampler), attachment) in &stage_textures {
             if stage.is_empty() || stage == group {
                 reads.insert(sampler.clone(), attachment.clone());
@@ -1614,7 +1663,7 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
                     return None;
                 }
                 let alias = directive["name"].as_str()?.strip_suffix("MipmapEnabled")?;
-                Some(latest[color_slot(alias)?].clone())
+                Some(buffers.read[color_slot(alias)?].0.clone())
             })
             .collect();
         // The loaders sample colour buffers with GL_LINEAR.
@@ -1632,6 +1681,12 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         {
             mips.insert(buffer.clone());
         }
+        let viewport = overrides
+            .viewport(folder, &source)
+            .filter(|_| !default && matches!(group, "prepare" | "deferred" | "composite"))
+            .filter(|_| name != "final");
+        let mut flips = Vec::new();
+        let mut unwritten = Vec::new();
         let writes: Vec<String> = match name {
             "shadow" => vec!["shadowcolor0".into(), "shadowcolor1".into()],
             "final" => vec![SURFACE.into()],
@@ -1661,24 +1716,71 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
                     "{source} draws to {} colour buffers",
                     targets.len()
                 );
+                if !shared {
+                    // Swaps of buffers this program does not draw to.
+                    unwritten.extend((0..COLOR_BUFFERS).filter(|index| {
+                        !targets.contains(index)
+                            && overrides.flip(folder, &source, *index) == Some(true)
+                    }));
+                }
+                targets_by_pass.push((source.clone(), shared, targets.clone()));
                 targets
                     .into_iter()
                     .map(|index| {
                         ensure!(index < COLOR_BUFFERS, "Invalid color target");
                         let buffer = format!("color{index}_{name}");
                         formats.insert(buffer.clone(), color_formats[index]);
-                        match (&owner[index], shared) {
-                            (Some(image), true) => {
+                        if shared {
+                            let (version, image) = &mut buffers.read[index];
+                            if let Some(image) = image {
                                 loaded_outputs.insert(buffer.clone(), image.clone());
+                            } else {
+                                *image = Some(buffer.clone());
                             }
-                            _ => owner[index] = Some(buffer.clone()),
+                            *version = buffer.clone();
+                            return Ok(buffer);
                         }
-                        latest[index] = buffer.clone();
+                        // A program that covers its target needs nothing of
+                        // what the image held. One that blends, or draws to a
+                        // part of it, leaves the rest showing.
+                        let blends = matches!(
+                            overrides.blend(folder, &source, &format!("colortex{index}")),
+                            Some(Some(_))
+                        );
+                        let image = match &buffers.other[index].1 {
+                            Some(image) if blends || viewport.is_some() => {
+                                loaded_outputs.insert(buffer.clone(), image.clone());
+                                image.clone()
+                            }
+                            _ => buffer.clone(),
+                        };
+                        buffers.other[index] = (buffer.clone(), Some(image));
+                        if overrides.flip(folder, &source, index) != Some(false) {
+                            flips.push(index);
+                        }
                         Ok(buffer)
                     })
                     .collect::<Result<_>>()?
             }
         };
+        for index in flips.into_iter().chain(unwritten) {
+            buffers.swap(index);
+        }
+        drawing.push(Drawing {
+            blend: writes
+                .iter()
+                .map(|attachment| {
+                    let buffer = attachment
+                        .strip_prefix("color")
+                        .and_then(|rest| rest.split_once('_'))
+                        .map_or(attachment.clone(), |(index, _)| format!("colortex{index}"));
+                    overrides
+                        .blend(folder, &source, &buffer)
+                        .filter(|_| !default)
+                })
+                .collect(),
+            viewport,
+        });
         let mut pass = json!({
             "name":name, "vertex":vertex, "fragment":fragment, "after":after.iter().collect::<Vec<_>>(),
             "reads":reads, "writes":writes, "uniforms":uniforms, "varyings":{}, "attributes":attributes,
@@ -1760,11 +1862,17 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         });
         after = Some(name.to_owned());
     }
+    let sizes = fitting_sizes(overrides.sizes, &targets_by_pass, &mut notes);
     let history = kept
         .iter()
         .enumerate()
-        .filter(|(index, keep)| **keep && latest[*index] != format!("color{index}_history"))
-        .map(|(index, _)| (latest[index].clone(), format!("color{index}_history")))
+        .filter(|(index, keep)| **keep && buffers.read[*index].0 != format!("color{index}_history"))
+        .map(|(index, _)| {
+            (
+                buffers.read[index].0.clone(),
+                format!("color{index}_history"),
+            )
+        })
         .collect();
     let mut manifest = json!({
         "defines":report["environment"],
@@ -1795,8 +1903,68 @@ fn contract(report: &Value, dimension: i8, options: &PackOptions) -> Result<Cont
         },
         textures,
         history,
+        drawing,
+        sizes,
+        clear_colors,
         notes,
     })
+}
+
+/// Each colour buffer's two images, as the loaders have them: programs read
+/// one, and a fullscreen program draws into the other, which then changes
+/// places with it unless `flip.` says not to. World geometry draws into the
+/// one that is read.
+///
+/// An entry is the name of the version an image holds, and the image. No image
+/// means nothing has been drawn since the clear.
+struct Buffers {
+    read: Vec<(String, Option<String>)>,
+    other: Vec<(String, Option<String>)>,
+}
+
+impl Buffers {
+    /// Both images hold the clear colour. For a buffer the pack does not
+    /// clear, both stand for what the last frame left in the one it read.
+    fn new(cleared: Vec<String>) -> Self {
+        let read: Vec<_> = cleared.into_iter().map(|name| (name, None)).collect();
+        Self {
+            other: read.clone(),
+            read,
+        }
+    }
+
+    fn swap(&mut self, index: usize) {
+        std::mem::swap(&mut self.read[index], &mut self.other[index]);
+    }
+}
+
+/// The buffer sizes that can be honoured. World geometry shares the screen's
+/// depth buffer, and one pass's targets must agree; a buffer that breaks
+/// either rule keeps the screen's size, and so does what it is drawn with.
+fn fitting_sizes(
+    mut sizes: BTreeMap<usize, BufferSize>,
+    passes: &[(String, bool, Vec<usize>)],
+    notes: &mut Vec<String>,
+) -> BTreeMap<usize, BufferSize> {
+    loop {
+        let misfit = passes.iter().find(|(_, geometry, targets)| {
+            let first = targets.first().and_then(|index| sizes.get(index));
+            targets.iter().any(|index| {
+                let size = sizes.get(index);
+                size != first || (*geometry && size.is_some())
+            })
+        });
+        let Some((source, _, targets)) = misfit else {
+            return sizes;
+        };
+        for index in targets {
+            if sizes.remove(index).is_some() {
+                notes.push(format!(
+                    "size.buffer.colortex{index} is not used: {source} cannot draw to it"
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
