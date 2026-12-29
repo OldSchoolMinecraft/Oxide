@@ -82,8 +82,9 @@ impl Visibility {
         (self.0 >> (entered * 6)) as u8 & 0b11_1111
     }
     /// Flood-fills the section's see-through cells from every unvisited cell,
-    /// joining all faces each region touches.
-    pub fn of_section(chunk: &crate::chunk::Chunk, section: usize) -> Self {
+    /// joining all faces each region touches. Leaves are seen through unless they are
+    /// `whole_leaves`.
+    pub fn of_section(chunk: &crate::chunk::Chunk, section: usize, whole_leaves: bool) -> Self {
         use crate::chunk::CHUNK_HEIGHT;
         let base = section * 16;
         let cell = |x: usize, y: usize, z: usize| x | z << 4 | y << 8;
@@ -93,7 +94,9 @@ impl Visibility {
             for z in 0..16 {
                 let column = &chunk.block[(x * 16 + z) * CHUNK_HEIGHT + base..][..16];
                 for (y, &id) in column.iter().enumerate() {
-                    if crate::block::material::is_opaque_cube(id) {
+                    if crate::block::material::is_opaque_cube(id)
+                        || whole_leaves && id == crate::block::LEAVES
+                    {
                         blocked[cell(x, y, z)] = true;
                         opaque += 1;
                     }

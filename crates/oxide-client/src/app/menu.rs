@@ -138,6 +138,14 @@ impl App {
         Ok(())
     }
 
+    /// Joins the server given at launch, if one was.
+    fn connect_launch_server(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        if let Some(server) = self.options.server.clone() {
+            self.gui.address = server;
+            self.handle_menu_action(gui::Action::Connect, event_loop)?;
+        }
+        Ok(())
+    }
     pub(super) fn leave_game(&mut self, return_to: gui::Screen) {
         self.minimap = minimap::Minimap::default();
         self.auto_login.disconnect();
@@ -477,10 +485,25 @@ impl App {
                 self.statistics = statistics::Statistics::load(&name);
                 self.statistics.add(1000, 1);
                 self.options.username = name;
-                // A server given at launch was waiting for the name.
-                if let Some(server) = self.options.server.clone() {
-                    self.gui.address = server;
-                    self.handle_menu_action(Action::Connect, event_loop)?;
+                // A server given at launch was waiting for the name, and waits for a warning
+                // of OpenGL to be acknowledged.
+                if self.gui.screen == Screen::OpenGlWarning {
+                    self.gui.connect_after_warning = true;
+                } else {
+                    self.connect_launch_server(event_loop)?;
+                }
+            }
+            Action::OpenGlWarningToggle => {
+                self.gui.options.opengl_warning = !self.gui.options.opengl_warning;
+            }
+            Action::OpenGlWarningDone => {
+                self.gui.finish_opengl_warning();
+                self.persist_options();
+                if self.gui.screen == Screen::Game {
+                    self.capture(true);
+                }
+                if std::mem::take(&mut self.gui.connect_after_warning) {
+                    self.connect_launch_server(event_loop)?;
                 }
             }
             Action::EditLogoText => self.gui.edit_logo_text(),
@@ -1307,6 +1330,8 @@ impl App {
                     self.menu_action(Action::SaveWaypoint, event_loop);
                 } else if self.gui.screen == Screen::Username {
                     self.menu_action(Action::UsernameDone, event_loop);
+                } else if self.gui.screen == Screen::OpenGlWarning {
+                    self.menu_action(Action::OpenGlWarningDone, event_loop);
                 } else if self.gui.screen == Screen::LogoText {
                     self.menu_action(Action::SaveLogoText, event_loop);
                 } else if self.gui.screen == Screen::Pets {

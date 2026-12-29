@@ -403,6 +403,31 @@ fn full_detail_is_kept_and_leaves_no_far_land_where_it_covers_the_view() -> Resu
     Ok(())
 }
 
+/// The old widest, which was the default too, becomes the wider default once; a width chosen
+/// before is kept, and so is 320 chosen since.
+#[test]
+fn chat_width_grows_from_the_old_default() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-chat-width-{}.txt", std::process::id()));
+    for (saved, loaded) in [("320", 480), ("200", 200)] {
+        std::fs::write(&path, format!("chat_width:{saved}\n"))?;
+        assert_eq!(Settings::load(&path).chat_width, loaded);
+    }
+    let mut options = Settings::default();
+    assert_eq!(options.chat_width, 480);
+    options.chat_width = 320;
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path).chat_width, 320);
+    assert!(options.opengl_warning, "warned of until asked not to");
+    options.opengl_warning = false;
+    options.set_slider(Setting::ChatWidth, 1.);
+    assert_eq!(options.chat_width, 640);
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path).chat_width, 640);
+    assert_eq!(options.slider(Setting::ChatWidth), Some(1.));
+    assert!(!Settings::load(&path).opengl_warning);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
 #[test]
 fn performance_options_round_trip() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-performance-{}.txt", std::process::id()));

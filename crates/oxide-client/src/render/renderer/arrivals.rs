@@ -395,8 +395,8 @@ impl Renderer {
             self.install_section(
                 at,
                 SectionFacts {
-                    cutout_start: section.prepared.packed.cutout_start,
-                    count: section.prepared.packed.indices.len() as u32,
+                    faces: section.prepared.packed.faces,
+                    ways: section.prepared.packed.ways,
                     bounds: section.prepared.bounds,
                     sky_baked: section.prepared.sky_baked,
                     portal: section.prepared.portal,
@@ -582,8 +582,8 @@ impl Renderer {
 
 /// What the renderer keeps of a section beside its place on the card.
 pub(super) struct SectionFacts {
-    pub cutout_start: u32,
-    pub count: u32,
+    pub faces: crate::mesh::Faces,
+    pub ways: crate::mesh::Ways,
     pub bounds: Option<Bounds>,
     pub sky_baked: bool,
     pub portal: bool,

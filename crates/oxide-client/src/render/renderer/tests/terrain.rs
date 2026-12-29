@@ -299,7 +299,7 @@ fn opaque_pipeline_matches_alpha_test() -> Result<()> {
         let split = renderer
             .chunks
             .values()
-            .filter(|gpu| gpu.cutout_start > 0 && gpu.cutout_start < gpu.count)
+            .filter(|gpu| (1..gpu.faces.count()).contains(&gpu.faces.of(crate::mesh::Coat::Opaque).end))
             .count();
         assert_eq!(split > 0, opaque != [0; 8], "{split} split chunks");
         views

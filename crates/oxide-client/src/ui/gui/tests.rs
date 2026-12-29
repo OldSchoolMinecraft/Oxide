@@ -356,6 +356,61 @@ fn a_link_the_server_wrapped_opens_whole_from_either_line() {
     gui.build(size, [0.; 2], &[6; 256], Some(&chat));
     assert!(gui.chat_link_hits.borrow().is_empty());
 }
+/// Chat breaks between words, in the colour it was in, and never wider than it is asked to.
+#[test]
+fn chat_wraps_between_words() {
+    let widths = [6; 256];
+    let b = Builder {
+        mesh: Mesh::default(),
+        scale: 1.,
+        glyph_widths: &widths,
+    };
+    let wrap = |text: &str| super::wrap_chat(text, &b, 60.);
+    assert_eq!(wrap("one two three four"), ["one two ", "three four"]);
+    // The space a line breaks at is not drawn; others are.
+    assert_eq!(wrap("0123456789 abc"), ["0123456789", "abc"]);
+    assert_eq!(wrap("  a  b"), ["  a  b"]);
+    assert_eq!(
+        wrap("§aone two §bthree four"),
+        ["§aone two ", "§a§bthree four"]
+    );
+    assert_eq!(wrap("§aone two three"), ["§aone two ", "§athree"]);
+    // A word too long for a line does not leave the one before it empty.
+    assert_eq!(wrap("a 0123456789abc"), ["a 01234567", "89abc"]);
+    let mark = crate::chat_sender::MARK;
+    assert_eq!(
+        wrap(&format!("{mark}0123456789")),
+        [format!("{mark}0123456"), "789".into()]
+    );
+    assert!(wrap("").is_empty());
+    for line in wrap("the §cquick brown§f fox jumps over the lazy dog, https://example.test/fox")
+    {
+        assert!(b.width(&line) <= 66., "{line}");
+    }
+}
+
+/// What a Bukkit server cut for Beta's chat fills this one's width, with Chat Omega or without.
+#[test]
+fn wrapped_chat_is_wrapped_again_at_this_width() {
+    let mut gui = Gui::new(false);
+    gui.open_chat(false);
+    gui.options.chat_focused_height = 20;
+    let message = "<LeowFlow> the quick brown fox jumps over the lazy dog and goes home again";
+    let mut lines = crate::chat_links::tests::bukkit_wrap(message);
+    assert_eq!(lines.len(), 2);
+    lines[0].insert_str(0, crate::chat_sender::MARK);
+    let now = Instant::now();
+    let chat: VecDeque<_> = lines.into_iter().map(|line| (line, now)).collect();
+    for omega in [false, true] {
+        gui.options.chat_oxide_mark = omega;
+        // Two rows show, so what can be scrolled to is what is past them.
+        for (width, hidden) in [(640, 0), (320, 0), (100, 3)] {
+            gui.options.chat_width = width;
+            gui.build((1280, 720), [0.; 2], &[6; 256], Some(&chat));
+            assert_eq!(gui.chat_max_scroll.get(), hidden, "{width} {omega}");
+        }
+    }
+}
 #[test]
 fn chat_preferences_apply() {
     let mut gui = Gui::new(false);
@@ -1273,11 +1328,15 @@ fn settings_menus_fit() {
                 button.rect[1] > controls[2].rect[1]
                     && !matches!(button.action, Action::Change(setting) if gui.options.slider(setting).is_some())
             }));
-            for pair in controls.windows(2) {
+            // The debug builds' Shaders is beside Done.
+            let grid: Vec<_> = (controls.iter())
+                .filter(|button| button.label != "Shaders")
+                .collect();
+            for pair in grid.windows(2) {
                 let [x, y, width, height] = pair[0].rect;
                 let [next_x, next_y, _, _] = pair[1].rect;
-                // Release builds leave the notice row above Done empty.
-                if !cfg!(debug_assertions) && pair[1].action == Action::SettingsDone {
+                // The row above Done is the notices'.
+                if pair[1].action == Action::SettingsDone {
                     assert_eq!(next_y - (y + height), 28.);
                 } else if next_y == y {
                     assert_eq!(next_x - (x + width), 10.);
@@ -1946,9 +2005,7 @@ fn video_settings_notices() {
             .build(size, [0.; 2], &widths, None)
             .vertices
             .into_iter()
-            .filter(|v| {
-                v.mode == 7. && v.position[0] >= 165. && (194. ..=214.).contains(&v.position[1])
-            })
+            .filter(|v| v.mode == 7. && (194. ..=214.).contains(&v.position[1]))
             .collect::<Vec<_>>();
         let mut expected = Builder {
             mesh: Mesh::default(),
@@ -1956,7 +2013,8 @@ fn video_settings_notices() {
             glyph_widths: &widths,
         };
         for &(text, y) in notices {
-            expected.center(text, 240., y, [0.75; 3]);
+            // Over the middle of Done.
+            expected.center(text, 160., y, [0.75; 3]);
         }
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&actual),
@@ -1989,6 +2047,31 @@ fn video_settings_notices() {
     );
     gui.options.graphics_backend = GraphicsBackend::Vulkan;
     assert_notices(&gui, &[("Launch override: Auto", 200.)]);
+
+    // OpenGL is warned of when chosen, and when Auto could open nothing else.
+    gui.graphics_backend_override = None;
+    let plain = gui.build(size, [0.; 2], &widths, None);
+    let amber = |gui: &Gui| {
+        let mesh = gui.build(size, [0.; 2], &widths, None);
+        let rows: Vec<_> = (mesh.vertices.iter())
+            .filter(|v| v.mode == 7. && v.tint == [1., 0.67, 0.])
+            .map(|v| v.position)
+            .collect();
+        // In the free row: over Done, under the row above and on the screen.
+        assert!(
+            rows.iter()
+                .all(|p| p[0] >= 0. && p[0] <= 320. && p[1] >= 190. && p[1] <= 218.)
+        );
+        !rows.is_empty()
+    };
+    assert!(!plain.vertices.is_empty() && !amber(&gui));
+    gui.opengl_active = true;
+    assert!(amber(&gui));
+    gui.opengl_active = false;
+    gui.options.graphics_backend = GraphicsBackend::OpenGl;
+    assert!(amber(&gui));
+    gui.graphics_backend_override = Some(GraphicsBackend::Vulkan);
+    assert!(amber(&gui));
 }
 #[test]
 fn death_screen_respawns_once() {
@@ -2033,7 +2116,7 @@ fn shaders_button_is_debug_only() {
     gui.screen = Screen::VideoSettings;
     let controls = buttons(&gui, 320., 240.);
     assert_eq!(
-        controls.iter().any(|b| b.label == "Shaders..."),
+        controls.iter().any(|b| b.label == "Shaders"),
         cfg!(debug_assertions)
     );
     #[cfg(debug_assertions)]
@@ -2686,6 +2769,54 @@ fn a_name_is_asked_for_before_the_title_screen() {
     gui.ask_username = true;
     gui.open_title();
     assert_eq!(gui.input, "LeoHennssy_17123");
+}
+
+/// Launched with OpenGL, the game waits for that to be acknowledged: before the title, after a
+/// name is asked for, or over a game joined at launch.
+#[test]
+fn opengl_is_acknowledged_at_launch() {
+    let size = (320, 240);
+    let click = |gui: &mut Gui, action: Action| {
+        let button = (buttons(gui, 320., 240.).into_iter())
+            .find(|b| b.action == action)
+            .unwrap();
+        let [x, y, w, h] = button.rect;
+        assert!(y + h <= 240.);
+        assert_eq!(gui.click([x + w / 2., y + h / 2.], size), Some(action));
+    };
+    let mut gui = Gui::new(true);
+    gui.warn_of_opengl_launch();
+    assert_eq!(gui.screen, Screen::OpenGlWarning);
+    assert!(!gui.shows_world());
+    click(&mut gui, Action::OpenGlWarningToggle);
+    click(&mut gui, Action::OpenGlWarningDone);
+    gui.finish_opengl_warning();
+    assert_eq!(gui.screen, Screen::Main);
+    gui.open_title();
+    assert_eq!(gui.screen, Screen::Main, "once a launch is enough");
+
+    let mut gui = Gui::new(true);
+    gui.ask_username = true;
+    gui.open_title();
+    gui.warn_of_opengl_launch();
+    assert_eq!(gui.screen, Screen::Username);
+    gui.text("Leo");
+    gui.finish_username();
+    assert_eq!(gui.screen, Screen::OpenGlWarning);
+    gui.finish_opengl_warning();
+    assert_eq!(gui.screen, Screen::Main);
+
+    let mut gui = Gui::new(false);
+    gui.warn_of_opengl_launch();
+    assert_eq!(gui.screen, Screen::OpenGlWarning);
+    assert!(gui.shows_world());
+    gui.finish_opengl_warning();
+    assert_eq!(gui.screen, Screen::Game);
+
+    let mut gui = Gui::new(true);
+    gui.options.opengl_warning = false;
+    gui.warn_of_opengl_launch();
+    assert_eq!(gui.screen, Screen::Main, "asked not to be told");
 }
 
 /// Every key there is can be bound somewhere, and only in one place: the Controls screen's two

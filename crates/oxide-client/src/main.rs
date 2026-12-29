@@ -116,6 +116,16 @@ struct Options {
     /// `--mod-dev` the benchmark runs with that mod.
     #[arg(long, requires = "benchmark")]
     benchmark_lights: bool,
+    /// Grow a dense forest about the spawn in the benchmark's world.
+    #[arg(long, requires = "benchmark")]
+    benchmark_forest: bool,
+    /// The benchmark's forest is bare trunks, and there is no leaf in the world: what its
+    /// leaves cost is the difference.
+    #[arg(long, requires = "benchmark_forest")]
+    benchmark_forest_bare: bool,
+    /// Run the benchmark with Fast graphics in place of Fancy.
+    #[arg(long, requires = "benchmark")]
+    benchmark_fast: bool,
     /// Build this many BuildCraft engines, at work, in the benchmark's world. Needs
     /// `--mod-dev mods/buildcraft`.
     #[arg(long, value_name = "COUNT", requires_all = ["benchmark", "mod_dev"],
@@ -244,6 +254,8 @@ fn main() -> Result<()> {
                 lights: options.benchmark_lights,
                 engines: (options.benchmark_engines)
                     .map(|count| (count, options.benchmark_engines_idle)),
+                forest: (options.benchmark_forest).then_some(!options.benchmark_forest_bare),
+                fast: options.benchmark_fast,
                 mods: options.mod_dev.is_some() && !options.no_mods,
                 shaders: options.benchmark_shaders.is_some(),
                 back: options.benchmark_return,
@@ -292,6 +304,7 @@ fn main() -> Result<()> {
         if let Some(chunks) = options.benchmark_view {
             fixed.set_view_chunks(chunks);
         }
+        fixed.fancy = !options.benchmark_fast;
         if let Some(fps) = options.benchmark_fps {
             fixed.frame_limit = fps;
         }

@@ -380,6 +380,15 @@ pub enum GraphicsBackend {
     OpenGl,
 }
 
+/// The renderers newer hardware does best with, on this system.
+pub const MODERN_RENDERERS: &str = if cfg!(target_os = "windows") {
+    "DX12 or Vulkan"
+} else if cfg!(target_os = "macos") {
+    "Metal"
+} else {
+    "Vulkan"
+};
+
 impl GraphicsBackend {
     pub fn key(self) -> &'static str {
         match self {
@@ -529,6 +538,7 @@ pub struct Settings {
     pub chat_opacity: u8,
     pub chat_focused_height: u8,
     pub chat_unfocused_height: u8,
+    /// How wide chat may be, in GUI pixels; a narrower screen makes it narrower.
     pub chat_width: u16,
     pub smooth_zoom: bool,
     pub fullscreen: bool,
@@ -572,6 +582,8 @@ pub struct Settings {
     /// An Oxide player's chat lines start with the Oxide mark, as their head does in the tab
     /// list. Off by default; the tab list and nameplates have the mark whatever this says.
     pub chat_oxide_mark: bool,
+    /// Launching with OpenGL says what it can do to performance, until the player asks it not to.
+    pub opengl_warning: bool,
     /// The note that names the item under the pointer is release 1.6.4's, a dark box with a
     /// purple edge, on every screen that has one; off, it is Beta's on every one (`tooltip`).
     pub modern_tooltips: bool,
@@ -788,7 +800,7 @@ impl Default for Settings {
             chat_opacity: 100,
             chat_focused_height: 180,
             chat_unfocused_height: 90,
-            chat_width: 320,
+            chat_width: 480,
             smooth_zoom: true,
             fullscreen: false,
             vsync: false,
@@ -807,6 +819,7 @@ impl Default for Settings {
             disable_osm_cosmetics: false,
             classic_walk: false,
             chat_oxide_mark: false,
+            opengl_warning: true,
             modern_tooltips: false,
             classic_creative: false,
             dropped_items_3d: false,
@@ -854,6 +867,8 @@ impl Default for Settings {
         }
     }
 }
+/// The widest chat can be set, in GUI pixels.
+const MAX_CHAT_WIDTH: u16 = 640;
 pub const FRAME_LIMITS: [u16; 9] = [0, 30, 60, 90, 120, 144, 165, 240, 360];
 struct GraphicsLevel {
     name: &'static str,
@@ -964,7 +979,9 @@ impl Settings {
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
             Setting::ChatFocusedHeight => Some(f32::from(self.chat_focused_height - 20) / 160.),
             Setting::ChatUnfocusedHeight => Some(f32::from(self.chat_unfocused_height - 20) / 160.),
-            Setting::ChatWidth => Some(f32::from(self.chat_width - 20) / 300.),
+            Setting::ChatWidth => {
+                Some(f32::from(self.chat_width - 20) / f32::from(MAX_CHAT_WIDTH - 20))
+            }
             Setting::CloudHeight => Some(f32::from(self.cloud_height.saturating_sub(108)) / 148.),
             Setting::Fov => Some(f32::from(self.fov.saturating_sub(30)) / 80.),
             Setting::HandFov => Some(f32::from(self.hand_fov.saturating_sub(30)) / 80.),
@@ -1006,7 +1023,9 @@ impl Settings {
             Setting::ChatUnfocusedHeight => {
                 self.chat_unfocused_height = 20 + (value * 160.).round() as u8
             }
-            Setting::ChatWidth => self.chat_width = 20 + (value * 300.).round() as u16,
+            Setting::ChatWidth => {
+                self.chat_width = 20 + (value * f32::from(MAX_CHAT_WIDTH - 20)).round() as u16
+            }
             Setting::CloudHeight => self.cloud_height = 108 + (value * 148.).round() as u16,
             Setting::Fov => self.fov = 30 + (value * 80.).round() as u16,
             Setting::HandFov => self.hand_fov = 30 + (value * 80.).round() as u16,
@@ -1756,8 +1775,13 @@ impl Settings {
         s.chat_focused_height = s.chat_focused_height.max(20);
         number!(chat_unfocused_height, 180);
         s.chat_unfocused_height = s.chat_unfocused_height.max(20);
-        number!(chat_width, 320);
+        let chat_width = s.chat_width;
+        number!(chat_width, MAX_CHAT_WIDTH);
         s.chat_width = s.chat_width.max(20);
+        // 320 was the default and the widest there was: kept from then, it is the default.
+        if s.chat_width == 320 && !values.contains_key("wide_chat") {
+            s.chat_width = chat_width;
+        }
         boolean!(smooth_zoom, "smooth_zoom");
         number!(particles, 2);
         number!(chunk_uploads, 8);
@@ -1829,6 +1853,7 @@ impl Settings {
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(classic_walk, "classic_walk");
         boolean!(chat_oxide_mark, "chat_oxide_mark");
+        boolean!(opengl_warning, "opengl_warning");
         boolean!(modern_tooltips, "modern_tooltips");
         boolean!(classic_creative, "classic_creative");
         boolean!(dropped_items_3d, "dropped_items_3d");
@@ -2065,6 +2090,7 @@ impl Settings {
         values.remove("sensitivity");
         values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
+        values.insert("wide_chat".into(), "true".into());
         for category in Category::ALL {
             values.insert(category.key().into(), self.volume(category).to_string());
         }
@@ -2116,6 +2142,7 @@ impl Settings {
             disable_osm_cosmetics,
             classic_walk,
             chat_oxide_mark,
+            opengl_warning,
             modern_tooltips,
             classic_creative,
             dropped_items_3d,

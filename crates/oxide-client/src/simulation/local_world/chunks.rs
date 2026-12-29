@@ -69,6 +69,16 @@ impl LocalWorld {
     /// as a session has them once they have all streamed in.
     #[cfg(test)]
     pub(crate) fn surveyed(seed: &str, radius: i32) -> Result<(crate::terrain::Terrain, DVec3)> {
+        Self::surveyed_after(seed, radius, |_| ())
+    }
+
+    /// `surveyed`, once `change` has been made to the world and it is lit again.
+    #[cfg(test)]
+    pub(crate) fn surveyed_after(
+        seed: &str,
+        radius: i32,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<(crate::terrain::Terrain, DVec3)> {
         let dir = std::env::temp_dir().join(format!(
             "oxide-survey-{seed}-{radius}-{}",
             std::process::id()
@@ -81,6 +91,8 @@ impl LocalWorld {
             world.light(Duration::from_millis(50));
             std::thread::yield_now();
         }
+        light_queue::drain(&mut world);
+        change(&mut world);
         light_queue::drain(&mut world);
         let found = (
             std::mem::replace(&mut world.terrain, crate::terrain::Terrain::empty()),

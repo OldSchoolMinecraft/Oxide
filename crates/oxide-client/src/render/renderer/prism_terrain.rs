@@ -802,7 +802,7 @@ impl Pass {
                     .chunks
                     .values()
                     .filter(|chunk| {
-                        chunk.count != 0
+                        chunk.faces.count() != 0
                             && chunk
                                 .bounds
                                 .is_none_or(|bounds| cull.visible(bounds, renderer.camera_position))

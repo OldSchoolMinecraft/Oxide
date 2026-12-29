@@ -68,6 +68,7 @@ impl Renderer {
         )
         .await?;
         let startup = startup.filter(VulkanStartup::attempting);
+        let adapter_type = adapter.get_info().device_type;
         let mut config = surface
             .as_ref()
             .map(|s| {
@@ -248,6 +249,7 @@ impl Renderer {
         let terrain_pipeline = create_pipeline(0);
         let chunk_pipeline = create_pipeline(19);
         let chunk_opaque_pipeline = create_pipeline(20);
+        let chunk_holed_pipeline = create_pipeline(25);
         let entity_pipeline = create_pipeline(7);
         let lightning_pipeline = create_pipeline(17);
         let sky_pipeline = create_pipeline(1);
@@ -298,6 +300,8 @@ impl Renderer {
             #[cfg(debug_assertions)]
             debug_dimension: 0,
             startup,
+            #[cfg(test)]
+            counting: None,
             render_distance: 256.,
             frustum_culling: true,
             animations: true,
@@ -394,6 +398,7 @@ impl Renderer {
             terrain_pipeline,
             chunk_pipeline,
             chunk_opaque_pipeline,
+            chunk_holed_pipeline,
             entity_pipeline,
             lightning_pipeline,
             entity_origin: None,
@@ -460,6 +465,7 @@ impl Renderer {
             columns_changed: 0,
             graphs_changed: 0,
             drawn: Vec::new(),
+            ways: Vec::new(),
             section_walk: Default::default(),
             visible_chunks: Vec::new(),
             visibility_settings: None,
@@ -475,6 +481,14 @@ impl Renderer {
             size,
             frustum: None,
             camera_position: glam::DVec3::ZERO,
+            seen_from: None,
+            in_leaves: false,
+            // A big card is through the faces it need not draw sooner than the game is with
+            // another draw, unless there are thousands of them, as in a forest's crowns.
+            draw_gap: match adapter_type {
+                wgpu::DeviceType::DiscreteGpu => 12_000,
+                _ => 6 * 64,
+            },
             stats: FrameStats::default(),
         };
         renderer.atmosphere.texture_size = atlas.ui.cloud_size;
@@ -527,8 +541,9 @@ impl ScenePipelines<'_> {
         // 21 to 23 draw again what was blended, for how much of it glows: into the
         // scene's alpha alone, where nothing has come before it since.
         let only_glow = matches!(kind, 21..=23);
-        // 19 draws chunks with the alpha test, 20 the faces that need none.
-        let chunk = matches!(kind, 19 | 20);
+        // 19 draws chunks with the alpha test, 20 the faces that need none, and 25 those that
+        // need nothing else.
+        let chunk = matches!(kind, 19 | 20 | 25);
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if sky { "Sky" } else { "Terrain" }),
@@ -566,6 +581,8 @@ impl ScenePipelines<'_> {
                         "vs_hand"
                     } else if hud {
                         "vs_hud"
+                    } else if kind == 19 {
+                        "vs_chunk_any"
                     } else if chunk {
                         "vs_chunk"
                     } else {
@@ -649,6 +666,8 @@ impl ScenePipelines<'_> {
                         "fs_overlay"
                     } else if kind == 20 {
                         "fs_chunk_opaque"
+                    } else if kind == 25 {
+                        "fs_chunk_holed"
                     } else {
                         "fs_terrain"
                     }),

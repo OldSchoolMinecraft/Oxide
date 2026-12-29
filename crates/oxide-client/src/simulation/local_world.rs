@@ -914,6 +914,47 @@ impl LocalWorld {
         placed
     }
 
+    /// Grows the forest of `--benchmark-forest` about the player. Without `leaves` it is bare
+    /// trunks, and the leaves the world came with are taken away too. Gives the blocks of the
+    /// forest that stand.
+    pub(crate) fn build_benchmark_forest(&mut self, leaves: bool) -> usize {
+        let centre = self.player.feet.floor().as_ivec3();
+        let scene = {
+            let terrain = &self.terrain;
+            crate::benchmark::forest::scene(centre, leaves, |x, z| {
+                let block = |y| terrain.block(IVec3::new(x, y, z));
+                let y = (1..127).rev().find(|&y| {
+                    block::material::is_opaque_cube(block(y)) && block(y) != block::LOG
+                        || matches!(block(y), 8..=11)
+                })?;
+                (!matches!(block(y), 8..=11)).then_some(y)
+            })
+        };
+        if !leaves {
+            let mut found = Vec::new();
+            for (&(cx, cz), chunk) in &self.terrain.chunks {
+                for (index, _) in (chunk.block.iter().enumerate())
+                    .filter(|(_, id)| **id == block::LEAVES)
+                {
+                    let (x, z, y) = (index / 2048, index / 128 % 16, index % 128);
+                    found.push(IVec3::new(cx * 16 + x as i32, y as i32, cz * 16 + z as i32));
+                }
+            }
+            for at in found {
+                self.set_block(at, block::AIR, 0);
+            }
+        }
+        let mut placed = 0;
+        for (at, id, meta) in scene {
+            // Crowns grow round what stands already, as Beta's do.
+            if id == block::LEAVES && block::material::is_opaque_cube(self.terrain.block(at)) {
+                continue;
+            }
+            placed += usize::from(self.set_block(at, id, meta) && self.terrain.block(at) == id);
+        }
+        placed
+    }
+
     /// Builds the rows of engines of `--benchmark-engines` about the player, telling the
     /// mods of what is theirs as of blocks a player put down. Gives the engines standing.
     pub(crate) fn build_benchmark_engines(&mut self, count: usize, idle: bool) -> usize {

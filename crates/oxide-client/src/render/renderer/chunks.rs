@@ -82,8 +82,8 @@ impl Renderer {
         self.install_section(
             key,
             SectionFacts {
-                cutout_start: packed.cutout_start,
-                count: packed.indices.len() as u32,
+                faces: packed.faces,
+                ways: packed.ways,
                 bounds: prepared.bounds,
                 sky_baked: prepared.sky_baked,
                 portal: prepared.portal,
@@ -121,16 +121,18 @@ impl Renderer {
         let gpu = self.chunks.entry(key).or_default();
         gpu.walked = facts.walked;
         gpu.storage = storage;
-        gpu.count = facts.count;
-        gpu.cutout_start = facts.cutout_start;
+        gpu.faces = facts.faces;
+        gpu.ways = facts.ways;
         gpu.bounds = facts.bounds;
-        match (gpu.count > 0, facts.bounds) {
+        match (gpu.faces.count() > 0, facts.bounds) {
             (true, Some(bounds)) => {
                 let leaf = self.octree.insert(key, bounds) as usize;
                 if leaf >= self.drawn.len() {
                     self.drawn.resize(leaf + 1, Drawn::default());
+                    self.ways.resize(leaf + 1, Default::default());
                 }
                 self.drawn[leaf] = gpu.drawn();
+                self.ways[leaf] = gpu.ways;
                 self.unbounded.remove(&key);
             }
             (drawn, _) => {
@@ -508,7 +510,8 @@ impl Renderer {
 
     /// Walks the section graph from the camera; false when nothing is culled.
     fn walk_sections(&self) -> bool {
-        if !self.frustum_culling {
+        // From inside Fast's leaves is seen what they otherwise shut off.
+        if !self.frustum_culling || self.in_leaves && !self.atmosphere.fancy {
             return false;
         }
         let origin = self.camera_position;
@@ -544,6 +547,7 @@ impl Renderer {
             linear_fog: fog,
             sky_drawn: self.sky_drawn(),
             anaglyph: self.anaglyph,
+            in_leaves: self.in_leaves,
         }
     }
 
@@ -565,6 +569,7 @@ impl Renderer {
         let settings = self.visibility_options();
         let eye = self.camera_position;
         let far = f64::from(self.render_distance) + 1.;
+        let from = self.seen_from;
         #[cfg(not(target_arch = "wasm32"))]
         let near = self.near();
         // Depth is filled near to far in two-column bands. Within a band, sections on the same
@@ -604,17 +609,38 @@ impl Renderer {
                     let band = (squared.sqrt() / 32.) as u32;
                     order |= u128::from(band) << 96 | u128::from(storage.page()) << 64;
                 }
+                let seen = crate::mesh::Faces::seen(
+                    from.filter(|_| bounds.is_some()),
+                    bounds.map_or(eye, |bounds| bounds.min.as_dvec3()),
+                    bounds.map_or(eye, |bounds| bounds.max.as_dvec3()),
+                    settings.in_leaves,
+                );
+                let ways = match place {
+                    Some((leaf, _)) => &self.ways[leaf as usize],
+                    None => &self.chunks[&key].ways,
+                };
+                let mut count = 0;
+                let mut coats = gpu.faces.coats(seen);
+                while coats != 0 {
+                    let coat = coats.trailing_zeros() as usize;
+                    coats &= coats - 1;
+                    gpu.faces.runs(ways, coat, seen, self.draw_gap, |run| {
+                        count += run.end - run.start;
+                        draws += 1;
+                    });
+                }
+                if count == 0 {
+                    return;
+                }
                 visible.push(VisibleChunk {
                     order,
                     key,
                     leaf: place.map(|(leaf, _)| leaf),
                     storage,
-                    cutout_start: gpu.cutout_start,
-                    count: gpu.count,
+                    seen,
+                    count,
                 });
-                indices += gpu.count as usize;
-                draws +=
-                    usize::from(gpu.cutout_start > 0) + usize::from(gpu.cutout_start < gpu.count);
+                indices += count as usize;
             }
         };
         let stats = self.octree.visit(&self.view(), |key, leaf, bounds| {
@@ -627,11 +653,33 @@ impl Renderer {
         (stats, indices, draws)
     }
 
+    /// The faces of a section in view.
+    pub(super) fn faces(
+        &self,
+        section: &VisibleChunk,
+    ) -> (&crate::mesh::Faces, &crate::mesh::Ways) {
+        match section.leaf.map(|leaf| leaf as usize) {
+            Some(leaf) => (&self.drawn[leaf].faces, &self.ways[leaf]),
+            None => {
+                let chunk = &self.chunks[&section.key];
+                (&chunk.faces, &chunk.ways)
+            }
+        }
+    }
+
     /// Hands the card the draws of the sections in view, and those it is to look for behind the
     /// rest.
     pub(super) fn prepare_draws(&mut self, visible: &[VisibleChunk], matrix: glam::Mat4) {
+        let (drawn, ways, chunks) = (&self.drawn, &self.ways, &self.chunks);
+        let faces = |section: &VisibleChunk| match section.leaf.map(|leaf| leaf as usize) {
+            Some(leaf) => (&drawn[leaf].faces, &ways[leaf]),
+            None => {
+                let chunk = &chunks[&section.key];
+                (&chunk.faces, &chunk.ways)
+            }
+        };
         let sections = visible.iter();
-        let sections = sections.map(|gpu| (gpu.storage, gpu.cutout_start, gpu.count));
+        let sections = sections.map(|gpu| (gpu.storage, faces(gpu), gpu.seen));
         #[cfg(not(target_arch = "wasm32"))]
         let near = match &self.hidden {
             Some(hidden) if !self.anaglyph => {
@@ -648,7 +696,7 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         let near = visible.len();
         self.batches
-            .prepare(&self.device, &self.queue, sections, near);
+            .prepare(&self.device, &self.queue, sections, near, self.draw_gap);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(hidden) = &mut self.hidden {
             let octree = &self.octree;
