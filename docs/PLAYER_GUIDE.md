@@ -366,7 +366,7 @@ server is needed: your game runs the world for everybody. Each of you needs the 
 of Oxide with this feature. The browser version cannot host or join.
 
 **To host**, open your world, press Escape and choose **Open to Friends**, beside **Mods...**, then
-**Open World**. Nothing has to be filled in. Oxide first asks your router to let friends in, which
+**Open World**. Nothing has to be filled in. Oxide first looks for a way to let friends in, which
 can take some seconds; then press **Copy Invite** and send it to your friends privately: whoever has
 it can try to join. **New Invite** makes the old one worthless. The screen lists your guests, whom
 you can kick or ban. A ban also ends the invites given out before it, so copy the new one for
@@ -390,15 +390,26 @@ asked when the invite names a relay, or when Relay Only was chosen before.
   other's address, but whoever runs the relay sees everybody's, and that may be the host. What
   is said between the games is encrypted, so the relay cannot read it.
 
+With a direct connection and no relay, Oxide's meeting server (`micro.os-mc.net`, UDP port 25571)
+sees the addresses of host and guests as well. It uses them only to tell the two games of each
+other, forgets them within a minute or so of last hearing from them, and never carries or sees the
+game. Relay Only does not use it.
+
 Oxide says this before you first host or join.
 
 ### When a direct connection does not work
 
-Oxide asks your router to let guests in (UPnP and NAT-PMP) and, with a relay, has both sides try
-to reach each other directly. Some networks allow neither, and then everything goes through
-the relay. **Oxide has no relay of its own**: somebody has to run one and give its address to
-the host, who types it into **Relay address** under **Connection...**. The invite carries it to the guests. Without a
-relay, a guest can only join if the host's router lets them in, or on the same network.
+Oxide asks your router to let guests in (UPnP and NAT-PMP). Where it will not, the meeting server
+tells both games of each other at the same moment, so that each opens its own router to the other
+("hole punching"). That works with most home routers without changing anything on them.
+
+It often does not work if one of the two is on a network that gives every connection a new port, as
+some mobile, company and shared provider networks do. Then either turn on UPnP in the host's router
+or use a relay, through which everything goes. **Oxide has no relay of its own**: somebody has to run
+one and give its address to the host, who types it into **Relay address** under **Connection...**.
+The invite carries it to the guests.
+
+If the meeting server cannot be reached, the host's screen says so and why the router stayed shut.
 
 The relay is a small program for a computer with a public address. Build and run it with:
 
@@ -407,6 +418,7 @@ cargo run --release -p oxide-p2p --bin oxide-relay
 ```
 
 It listens on UDP port 25571, which must be open in the firewall. `--help` lists its limits.
+With `--introduce-only` it is a meeting server instead, as the one Oxide uses.
 
 ### Mods
 

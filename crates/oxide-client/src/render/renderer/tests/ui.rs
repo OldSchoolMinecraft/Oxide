@@ -175,10 +175,11 @@ fn friends_screens_render() -> Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/friends");
     std::fs::create_dir_all(&dir)?;
     let long = "The connection to the relay was lost and could not be made again ".repeat(8);
+    let why = "Your router is behind another one, often your provider's, and cannot open a way in.";
     let hosting = |guests: i32, waiting: usize| Hosting {
         status: "Your world is open".into(),
         invite_ready: true,
-        unmapped: waiting == 0,
+        shut: (waiting == 0).then(|| why.into()),
         guests: (0..guests)
             .map(|i| GuestRow {
                 id: i + 2,

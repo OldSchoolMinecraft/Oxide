@@ -16,6 +16,9 @@ const MAX_TEXT: usize = 1024;
 const CHECKSUM: usize = 4;
 /// The host lets guests connect to it directly.
 const FLAG_DIRECT: u8 = 1;
+/// The host is at the meeting server too. Which one is not said: each game knows its own, so that
+/// no invite can send a guest to another.
+const FLAG_MEETS: u8 = 2;
 
 /// Everything a guest needs to join a host. Its text form holds the secret, so whoever reads it
 /// can join; `Debug` leaves the secret and the addresses out.
@@ -29,6 +32,8 @@ pub struct Invite {
     pub(crate) relay: Option<String>,
     /// Where the host is, if there is no relay to say so.
     pub(crate) addresses: Vec<SocketAddr>,
+    /// Whether the host can also be asked for at the meeting server; never with a relay.
+    pub(crate) meets: bool,
 }
 
 impl Invite {
@@ -60,13 +65,17 @@ impl Invite {
             relay => Some(relay_name(relay).ok().filter(|name| name == relay)?),
         };
         let addresses = reader.addresses()?;
-        let whole = reader.0.is_empty() && relay.is_some() == addresses.is_empty();
-        (whole && flags & !FLAG_DIRECT == 0).then_some(Self {
+        let meets = flags & FLAG_MEETS != 0;
+        let whole = reader.0.is_empty()
+            && relay.is_some() == addresses.is_empty()
+            && !(meets && relay.is_some());
+        (whole && flags & !(FLAG_DIRECT | FLAG_MEETS) == 0).then_some(Self {
             host,
             direct: flags & FLAG_DIRECT != 0,
             secret,
             relay,
             addresses,
+            meets,
         })
     }
 }
@@ -78,6 +87,7 @@ impl PartialEq for Invite {
             && self.secret.bytes() == other.secret.bytes()
             && self.relay == other.relay
             && self.addresses == other.addresses
+            && self.meets == other.meets
     }
 }
 
@@ -95,7 +105,9 @@ impl fmt::Debug for Invite {
 
 impl fmt::Display for Invite {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut bytes = vec![if self.direct { FLAG_DIRECT } else { 0 }];
+        let direct = if self.direct { FLAG_DIRECT } else { 0 };
+        let meets = if self.meets { FLAG_MEETS } else { 0 };
+        let mut bytes = vec![direct | meets];
         bytes.extend_from_slice(&self.host.0);
         bytes.extend_from_slice(&self.secret.bytes());
         let relay = self.relay.as_deref().unwrap_or_default();
@@ -195,6 +207,7 @@ mod tests {
             secret: Secret::new([0xAB; 16]),
             relay: Some("relay.example.org:25571".into()),
             addresses: Vec::new(),
+            meets: false,
         }
     }
 
@@ -209,7 +222,11 @@ mod tests {
             ],
             ..example()
         };
-        for invite in [relayed, direct] {
+        let met = Invite {
+            meets: true,
+            ..direct.clone()
+        };
+        for invite in [relayed, direct, met] {
             let text = invite.to_string();
             assert_eq!(text.parse::<Invite>().unwrap(), invite);
             let (first, second) = text.split_at(60);

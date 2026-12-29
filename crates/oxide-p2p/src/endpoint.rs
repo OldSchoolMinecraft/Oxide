@@ -42,6 +42,10 @@ pub struct Options {
     /// The relay to meet at, `host:port` (the port may be left out). A guest takes the one of
     /// the invite whatever is given here.
     pub relay: Option<String>,
+    /// The meeting server, `host:port`: it tells the two sides of each other, so that both send at
+    /// once and open their routers to one another, and passes nothing on. Used only if `direct` and
+    /// without a relay, which does the same. What works without it still does when it is away.
+    pub meeting: Option<String>,
     /// Whether packets may go straight to the other side, which then knows this one's address.
     /// Without it nothing but the relay is ever spoken to.
     pub direct: bool,
@@ -57,6 +61,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             relay: None,
+            meeting: None,
             direct: true,
             port: 0,
             max_peers: 8,
@@ -78,11 +83,15 @@ pub enum RelayState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostStatus {
     pub relay: RelayState,
+    /// Whether friends can be let in through the meeting server.
+    pub meeting: RelayState,
     /// The router opened a port to this host.
     pub mapped: bool,
     /// The router is still being asked for one, for the first time. An invite made meanwhile
     /// without a relay lacks the address that friends elsewhere need.
     pub searching: bool,
+    /// Why the router opened none, once that is known.
+    pub trouble: Option<nat::Trouble>,
 }
 
 /// What came of asking the router for a port.
@@ -90,6 +99,7 @@ pub struct HostStatus {
 pub(crate) struct Router {
     pub searching: bool,
     pub mapped: bool,
+    pub trouble: Option<nat::Trouble>,
 }
 
 /// What joining is at.
@@ -169,6 +179,7 @@ impl Drop for Running {
 fn start(
     options: &Options,
     relay: Option<String>,
+    meeting: bool,
     server: Option<ServerConfig>,
     link: Option<RelayLink>,
     reason: &'static str,
@@ -193,6 +204,7 @@ fn start(
         quic,
         link,
         relay,
+        meeting,
         role,
         options.direct,
     );
@@ -300,6 +312,8 @@ pub struct Host {
     opened: Arc<Opened>,
     key: PublicKey,
     relay: Option<String>,
+    /// Friends can ask for it at the meeting server.
+    meets: bool,
     direct: bool,
     router: Arc<Mutex<Router>>,
     running: Running,
@@ -313,6 +327,10 @@ impl Host {
         if relay.is_none() && !options.direct {
             bail!("Without a relay, direct connections must be allowed");
         }
+        let meeting = options.meeting.as_deref().map(relay_name).transpose()?;
+        let meeting = meeting.filter(|_| relay.is_none());
+        let meets = meeting.is_some();
+        let point = relay.clone().or(meeting);
         let mut server = ServerConfig::with_crypto(Arc::new(tls::host(&identity)?));
         // Which way packets go is not QUIC's business here.
         server.migration(false);
@@ -323,7 +341,7 @@ impl Host {
             renewed: AtomicBool::new(false),
             accepted: Mutex::default(),
             status: Mutex::new(Status {
-                relay: match relay {
+                relay: match point {
                     Some(_) => RelayState::Connecting,
                     None => RelayState::None,
                 },
@@ -331,16 +349,18 @@ impl Host {
                 addresses: Vec::new(),
             }),
         });
-        let link = relay
+        let link = point
             .is_some()
             .then(|| RelayLink::new(Asker::Host(Arc::new(identity)), Instant::now()));
         let router = Arc::new(Mutex::new(Router {
             searching: options.direct && options.nat,
             mapped: false,
+            trouble: None,
         }));
         let running = start(
             &options,
-            relay.clone(),
+            point,
+            meets,
             Some(server.clone()),
             link,
             "The world was closed",
@@ -356,6 +376,7 @@ impl Host {
             opened,
             key,
             relay,
+            meets,
             direct: options.direct,
             router,
             running,
@@ -382,15 +403,23 @@ impl Host {
             secret: self.opened.secret(),
             relay: self.relay.clone(),
             addresses,
+            meets: self.meets,
         })
     }
 
     pub fn status(&self) -> HostStatus {
         let router = *lock(&self.router);
+        let point = lock(&self.opened.status).relay.clone();
+        let (relay, meeting) = match self.meets {
+            true => (RelayState::None, point),
+            false => (point, RelayState::None),
+        };
         HostStatus {
-            relay: lock(&self.opened.status).relay.clone(),
+            relay,
+            meeting,
             mapped: router.mapped,
             searching: router.searching,
+            trouble: router.trouble,
         }
     }
 
@@ -432,6 +461,8 @@ pub(crate) struct Joining {
 struct JoinState {
     stage: Stage,
     refused: Option<(Refusal, Instant)>,
+    /// The meeting server named the host's addresses.
+    introduced: bool,
     outcome: Option<Result<Arc<Shared>, String>>,
 }
 
@@ -454,6 +485,10 @@ impl Joining {
         });
         drop(state);
         self.changed.notify_all();
+    }
+
+    pub fn introduced(&self) {
+        lock(&self.state).introduced = true;
     }
 
     pub fn joined(&self, peer: Arc<Shared>) {
@@ -500,19 +535,25 @@ pub fn connect(
         state: Mutex::new(JoinState {
             stage,
             refused: None,
+            introduced: false,
             outcome: None,
         }),
         changed: Condvar::new(),
     });
     let now = Instant::now();
     let guest = new_guest();
-    let link = invite.relay.is_some().then(|| {
+    let meeting = options.meeting.as_deref().map(relay_name).transpose()?;
+    let meeting = meeting.filter(|_| invite.meets && invite.relay.is_none());
+    let meets = meeting.is_some();
+    let point = invite.relay.clone().or(meeting);
+    let link = point.is_some().then(|| {
         let room = crate::relay::room_id(&invite.host);
         RelayLink::new(Asker::Guest { room, guest }, now)
     });
     let running = start(
         &options,
-        invite.relay.clone(),
+        point,
+        meets,
         None,
         link,
         "The other player left",
@@ -554,6 +595,8 @@ pub fn connect(
         if let Some((refusal, since)) = state.refused
             && (!driver::may_pass(refusal) || since.elapsed() > REFUSED)
             && stage != Stage::Securing
+            // The host may be there and only the meeting server not know of it.
+            && !meets
         {
             bail!(explain(refusal));
         }
@@ -561,6 +604,13 @@ pub fn connect(
         if now.elapsed() > REACH && stage != Stage::Securing {
             bail!(match stage {
                 Stage::Relay => "The relay does not answer",
+                _ if meets && state.introduced =>
+                    "The host was found but does not answer. The world may just have been closed, or \
+                     your routers do not let the two games reach each other: then one of you needs \
+                     to allow UPnP in the router, or the host to set a relay under Connection",
+                _ if meets && state.refused.is_none() =>
+                    "The host does not answer, and neither does the meeting server that helps the \
+                     two games find each other. Try again later",
                 _ if invite.relay.is_some() || invite.addresses.is_empty() => {
                     // The relay may not have heard of a renewed invite yet.
                     "The host does not answer. The world may be closed by now, or the invite may \

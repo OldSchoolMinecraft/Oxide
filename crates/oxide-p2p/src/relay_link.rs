@@ -145,6 +145,13 @@ impl RelayLink {
         self.next = self.next.min(now);
     }
 
+    /// Nothing is wanted of it for now: it is not asked before `until`, and that is no silence.
+    pub fn rest(&mut self, until: Instant) {
+        self.next = until;
+        self.unanswered = 0;
+        self.silent_since = None;
+    }
+
     /// The packet to send now, if one is due.
     pub fn tick(&mut self, now: Instant) -> Option<Vec<u8>> {
         if self.relays.is_empty() || now < self.next {

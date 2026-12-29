@@ -2,6 +2,9 @@
 //!
 //! It passes encrypted packets on and keeps nothing on disk. Run it on a computer with a public
 //! address and its UDP port open, and give players `address:port`.
+//!
+//! With `--introduce-only` it is the meeting server: it tells two games of each other so that they
+//! can connect directly, and passes nothing on.
 
 use anyhow::{Result, ensure};
 use clap::Parser;
@@ -21,9 +24,9 @@ struct Args {
     /// Worlds open at once
     #[arg(long, default_value_t = Limits::default().rooms)]
     max_rooms: usize,
-    /// Worlds open at once from one IP address
-    #[arg(long, default_value_t = Limits::default().rooms_per_ip)]
-    rooms_per_ip: usize,
+    /// Worlds open at once from one IP address [default: 4, or 32 with --introduce-only]
+    #[arg(long)]
+    rooms_per_ip: Option<usize>,
     /// Guests in one world
     #[arg(long, default_value_t = Limits::default().channels_per_room)]
     channels_per_room: usize,
@@ -34,6 +37,9 @@ struct Args {
     /// every 15 seconds)
     #[arg(long, default_value_t = Limits::default().idle.as_secs())]
     idle: u64,
+    /// Only introduce players to each other, and pass no game traffic on
+    #[arg(long)]
+    introduce_only: bool,
 }
 
 fn main() -> Result<()> {
@@ -42,10 +48,17 @@ fn main() -> Result<()> {
     ensure!(args.idle >= 20, "--idle must be at least 20 seconds");
     let limits = Limits {
         rooms: args.max_rooms,
-        rooms_per_ip: args.rooms_per_ip,
+        // A room costs a meeting server next to nothing, and a provider's NAT can put many players
+        // at one address.
+        rooms_per_ip: args.rooms_per_ip.unwrap_or(if args.introduce_only {
+            32
+        } else {
+            Limits::default().rooms_per_ip
+        }),
         channels_per_room: args.channels_per_room,
         bytes_per_second: args.rate.saturating_mul(1024),
         idle: Duration::from_secs(args.idle),
+        introduce_only: args.introduce_only,
     };
     let mut relay = Relay::bind(args.bind, args.port, limits)?;
     println!("oxide-relay is listening on UDP port {}", relay.port()?);

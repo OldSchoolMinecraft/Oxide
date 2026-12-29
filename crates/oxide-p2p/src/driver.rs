@@ -238,6 +238,8 @@ pub(crate) struct Driver {
     pub link: Option<RelayLink>,
     /// The relay's name, to be looked up again when it has long not answered.
     pub relay: Option<String>,
+    /// The relay is the meeting server, which only tells of the other side.
+    pub meeting: bool,
     pub role: Role,
     pub direct: bool,
     connections: HashMap<ConnectionHandle, Live>,
@@ -277,6 +279,7 @@ impl Driver {
         quic: Endpoint,
         link: Option<RelayLink>,
         relay: Option<String>,
+        meeting: bool,
         role: Role,
         direct: bool,
     ) -> Self {
@@ -288,6 +291,7 @@ impl Driver {
             quic,
             link,
             relay,
+            meeting,
             role,
             direct,
             connections: HashMap::new(),
@@ -470,7 +474,9 @@ impl Driver {
             Event::Wake => {}
             Event::Found(relays) => {
                 if relays.is_empty() {
-                    if let Role::Guest { joining, .. } = &self.role {
+                    if self.meeting {
+                        // The addresses of the invite may do without it.
+                    } else if let Role::Guest { joining, .. } = &self.role {
                         joining.fail("The relay of this invite was not found");
                     }
                     if let Role::Host { opened, .. } = &self.role {
@@ -495,6 +501,7 @@ impl Driver {
                     return;
                 }
                 match Packet::decode(&packet) {
+                    Some(Packet::Data { .. }) if self.meeting => {}
                     Some(Packet::Data { channel, .. }) => {
                         let inner = packet.split_off(wire::DATA_HEADER);
                         self.peer_says(Path::Relay(channel), inner, now);
@@ -526,6 +533,11 @@ impl Driver {
             (Told::Joined { channel, addresses }, Role::Guest { side, joining, .. }) => {
                 joining.stage(Stage::Host);
                 joining.refused(None, now);
+                if self.meeting {
+                    joining.introduced();
+                    side.introduced(&addresses, now);
+                    return;
+                }
                 side.joined(channel, &addresses, now);
             }
             (
@@ -535,7 +547,13 @@ impl Driver {
                     addresses,
                 },
                 Role::Host { side, .. },
-            ) => side.announce(channel, guest, addresses, now),
+            ) => {
+                if self.meeting {
+                    side.expect(guest, addresses, now);
+                } else {
+                    side.announce(channel, guest, addresses, now);
+                }
+            }
             (Told::Refused(refusal), Role::Guest { joining, .. }) => {
                 joining.refused(Some(refusal), now);
             }
@@ -637,6 +655,7 @@ impl Driver {
                     *lock(router) = Router {
                         searching: mapping.as_ref().is_some_and(nat::Mapping::searching),
                         mapped: external.is_some(),
+                        trouble: mapping.as_ref().and_then(nat::Mapping::trouble),
                     };
                 }
                 packets
@@ -673,7 +692,7 @@ impl Driver {
                 addresses.push(address);
             }
         }
-        if addresses.is_empty() && self.relay.is_none() {
+        if addresses.is_empty() && (self.relay.is_none() || self.meeting) {
             // Without any network, two clients on this computer can still meet.
             addresses.push((std::net::Ipv4Addr::LOCALHOST, port).into());
         }
@@ -697,6 +716,11 @@ impl Driver {
                     link.ask_now(now);
                 }
                 side.relay_quiet(now)
+            }
+            Role::Guest { side, .. } if self.meeting && side.arrived(now) => {
+                // There already. Should the way be lost, it is asked for again within a second.
+                link.rest(now + Duration::from_secs(1));
+                return;
             }
             Role::Guest { side, .. } => side.relay_quiet(now),
         };

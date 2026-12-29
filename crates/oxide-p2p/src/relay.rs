@@ -5,6 +5,9 @@
 //! relay passes packets on between a channel's two ends and sees nothing but encrypted QUIC in
 //! them. It tells the two of each other's addresses only if both asked for that.
 //!
+//! With [`Limits::introduce_only`] it is a meeting point alone: it tells the two of each other, by
+//! which both send at once and so open their routers to one another, and passes nothing on.
+//!
 //! One thread and one socket serve everything. Nothing is kept about an address before it has
 //! sent back a cookie, so made-up senders cost nothing, and every map has a limit.
 
@@ -53,6 +56,9 @@ pub struct Limits {
     pub bytes_per_second: u32,
     /// A room or channel not refreshed for this long is gone. Clients refresh every 15 seconds.
     pub idle: Duration,
+    /// Only tell the two ends of each other and pass nothing on between them: they meet if their
+    /// routers let them, and no game's traffic ever comes here.
+    pub introduce_only: bool,
 }
 
 impl Default for Limits {
@@ -63,6 +69,7 @@ impl Default for Limits {
             channels_per_room: 16,
             bytes_per_second: 4 * 1024 * 1024,
             idle: Duration::from_secs(60),
+            introduce_only: false,
         }
     }
 }
@@ -214,6 +221,7 @@ impl Relay {
             return;
         }
         match Packet::decode(bytes) {
+            Some(Packet::Data { .. }) if self.limits.introduce_only => {}
             Some(Packet::Data { channel, packet }) => {
                 self.pass_on(bytes, channel, packet.len(), from, now);
             }

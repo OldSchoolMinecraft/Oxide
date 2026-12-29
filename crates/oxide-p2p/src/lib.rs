@@ -5,7 +5,8 @@
 //! anything. It carries [`Stream`]s and small unreliable datagrams.
 //!
 //! The packets go straight between the two when both allow it and their routers let them, and
-//! through a [`relay`] otherwise. The path is chosen beneath QUIC and may change at any time
+//! through a [`relay`] otherwise. Without a relay, a meeting server can tell the two of each other
+//! so that both open their routers at once; it never sees their packets. The path is chosen beneath QUIC and may change at any time
 //! without the connection noticing. Two players of whom one does not allow a direct connection
 //! never learn each other's address.
 //!
