@@ -85,6 +85,9 @@ pub enum Screen {
     Error,
     /// The default texture pack is missing and nothing replaced it: the game waits for a pack.
     MissingTextures,
+    /// The game was launched with OpenGL: it says what that can do to
+    /// performance and waits to be acknowledged.
+    OpenGlWarning,
     /// LoadingScreenRenderer while singleplayer builds the terrain after a portal.
     Travelling,
     /// HowManyItems' GuiOptionsHMI, GuiControlsHMI and GuiTabOrder.
@@ -237,6 +240,9 @@ pub enum Action {
     WaypointPage(bool),
     /// Takes the name typed on the Username screen.
     UsernameDone,
+    /// Whether the OpenGL warning is shown at the next launch too.
+    OpenGlWarningToggle,
+    OpenGlWarningDone,
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
@@ -405,6 +411,8 @@ pub struct Gui {
     pub startup_integrated_gpu: bool,
     pub active_mesh_threads: Option<u8>,
     pub graphics_backend_override: Option<crate::settings::GraphicsBackend>,
+    /// Whether the game is drawn with OpenGL now, chosen or as all that Auto could open.
+    pub opengl_active: bool,
     pub packs: Vec<crate::assets::TexturePack>,
     pub selected: Option<usize>,
     pub pending_binding: Option<usize>,
@@ -449,6 +457,12 @@ pub struct Gui {
     pub textures_problem: String,
     /// The player has yet to say what they are called (`Screen::Username`).
     pub ask_username: bool,
+    /// The player has yet to acknowledge that the game runs with OpenGL (`Screen::OpenGlWarning`).
+    ask_opengl: bool,
+    /// That screen is over the game, not before the title: a server was joined at launch.
+    opengl_over_game: bool,
+    /// The server given at launch is joined once the warning is acknowledged.
+    pub connect_after_warning: bool,
     pub login_server: String,
     pub login_username: String,
     pub login_saved: bool,
@@ -466,6 +480,12 @@ pub struct Gui {
     selection: Option<usize>,
 }
 impl Gui {
+    /// Whether Video Settings warns of what OpenGL does to performance: it is in use, or chosen for next time.
+    fn warns_of_opengl(&self) -> bool {
+        self.opengl_active
+            || self.options.graphics_backend == crate::settings::GraphicsBackend::OpenGl
+    }
+
     fn performance_notices(&self) -> [Option<&'static str>; 2] {
         [
             (self.options.prefer_integrated_gpu != self.startup_integrated_gpu)
@@ -497,6 +517,7 @@ impl Gui {
             | Screen::HostGame
             | Screen::Mod => true,
             Screen::P2pWarning => self.friends.returns == Some(Screen::Pause),
+            Screen::OpenGlWarning => self.opengl_over_game,
             screen if screen.minimap_settings().is_some() => {
                 self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
             }
@@ -578,15 +599,43 @@ impl Gui {
             self.options_parent
         };
     }
-    /// The title screen, or first the Username screen while there is no name to play under. The
-    /// name typed there last time is ready in its field.
+    /// The title screen, or first the Username screen while there is no name to play under (the
+    /// name typed there last time is ready in its field), then any warning of OpenGL.
     pub fn open_title(&mut self) {
         if self.ask_username {
             self.screen = Screen::Username;
             self.input = self.options.username.clone();
             self.focus(false);
+        } else if self.ask_opengl {
+            self.opengl_over_game = false;
+            self.screen = Screen::OpenGlWarning;
         } else {
             self.screen = Screen::Main;
+        }
+    }
+    /// The game was launched with OpenGL: warns of it now, over the title or the game, or once
+    /// the screens before the title are done with. Nothing if the player asked not to be told.
+    pub fn warn_of_opengl_launch(&mut self) {
+        if !self.options.opengl_warning {
+            return;
+        }
+        self.ask_opengl = true;
+        match self.screen {
+            Screen::Main => self.open_title(),
+            Screen::Game => {
+                self.opengl_over_game = true;
+                self.screen = Screen::OpenGlWarning;
+            }
+            _ => {}
+        }
+    }
+    /// The warning was acknowledged: on to the title, or back to the game.
+    pub fn finish_opengl_warning(&mut self) {
+        self.ask_opengl = false;
+        if self.opengl_over_game {
+            self.screen = Screen::Game;
+        } else {
+            self.open_title();
         }
     }
     /// Takes the name typed on the Username screen and goes on to the title screen; None, and
@@ -707,6 +756,7 @@ impl Gui {
             item_still: std::cell::Cell::new(([0; 2], Instant::now())),
             options: crate::settings::Settings::default(),
             startup_graphics_backend: Default::default(),
+            opengl_active: false,
             startup_integrated_gpu: false,
             active_mesh_threads: None,
             graphics_backend_override: None,
@@ -740,6 +790,9 @@ impl Gui {
             textures_problem: String::new(),
             login_server: String::new(),
             ask_username: false,
+            ask_opengl: false,
+            opengl_over_game: false,
+            connect_after_warning: false,
             login_username: String::new(),
             login_saved: false,
             login_enabled: false,
@@ -1170,6 +1223,65 @@ fn wrap(s: &str, b: &Builder<'_>, width: f32) -> Vec<String> {
     }
     lines
 }
+/// Breaks a chat message between words so no line is wider than `width`, keeping its spaces
+/// but those it breaks at, and each line starts in the colour the one before ended in. A word
+/// that would leave most of a line empty, such as a long address, is broken where the line is
+/// full instead.
+fn wrap_chat(message: &str, b: &Builder<'_>, width: f32) -> Vec<String> {
+    fn start(color: Option<char>) -> String {
+        color.map_or_else(String::new, |code| format!("§{code}"))
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut wide = 0.;
+    let mut color = None;
+    // Where the line's last word starts, and the colour it starts in.
+    let mut word: Option<(usize, Option<char>)> = None;
+    // Whether the line starts at a break, whose spaces are not drawn.
+    let mut broken = false;
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            if let Some(code) = chars.next() {
+                line.extend([c, code]);
+                color = Some(code);
+            }
+            continue;
+        }
+        if c == '\n' {
+            lines.push(std::mem::replace(&mut line, start(color)));
+            (wide, word, broken) = (0., None, false);
+            continue;
+        }
+        if broken && c == ' ' {
+            continue;
+        }
+        broken = false;
+        let advance = b.width(c.encode_utf8(&mut [0; 4]));
+        if wide > 0. && wide + advance > width {
+            if c == ' ' {
+                lines.push(std::mem::replace(&mut line, start(color)));
+                (wide, word, broken) = (0., None, true);
+                continue;
+            }
+            let rest = match word.take() {
+                Some((at, color)) => start(color) + &line.split_off(at),
+                None => start(color),
+            };
+            lines.push(std::mem::replace(&mut line, rest));
+            wide = b.width(&line);
+        }
+        line.push(c);
+        wide += advance;
+        if c == ' ' && wide >= width / 3. {
+            word = Some((line.len(), color));
+        }
+    }
+    if !line.is_empty() && !broken {
+        lines.push(line);
+    }
+    lines
+}
 /// Breaks `text` between words so no line is wider than `width`.
 fn wrap_words(text: &str, b: &Builder<'_>, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
@@ -1581,7 +1693,8 @@ fn video_hint(setting: Setting) -> Option<&'static str> {
         }
         Renderer => {
             "The graphics API the game draws with. Auto picks the best your system has; \
-             try another if you see glitches. Restart to apply."
+             try another if you see glitches. OpenGL can lower or improve \
+             performance depending on your hardware. Restart to apply."
         }
         Graphics => {
             "Fancy has see-through leaves, thick clouds and darkened screen edges. Fast \
@@ -1647,6 +1760,10 @@ fn button_hint(screen: Screen, action: Action) -> Option<&'static str> {
         (Screen::OxideSettings, Action::Change(Setting::ChatOxideMark)) => Some(
             "Start the chat lines of players on Oxide with \u{e000}, before their rank and \
              name. The tab list and nameplates always show it.",
+        ),
+        (Screen::OxideSettings, Action::Change(Setting::InvertFrontMouse)) => Some(
+            "Turn the mouse's up and down round in the camera view that faces you, emotes \
+             included. The other views keep to Invert Mouse.",
         ),
         (Screen::VideoSettings, Action::ToggleSmoothLighting) => {
             video_hint(Setting::SmoothLighting)

@@ -15,6 +15,7 @@ use crate::{
 };
 use glam::{DVec3, IVec3};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use web_time::Instant;
 
 pub type ChunkKey = (i32, i32);
 
@@ -433,6 +434,14 @@ pub(crate) const SIDES: [IVec3; 4] = [IVec3::NEG_X, IVec3::X, IVec3::NEG_Z, IVec
 
 /// The world as block code sees it: World and Chunk, as during ChunkProviderGenerate.populate
 /// when `immediate` is set, or as World.tick otherwise.
+/// How much of a world tick's scheduled ticks is left: those it may run, and how many that do
+/// nothing it has passed over.
+#[derive(Clone, Copy)]
+pub(crate) struct DueTicks {
+    count: usize,
+    idle: usize,
+}
+
 pub(crate) struct Blocks<'a, L> {
     pub(crate) level: &'a mut L,
     /// The populate Random.
@@ -647,11 +656,32 @@ impl<L: Level> Blocks<'_, L> {
     /// for the first seconds: sand placed in the air hung there, water stood still, buttons
     /// stayed in. The ticks still run, in Beta's order; only the count leaves them out, up to
     /// `IDLE_TICKS` a tick so the first tick stays short.
+    #[cfg(test)]
     pub(crate) fn run_ticks(&mut self) {
+        let due = self.due_ticks();
+        self.run_some_ticks(due, None);
+    }
+    /// What `run_some_ticks` is to begin a world tick with.
+    pub(crate) fn due_ticks(&mut self) -> DueTicks {
+        DueTicks {
+            count: self.level.ticks().due.len().min(1000),
+            idle: 0,
+        }
+    }
+    /// `run_ticks` as far as it gets by `until`, and what is left to go on with, if anything.
+    pub(crate) fn run_some_ticks(
+        &mut self,
+        DueTicks {
+            mut count,
+            mut idle,
+        }: DueTicks,
+        until: Option<Instant>,
+    ) -> Option<DueTicks> {
         /// How many ticks that do nothing are passed over in one world tick.
         const IDLE_TICKS: usize = 100_000;
-        let mut count = self.level.ticks().due.len().min(1000);
-        let mut idle = 0;
+        /// The clock is looked at after this many that do nothing, or any that does something.
+        const LOOK: usize = 64;
+        let late = || until.is_some_and(|until| Instant::now() >= until);
         // Ticks scheduled one after another are mostly near each other: the chunks last found
         // loaded, or not, and nothing comes or goes until a block ticks.
         let mut asked = None;
@@ -683,14 +713,23 @@ impl<L: Level> Blocks<'_, L> {
                 && !(p.y >= 0 && can_fall_below(self.id(p - IVec3::Y)));
             if resting {
                 idle += 1;
+                if idle.is_multiple_of(LOOK) && late() {
+                    return Some(DueTicks { count, idle });
+                }
                 continue;
             }
             count -= 1;
             if loaded && id != block::AIR && self.id(p) == id {
                 self.tick(p, id, true);
                 asked = None;
+                if late() {
+                    return Some(DueTicks { count, idle });
+                }
+            } else if count.is_multiple_of(LOOK) && late() {
+                return Some(DueTicks { count, idle });
             }
         }
+        None
     }
     pub(crate) fn tick_random(&mut self, world: bool) -> &mut JavaRandom {
         if world {

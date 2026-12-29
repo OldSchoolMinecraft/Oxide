@@ -257,6 +257,8 @@ fn chunks_near_two_players_tick_once() {
                 &mut JavaRandom::new(1),
                 &mut cave,
                 &[],
+                0,
+                None,
             );
             (lcg, w.world_random.long(), cave)
         };

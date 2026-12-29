@@ -96,6 +96,7 @@ fn pass_json(index: usize, pass: &Pass, summary: Summary, threads: usize) -> Val
                 pass.end.generated_main.saturating_sub(pass.start.generated_main),
             "ticks": pass.end.world_time - pass.start.world_time,
         },
+        "chunks": pass.stretch.json(),
         "frame_times_ms": pass.frames_ms.iter().map(|&v| round(f64::from(v), 4)).collect::<Vec<_>>(),
     })
 }
@@ -203,7 +204,7 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
             "The alloc-stats feature counts every allocation",
         );
     }
-    if b.passes.len() < PASSES || b.passes.iter().any(|p| p.ended.is_none()) {
+    if !b.scenario.load && b.passes.len() < PASSES || b.passes.iter().any(|p| p.ended.is_none()) {
         f.error(
             "incomplete",
             format!(
@@ -484,6 +485,11 @@ pub(super) fn build(b: &Benchmark, now: Instant, env: &Environment) -> Value {
             "chunks_at_measure_start": first_pass.map(|p| p.start.chunks),
             "time_at_measure_start": first_pass.map(|p| p.start.world_time),
             "ticks_measured": world_ticks,
+        },
+        "loading": {
+            "drawn_s": b.loading.drawn_s.map(|v| round(v, 3)),
+            "done_s": b.loading.done_s.map(|v| round(v, 3)),
+            "until_done": b.loading.stretch.json(),
         },
         "results": {
             "overall": overall.to_json(),

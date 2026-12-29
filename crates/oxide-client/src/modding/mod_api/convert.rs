@@ -120,3 +120,20 @@ pub fn from_json(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
         }
     })
 }
+
+/// How many bytes JSON has written out, without writing it.
+pub fn length(json: &serde_json::Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    let _ = serde_json::to_writer(&mut count, json);
+    count.0
+}

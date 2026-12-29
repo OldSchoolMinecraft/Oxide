@@ -1,9 +1,18 @@
 //! Terrain sections on the GPU: installing and removing their meshes, the sorted water, and which sections are visible.
 
-use super::*;
+use super::{arrivals::SectionFacts, *};
 
 /// The bytes of indices kept for each vertex of water: three of them.
-const WATER_INDEX_BYTES: u64 = 3 * 4;
+pub(super) const WATER_INDEX_BYTES: u64 = 3 * 4;
+
+/// The size of the water's vertex buffer when `required` bytes of it are wanted: half as much
+/// again, so it grows rarely; never past the device's largest buffer, which
+/// `WaterBatch::limit` keeps `required` within.
+pub(super) fn water_size(required: u64, largest: u64) -> u64 {
+    (required + required / 2)
+        .next_multiple_of(1 << 20)
+        .min(largest.max(required))
+}
 
 impl Renderer {
     /// Installs any mesh as the whole of a column, drawn without the section walk.
@@ -12,8 +21,20 @@ impl Renderer {
         self.remove_chunk(key);
         self.replace_section((key, 0), PreparedChunk::new(mesh), false);
     }
+    /// Whether a column's meshes are installed, though all of them be empty.
+    pub fn has_column(&self, key: ChunkPos) -> bool {
+        self.section_graphs.contains_key(&key)
+    }
     /// Installs rebuilt sections of a column; the others keep their meshes.
     pub fn replace_sections(&mut self, key: ChunkPos, sections: Vec<crate::mesh::MeshedSection>) {
+        self.finish_arrivals();
+        self.note_graphs(key, &sections);
+        for section in sections {
+            self.replace_section((key, section.section), section.prepared, true);
+        }
+    }
+    /// Takes in which faces of rebuilt sections see one another.
+    pub(super) fn note_graphs(&mut self, key: ChunkPos, sections: &[crate::mesh::MeshedSection]) {
         if !self.section_graphs.contains_key(&key) {
             self.columns_changed += 1;
             self.graphs_changed += 1;
@@ -22,15 +43,12 @@ impl Renderer {
             .section_graphs
             .entry(key)
             .or_insert([Visibility::OPEN; crate::terrain::SECTIONS]);
-        for section in &sections {
+        for section in sections {
             let held = &mut graph[usize::from(section.section)];
             if *held != section.visibility {
                 *held = section.visibility;
                 self.graphs_changed += 1;
             }
-        }
-        for section in sections {
-            self.replace_section((key, section.section), section.prepared, true);
         }
     }
     /// Meshes and installs every section of a column on this thread.
@@ -44,23 +62,14 @@ impl Renderer {
     }
     fn replace_section(&mut self, key: SectionPos, prepared: PreparedChunk, walked: bool) {
         self.visibility_settings = None;
-        if prepared.opaque.indices.is_empty() && prepared.water.mesh.indices.is_empty() {
+        if prepared.packed.indices.len() == 0 && prepared.water.mesh.indices.is_empty() {
             self.remove_section(key);
             return;
         }
         if !self.water.insert(Some(key), prepared.water) && !self.water_full_reported {
-            self.water_full_reported = true;
-            eprintln!(
-                "Water vertex buffer is full ({} MB); some water is not drawn.",
-                self.device.limits().max_buffer_size >> 20
-            );
+            self.report_water_full();
         }
         self.upload_water_source(Some(key));
-        if prepared.portal {
-            self.portals.insert(key);
-        } else {
-            self.portals.remove(&key);
-        }
         let packed = &prepared.packed;
         let previous = self.chunks.get(&key).and_then(|gpu| gpu.storage);
         let storage = self.chunk_pages.upload(
@@ -70,19 +79,60 @@ impl Renderer {
             self.nearby_pages(key),
             packed,
         );
+        self.install_section(
+            key,
+            SectionFacts {
+                faces: packed.faces,
+                ways: packed.ways,
+                bounds: prepared.bounds,
+                sky_baked: prepared.sky_baked,
+                portal: prepared.portal,
+                walked,
+            },
+            storage,
+            #[cfg(debug_assertions)]
+            &prepared.opaque,
+        );
+    }
+
+    pub(super) fn report_water_full(&mut self) {
+        self.water_full_reported = true;
+        eprintln!(
+            "Water vertex buffer is full ({} MB); some water is not drawn.",
+            self.device.limits().max_buffer_size >> 20
+        );
+    }
+
+    /// Notes a section whose geometry is in its place, for it to be drawn. The place it had
+    /// before is the caller's to release.
+    pub(super) fn install_section(
+        &mut self,
+        key: SectionPos,
+        facts: SectionFacts,
+        storage: Option<chunk_pages::Allocation>,
+        #[cfg(debug_assertions)] opaque: &Mesh,
+    ) {
+        self.visibility_settings = None;
+        if facts.portal {
+            self.portals.insert(key);
+        } else {
+            self.portals.remove(&key);
+        }
         let gpu = self.chunks.entry(key).or_default();
-        gpu.walked = walked;
+        gpu.walked = facts.walked;
         gpu.storage = storage;
-        gpu.count = packed.indices.len() as u32;
-        gpu.cutout_start = packed.cutout_start;
-        gpu.bounds = prepared.bounds;
-        match (gpu.count > 0, prepared.bounds) {
+        gpu.faces = facts.faces;
+        gpu.ways = facts.ways;
+        gpu.bounds = facts.bounds;
+        match (gpu.faces.count() > 0, facts.bounds) {
             (true, Some(bounds)) => {
                 let leaf = self.octree.insert(key, bounds) as usize;
                 if leaf >= self.drawn.len() {
                     self.drawn.resize(leaf + 1, Drawn::default());
+                    self.ways.resize(leaf + 1, Default::default());
                 }
                 self.drawn[leaf] = gpu.drawn();
+                self.ways[leaf] = gpu.ways;
                 self.unbounded.remove(&key);
             }
             (drawn, _) => {
@@ -102,7 +152,6 @@ impl Renderer {
                     self.prism_pages.release(previous);
                 }
             } else {
-                let opaque = &prepared.opaque;
                 let sorted = prism_entities::chunk_sheets(&opaque.vertices, &opaque.indices);
                 let indices = sorted
                     .as_ref()
@@ -125,7 +174,7 @@ impl Renderer {
                 }
             }
         }
-        if prepared.sky_baked {
+        if facts.sky_baked {
             self.sky_baked_chunks.insert(key);
         } else {
             self.sky_baked_chunks.remove(&key);
@@ -143,6 +192,7 @@ impl Renderer {
     pub fn remove_chunk(&mut self, key: ChunkPos) {
         #[cfg(not(target_arch = "wasm32"))]
         self.forget_glow(key);
+        self.arrivals.forget(key);
         if self.section_graphs.remove(&key).is_some() {
             self.columns_changed += 1;
             self.graphs_changed += 1;
@@ -166,7 +216,10 @@ impl Renderer {
 
     /// Pages holding the sections above and below `key`, then the same
     /// section of the four neighbouring columns.
-    fn nearby_pages(&self, ((x, z), section): SectionPos) -> impl Iterator<Item = u32> + use<> {
+    pub(super) fn nearby_pages(
+        &self,
+        ((x, z), section): SectionPos,
+    ) -> impl Iterator<Item = u32> + use<> {
         [
             ((x, z), section.wrapping_sub(1)),
             ((x, z), section.wrapping_add(1)),
@@ -185,7 +238,7 @@ impl Renderer {
         .flatten()
     }
 
-    fn remove_section(&mut self, key: SectionPos) {
+    pub(super) fn remove_section(&mut self, key: SectionPos) {
         if let Some(gpu) = self.chunks.remove(&key) {
             if let Some(storage) = gpu.storage {
                 self.chunk_pages.release(storage);
@@ -382,33 +435,40 @@ impl Renderer {
         if required == 0 {
             return;
         }
-        // Half as much again, so growth re-uploads the water rarely; never past the device's
-        // largest buffer, which `WaterBatch::limit` keeps `required` within.
-        let size = (required + required / 2)
-            .next_multiple_of(1 << 20)
-            .min(largest.max(required));
+        let size = water_size(required, largest);
         if self
             .water_mesh
             .vertices
             .as_ref()
             .is_none_or(|b| b.size() < required)
         {
-            self.water_mesh.vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Persistent water vertices"),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.water_indices = self.batched.then(|| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Persistent water indices"),
-                    size: size / stride * WATER_INDEX_BYTES,
-                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            });
-            for entry in self.water.entries.values() {
-                self.write_water(entry);
+            let indices = (self.batched).then_some(size / stride * WATER_INDEX_BYTES);
+            let (vertices, indices) = arrivals::water_buffers(&self.device, size, indices);
+            let old = self.water_mesh.vertices.replace(vertices);
+            let old_indices = std::mem::replace(&mut self.water_indices, indices);
+            // All but this section's is in the last buffers, and the card moves it in a moment:
+            // sent again it held a frame up for 30 ms with 32 chunks of sea about.
+            if let Some(old) = old
+                && old_indices.is_some() == self.water_indices.is_some()
+            {
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                let olds = [Some(old), old_indices];
+                let news = [&self.water_mesh.vertices, &self.water_indices];
+                for (old, new) in olds.iter().zip(news) {
+                    if let (Some(old), Some(new)) = (old, new) {
+                        encoder.copy_buffer_to_buffer(old, 0, new, 0, old.size());
+                    }
+                }
+                // What was written to the last buffers goes before this, and what is written to
+                // the new ones after.
+                self.queue.submit([encoder.finish()]);
+                if let Some(entry) = self.water.entries.get(&key) {
+                    self.write_water(entry);
+                }
+            } else {
+                for entry in self.water.entries.values() {
+                    self.write_water(entry);
+                }
             }
         } else if let Some(entry) = self.water.entries.get(&key) {
             self.write_water(entry);
@@ -450,7 +510,8 @@ impl Renderer {
 
     /// Walks the section graph from the camera; false when nothing is culled.
     fn walk_sections(&self) -> bool {
-        if !self.frustum_culling {
+        // From inside Fast's leaves is seen what they otherwise shut off.
+        if !self.frustum_culling || self.in_leaves && !self.atmosphere.fancy {
             return false;
         }
         let origin = self.camera_position;
@@ -486,6 +547,7 @@ impl Renderer {
             linear_fog: fog,
             sky_drawn: self.sky_drawn(),
             anaglyph: self.anaglyph,
+            in_leaves: self.in_leaves,
         }
     }
 
@@ -507,6 +569,7 @@ impl Renderer {
         let settings = self.visibility_options();
         let eye = self.camera_position;
         let far = f64::from(self.render_distance) + 1.;
+        let from = self.seen_from;
         #[cfg(not(target_arch = "wasm32"))]
         let near = self.near();
         // Depth is filled near to far in two-column bands. Within a band, sections on the same
@@ -546,17 +609,38 @@ impl Renderer {
                     let band = (squared.sqrt() / 32.) as u32;
                     order |= u128::from(band) << 96 | u128::from(storage.page()) << 64;
                 }
+                let seen = crate::mesh::Faces::seen(
+                    from.filter(|_| bounds.is_some()),
+                    bounds.map_or(eye, |bounds| bounds.min.as_dvec3()),
+                    bounds.map_or(eye, |bounds| bounds.max.as_dvec3()),
+                    settings.in_leaves,
+                );
+                let ways = match place {
+                    Some((leaf, _)) => &self.ways[leaf as usize],
+                    None => &self.chunks[&key].ways,
+                };
+                let mut count = 0;
+                let mut coats = gpu.faces.coats(seen);
+                while coats != 0 {
+                    let coat = coats.trailing_zeros() as usize;
+                    coats &= coats - 1;
+                    gpu.faces.runs(ways, coat, seen, self.draw_gap, |run| {
+                        count += run.end - run.start;
+                        draws += 1;
+                    });
+                }
+                if count == 0 {
+                    return;
+                }
                 visible.push(VisibleChunk {
                     order,
                     key,
                     leaf: place.map(|(leaf, _)| leaf),
                     storage,
-                    cutout_start: gpu.cutout_start,
-                    count: gpu.count,
+                    seen,
+                    count,
                 });
-                indices += gpu.count as usize;
-                draws +=
-                    usize::from(gpu.cutout_start > 0) + usize::from(gpu.cutout_start < gpu.count);
+                indices += count as usize;
             }
         };
         let stats = self.octree.visit(&self.view(), |key, leaf, bounds| {
@@ -569,11 +653,33 @@ impl Renderer {
         (stats, indices, draws)
     }
 
+    /// The faces of a section in view.
+    pub(super) fn faces(
+        &self,
+        section: &VisibleChunk,
+    ) -> (&crate::mesh::Faces, &crate::mesh::Ways) {
+        match section.leaf.map(|leaf| leaf as usize) {
+            Some(leaf) => (&self.drawn[leaf].faces, &self.ways[leaf]),
+            None => {
+                let chunk = &self.chunks[&section.key];
+                (&chunk.faces, &chunk.ways)
+            }
+        }
+    }
+
     /// Hands the card the draws of the sections in view, and those it is to look for behind the
     /// rest.
     pub(super) fn prepare_draws(&mut self, visible: &[VisibleChunk], matrix: glam::Mat4) {
+        let (drawn, ways, chunks) = (&self.drawn, &self.ways, &self.chunks);
+        let faces = |section: &VisibleChunk| match section.leaf.map(|leaf| leaf as usize) {
+            Some(leaf) => (&drawn[leaf].faces, &ways[leaf]),
+            None => {
+                let chunk = &chunks[&section.key];
+                (&chunk.faces, &chunk.ways)
+            }
+        };
         let sections = visible.iter();
-        let sections = sections.map(|gpu| (gpu.storage, gpu.cutout_start, gpu.count));
+        let sections = sections.map(|gpu| (gpu.storage, faces(gpu), gpu.seen));
         #[cfg(not(target_arch = "wasm32"))]
         let near = match &self.hidden {
             Some(hidden) if !self.anaglyph => {
@@ -590,7 +696,7 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         let near = visible.len();
         self.batches
-            .prepare(&self.device, &self.queue, sections, near);
+            .prepare(&self.device, &self.queue, sections, near, self.draw_gap);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(hidden) = &mut self.hidden {
             let octree = &self.octree;

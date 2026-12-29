@@ -132,6 +132,8 @@ pub(super) struct Rect {
     key: FaceKey,
     /// Corner light; all equal unless the rectangle is a single face.
     corners: [[u8; 4]; 4],
+    /// Whole leaves are against all of it, and cover it.
+    covered: bool,
     #[cfg(debug_assertions)]
     id: u8,
 }
@@ -373,12 +375,31 @@ impl Slice {
                     plane[b] &= !(1 << c);
                 }
                 let local = cell(direction, s, b, c);
+                let covered = climate.2
+                    && (b..b + height).all(|b| {
+                        (c..c + width).all(|c| {
+                            let pos = origin + cell(direction, s, b, c);
+                            let next = pos + face.normal;
+                            // Most are in this chunk: a look at the others takes a search.
+                            let local = next - origin;
+                            let id = if local.x & !15 == 0 && local.z & !15 == 0 && next.y & !127 == 0
+                            {
+                                chunk.block[(local.x as usize * 16 + local.z as usize)
+                                    * CHUNK_HEIGHT
+                                    + next.y as usize]
+                            } else {
+                                terrain.block(next)
+                            };
+                            id == block::LEAVES
+                        })
+                    });
                 rects.push(Rect {
                     pos: origin + local,
                     direction: direction as u8,
                     size: extent(direction, height, width),
                     key,
                     corners: self.corners[b * 16 + c],
+                    covered,
                     #[cfg(debug_assertions)]
                     id: chunk.block[(local.x as usize * 16 + local.z as usize) * CHUNK_HEIGHT
                         + (origin.y + local.y) as usize],
@@ -431,6 +452,7 @@ impl Lattice {
 /// block step on a section or chunk face, whose neighbours are meshed apart.
 pub(super) fn emit_rects(
     mesh: &mut Mesh,
+    covered: &mut Mesh,
     terrain: &Terrain,
     (cx, cz): crate::terrain::ChunkPos,
     rects: &[Rect],
@@ -494,6 +516,7 @@ pub(super) fn emit_rects(
             }
         }
         debug_assert!(rect.key.uniform || !split.contains(&true));
+        let mesh = if rect.covered { &mut *covered } else { &mut *mesh };
         emit_polygon(mesh, terrain, rect, face, &outline, split);
     }
 }

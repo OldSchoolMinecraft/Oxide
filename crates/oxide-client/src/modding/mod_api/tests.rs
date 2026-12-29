@@ -692,7 +692,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true true false", "nil 0 11 0.11"]);
+    assert_eq!(log_of(&state), ["true true true false", "nil 0 13 0.13"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -1250,6 +1250,7 @@ fn entities_and_the_client_are_read_from_the_view() {
                 name: "Alex".into(),
                 position: [1.5, 64., -2.5],
                 yaw: 90.,
+                pose: None,
             },
             EntityView {
                 id: 9,
@@ -1258,6 +1259,7 @@ fn entities_and_the_client_are_read_from_the_view() {
                 name: String::new(),
                 position: [0., 70., 0.],
                 yaw: -45.,
+                pose: None,
             },
         ];
     }
@@ -1946,6 +1948,7 @@ fn a_looping_sound_is_started_set_and_stopped() {
 }
 
 mod content;
+mod costs;
 mod coverage;
 mod drawing;
 mod fog;

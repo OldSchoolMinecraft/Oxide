@@ -41,17 +41,18 @@ fn section_of(fill: impl Fn(usize, usize, usize) -> u8) -> crate::chunk::Chunk {
 fn section_graph_joins_through_clear_blocks() {
     use crate::block;
     assert_eq!(
-        Visibility::of_section(&section_of(|_, _, _| 0), 0),
+        Visibility::of_section(&section_of(|_, _, _| 0), 0, false),
         Visibility::OPEN
     );
     assert_eq!(
-        Visibility::of_section(&section_of(|_, _, _| block::STONE), 0),
+        Visibility::of_section(&section_of(|_, _, _| block::STONE), 0, false),
         Visibility::CLOSED
     );
     // A stone wall at x = 8 splits the -X side from the +X side.
     let wall = Visibility::of_section(
         &section_of(|x, _, _| if x == 8 { block::STONE } else { 0 }),
         0,
+        false,
     );
     assert!(!wall.connects(0, 1));
     assert!(wall.connects(0, 2) && wall.connects(1, 3) && wall.connects(4, 5));
@@ -59,6 +60,7 @@ fn section_graph_joins_through_clear_blocks() {
     let tunnel = Visibility::of_section(
         &section_of(|x, y, _| if (x, y) == (7, 7) { 0 } else { block::STONE }),
         0,
+        false,
     );
     assert!(tunnel.connects(4, 5));
     assert!(!tunnel.connects(4, 3) && !tunnel.connects(0, 1));
@@ -66,8 +68,16 @@ fn section_graph_joins_through_clear_blocks() {
     let leaves = Visibility::of_section(
         &section_of(|x, _, _| if x == 8 { block::LEAVES } else { 0 }),
         0,
+        false,
     );
     assert!(leaves.connects(0, 1));
+    // Fast's do, where they have no hole.
+    let whole = Visibility::of_section(
+        &section_of(|x, _, _| if x == 8 { block::LEAVES } else { 0 }),
+        0,
+        true,
+    );
+    assert!(!whole.connects(0, 1));
 }
 #[test]
 fn walk_stops_at_closed_sections() {

@@ -13,6 +13,7 @@ struct Lit<'a> {
     terrain: &'a wgpu::RenderPipeline,
     chunk: &'a wgpu::RenderPipeline,
     chunk_opaque: &'a wgpu::RenderPipeline,
+    chunk_holed: &'a wgpu::RenderPipeline,
     entity: &'a wgpu::RenderPipeline,
     particles: &'a wgpu::RenderPipeline,
     water: &'a wgpu::RenderPipeline,
@@ -27,14 +28,26 @@ struct Lit<'a> {
     sky_glow: Option<&'a glow::SkyGlow>,
 }
 
+/// The place a view is seen from, as `matrix` has it: the one it puts at the middle of the
+/// picture and at no distance, where all its lines of sight meet.
+fn seen_from(matrix: glam::Mat4) -> Option<glam::DVec3> {
+    let rows = matrix.as_dmat4().transpose();
+    let [x, y, w] = [rows.x_axis, rows.y_axis, rows.w_axis];
+    let turn =
+        glam::DMat3::from_cols(x.truncate(), y.truncate(), w.truncate()).transpose();
+    let from = turn.inverse() * -glam::DVec3::new(x.w, y.w, w.w);
+    (turn.determinant().abs() > 1e-9 && from.is_finite()).then_some(from)
+}
+
 impl Renderer {
     pub(super) fn update_camera(&mut self, camera: &Camera) {
         self.stats.scaled_scene_size = self.active_scaled_scene().map(|scene| scene.size);
         let atmosphere_started = web_time::Instant::now();
         let ticks = self.atmosphere.started.elapsed().as_secs_f64() * 20.;
+        let view = self.land_reach();
         self.stats.cloud_mesh_upload_bytes =
             self.atmosphere
-                .update(&self.device, &self.queue, camera, self.size, ticks);
+                .update(&self.device, &self.queue, camera, self.size, ticks, view);
         self.stats.atmosphere_ms = atmosphere_started.elapsed().as_secs_f64() * 1000.;
         let position = camera.precise_position();
         let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
@@ -51,6 +64,7 @@ impl Renderer {
         {
             self.camera_position = position;
             self.frustum = Some(frustum);
+            self.seen_from = seen_from(relative).map(|from| position + from);
             let mut visible = std::mem::take(&mut self.visible_chunks);
             let (culling, indices, draws) = self.collect_visible_chunks(&mut visible);
             if self.batched {
@@ -91,10 +105,7 @@ impl Renderer {
         // A mod may move the land's fog (NoFog: from the eye to a thousand far planes);
         // the sky's stays, as it does in NoFog's setupFog.
         // The land beyond the chunks takes the fog out with it; the sky's stays.
-        #[cfg(not(target_arch = "wasm32"))]
-        let land = self.lod_reach().unwrap_or(self.render_distance);
-        #[cfg(target_arch = "wasm32")]
-        let land = self.render_distance;
+        let land = self.land_reach();
         let reach = self.render_distance * self.weather_fog;
         let (near, far) = self.mod_fog.unwrap_or((0.25, 1.));
         let fog_end = land * self.weather_fog * far;
@@ -155,6 +166,14 @@ impl Renderer {
         {
             stereo.targets = None;
         }
+    }
+    /// How far the land is seen, in blocks: the chunks, or the land beyond them.
+    fn land_reach(&self) -> f32 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(reach) = self.lod_reach() {
+            return reach;
+        }
+        self.render_distance
     }
     pub(super) fn view(&self) -> View<'_> {
         View {
@@ -285,40 +304,50 @@ impl Renderer {
         // Buffers stay bound across both pipelines; a page's buffers are
         // bound again only when the next section lies in another page.
         let mut bound = None;
+        // Each kind of face by what draws it, those with no alpha test first.
+        let coats = [
+            lit.chunk_opaque,
+            lit.chunk_holed,
+            lit.chunk,
+            lit.chunk_opaque,
+        ];
         if batched {
-            let draw = |pass: &mut wgpu::RenderPass<'_>, bound: &mut _, faces| {
-                (self.chunk_pages).draw_batches(pass, bound, &self.batches, faces);
+            let draw = |pass: &mut wgpu::RenderPass<'_>, bound: &mut _, far: bool| {
+                for (coat, pipeline) in coats.into_iter().enumerate() {
+                    #[cfg(test)]
+                    let counting = (self.counting.as_ref()).filter(|_| hidden.is_none() && !far);
+                    #[cfg(test)]
+                    if let Some(set) = counting {
+                        pass.begin_pipeline_statistics_query(set, coat as u32);
+                    }
+                    pass.set_pipeline(pipeline);
+                    (self.chunk_pages).draw_batches(pass, bound, &self.batches, far, coat);
+                    #[cfg(test)]
+                    if counting.is_some() {
+                        pass.end_pipeline_statistics_query();
+                    }
+                }
             };
-            pass.set_pipeline(lit.chunk_opaque);
-            draw(&mut pass, &mut bound, chunk_pages::Faces::Near);
+            draw(&mut pass, &mut bound, false);
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(hidden) = hidden {
                 drop(pass);
                 hidden.encode(&self.device, &self.queue, encoder, depth);
                 pass = self.begin_world(encoder, view, bindings, depth, (false, !waits));
-                pass.set_pipeline(lit.chunk_opaque);
                 bound = None;
             }
-            draw(&mut pass, &mut bound, chunk_pages::Faces::Far);
-            pass.set_pipeline(lit.chunk);
-            draw(&mut pass, &mut bound, chunk_pages::Faces::Tested);
-        }
-        for (pipeline, alpha_tested) in [(lit.chunk_opaque, false), (lit.chunk, true)] {
-            if batched {
-                break;
-            }
-            pass.set_pipeline(pipeline);
-            for gpu in visible.iter() {
-                let range = if alpha_tested {
-                    gpu.cutout_start..gpu.count
-                } else {
-                    0..gpu.cutout_start
-                };
-                if range.is_empty() {
-                    continue;
+            draw(&mut pass, &mut bound, true);
+        } else {
+            for (coat, pipeline) in coats.into_iter().enumerate() {
+                pass.set_pipeline(pipeline);
+                for gpu in visible.iter() {
+                    let (faces, ways) = self.faces(gpu);
+                    if faces.coats(gpu.seen) & 1 << coat != 0 {
+                        faces.runs(ways, coat, gpu.seen, self.draw_gap, |run| {
+                            (self.chunk_pages).draw(&mut pass, &mut bound, &gpu.storage, run);
+                        });
+                    }
                 }
-                self.chunk_pages
-                    .draw(&mut pass, &mut bound, &gpu.storage, range);
             }
         }
         // The land beyond the chunks, where there is none of them.
@@ -384,7 +413,7 @@ impl Renderer {
         }
         self.draw_entities(&mut pass, &lit);
         #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Solid);
+        self.draw_mod_world(&mut pass, crate::modding::mod_world::Pass::Solid);
         if self.shadows.count > 0 {
             pass.set_pipeline(&self.shadow_pipeline);
             draw_dynamic(&mut pass, &self.shadows);
@@ -453,7 +482,7 @@ impl Renderer {
         // What mods draw seen-through writes no depth, so it comes after the clouds, which do:
         // drawn before, a cloud behind it painted over it, and a cloud before it still hides it.
         #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Clear);
+        self.draw_mod_world(&mut pass, crate::modding::mod_world::Pass::Clear);
         if self.rain_mesh.count > 0 {
             // Rain and snow test depth without writing it, so they follow the clouds: drawn
             // first, the nearer sheets were painted over by the clouds behind them.
@@ -461,7 +490,7 @@ impl Renderer {
             draw_dynamic(&mut pass, &self.rain_mesh);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        (self.mod_draw).draw_world(&mut pass, crate::modding::mod_world::Pass::Through);
+        self.draw_mod_world(&mut pass, crate::modding::mod_world::Pass::Through);
         drop(pass);
         self.encode_first_person_hand(encoder, view, bindings, depth, &lit);
         self.encode_view_overlays(encoder, view, bindings);
@@ -517,6 +546,7 @@ impl Renderer {
                 terrain: &own.terrain,
                 chunk: &own.chunk,
                 chunk_opaque: &own.chunk_opaque,
+                chunk_holed: &own.chunk,
                 entity: &own.entity,
                 particles: &own.particles,
                 water: &own.water,
@@ -535,6 +565,7 @@ impl Renderer {
             terrain: &self.terrain_pipeline,
             chunk: &self.chunk_pipeline,
             chunk_opaque: &self.chunk_opaque_pipeline,
+            chunk_holed: &self.chunk_holed_pipeline,
             entity: &self.entity_pipeline,
             particles: &self.particles_pipeline,
             water: &self.water_pipeline,

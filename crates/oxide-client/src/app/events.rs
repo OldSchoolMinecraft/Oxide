@@ -95,7 +95,10 @@ impl ApplicationHandler for App {
             } => {
                 if self.creative_screen_active() {
                     self.creative_press(2);
-                } else if self.captured && self.gui.screen == gui::Screen::Game {
+                } else if self.captured
+                    && self.gui.screen == gui::Screen::Game
+                    && !self.emote_wheel.open
+                {
                     self.pick_block();
                 }
             }
@@ -236,7 +239,7 @@ impl ApplicationHandler for App {
                 Err(error) => self.gui.settings_error = format!("Import failed: {error:#}"),
             }
         }
-        self.gui.servers.poll();
+        self.gui.poll_servers(self.window_size);
         let update_started = Instant::now();
         if let Some(result) = self.saving.as_ref().and_then(|r| r.try_recv().ok()) {
             self.saving = None;

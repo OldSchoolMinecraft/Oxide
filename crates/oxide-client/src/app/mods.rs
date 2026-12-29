@@ -538,6 +538,9 @@ impl App {
                     Kind::Mob(94) => ("squid", String::new()),
                     Kind::Mob(55) => ("slime", String::new()),
                     Kind::Mob(_) => ("mob", String::new()),
+                    Kind::Modded { number, .. } => {
+                        ("mod", crate::content::mob_name(*number).unwrap_or_default())
+                    }
                     Kind::Item { .. } => ("item", String::new()),
                     Kind::Painting { .. } => ("painting", String::new()),
                     Kind::Object { .. } => ("object", String::new()),
@@ -552,6 +555,25 @@ impl App {
                     name,
                     position: feet.to_array(),
                     yaw: yaw.to_degrees(),
+                    pose: matches!(entity.kind, Kind::Mob(_) | Kind::Modded { .. }).then(|| {
+                        let angles = entity.model_angles(now);
+                        let (limb_phase, limb_amount) = entity.limb_pose(now);
+                        let (hurt, death) = entity.hurt_and_death();
+                        mod_events::PoseView {
+                            body_yaw: angles.body_yaw.to_degrees(),
+                            head_turn: angles.head_turn.to_degrees(),
+                            pitch: angles.pitch.to_degrees(),
+                            limb_phase,
+                            limb_amount,
+                            hurt,
+                            death,
+                            health: entity.byte(18),
+                            flags: entity.byte(16),
+                            burning: entity.byte(0) & 1 != 0,
+                            partial: entity.partial_tick(now),
+                            shown: entity.shown,
+                        }
+                    }),
                 }
             })
             .collect()
@@ -576,6 +598,26 @@ impl App {
         {
             return;
         }
+        let (rain, thunder) = (
+            session.visual_rain_strength(),
+            session.visual_thunder_strength(),
+        );
+        // The view holds the chunks, so one that was written to since is another: with none
+        // written to, what the mods have is still so.
+        if let Some((world, filled, about)) = &mut self.mod_draw.world
+            && *about == center
+            && (world.rain, world.thunder) == (rain, thunder)
+            && (center.0 - MOD_WORLD_REACH..=center.0 + MOD_WORLD_REACH).all(|x| {
+                (center.1 - MOD_WORLD_REACH..=center.1 + MOD_WORLD_REACH).all(|z| {
+                    let held =
+                        |chunks: &crate::chunk_map::ChunkMap| chunks.get(&(x, z)).map(Arc::as_ptr);
+                    held(&world.chunks) == held(&session.terrain.chunks)
+                })
+            })
+        {
+            *filled = Instant::now();
+            return;
+        }
         let mut chunks = crate::chunk_map::ChunkMap::new();
         for x in center.0 - MOD_WORLD_REACH..=center.0 + MOD_WORLD_REACH {
             for z in center.1 - MOD_WORLD_REACH..=center.1 + MOD_WORLD_REACH {
@@ -586,8 +628,8 @@ impl App {
         }
         let world = mod_events::WorldView {
             chunks,
-            rain: session.visual_rain_strength(),
-            thunder: session.visual_thunder_strength(),
+            rain,
+            thunder,
         };
         self.mod_draw.world = Some((Arc::new(world), Instant::now(), center));
     }
@@ -645,6 +687,9 @@ impl App {
             if let Some(renderer) = &mut self.renderer {
                 renderer.reload_assets(&self.atlas);
             }
+            // The minimap colours a block by its tile: the mods' are only now painted.
+            self.minimap_palette = minimap::Palette::from_atlas(&self.atlas.pixels);
+            self.minimap.invalidate();
             // Set before the remesh below, which sorts faces by these tiles.
             mesh::set_opaque_tiles(self.atlas.opaque_tiles());
         }

@@ -37,7 +37,7 @@ fn number(table: &Table, key: &str, low: f64, high: f64) -> mlua::Result<Option<
 }
 
 /// The keys `set_movement` takes; another is a mistake worth hearing of.
-const MOVEMENT: [&str; 7] = [
+const MOVEMENT: [&str; 11] = [
     "speed",
     "fly_speed",
     "jump",
@@ -45,6 +45,10 @@ const MOVEMENT: [&str; 7] = [
     "step",
     "fly",
     "fall_damage",
+    "dig",
+    "reach",
+    "drown",
+    "fireproof",
 ];
 
 fn movement(table: &Table) -> mlua::Result<MovementChange> {
@@ -70,6 +74,10 @@ fn movement(table: &Table) -> mlua::Result<MovementChange> {
         step: number(table, "step", 0., 2.)?.map(|step| step as f32),
         fly: table.get("fly")?,
         fall_damage: table.get("fall_damage")?,
+        dig: number(table, "dig", 0., 10.)?,
+        reach: number(table, "reach", 1., 32.)?,
+        drown: table.get("drown")?,
+        fireproof: table.get("fireproof")?,
     })
 }
 

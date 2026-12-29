@@ -220,13 +220,21 @@ pub fn cloud_color(time: i64, rain: f32, thunder: f32) -> [f32; 3] {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CloudTopology {
-    Fast,
+    Fast {
+        /// Blocks to each side, where the view goes past Beta's own clouds.
+        reach: Option<u16>,
+    },
     Fancy {
+        /// Texels of 12 blocks to each side, likewise.
+        reach: Option<u16>,
         texture_size: [u32; 2],
         bottom: bool,
         top: bool,
     },
 }
+
+/// Beta's longest view, Far, in blocks: up to it the clouds are Beta's to the vertex.
+const BETA_VIEW: f32 = 256.;
 
 pub struct CloudPlacement {
     pub topology: CloudTopology,
@@ -238,20 +246,26 @@ pub struct CloudPlacement {
 
 impl CloudPlacement {
     /// Camera-relative coordinates. Drift follows client ticks, independently of world time.
+    /// `view` is how far the world is seen, in blocks.
     pub fn new(
         position: Vec3,
         ticks: f64,
         fancy: bool,
         cloud_height: f32,
         texture_size: [u32; 2],
+        view: f32,
     ) -> Self {
+        // Past Beta's longest view its clouds would end before the fog hides their edge.
+        let far = view > BETA_VIEW;
         let drift = f64::from((ticks as f32) * 0.03);
         let height = cloud_height - position.y + 0.33;
         let x = f64::from(position.x) + drift;
         let z = f64::from(position.z);
         if !fancy {
             return Self {
-                topology: CloudTopology::Fast,
+                topology: CloudTopology::Fast {
+                    reach: far.then(|| view.ceil() as u16),
+                },
                 origin: [0., height, 0., 1.],
                 uv: [
                     (x.rem_euclid(2048.) / 2048.) as f32,
@@ -265,6 +279,8 @@ impl CloudPlacement {
         let pz = (z / 12. + f64::from(0.33_f32)).rem_euclid(2048.);
         Self {
             topology: CloudTopology::Fancy {
+                // One more for the part of a texel the layer is moved by.
+                reach: far.then(|| (view / 12.).ceil() as u16 + 1),
                 texture_size,
                 bottom: height > -5.,
                 top: height <= 5.,
@@ -280,12 +296,79 @@ impl CloudPlacement {
     }
 }
 
+/// Clouds for a view longer than Beta's. Their picture repeats and a wall has one texel
+/// column all along it, so each face is one quad right across the view, however far it goes.
+fn far_cloud_mesh(topology: CloudTopology) -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut plane = |y: f32, reach: u16, shade| {
+        let r = f32::from(reach);
+        let corners = [[-r, r], [r, r], [r, -r], [-r, -r]];
+        quad(&mut mesh, corners.map(|[x, z]| [x, y, z]), corners, shade);
+    };
+    let (reach, texture_size, bottom, top) = match topology {
+        CloudTopology::Fast { reach } => {
+            plane(0., reach.unwrap_or_default(), 1.);
+            return mesh;
+        }
+        CloudTopology::Fancy {
+            reach,
+            texture_size,
+            bottom,
+            top,
+        } => (reach.unwrap_or_default(), texture_size, bottom, top),
+    };
+    let eps = 1. / 1024.;
+    if bottom {
+        plane(0., reach, 0.7);
+    }
+    if top {
+        plane(4. - eps, reach, 1.);
+    }
+    let r = f32::from(reach);
+    let [step_x, step_z] = texture_size.map(|side| 256. / side.max(256) as f32);
+    // Beta's choice of walls: the near side of each texel, and both close to the camera.
+    let walls = |step: f32| {
+        (0..(2. * r / step) as u32).flat_map(move |n| {
+            let at = n as f32 * step - r;
+            let near = (at >= 0.).then_some(at);
+            let far = (at < 16.).then_some(at + step - eps);
+            [near, far]
+                .into_iter()
+                .flatten()
+                .map(move |place| (place, at + step * 0.5))
+        })
+    };
+    for (x, u) in walls(step_x) {
+        quad(
+            &mut mesh,
+            [[x, 0., r], [x, 4., r], [x, 4., -r], [x, 0., -r]],
+            [[u, r], [u, r], [u, -r], [u, -r]],
+            0.9,
+        );
+    }
+    for (z, v) in walls(step_z) {
+        quad(
+            &mut mesh,
+            [[-r, 4., z], [r, 4., z], [r, 0., z], [-r, 0., z]],
+            [[-r, v], [r, v], [r, v], [-r, v]],
+            0.8,
+        );
+    }
+    mesh
+}
+
 pub fn cloud_mesh(topology: CloudTopology) -> Mesh {
+    if let CloudTopology::Fast { reach: Some(_) } | CloudTopology::Fancy { reach: Some(_), .. } =
+        topology
+    {
+        return far_cloud_mesh(topology);
+    }
     let mut mesh = Mesh::default();
     let CloudTopology::Fancy {
         texture_size,
         bottom,
         top,
+        ..
     } = topology
     else {
         for x in (-256..256).step_by(32) {
@@ -391,8 +474,15 @@ pub fn cloud_mesh(topology: CloudTopology) -> Mesh {
 }
 
 #[cfg(test)]
-pub fn clouds(position: Vec3, ticks: f64, fancy: bool, height: f32, size: [u32; 2]) -> Mesh {
-    let placement = CloudPlacement::new(position, ticks, fancy, height, size);
+pub fn clouds(
+    position: Vec3,
+    ticks: f64,
+    fancy: bool,
+    height: f32,
+    size: [u32; 2],
+    view: f32,
+) -> Mesh {
+    let placement = CloudPlacement::new(position, ticks, fancy, height, size, view);
     let [x, y, z, scale] = placement.origin;
     let [u, v, divisor, _] = placement.uv;
     let mut mesh = cloud_mesh(placement.topology);

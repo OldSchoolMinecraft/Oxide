@@ -771,6 +771,16 @@ impl LocalWorld {
         };
         mob.attack_mob(Some(by), damage, self);
         let alive = mob.alive();
+        if let Some(l) = mob.living()
+            && self.mod_events.len() < 4096
+        {
+            self.tell_mods(crate::content::WorldEvent::PlayerAttack {
+                id,
+                name: l.species.saved_name(),
+                item: held,
+                health: l.health,
+            });
+        }
         if let Some(stack) = held {
             match stack.id {
                 // ItemSaddle.hitEntity saddles a pig too.
@@ -860,6 +870,20 @@ impl LocalWorld {
         let (rider, me) = (mob.rider, self.me());
         let l = mob.living_mut();
         let used = match (l.species, held.map(|s| s.id)) {
+            // A mod's creature: its mod is told, and does what its interact does.
+            (Species::Mod(_), _) => {
+                if let Some(kind) = l.species.modded()
+                    && self.mod_events.len() < 4096
+                {
+                    self.tell_mods(crate::content::WorldEvent::EntityUsed {
+                        id,
+                        owner: kind.owner.clone(),
+                        name: kind.name.clone(),
+                        item: held,
+                    });
+                }
+                true
+            }
             // EntityCow.interact.
             (Species::Cow, Some(325)) => {
                 inventory.slots[index] = Some(ItemStack {
@@ -949,6 +973,31 @@ impl LocalWorld {
         }
         self.vehicle = Some(id);
         mob.rider = Some(self.me());
+    }
+
+    /// Puts the player on a creature, or takes them off what they ride (`None`, or the same
+    /// again), as a mod asks. A creature another player is on is not to be had.
+    pub(super) fn mount_for_mod(&mut self, id: Option<i32>) -> bool {
+        let Some(mount) = id.or(self.vehicle) else {
+            return false;
+        };
+        let taken = |p: Someone| p.id != self.acting && p.vehicle == Some(mount);
+        if self.players().any(taken) {
+            return false;
+        }
+        let off = self.vehicle == Some(mount);
+        let Some(mut mob) = self.entities.remove(&mount) else {
+            if off {
+                self.vehicle = None;
+            }
+            return off;
+        };
+        let can = off || mob.living().is_some();
+        if can {
+            self.mount(mount, &mut mob);
+        }
+        self.entities.insert(mount, mob);
+        can
     }
 
     /// Block.blockActivated for the blocks that do something.

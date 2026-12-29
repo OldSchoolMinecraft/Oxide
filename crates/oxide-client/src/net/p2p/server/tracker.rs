@@ -63,6 +63,8 @@ struct Now {
     equipment: Option<[Option<ItemStack>; 5]>,
     /// What an item lying about is, and how many.
     stack: Option<ItemStack>,
+    /// A mod's creature: its size, and the numbers it is drawn by.
+    modded: Option<((u32, u32), [f32; 8])>,
 }
 
 /// What has been told of one entity.
@@ -80,6 +82,7 @@ struct Track {
     sleeping: Option<IVec3>,
     equipment: Option<[Option<ItemStack>; 5]>,
     stack: Option<ItemStack>,
+    modded: Option<((u32, u32), [f32; 8])>,
     /// Ticks since a player died; past 20 they have left the world.
     dead: u32,
 }
@@ -121,6 +124,7 @@ fn player_now(player: &crate::local_world::Someone<'_>, hurt: bool) -> Now {
             seen(data.slots[5]),
         ]),
         stack: None,
+        modded: None,
     }
 }
 
@@ -138,7 +142,7 @@ fn entity_now(entity: &crate::world_entities::Entity) -> Now {
             Species::Creeper => {
                 metadata.insert(17, u8::from(living.powered));
             }
-            Species::Wolf => {
+            Species::Wolf | Species::Mod(_) => {
                 metadata.insert(18, living.health.clamp(0, 255) as u8);
             }
             _ => {}
@@ -167,6 +171,13 @@ fn entity_now(entity: &crate::world_entities::Entity) -> Now {
             Kind::Item { stack, .. } => Some(*stack),
             _ => None,
         },
+        modded: entity
+            .living()
+            .filter(|living| matches!(living.species, crate::world_mobs::Species::Mod(_)))
+            .map(|living| {
+                let (width, height) = living.scale.unwrap_or(living.species.size());
+                ((width.to_bits(), height.to_bits()), living.shown)
+            }),
     }
 }
 
@@ -288,10 +299,13 @@ impl Tracker {
             sleeping: now.sleeping,
             equipment: now.equipment,
             stack: now.stack,
+            modded: now.modded,
             dead: 0,
         });
-        // A pile grew or shrank, which only its spawning tells of.
-        let anew = std::mem::replace(&mut track.stack, now.stack) != now.stack;
+        // A pile grew or shrank, or a mod's creature did, which only its spawning tells of.
+        let size = |modded: Option<((u32, u32), _)>| modded.map(|(size, _)| size);
+        let grew = size(track.modded) != size(now.modded);
+        let anew = std::mem::replace(&mut track.stack, now.stack) != now.stack || grew;
         let before = track.age / rule.every;
         track.age = track.age.wrapping_add(ticks);
         track.since_teleport += ticks;
@@ -326,6 +340,12 @@ impl Tracker {
                     track.look = look;
                 }
             }
+            if track.modded != now.modded
+                && let Some((_, shown)) = &now.modded
+            {
+                said.push(says::shown(id, shown));
+            }
+            track.modded = now.modded;
             let change = now.motion.distance_squared(track.motion);
             if rule.motion && (change > 0.0004 || change > 0. && now.motion == DVec3::ZERO) {
                 track.motion = now.motion;
@@ -417,6 +437,9 @@ impl Tracker {
             }
             if !matches!(kind, entities::Kind::Mob(_)) && now.metadata.values().any(|v| *v != 0) {
                 send(viewer.id, says::metadata(id, &now.metadata));
+            }
+            if let Some((_, shown)) = &now.modded {
+                send(viewer.id, says::shown(id, shown));
             }
             for (slot, stack) in now.equipment.iter().flatten().enumerate() {
                 send(viewer.id, says::equipment(id, slot as u8, *stack));

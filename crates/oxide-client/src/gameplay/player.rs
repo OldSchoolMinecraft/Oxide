@@ -82,6 +82,14 @@ pub struct Movement {
     pub fly: Option<bool>,
     /// Falls hurt, in singleplayer. A server counts falls for itself.
     pub fall_damage: bool,
+    /// How many times as fast blocks are dug, in singleplayer.
+    pub dig: f64,
+    /// How far the player reaches, blocks and creatures alike, in place of the game's.
+    pub reach: Option<f64>,
+    /// Being under water takes the player's breath, in singleplayer.
+    pub drown: bool,
+    /// Fire and lava do not hurt, in singleplayer.
+    pub fireproof: bool,
 }
 
 impl Default for Movement {
@@ -94,6 +102,10 @@ impl Default for Movement {
             step: None,
             fly: None,
             fall_damage: true,
+            dig: 1.,
+            reach: None,
+            drown: true,
+            fireproof: false,
         }
     }
 }

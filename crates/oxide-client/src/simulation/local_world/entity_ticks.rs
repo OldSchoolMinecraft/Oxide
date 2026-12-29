@@ -44,7 +44,14 @@ impl LocalWorld {
 
     /// World.updateEntities: every entity in the order it joined, those joining meanwhile
     /// included, each with the chunks 32 blocks around it loaded; the player in its place.
+    #[cfg(test)]
     pub(super) fn update_entities(&mut self) {
+        let from = self.begin_entities();
+        self.update_some_entities(from, None);
+    }
+
+    /// What comes before any entity's update, and where those begin.
+    pub(super) fn begin_entities(&mut self) -> EntityCursor {
         self.update_bolts();
         self.loaded_areas.clear();
         self.boat_ids = Some(
@@ -54,10 +61,32 @@ impl LocalWorld {
                 .map(|(&id, _)| id)
                 .collect(),
         );
-        let mut cursor = i32::MIN;
-        // The players in the order they joined, each by its ID as well.
-        let mut updated = (i32::MIN, i32::MIN);
-        loop {
+        EntityCursor {
+            next: i32::MIN,
+            updated: (i32::MIN, i32::MIN),
+        }
+    }
+
+    /// Updates the entities from `from` on in their order until it is `until`, and tells where
+    /// to go on, if any are left.
+    pub(super) fn update_some_entities(
+        &mut self,
+        from: EntityCursor,
+        until: Option<Instant>,
+    ) -> Option<EntityCursor> {
+        /// The clock is looked at after this many.
+        const LOOK: usize = 8;
+        let EntityCursor {
+            next: mut cursor,
+            mut updated,
+        } = from;
+        for count in 1.. {
+            if count % LOOK == 0 && until.is_some_and(|until| Instant::now() >= until) {
+                return Some(EntityCursor {
+                    next: cursor,
+                    updated,
+                });
+            }
             let next = self.entities.range(cursor..).next().map(|(&id, _)| id);
             let player = self
                 .players()
@@ -85,6 +114,7 @@ impl LocalWorld {
             }
         }
         self.boat_ids = None;
+        None
     }
 
     /// World.updateEntities: a rider waits for its mount's update, unless the mount is dead
@@ -470,7 +500,15 @@ impl LocalWorld {
         let walked = mob.tick_mob(id, self);
         self.ticking = None;
         let (bounds, position, riding) = (mob.bounds(), mob.position, mob.riding);
+        let bodiless = mob
+            .living()
+            .and_then(|l| l.species.modded())
+            .is_some_and(|kind| !kind.body);
         self.entities.insert(id, mob);
+        // A mod's creature without a body pushes nothing and is pushed by nothing.
+        if bodiless {
+            return;
+        }
         if let Some((id, p)) = walked.0 {
             match id {
                 // BlockFarmland.onEntityWalking: trampled one time in four.

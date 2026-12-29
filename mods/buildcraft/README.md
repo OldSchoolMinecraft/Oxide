@@ -9,7 +9,7 @@ Minecraft 1.6.4** (by SpaceToad and the BuildCraft team). The rules and the numb
 original's, read from its classes; its code is not here. Its textures are, under `assets/`,
 under the Minecraft Mod Public License (`BUILDCRAFT_LICENSE.txt`).
 
-Needs Oxide with mod API 0.11.
+Needs Oxide with mod API 0.13.
 
 ## Install
 

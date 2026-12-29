@@ -102,56 +102,75 @@ pub fn wrapped_on(line: &Line<'_>, next: &Line<'_>) -> bool {
     full && !line.plain.is_empty() && next.at.saturating_duration_since(line.at) <= WRAP_WINDOW
 }
 
-/// Whether the word `line` ends with is carried on into `next`: wrapped on, with no space
-/// either side of the break.
-fn carried_on(line: &Line<'_>, next: &Line<'_>) -> bool {
-    wrapped_on(line, next)
-        && !line.plain.ends_with(char::is_whitespace)
-        && !next.plain.starts_with(char::is_whitespace)
+/// The colour code a line leaves on: its last, or white's.
+fn last_color(line: &str) -> char {
+    let mut color = 'f';
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            color = chars.next().unwrap_or(color);
+        }
+    }
+    color
 }
 
-/// The links of each of `lines`, oldest first, as `links` finds them in one line. A Bukkit
-/// server sends a long message as several chat lines and breaks it wherever a line is
-/// full, in the middle of an address as anywhere else: such an address is put together
-/// again here, and each of its pieces links to the whole of it.
-pub fn wrapped_links(lines: &[Line<'_>]) -> Vec<Vec<(Range<usize>, String)>> {
-    let mut out: Vec<_> = lines.iter().map(|line| links(line.plain)).collect();
-    let mut first = 0;
-    while first + 1 < lines.len() {
-        // The word this line ends with, and the lines it runs on through.
-        let start = lines[first].plain;
-        let tail = start.rsplit(char::is_whitespace).next().unwrap_or("");
-        let mut word = tail.to_owned();
-        let mut pieces = vec![(first, start.len() - tail.len()..start.len())];
-        let mut last = first;
-        while last + 1 < lines.len() && carried_on(&lines[last], &lines[last + 1]) {
-            last += 1;
-            let line = lines[last].plain;
-            let head = line.split(char::is_whitespace).next().unwrap_or("");
-            word.push_str(head);
-            pieces.push((last, 0..head.len()));
-            // The word ended inside this line: it goes no further.
-            if head.len() < line.len() {
-                break;
+/// Whether `next` is drawn as the rest of `line`, both as the server sent them (`wrapped_on`
+/// has found them to fit). TextWrapper starts a line it carries on with the colour the one
+/// before left on, unless that is white, so a line that starts otherwise is a message of its
+/// own. So is what follows a ruler, a row of dashes made to fill the line.
+fn drawn_on(line: &str, plain: &str, next: &str) -> bool {
+    let color = last_color(line);
+    let colored = if matches!(color, 'f' | 'F') {
+        // A line full of characters rather than width can break before a colour code.
+        !next.starts_with('§') || line.chars().count() + 2 > WRAP_CHARS
+    } else {
+        next.strip_prefix('§')
+            .is_some_and(|rest| rest.starts_with(color))
+    };
+    let mut end = plain.trim_end().chars().rev();
+    let ruler = end.next().is_some_and(|c| {
+        !c.is_alphanumeric() && end.by_ref().take(3).filter(|&e| e == c).count() == 3
+    });
+    colored && !ruler
+}
+
+/// The messages `lines` are, oldest first, each with when its last line came. A Bukkit server
+/// cuts a long message into lines for a chat of Beta's width, in the middle of a word or an
+/// address as anywhere else; they are put together again here for this chat's own width. The
+/// Oxide mark a line may start with (`chat_sender::MARK`) was never the server's: it takes no
+/// room in the line, and only a message's first line has one.
+pub fn joined<'a>(
+    lines: impl IntoIterator<Item = &'a (String, Instant)>,
+) -> Vec<(String, Instant)> {
+    use crate::chat_sender::MARK;
+    let mut out: Vec<(String, Instant)> = Vec::new();
+    let mut before: Option<(&str, String, Instant)> = None;
+    for (line, at) in lines {
+        let sent = line.strip_prefix(MARK).unwrap_or(line);
+        let visible = plain(sent);
+        let carries_on = sent.len() == line.len()
+            && before.as_ref().is_some_and(|(last, last_plain, last_at)| {
+                wrapped_on(
+                    &Line {
+                        plain: last_plain,
+                        chars: last.chars().count(),
+                        at: *last_at,
+                    },
+                    &Line {
+                        plain: &visible,
+                        chars: sent.chars().count(),
+                        at: *at,
+                    },
+                ) && drawn_on(last, last_plain, sent)
+            });
+        match out.last_mut() {
+            Some((message, time)) if carries_on => {
+                message.push_str(line);
+                *time = *at;
             }
+            _ => out.push((line.clone(), *at)),
         }
-        // One word, so one link at most.
-        if pieces.len() > 1
-            && let Some((range, url)) = links(&word).pop()
-        {
-            let mut at = 0;
-            for (line, piece) in pieces {
-                // What the piece seemed to link to by itself was the address cut short.
-                out[line].retain(|(link, _)| link.end <= piece.start || link.start >= piece.end);
-                let lo = range.start.max(at);
-                let hi = range.end.min(at + piece.len());
-                if lo < hi {
-                    out[line].push((piece.start + lo - at..piece.start + hi - at, url.clone()));
-                }
-                at += piece.len();
-            }
-        }
-        first = last.max(first + 1);
+        before = Some((sent, visible, *at));
     }
     out
 }

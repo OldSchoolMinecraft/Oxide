@@ -416,25 +416,39 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         })?,
     )?;
     let modelling = context.clone();
-    let models: Rc<RefCell<BTreeMap<String, Rc<StillModel>>>> = Rc::default();
+    type Loaded = (Rc<StillModel>, Rc<crate::emote::model::Model>);
+    let models: Rc<RefCell<BTreeMap<String, Loaded>>> = Rc::default();
     assets.raw_set(
         "model",
         lua.create_function(move |_, (path, texture): (String, Option<String>)| {
             let clean = |path: &str| path.trim_start_matches("assets/").replace('\\', "/");
             let (name, texture) = (clean(&path), texture.as_deref().map(clean));
             let key = format!("{name}|{}", texture.as_deref().unwrap_or_default());
-            if let Some(model) = models.borrow().get(&key) {
+            if let Some((model, bones)) = models.borrow().get(&key) {
                 return Ok(ModelHandle {
                     model: model.clone(),
+                    bones: bones.clone(),
                 });
             }
-            let model =
-                super::models::load(&modelling, &name, texture.as_deref()).map_err(|error| {
+            let (model, bones) = super::models::load(&modelling, &name, texture.as_deref())
+                .map_err(|error| {
                     mlua::Error::runtime(format!("the model assets/{name}: {error:#}"))
                 })?;
-            let model = Rc::new(model);
-            models.borrow_mut().insert(key, model.clone());
-            Ok(ModelHandle { model })
+            let (model, bones) = (Rc::new(model), Rc::new(bones));
+            models
+                .borrow_mut()
+                .insert(key, (model.clone(), bones.clone()));
+            Ok(ModelHandle { model, bones })
+        })?,
+    )?;
+    assets.raw_set(
+        "parts",
+        lua.create_function(move |_, spec: Table| {
+            let (model, bones) = super::models::parts(&spec)?;
+            Ok(ModelHandle {
+                model: Rc::new(model),
+                bones: Rc::new(bones),
+            })
         })?,
     )?;
     let reading = context.clone();

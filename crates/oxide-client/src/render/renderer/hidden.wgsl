@@ -12,11 +12,14 @@ struct Info {
     sections: u32,
 }
 struct Section {
-    // Its box from the eye, and where its draws are among `draws`, or `NONE`.
+    // Its box from the eye, and where its draws are among `draws`: the first of each kind,
+    // and how many above `PLACE_BITS`, or `NONE`.
     low: vec3<f32>,
-    opaque: u32,
     high: vec3<f32>,
-    tested: u32,
+    opaque: u32,
+    holed: u32,
+    other: u32,
+    covered: u32,
 }
 @group(0) @binding(0) var<uniform> info: Info;
 @group(0) @binding(1) var<storage, read> sections: array<Section>;
@@ -29,6 +32,7 @@ struct Section {
 
 const TILE = 8u;
 const NONE = 0xFFFFFFFFu;
+const PLACE_BITS = 28u;
 
 @compute @workgroup_size(8, 8)
 fn shrink(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -81,12 +85,22 @@ fn shows(section: Section) -> bool {
     return false;
 }
 
+fn leave(place: u32, instances: u32) {
+    if place == NONE {return;}
+    let first = place & ((1u << PLACE_BITS) - 1u);
+    for (var at = first; at < first + (place >> PLACE_BITS); at++) {
+        draws[at * 5u + 1u] = instances;
+    }
+}
+
 @compute @workgroup_size(64)
 fn test(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= info.sections {return;}
     let section = sections[id.x];
     // How many instances of it are drawn: the second of a draw's five arguments.
     let instances = u32(shows(section));
-    if section.opaque != NONE {draws[section.opaque * 5u + 1u] = instances;}
-    if section.tested != NONE {draws[section.tested * 5u + 1u] = instances;}
+    leave(section.opaque, instances);
+    leave(section.holed, instances);
+    leave(section.other, instances);
+    leave(section.covered, instances);
 }

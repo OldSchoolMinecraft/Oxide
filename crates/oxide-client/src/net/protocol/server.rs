@@ -518,6 +518,22 @@ pub fn spawn(
             let b = Out::new(24).int(id).byte(*kind).ints(at);
             b.signed([turn(yaw), turn(pitch)]).metadata(metadata).0
         }
+        Kind::Modded {
+            number,
+            width,
+            height,
+            body,
+        } => {
+            use super::creature;
+            let name = crate::content::mob_name(*number).unwrap_or_default();
+            let b = Out::new(24).int(id).byte(creature::KIND).ints(at);
+            let b = b.signed([turn(yaw), turn(pitch)]);
+            let b = b.byte(4 << 5 | creature::NAME).string(&name, 32767);
+            let b = b.byte(1 << 5 | creature::WIDTH).short(*width as i16);
+            let b = b.byte(1 << 5 | creature::HEIGHT).short(*height as i16);
+            let b = b.byte(creature::BODY).byte(u8::from(*body));
+            b.metadata(metadata).0
+        }
         Kind::Painting {
             title, direction, ..
         } => painting(
@@ -598,6 +614,19 @@ pub fn attach(entity: i32, vehicle: Option<i32>) -> Vec<u8> {
 
 pub fn metadata(entity: i32, values: &Metadata) -> Vec<u8> {
     Out::new(40).int(entity).metadata(values).0
+}
+
+/// The numbers a mod's creature is drawn by.
+pub fn shown(entity: i32, values: &[f32; 8]) -> Vec<u8> {
+    let b = Out::new(40).int(entity);
+    (values.iter().zip(super::creature::SHOWN..))
+        .fold(b, |b, (&value, index)| {
+            // One that is no number would lose the rest.
+            let value = if value.is_finite() { value } else { 0. };
+            b.byte(3 << 5 | index).float(value)
+        })
+        .byte(127)
+        .0
 }
 
 /// Whether the client is to keep a chunk; `chunk` follows when it is.

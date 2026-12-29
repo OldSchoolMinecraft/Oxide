@@ -1332,6 +1332,7 @@ fn hydra_classic_appearance_render() -> Result<()> {
             fuse: 0,
             wolf: (false, (0., 0.), false),
             powered: false,
+            shown: Default::default(),
         },
     );
     entities.tracked.get_mut(&1).unwrap().equipment[3] = Some(crate::inventory::ItemStack {
@@ -1476,6 +1477,7 @@ fn nameplates_keep_depth_against_clouds() -> Result<()> {
                     &camera,
                     renderer.size,
                     0.,
+                    256.,
                 );
                 upload_baked_clouds(&mut renderer, &cloud);
                 let image = renderer.capture_image()?;
@@ -3034,5 +3036,61 @@ fn oxide_mark_renders() -> Result<()> {
         oxide.0 < plain.0 && oxide.1 > plain.1,
         "{oxide:?} against {plain:?}"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: captures emote paging and organizer at the minimum GUI size"]
+fn emote_organizer_review() -> Result<()> {
+    let atlas = Atlas::load(None, true)?;
+    let size = (640, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    let camera = Camera::new(&crate::terrain::Terrain::empty());
+    renderer.update_camera(&camera);
+    let library = crate::emote::Library::built_in();
+    let mut layout = crate::emote_wheel::Layout::default();
+    layout.sync(&library);
+    let mut wheel = crate::emote_wheel::Wheel::default();
+    wheel.open(std::time::Instant::now());
+    let mut settings = crate::settings::Settings::default();
+    settings.emote_keys.insert("wave".into(), "KeyK".into());
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/emotes");
+    std::fs::create_dir_all(&dir)?;
+    let (scale, gui) = crate::hud::gui_size(size);
+    for name in ["wheel-navigation", "organizer"] {
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        if name == "organizer" {
+            wheel.organize();
+            wheel.build_organizer(&mut b, gui, &layout, &library, &settings);
+        } else {
+            wheel.build(
+                &mut b,
+                gui,
+                &layout,
+                &library,
+                None,
+                std::time::Instant::now(),
+            );
+        }
+        assert!(b.mesh.vertices.iter().all(|v| v.position[0] >= 0.
+            && v.position[0] <= size.0 as f32
+            && v.position[1] >= 0.
+            && v.position[1] <= size.1 as f32));
+        renderer.replace_ui(&b.mesh, true);
+        let image = renderer.capture_image()?;
+        assert!(
+            image
+                .pixels()
+                .filter(|pixel| pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200)
+                .count()
+                > 100,
+            "the UI must contain visible text and controls"
+        );
+        image.save(dir.join(format!("{name}.png")))?;
+    }
     Ok(())
 }

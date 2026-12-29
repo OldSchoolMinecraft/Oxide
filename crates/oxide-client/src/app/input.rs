@@ -150,6 +150,9 @@ impl App {
         // A right click on the open wheel edits the emote under the pointer, or starts a new
         // one where there is none.
         if self.emote_wheel.open {
+            if self.emote_wheel.organizing() {
+                return;
+            }
             // The editor is a developer's tool: only debug builds open it.
             if cfg!(debug_assertions) && state == ElementState::Pressed {
                 let clip = self
@@ -194,16 +197,14 @@ impl App {
             return;
         }
         let zoom = self.zoom_held();
-        // EntityRenderer.updateCameraAndRender: zoom uses a quarter of the usual sensitivity.
-        let factor = self.gui.options.mouse_factor() * if zoom { 0.25 } else { 1. };
-        let x = dx * factor;
-        let y = dy
-            * factor
-            * if self.gui.options.invert_mouse {
-                -1.
+        let factor = self.gui.options.mouse_factor()
+            * if zoom {
+                self.camera.zoom_mouse_factor()
             } else {
                 1.
             };
+        let x = dx * factor;
+        let y = dy * factor * self.gui.options.look_direction(self.viewed());
         if zoom && self.gui.options.smooth_zoom {
             self.zoom_mouse.push(glam::DVec2::new(x, y));
         } else {
@@ -212,6 +213,12 @@ impl App {
     }
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        let delta = upright_wheel(delta, self.shift_held());
+        if self.emote_wheel.open {
+            self.emote_wheel
+                .wheel_input(delta, &self.emote_layout, Instant::now());
+            return;
+        }
         match self.gui.screen {
             gui::Screen::EmoteEditor => self.emote_editor_wheel(wheel_notches(delta)),
             gui::Screen::Mod => self.mod_screen_wheel(wheel_notches(delta)),
@@ -275,12 +282,6 @@ impl App {
         };
         let steps = self.wheel.trunc() as i32;
         self.wheel -= f64::from(steps);
-        if self.emote_wheel.open {
-            if steps != 0 {
-                self.emote_wheel.scroll(steps, &self.emote_layout);
-            }
-            return;
-        }
         if self.zoom_held() {
             if steps != 0 {
                 self.camera.scroll_zoom(steps);
@@ -315,6 +316,59 @@ impl App {
         let PhysicalKey::Code(key) = event.physical_key else {
             return;
         };
+        if self.emote_wheel.open && self.captured && self.gui.screen == gui::Screen::Game {
+            if event.state == ElementState::Released {
+                self.keys.remove(&key);
+            }
+            if self.emote_wheel.organizing() {
+                if event.state == ElementState::Pressed && !event.repeat {
+                    let conflict = self.emote_external_key_conflict(key);
+                    if self.emote_wheel.organizer_key(
+                        key,
+                        &self.emote_layout,
+                        &mut self.gui.options,
+                        conflict,
+                    ) {
+                        self.persist_options();
+                    }
+                }
+                return;
+            }
+            if event.state == ElementState::Pressed
+                && matches!(
+                    key,
+                    KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::PageUp
+                        | KeyCode::PageDown
+                        | KeyCode::Escape
+                        | KeyCode::Enter
+                )
+            {
+                if !event.repeat {
+                    match key {
+                        KeyCode::ArrowLeft | KeyCode::PageUp => {
+                            self.emote_wheel.scroll(1, &self.emote_layout)
+                        }
+                        KeyCode::ArrowRight | KeyCode::PageDown => {
+                            self.emote_wheel.scroll(-1, &self.emote_layout)
+                        }
+                        KeyCode::Enter => {
+                            self.emote_wheel.organize();
+                            self.keys.clear();
+                            self.attacking = false;
+                            self.using_item = false;
+                        }
+                        _ => {
+                            self.emote_wheel.close();
+                            self.keys
+                                .remove(&self.gui.options.bindings[settings::EMOTE_BINDING]);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         if key == self.gui.options.bindings[settings::ZOOM_BINDING] && !event.repeat {
             // A partial trackpad notch belongs to the mode it started in.
             self.wheel = 0.;
@@ -358,6 +412,22 @@ impl App {
             return;
         }
         if event.state == ElementState::Pressed {
+            // Direct emotes only listen in unobstructed gameplay, never in text fields or
+            // while choosing a wheel slot. Holding the shortcut does not replay the clip.
+            if self.captured
+                && !self.emote_wheel.open
+                && !self.options.entity_preview
+                && !self.creative_screen_active()
+                && !self.item_browser_active()
+                && let Some(id) = self.gui.options.emote_for_key(key).map(str::to_owned)
+                && self.emote_external_key_conflict(key).is_none()
+                && let Some(clip) = self.emotes.find(&id).cloned()
+            {
+                if !event.repeat {
+                    self.play_emote(clip);
+                }
+                return;
+            }
             // A mod's own key, pressed while the player has control.
             if !event.repeat && self.captured {
                 self.mods_key(key);
@@ -421,6 +491,32 @@ impl App {
                 let slots = &settings::CONTROLS[settings::HOTBAR_BINDINGS];
                 if let Some(slot) = slots.iter().position(|&(_, k)| k == command_key) {
                     self.select_slot(slot as u8);
+                }
+            }
+            // Over a container they trade the slot under the pointer with the hotbar's, as in
+            // later releases. The Creative inventory has taken them already (`creative_key`).
+            KeyCode::Digit1
+            | KeyCode::Digit2
+            | KeyCode::Digit3
+            | KeyCode::Digit4
+            | KeyCode::Digit5
+            | KeyCode::Digit6
+            | KeyCode::Digit7
+            | KeyCode::Digit8
+            | KeyCode::Digit9
+                if self.item_browser_active() && self.items.viewer.is_none() =>
+            {
+                let slots = &settings::CONTROLS[settings::HOTBAR_BINDINGS];
+                let size = self.window_size;
+                if let Some(hotbar) = slots.iter().position(|&(_, k)| k == command_key)
+                    && let Some(s) = &mut self.remote
+                    && let Some(w) = &s.inventory.window
+                {
+                    let slot = hud::window_slot(w, self.cursor, size);
+                    s.inventory.hotbar_key(slot, hotbar as u8);
+                    if let Err(e) = s.send_inventory_clicks() {
+                        eprintln!("Container click failed: {e:#}");
+                    }
                 }
             }
             KeyCode::KeyE => {
@@ -560,6 +656,18 @@ impl App {
     }
 }
 
+/// The wheel as it was turned. macOS makes a mouse's wheel scroll sideways while Shift is held,
+/// which is Sneak's key too: the turn is all in `x` then, with the sign it would have in `y`.
+fn upright_wheel(delta: MouseScrollDelta, shift: bool) -> MouseScrollDelta {
+    match delta {
+        MouseScrollDelta::LineDelta(x, 0.) if shift => MouseScrollDelta::LineDelta(0., x),
+        MouseScrollDelta::PixelDelta(p) if shift && p.y == 0. => {
+            MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0., p.x))
+        }
+        _ => delta,
+    }
+}
+
 /// Wheel movement in notches; a trackpad's pixels count 40 to the notch.
 fn wheel_notches(delta: MouseScrollDelta) -> f32 {
     match delta {
@@ -567,3 +675,6 @@ fn wheel_notches(delta: MouseScrollDelta) -> f32 {
         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.,
     }
 }
+
+#[cfg(test)]
+mod tests;

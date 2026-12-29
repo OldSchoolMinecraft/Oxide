@@ -59,6 +59,22 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             );
             add([x, y + 24., 200., 20.], "Quit Game", true, Action::Quit);
         }
+        Screen::OpenGlWarning => {
+            let y = (h / 4.).floor() + 78.;
+            // A tick box and its words (`draw_buttons`), all of it to click.
+            add(
+                [x + 38., y, 124., 20.],
+                "Do not show again",
+                true,
+                Action::OpenGlWarningToggle,
+            );
+            add(
+                [x, y + 24., 200., 20.],
+                "Acknowledge",
+                true,
+                Action::OpenGlWarningDone,
+            );
+        }
         Screen::Credits => credits_buttons(&mut add, w, h),
         Screen::Multiplayer => server_list_buttons(gui, &mut add, w, h),
         Screen::SaveLogin => save_login_buttons(&mut add, w, h),
@@ -628,9 +644,9 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Screen::Performance if i >= 1 => i + 1,
             // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
             // beside Credits, the pets beside Discord, Classic Walk beside the item
-            // tooltips, the Creative menu beside the dropped items, and Chat Omega alone
-            // on the eighth row, under the audio screens.
-            Screen::OxideSettings if i == 7 => 14,
+            // tooltips, the Creative menu beside the dropped items, and Chat Omega and
+            // Invert Front View on the eighth row, under the audio screens.
+            Screen::OxideSettings if i >= 7 => i + 7,
             Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             _ => i,
@@ -711,17 +727,16 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Action::SoundSettings,
         );
     } else if screen == Screen::VideoSettings {
-        // The row above Done: the debug-only button on the left, the
-        // renderer notices on the right.
+        // The row above Done is the renderer notices'; the debug-only button is beside Done.
         let next_row = top + (settings.len() + 1).div_ceil(2) as f32 * 24.;
+        done_y = done_y.max(next_row + 24.);
         #[cfg(debug_assertions)]
         add(
-            [w / 2. - 155., next_row, 150., 20.],
-            "Shaders...",
+            [w / 2. + 104., done_y, 51., 20.],
+            "Shaders",
             true,
             Action::Shaders,
         );
-        done_y = done_y.max(next_row + 24.);
     }
     if screen == Screen::OxideSettings {
         add(

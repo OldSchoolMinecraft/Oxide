@@ -163,14 +163,20 @@ pub struct Frame<'a> {
 }
 
 #[derive(Clone)]
-pub struct Palette([Option<[f32; 3]>; 256]);
+pub struct Palette(Vec<Option<[f32; 3]>>);
 
 impl Palette {
     pub fn from_atlas(atlas: &image::RgbaImage) -> Self {
-        // Square tiles, a 16th of the width (`assets::ATLAS_ROWS`): Beta's 256 are the first.
+        // Square tiles, a 16th of the width (`assets::ATLAS_ROWS`): Beta's 256 are the first,
+        // and the mods' blocks have theirs among them and in the rows below.
         let tile_width = atlas.width() / 16;
         let tile_height = tile_width;
-        Self(std::array::from_fn(|tile| {
+        let tiles = (16 * atlas.height().checked_div(tile_height).unwrap_or(0)).max(256);
+        let within = |tile: u32| (tile / 16 + 1) * tile_height <= atlas.height();
+        Self(Vec::from_iter((0..tiles as usize).map(|tile| {
+            if !within(tile as u32) {
+                return None;
+            }
             let mut sum = [0.; 3];
             let mut weight = 0.;
             let origin_x = tile as u32 % 16 * tile_width;
@@ -189,7 +195,7 @@ impl Palette {
                 }
             }
             (weight > 0.).then(|| sum.map(|value| value / weight))
-        }))
+        })))
     }
 }
 
@@ -1292,7 +1298,8 @@ fn block_color(
     }
     if !matches!(id, WATER_MOVING | WATER_STILL | LAVA_MOVING | LAVA_STILL) {
         let (tile, default_tint, _) = crate::mesh::material(id, metadata, &crate::mesh::FACES[2]);
-        if let Some(raw) = palette.and_then(|palette| palette.0[usize::from(tile)]) {
+        let known = |palette: &Palette| palette.0.get(usize::from(tile)).copied().flatten();
+        if let Some(raw) = palette.and_then(known) {
             let tint = if biome && matches!(id, GRASS | LEAVES) {
                 terrain.vegetation(pos, id == LEAVES, metadata)
             } else {

@@ -286,6 +286,7 @@ fn mods_are_told_what_happens_in_the_world() {
         name: "Alex".into(),
         position: [0.; 3],
         yaw: 0.,
+        pose: None,
     };
     let chunk = crate::chunk::Chunk::new();
     let mut view = playing();
@@ -404,6 +405,7 @@ fn mods_call_each_other_and_tell_each_other_things() {
                 end)
                 oxide.events.on("leave", function()
                     print("slow", pcall(oxide.mods.call, "shop", "slow"))
+                    print("again", pcall(oxide.mods.call, "shop", "slow"))
                 end)
                 "#,
             ),
@@ -430,7 +432,8 @@ fn mods_call_each_other_and_tell_each_other_things() {
     ] {
         assert!(logged(&host, line), "{line}\n{:#?}", host.log(60));
     }
-    // A mod that runs away in another's call is stopped there, and neither is broken by it.
+    // A mod that runs away in another's call is stopped there: it is not run a second time,
+    // and the one that called it goes on.
     let outside = HostView {
         in_world: false,
         ..playing()
@@ -441,11 +444,12 @@ fn mods_call_each_other_and_tell_each_other_things() {
         "{:#?}",
         host.log(60)
     );
-    for id in ["shop", "buyer", "teller"] {
+    assert!(logged(&host, "again false runtime error: shop has stopped"));
+    assert!(matches!(status(&host, "shop"), Status::Faulted(r) if r.contains("time limit")));
+    for id in ["buyer", "teller"] {
         assert_eq!(status(&host, id), Status::Enabled);
     }
     // One that is stopped can no longer be called, and takes its functions with it.
-    host.set_enabled("shop", false).unwrap();
     step(&mut host, &playing(), 0.05);
     assert!(logged(&host, "no mod \"shop\" is running"));
     drop(host);

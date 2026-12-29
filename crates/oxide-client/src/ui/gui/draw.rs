@@ -218,6 +218,7 @@ impl Gui {
                 | Screen::ModConsent
         ) || (self.screen == Screen::P2pWarning && !self.shows_world())
             || (self.screen.is_shaders() && !self.shows_world())
+            || (self.screen == Screen::OpenGlWarning && !self.shows_world())
             || (self.screen.minimap_settings().is_some() && !self.shows_world())
             || (matches!(self.screen, Screen::ItemsOptions | Screen::ItemsControls)
                 && !self.shows_world())
@@ -278,6 +279,7 @@ impl Gui {
                 | Screen::ItemsControls
                 | Screen::P2pWarning
                 | Screen::HostGame
+                | Screen::OpenGlWarning
         ) || self.screen.is_shaders()
             || self.screen.minimap_settings().is_some()
         {
@@ -302,6 +304,7 @@ impl Gui {
             Screen::Sign => self.draw_sign_editor(b, w, h),
             Screen::Main => self.draw_main_menu(b, w, h),
             Screen::Username => self.draw_username(b, w, h),
+            Screen::OpenGlWarning => self.draw_opengl_warning(b, w, h),
             Screen::Credits => self.draw_credits(b, w),
             Screen::Multiplayer => self.draw_server_list(b, w, h),
             Screen::SaveLogin => self.draw_save_login(b, w),
@@ -516,7 +519,7 @@ impl Gui {
     /// selected one in a grey box filled black, and in each a name, a line of description
     /// with the player count at its right, and the address. What the Legacy Tracker adds is
     /// kept in that shape: the server's icon at the slot's left, as later releases put it, a
-    /// star for a featured server, its version, and its connection drawn as GuiSlotServer's
+    /// star for a featured server (one from HydraProtocol's list has none), its version, and its connection drawn as GuiSlotServer's
     /// bars.
     fn draw_server_list(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let bottom = server_list_bottom(h);
@@ -673,6 +676,7 @@ impl Gui {
             return;
         };
         let note = match self.servers.statuses.get(i) {
+            Some(crate::servers::Status::Profile(p)) if p.hydra => "Online with HydraProtocol",
             Some(crate::servers::Status::Profile(p)) if p.cached => "Legacy Tracker's last answer",
             Some(crate::servers::Status::Profile(_)) => "Listed on Legacy Tracker",
             Some(crate::servers::Status::Pending) => "Polling..",
@@ -905,6 +909,29 @@ impl Gui {
             top + 52.,
             [0.75; 3],
         );
+    }
+
+    fn draw_opengl_warning(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        use crate::settings::GraphicsBackend::OpenGl;
+        let top = (h / 4.).floor();
+        b.center("You are using OpenGL", w / 2., top - 30., [1., 0.67, 0.]);
+        let advice = if self.graphics_backend_override == Some(OpenGl) {
+            "To change it, remove --graphics-backend opengl from the launch options."
+        } else if self.graphics_backend_override.is_none()
+            && self.startup_graphics_backend == OpenGl
+        {
+            "To change it, set Renderer in Options > Video Settings, then restart the game."
+        } else {
+            "No other renderer could start on this system. Updating your graphics drivers may help."
+        };
+        let text = format!(
+            "OpenGL can lower or improve performance depending on your hardware. Newer \
+             hardware will benefit from {}.\n\n{advice}",
+            crate::settings::MODERN_RENDERERS
+        );
+        for (i, line) in wrap_words(&text, b, (w - 20.).min(320.)).iter().enumerate() {
+            b.center(line, w / 2., top - 10. + i as f32 * 10., [1.; 3]);
+        }
     }
 
     fn draw_logo_text(&self, b: &mut Builder<'_>, w: f32) {
@@ -1338,6 +1365,16 @@ impl Gui {
                 };
                 b.center(&button.label, center, y + 3., color);
                 b.center(&fit(url, b, width - 8.), center, y + 14., [0.78; 3]);
+            } else if button.action == Action::OpenGlWarningToggle {
+                let [x, y, width, _] = button.rect;
+                let color = if inside(mouse, button.rect) {
+                    [1., 1., 0.63]
+                } else {
+                    [1.; 3]
+                };
+                let left = (x + (width - 14. - b.width(&button.label)) / 2.).floor();
+                crate::menus::check_box(b, left, y + 5., !self.options.opengl_warning);
+                b.text(&button.label, left + 14., y + 6., color);
             } else if self.screen.minimap_settings().is_some() {
                 draw_minimap_button(b, &button, mouse);
             } else if button.label.contains('\n') {
@@ -1346,31 +1383,28 @@ impl Gui {
                 draw_button(b, &button, mouse, slider, self.server_expanded);
             }
             if self.screen == Screen::VideoSettings && button.action == Action::SettingsDone {
-                // The right cell of the row above the centered Done.
+                // The row above Done, over its middle.
                 let [x, y, width, _] = button.rect;
-                let center = x + width / 2. + 80.;
+                let center = x + width / 2.;
                 let notice_y = y - 18.;
-                let restart = self.options.graphics_backend != self.startup_graphics_backend;
+                let mut notices = Vec::new();
                 if let Some(backend) = self.graphics_backend_override {
-                    b.center(
-                        &format!("Launch override: {}", backend.label()),
-                        center,
-                        notice_y - if restart { 5. } else { 0. },
-                        [0.75; 3],
-                    );
+                    notices.push((format!("Launch override: {}", backend.label()), [0.75; 3]));
                 }
-                if restart {
-                    b.center(
-                        "Restart required",
-                        center,
-                        notice_y
-                            + if self.graphics_backend_override.is_some() {
-                                5.
-                            } else {
-                                0.
-                            },
-                        [0.75; 3],
-                    );
+                if self.options.graphics_backend != self.startup_graphics_backend {
+                    notices.push(("Restart required".into(), [0.75; 3]));
+                }
+                if self.warns_of_opengl() {
+                    notices.push((
+                        "OpenGL can lower or improve performance".into(),
+                        [1., 0.67, 0.],
+                    ));
+                }
+                // Three have to stand closer together to stay clear of the buttons.
+                let step = if notices.len() > 2 { 9. } else { 10. };
+                let top = notice_y - (notices.len() as f32 - 1.) * step / 2.;
+                for (i, (notice, color)) in notices.iter().enumerate() {
+                    b.center(notice, center, top + i as f32 * step, *color);
                 }
             }
         }
@@ -1417,27 +1451,6 @@ impl Gui {
         h: f32,
         chat: Option<&VecDeque<(String, Instant)>>,
     ) {
-        // An Oxide player's line starts with the Oxide mark only while Chat Omega is on. Lines
-        // keep their mark, so turning it on shows it on those already in chat.
-        let unmarked;
-        let chat = match chat {
-            Some(lines)
-                if !self.options.chat_oxide_mark
-                    && lines
-                        .iter()
-                        .any(|(line, _)| line.starts_with(crate::hud::OXIDE_MARK)) =>
-            {
-                unmarked = lines
-                    .iter()
-                    .map(|(line, at)| {
-                        let line = line.strip_prefix(crate::chat_sender::MARK).unwrap_or(line);
-                        (line.to_owned(), *at)
-                    })
-                    .collect::<VecDeque<_>>();
-                Some(&unmarked)
-            }
-            chat => chat,
-        };
         let scale = b.scale;
         let open = matches!(self.screen, Screen::Chat | Screen::Sleep);
         let chat_scale = f32::from(self.options.chat_scale) / 100.;
@@ -1458,31 +1471,25 @@ impl Gui {
                 && opacity > 0.
                 && chat.back().is_some_and(|line| shown(&line.1))
         }) {
-            let plains: Vec<String> = chat
-                .iter()
-                .map(|(message, _)| crate::chat_links::plain(message))
-                .collect();
-            // Found over all the lines together: a server that wraps chat cuts a long
-            // address in two, and each piece links to the whole.
-            let mut links = if self.options.chat_links {
-                let arrived: Vec<_> = chat
-                    .iter()
-                    .zip(&plains)
-                    .map(|((message, at), plain)| crate::chat_links::Line {
-                        plain,
-                        chars: message.chars().count(),
-                        at: *at,
-                    })
-                    .collect();
-                crate::chat_links::wrapped_links(&arrived)
-            } else {
-                vec![Vec::new(); plains.len()]
-            };
-            for (index, (message, time)) in chat.iter().enumerate().rev() {
+            let mut messages = crate::chat_links::joined(chat);
+            // An Oxide player's line starts with the Oxide mark only while Chat Omega is on.
+            // Lines keep their mark, so turning it on shows it on those already in chat.
+            if !self.options.chat_oxide_mark {
+                for (message, _) in &mut messages {
+                    if message.starts_with(crate::chat_sender::MARK) {
+                        message.drain(..crate::chat_sender::MARK.len());
+                    }
+                }
+            }
+            for (message, time) in messages.iter().rev() {
                 if shown(time) {
                     let age = time.elapsed().as_secs_f32();
-                    let plain = &plains[index];
-                    let mut links = std::mem::take(&mut links[index]);
+                    let plain = &crate::chat_links::plain(message);
+                    let mut links = if self.options.chat_links {
+                        crate::chat_links::links(plain)
+                    } else {
+                        Vec::new()
+                    };
                     // The game's own file, so it links whatever the website setting says.
                     if let Some(name) = plain
                         .strip_prefix(SCREENSHOT_SAVED)
@@ -1500,7 +1507,7 @@ impl Gui {
                     };
                     let mut offset = 0;
                     let mut wrapped = Vec::new();
-                    for line in wrap(message, b, chat_width) {
+                    for line in wrap_chat(message, b, chat_width) {
                         let visible = crate::chat_links::plain(&line);
                         let start = offset + plain[offset..].find(&visible).unwrap_or(0);
                         let end = start + visible.len();

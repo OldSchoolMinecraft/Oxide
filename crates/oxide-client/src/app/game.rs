@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// What taking in meshes may take of a frame for each step of the Chunk Uploads setting.
+const UPLOAD_SHARE: Duration = Duration::from_micros(120);
+
 impl App {
     pub(super) fn poll_remote(&mut self) -> Result<()> {
         let native_minimap = self.native_minimap();
@@ -211,20 +214,22 @@ impl App {
         }
         if let (Some(stream), Some(renderer)) = (&mut self.chunk_stream, &mut self.renderer) {
             let chunk_started = Instant::now();
-            for (key, sections) in std::mem::take(&mut session.dirty) {
-                stream.invalidate_sections(&session.terrain, key, sections);
+            chunk_stream::note_changes(stream, session, |terrain, key| {
                 #[cfg(not(target_arch = "wasm32"))]
-                self.mod_draw.glow_chunk(&session.terrain, key);
-                if !session.terrain.chunks.contains_key(&key) {
+                self.mod_draw.glow_chunk(terrain, key);
+                if !terrain.chunks.contains_key(&key) {
                     renderer.remove_chunk(key);
                 }
-            }
+            });
             // Budgets are soft: an individual chunk upload is atomic. Never
             // wait for meshing, and leave excess completed jobs for next frame.
-            renderer.stats.chunk_uploads = stream.upload_ready_with_budget(
-                usize::from(self.gui.options.chunk_uploads),
-                |key, sections| renderer.replace_sections(key, sections),
-            )?;
+            let budget = UPLOAD_SHARE * u32::from(self.gui.options.chunk_uploads);
+            let room = renderer.room();
+            renderer.stats.chunk_uploads =
+                stream.upload_ready_within(budget / 2, room, |key, sections| {
+                    renderer.send_sections(key, sections)
+                })?;
+            renderer.move_arrivals(budget);
             let position = self.camera.position.floor().as_ivec3();
             stream.dispatch(
                 &session.terrain,
@@ -502,6 +507,15 @@ impl App {
             targeting::Reach::CREATIVE
         } else {
             targeting::Reach::SURVIVAL
+        };
+        // A mod's reach, in the player's own world: a lance.
+        let local = self.remote.as_ref().is_some_and(|s| s.is_local());
+        let reach = match self.player.movement.reach.filter(|_| local) {
+            Some(far) => targeting::Reach {
+                block: far.max(reach.block),
+                entity: far.max(reach.entity),
+            },
+            None => reach,
         };
         self.target = targeting::pick_within(
             terrain,

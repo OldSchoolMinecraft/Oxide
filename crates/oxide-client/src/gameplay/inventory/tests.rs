@@ -964,3 +964,102 @@ fn shift_click_puts_armor_on() {
     assert_eq!(sent(&mut inv), [(27, true)]);
     assert_eq!(inv.window.as_ref().unwrap().slots[0], stack(306, 1));
 }
+
+/// Presses a hotbar key over a slot and gives back the slots clicked for it.
+fn press_hotbar(inv: &mut Inventory, slot: i16, hotbar: u8) -> Vec<i16> {
+    inv.hotbar_key(slot, hotbar);
+    std::iter::from_fn(|| inv.next_click())
+        .map(|packet| {
+            assert_eq!((packet[4], packet[7]), (0, 0), "an ordinary left click");
+            i16::from_be_bytes([packet[2], packet[3]])
+        })
+        .collect()
+}
+
+#[test]
+fn hotbar_keys_swap_with_the_slot_under_the_pointer() {
+    let mut inv = Inventory::default();
+    inv.set_slot(0, 9, stack(1, 32));
+    inv.set_slot(0, 37, stack(264, 3));
+    inv.open_player();
+    assert_eq!(press_hotbar(&mut inv, 9, 1), [9, 37, 9]);
+    assert_eq!((inv.slots[9], inv.slots[37]), (stack(264, 3), stack(1, 32)));
+    // Either side may be empty, and both.
+    assert_eq!(press_hotbar(&mut inv, 9, 0), [9, 36]);
+    assert_eq!((inv.slots[9], inv.slots[36]), (None, stack(264, 3)));
+    assert_eq!(press_hotbar(&mut inv, 20, 0), [36, 20]);
+    assert_eq!((inv.slots[20], inv.slots[36]), (stack(264, 3), None));
+    assert!(press_hotbar(&mut inv, 9, 0).is_empty());
+    // One hotbar slot with another, but not with itself.
+    assert_eq!(press_hotbar(&mut inv, 37, 8), [37, 44]);
+    assert!(press_hotbar(&mut inv, 44, 8).is_empty());
+    assert_eq!((inv.slots[37], inv.slots[44]), (None, stack(1, 32)));
+    // Outside the slots, or with a stack in hand, a key does nothing.
+    assert!(press_hotbar(&mut inv, -1, 8).is_empty());
+    assert!(press_hotbar(&mut inv, -999, 8).is_empty());
+    inv.click(44, 0, false).unwrap();
+    assert!(press_hotbar(&mut inv, 20, 8).is_empty());
+    assert_eq!(inv.cursor, stack(1, 32));
+}
+
+#[test]
+fn hotbar_keys_fill_up_a_stack_of_the_same_kind() {
+    let mut inv = Inventory::default();
+    inv.set_slot(0, 9, stack(1, 32));
+    inv.set_slot(0, 36, stack(1, 50));
+    inv.open_player();
+    assert_eq!(press_hotbar(&mut inv, 9, 0), [9, 36, 9]);
+    assert_eq!((inv.slots[9], inv.slots[36]), (stack(1, 18), stack(1, 64)));
+    assert!(press_hotbar(&mut inv, 9, 0).is_empty());
+    assert_eq!(inv.cursor, None);
+}
+
+#[test]
+fn hotbar_keys_keep_to_what_a_slot_takes() {
+    let mut inv = Inventory::default();
+    inv.set_slot(0, 5, stack(310, 1));
+    inv.set_slot(0, 36, stack(1, 5));
+    inv.set_slot(0, 37, stack(306, 1));
+    inv.set_slot(0, 38, stack(86, 4));
+    inv.open_player();
+    // No stone on the head, nor four pumpkins in a helmet's place.
+    assert!(press_hotbar(&mut inv, 5, 0).is_empty());
+    assert!(press_hotbar(&mut inv, 5, 2).is_empty());
+    assert_eq!(press_hotbar(&mut inv, 5, 1), [5, 37, 5]);
+    assert_eq!(
+        (inv.slots[5], inv.slots[37]),
+        (stack(306, 1), stack(310, 1))
+    );
+    // Into the empty place one pumpkin goes, and the rest go back.
+    assert_eq!(press_hotbar(&mut inv, 5, 8), [5, 44]);
+    assert_eq!(press_hotbar(&mut inv, 5, 2), [38, 5, 38]);
+    assert_eq!((inv.slots[5], inv.slots[38]), (stack(86, 1), stack(86, 3)));
+    // A crafted result is taken once, to a free hotbar slot only.
+    inv.set_slot(0, 1, stack(17, 2));
+    assert_eq!(inv.window.as_ref().unwrap().slots[0], stack(5, 4));
+    assert!(press_hotbar(&mut inv, 0, 0).is_empty());
+    assert_eq!(press_hotbar(&mut inv, 0, 4), [0, 40]);
+    assert_eq!((inv.slots[1], inv.slots[40]), (stack(17, 1), stack(5, 4)));
+    assert_eq!(inv.cursor, None);
+}
+
+#[test]
+fn hotbar_keys_reach_the_hotbar_from_any_container() {
+    for (kind, top) in [(0, 27), (1, 10), (2, 3), (3, 9)] {
+        let mut inv = Inventory::default();
+        inv.open(7, kind, "Container".into(), top);
+        let top = usize::from(top);
+        let mut slots = vec![None; top + 36];
+        slots[1] = stack(264, 3);
+        slots[top + 27 + 4] = stack(1, 7);
+        inv.set_items(7, &slots);
+        let key = (top + 27 + 4) as i16;
+        assert_eq!(press_hotbar(&mut inv, 1, 4), [1, key, 1], "kind {kind}");
+        assert_eq!(inv.window.as_ref().unwrap().slots[1], stack(1, 7));
+        assert_eq!(inv.hotbar()[4], stack(264, 3));
+        // The server's refusal of the first click takes all of them back.
+        inv.transaction(7, 1, false);
+        assert_eq!(inv.window.as_ref().unwrap().slots, slots, "kind {kind}");
+        assert_eq!(inv.cursor, None);
+    }
+}

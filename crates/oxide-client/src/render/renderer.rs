@@ -22,6 +22,7 @@ use crate::{
     terrain::ChunkPos,
 };
 
+mod arrivals;
 mod atmosphere;
 mod chunk_pages;
 mod chunks;
@@ -210,7 +211,8 @@ async fn open_gpu(
             let pack_features = pack_features
                 | adapter.features()
                     & (wgpu::Features::TIMESTAMP_QUERY
-                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                        | wgpu::Features::PIPELINE_STATISTICS_QUERY);
             match adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("Oxide GPU"),
@@ -319,9 +321,8 @@ struct DynamicMesh {
 #[derive(Default)]
 struct ChunkMesh {
     storage: Option<chunk_pages::Allocation>,
-    count: u32,
-    /// Indices before this skip the alpha test (`PackedChunk::cutout_start`).
-    cutout_start: u32,
+    faces: crate::mesh::Faces,
+    ways: crate::mesh::Ways,
     bounds: Option<Bounds>,
     /// Drawn only when the section walk reaches it. Test meshes installed
     /// whole are not tied to a real section.
@@ -386,16 +387,14 @@ pub struct ModWeather {
 #[derive(Clone, Copy, Default)]
 struct Drawn {
     storage: Option<chunk_pages::Allocation>,
-    cutout_start: u32,
-    count: u32,
+    faces: crate::mesh::Faces,
     walked: bool,
 }
 impl ChunkMesh {
     fn drawn(&self) -> Drawn {
         Drawn {
             storage: self.storage,
-            cutout_start: self.cutout_start,
-            count: self.count,
+            faces: self.faces,
             walked: self.walked,
         }
     }
@@ -411,7 +410,9 @@ struct VisibleChunk {
     /// Its leaf in the octree, if it has one.
     leaf: Option<u32>,
     storage: chunk_pages::Allocation,
-    cutout_start: u32,
+    /// The ways its faces look that can be seen (`mesh::Faces::seen`).
+    seen: u8,
+    /// How many indices are drawn of it.
     count: u32,
 }
 
@@ -423,6 +424,7 @@ struct VisibilityOptions {
     sky_drawn: bool,
     /// Two pictures are drawn of it, each from its own place.
     anaglyph: bool,
+    in_leaves: bool,
 }
 
 #[repr(C)]
@@ -534,6 +536,9 @@ pub struct Renderer {
     #[cfg(debug_assertions)]
     debug_dimension: i8,
     startup: Option<VulkanStartup>,
+    /// What the chunks' opaque faces and their alpha-tested ones ask of the card, counted.
+    #[cfg(test)]
+    counting: Option<wgpu::QuerySet>,
     pub render_distance: f32,
     pub frustum_culling: bool,
     pub animations: bool,
@@ -655,6 +660,7 @@ pub struct Renderer {
     terrain_pipeline: wgpu::RenderPipeline,
     chunk_pipeline: wgpu::RenderPipeline,
     chunk_opaque_pipeline: wgpu::RenderPipeline,
+    chunk_holed_pipeline: wgpu::RenderPipeline,
     entity_pipeline: wgpu::RenderPipeline,
     lightning_pipeline: wgpu::RenderPipeline,
     entity_origin: Option<glam::DVec3>,
@@ -720,6 +726,8 @@ pub struct Renderer {
     index_count: u32,
     chunks: BTreeMap<SectionPos, ChunkMesh>,
     chunk_pages: ChunkPages,
+    /// Meshes on their way to the card.
+    arrivals: arrivals::Arrivals,
     /// Drawable sections with bounds, for hierarchical view culling.
     octree: SectionOctree,
     /// Drawable sections without bounds, which culling always keeps.
@@ -732,6 +740,8 @@ pub struct Renderer {
     graphs_changed: u64,
     /// The octree's leaves' sections, by their leaf.
     drawn: Vec<Drawn>,
+    /// `ChunkMesh::ways` by the same leaves.
+    ways: Vec<crate::mesh::Ways>,
     section_walk: std::cell::RefCell<SectionWalk>,
     visible_chunks: Vec<VisibleChunk>,
     /// The draws of `visible_chunks`, where the device can be given them all at once.
@@ -755,6 +765,14 @@ pub struct Renderer {
     size: (u32, u32),
     frustum: Option<Frustum>,
     camera_position: glam::DVec3,
+    /// The place the picture is seen from, which bobbing and the like move from
+    /// `camera_position`; `None` for a view that has none.
+    seen_from: Option<glam::DVec3>,
+    /// How many indices a draw is worth (`mesh::Faces::runs`).
+    draw_gap: u32,
+    /// The eye is in leaves or a solid block, or so near leaves that it may be in them: what
+    /// Fast's leaves cover shows.
+    in_leaves: bool,
     pub stats: FrameStats,
 }
 
@@ -987,6 +1005,18 @@ impl Renderer {
         position: glam::Vec3,
     ) {
         let lighting = &terrain.lighting;
+        // As far as bobbing moves the eye, and the near plane's corners are from it.
+        const REACH: f32 = 0.3;
+        let [low, high] = [-REACH, REACH].map(|by| (position + by).floor().as_ivec3());
+        self.in_leaves = (low.x..=high.x).any(|x| {
+            (low.y..=high.y).any(|y| {
+                (low.z..=high.z)
+                    .any(|z| terrain.block(glam::IVec3::new(x, y, z)) == crate::block::LEAVES)
+            })
+        });
+        // From inside a trunk too: leaves have no face against it to stop what is seen there.
+        let within = terrain.block(position.floor().as_ivec3());
+        self.in_leaves |= crate::block::material::is_opaque_cube(within);
         // Terrain vertices keep stored light; the shader applies this darkening.
         self.sky_subtracted = lighting.sky_subtracted;
         let gamma = crate::lighting::display_gamma();
@@ -1357,6 +1387,7 @@ impl Renderer {
         self.rain_mesh.count = 0;
         self.stats = FrameStats::default();
         self.entity_origin = None;
+        self.arrivals.clear();
         self.water = WaterBatch::default();
         self.portals.clear();
         self.water_mesh = DynamicMesh::default();
