@@ -209,5 +209,7 @@ fn sprites_are_placed_turned_and_masked() {
         5 | 137 << 8 | SOLID | ROUND | 64 << 16 | 51 << 24
     );
     assert_eq!(waning.mode, 1.6);
+    // A tile of the rows below Beta's leaves the moon's own bits alone.
+    assert_eq!(Texture::Tile(511).bits(), LOW_TILE | 255 << 8);
     assert_eq!(mesh.vertices[0].mode, -1.);
 }

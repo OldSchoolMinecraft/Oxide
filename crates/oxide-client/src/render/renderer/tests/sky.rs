@@ -893,6 +893,7 @@ fn sky_fog_matches_java() -> Result<()> {
 fn cloud_volume_renders() -> Result<()> {
     use crate::modding::{
         mod_events::TileSlot,
+        mod_sky::{Place, SkyFrame, Sprite, Texture},
         mod_weather::{CloudVolume, tests::better_weather},
     };
     use glam::{DVec3, Vec3};
@@ -904,14 +905,24 @@ fn cloud_volume_renders() -> Result<()> {
     )?
     .into_rgba8();
     let mut drawing = crate::app::mods::Drawing::default();
-    drawing.set_tiles(vec![TileSlot {
+    let differing = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count()
+    };
+    // The same picture in a row of Beta's and in one below them.
+    let low_tile = spec.cloud_tile + 256;
+    let slot = TileSlot {
         frames: None,
-        tile: spec.cloud_tile.into(),
+        tile: spec.cloud_tile,
         width: cloud.width(),
         height: cloud.height(),
         rgba: Arc::new(cloud.into_raw()),
         pack: None,
-    }]);
+    };
+    let low = TileSlot {
+        tile: low_tile,
+        ..slot.clone()
+    };
+    drawing.set_tiles(vec![slot, low]);
     drawing.paint(&mut atlas, None);
     let mut terrain = crate::terrain::Terrain::empty();
     terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
@@ -955,6 +966,11 @@ fn cloud_volume_renders() -> Result<()> {
         renderer.update_camera(&camera);
         let clouds = renderer.capture_image()?;
         clouds.save(dir.join(format!("{name}-volume.png")))?;
+        renderer.set_cloud_volume(Some(low_tile));
+        renderer.update_camera(&camera);
+        let low = differing(&clouds, &renderer.capture_image()?);
+        // A texel's edge may round the other way that far down the atlas.
+        anyhow::ensure!(low < 10, "{name}: {low} pixels differ from the lower tile");
         let changed = plain
             .pixels()
             .zip(clouds.pixels())
@@ -1050,6 +1066,40 @@ fn cloud_volume_renders() -> Result<()> {
     }
     renderer.render_distance = 256.;
     renderer.set_mod_weather(None);
+    // A sprite in a mod's sky, from either tile, with no clouds: the game's own drift.
+    renderer.set_cloud_volume(None);
+    renderer.set_cloud_volume(Some(spec.cloud_tile));
+    camera.look_at(eye.as_vec3(), eye.as_vec3() + west);
+    let mut sprite = |texture: Option<Texture>| -> Result<_> {
+        let sprites = texture.map(|texture| Sprite {
+            place: Place::Horizon(west),
+            width: 30.,
+            height: 30.,
+            rotation: 0.,
+            toward: None,
+            texture,
+            color: [1.; 4],
+            solid: true,
+            round: false,
+            phase: None,
+            dark: 0.,
+            mask: None,
+        });
+        let frame = Arc::new(SkyFrame {
+            sprites: sprites.into_iter().collect(),
+            ..SkyFrame::default()
+        });
+        renderer.set_mod_sky(Some(frame.for_renderer()));
+        renderer.set_environment(&terrain, 6000, 0., eye.as_vec3());
+        renderer.update_camera(&camera);
+        renderer.capture_image()
+    };
+    let none = sprite(None)?;
+    let high = sprite(Some(Texture::Tile(spec.cloud_tile)))?;
+    let low = sprite(Some(Texture::Tile(low_tile)))?;
+    let (drawn, low) = (differing(&none, &high), differing(&high, &low));
+    println!("sprite: {drawn} pixels drawn, {low} differ from the lower tile");
+    anyhow::ensure!(drawn > 5_000 && low == 0);
     renderer.set_cloud_volume(None);
     Ok(())
 }
@@ -1072,7 +1122,7 @@ fn water_rings_follow_the_texture_pack() -> Result<()> {
     let tiles: Vec<_> = (0_u32..)
         .zip(spec.circle_tiles.context("the mod has rings")?)
         .map(|(frame, tile)| TileSlot {
-            tile: tile.into(),
+            tile,
             width: 16,
             height: 16,
             rgba: Arc::new(
@@ -1180,7 +1230,7 @@ fn cloud_volume_cost() -> Result<()> {
     let mut drawing = crate::app::mods::Drawing::default();
     drawing.set_tiles(vec![TileSlot {
         frames: None,
-        tile: spec.cloud_tile.into(),
+        tile: spec.cloud_tile,
         width: cloud.width(),
         height: cloud.height(),
         rgba: Arc::new(cloud.into_raw()),

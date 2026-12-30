@@ -859,8 +859,9 @@ fn mod_sky_color(in: ModSkyVertex) -> vec4<f32> {
         let size=vec2<f32>(textureDimensions(ui_textures));
         let texel=textureLoad(ui_textures,vec2<i32>(clamp(floor(texture_uv*size.x),vec2(0.0),size-vec2(1.0))),i32(picture),0);
         color*=texel.rgb;alpha=texel.a;
-    } else if kind == 5u {
-        let texel=sample_tile(picture,texture_uv);
+    } else if kind == 5u || kind == 8u {
+        // Kind 8 is a tile of the atlas's rows below Beta's.
+        let texel=sample_tile(select(picture,picture+256u,kind == 8u),texture_uv);
         color*=texel.rgb;alpha=texel.a;
     } else if kind == 6u {
         alpha=1.0-abs(in.uv.y);

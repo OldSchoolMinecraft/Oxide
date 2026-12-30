@@ -103,11 +103,13 @@ fn what_a_mod_draws_in_the_sky_is_held_until_it_draws_again() {
                 { ra = 0, dec = 0, texture = 137, phase = 1.5, body = 0.25, dark = 0.5, round = true,
                   rotation = 45 },
                 { ra = 0, dec = 0 },
+                { ra = 0, dec = 0, texture = 511 },
             },
         })
         print(pcall(oxide.sky.draw, { sprites = { { size = 1 } } }))
         print(pcall(oxide.sky.draw, { sprites = { { ra = 0, dec = 0, texture = "star" } } }))
         print(pcall(oxide.sky.draw, true))
+        print(pcall(oxide.sky.draw, { sprites = { { ra = 0, dec = 0, texture = 512 } } }))
         oxide.events.on("tick", function() oxide.sky.draw(nil) end)
         "#,
     );
@@ -118,6 +120,7 @@ fn what_a_mod_draws_in_the_sky_is_held_until_it_draws_again() {
         "{log:?}"
     );
     assert!(log[2].contains("a table, or nil"), "{log:?}");
+    assert!(log[3].contains("from 0 to 511"), "{log:?}");
     let frame = state.borrow().sky_frame.clone().expect("a frame was drawn");
     let layer = |name: &str| {
         crate::assets::UI_FILES
@@ -144,7 +147,7 @@ fn what_a_mod_draws_in_the_sky_is_held_until_it_draws_again() {
             sprites: Vec::new(),
         }
     );
-    let [sun, trail, moon, dot] = &frame.sprites[..] else {
+    let [sun, trail, moon, dot, low] = &frame.sprites[..] else {
         panic!("{:?}", frame.sprites);
     };
     assert_eq!(sun.place, Place::Equatorial(10., 90.));
@@ -175,6 +178,7 @@ fn what_a_mod_draws_in_the_sky_is_held_until_it_draws_again() {
         (dot.texture, dot.width, dot.color),
         (Texture::Dot, 1., [1.; 4])
     );
+    assert_eq!(low.texture, Texture::Tile(511));
     // nil draws nothing.
     let mut errors = Vec::new();
     vm.emit(&Event::Tick, &mut budget(), &mut errors);

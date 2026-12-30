@@ -140,7 +140,7 @@ pub(super) struct Volume {
     /// Where the anchor is from the camera, in blocks.
     pub(super) origin: [f32; 3],
     /// The atlas tile a cell is drawn from.
-    pub(super) tile: u8,
+    pub(super) tile: u16,
 }
 
 impl Volume {
@@ -264,7 +264,7 @@ impl Volume {
 impl Renderer {
     /// Switches the clouds of a mod's weather on, drawn from this atlas tile, or off with
     /// `None`: the game's own clouds are back and the volume's chunks are forgotten.
-    pub fn set_cloud_volume(&mut self, tile: Option<u8>) {
+    pub fn set_cloud_volume(&mut self, tile: Option<u16>) {
         let volume = &mut self.atmosphere.volume;
         volume.active = tile.is_some();
         match tile {

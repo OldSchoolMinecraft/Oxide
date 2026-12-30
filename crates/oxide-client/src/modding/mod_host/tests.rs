@@ -1790,6 +1790,31 @@ fn the_no_fog_port_moves_the_fog_out_of_sight() {
     cleanup(&root);
 }
 
+/// Beta's own unused tiles all taken, as beside The Aether, mods are given those of the rows
+/// below, and the weather draws from these as well.
+#[test]
+fn the_weather_takes_tiles_past_betas_own() {
+    use crate::modding::mod_events::{FREE_TILES, TileClaims};
+    let mut others = TileClaims::default();
+    while others.claim().is_some_and(|tile| tile < 255) {}
+    let past = FREE_TILES.iter().position(|tile| *tile == 257).unwrap();
+    let (root, mut host) = bundled("host-better-weather-beside", "better-weather");
+    assert_eq!(
+        host.rows()[0].status,
+        Status::Enabled,
+        "{:#?}",
+        host.log(20)
+    );
+    let weather = host.take_weather().flatten().expect("the mod set one");
+    assert_eq!(weather.cloud_tile, FREE_TILES[past]);
+    assert_eq!(
+        weather.circle_tiles.unwrap(),
+        FREE_TILES[past + 1..past + 7]
+    );
+    drop(host);
+    cleanup(&root);
+}
+
 #[test]
 fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     use crate::modding::mod_events::{FREE_TILES, LoopCommand, WeatherHere};
@@ -1838,10 +1863,10 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
         .take_weather()
         .expect("the weather changed")
         .expect("the mod set one");
-    assert_eq!(u16::from(weather.cloud_tile), FREE_TILES[0]);
+    assert_eq!(weather.cloud_tile, FREE_TILES[0]);
     assert_eq!(
         weather.circle_tiles,
-        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame] as u8))
+        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame]))
     );
     assert_eq!(*weather, {
         let mut expected = crate::modding::mod_weather::tests::better_weather();
