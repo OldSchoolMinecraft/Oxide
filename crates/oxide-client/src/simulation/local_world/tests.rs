@@ -3147,6 +3147,71 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
     Ok(())
 }
 
+/// Sand that is to fall past where entities move, in land drawn further out than Beta had it
+/// loaded, lands at once: no entity hangs there with its block still in place. The entities
+/// earlier versions saved so are blocks again when their chunk is loaded.
+#[test]
+fn sand_far_from_the_player_falls_without_an_entity() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-far-sand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Sand", "173", 2, &AtomicBool::new(false))?;
+    let at = world.player.feet.floor().as_ivec3();
+    let floor = IVec3::new(at.x, 90, at.z);
+    let high = floor + IVec3::Y * 5;
+    let falling = |w: &LocalWorld| {
+        (w.entities.values())
+            .filter(|e| {
+                matches!(e.kind, Kind::Falling { .. }) && e.position.distance(high.as_dvec3()) < 8.
+            })
+            .count()
+    };
+    world.set_block(floor, block::STONE, 0);
+    let home = world.centre;
+    for (centre, entities) in [(home, 1), ((home.0 + 14, home.1), 0)] {
+        world.centre = centre;
+        for y in 1..=5 {
+            world.set_block(floor + IVec3::Y * y, block::AIR, 0);
+        }
+        world.set_block(high, block::SAND, 0);
+        world.blocks(|b| b.fall(high, block::SAND));
+        assert_eq!(falling(&world), entities);
+        let landed = world.terrain.block(floor + IVec3::Y) == block::SAND;
+        assert_eq!(landed, entities == 0);
+        world.entities.clear();
+    }
+    // One an earlier version left, and one that was on its way.
+    world.centre = home;
+    world.set_block(high, block::SAND, 0);
+    let middle = high.as_dvec3() + DVec3::splat(0.5);
+    let stuck = Entity::falling(middle, block::SAND, 1);
+    let mut moving = Entity::falling(middle - DVec3::Y, block::SAND, 1);
+    moving.motion.velocity.y = -0.2;
+    let key = chunk_of(high);
+    let mut extra = Tag::Compound(Vec::new());
+    extra.set(
+        "Entities",
+        Tag::List(10, vec![stuck.to_nbt(), stuck.to_nbt(), moving.to_nbt()]),
+    );
+    let chunk = world.terrain.chunks.get(&key).expect("loaded").clone();
+    let waiting = world.ticks.waiting();
+    world.join_loaded(
+        key,
+        LoadedChunk {
+            chunk,
+            extra,
+            signs: Vec::new(),
+        },
+    );
+    assert_eq!(falling(&world), 1, "only the one that was falling");
+    assert!(
+        world.ticks.waiting() <= waiting + 1,
+        "one tick for them all"
+    );
+    assert!((world.ticks.scheduled().iter()).any(|(_, tick)| *tick == (high, block::SAND)));
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
 /// Sand placed in the air again and again, as a held button places it: each block falls and
 /// lands on the last, and none is placed into the one still falling (World.
 /// canBlockBePlacedAt keeps a block out of a falling block, a mob, a boat, a minecart or

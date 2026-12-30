@@ -262,6 +262,13 @@ impl block_update::Level for LocalWorld {
         }
     }
     fn spawn_falling(&mut self, p: IVec3, id: u8) -> bool {
+        // Beta has no chunk loaded where entities do not move (`loaded_around`), and the block
+        // lands at once there. An entity would hang in the air until the player came, its block
+        // still in place to make another with every tick.
+        let around = IVec3::new(32, 0, 32);
+        if !self.simulated(chunk_of(p - around)) || !self.simulated(chunk_of(p + around)) {
+            return false;
+        }
         let at = p.as_dvec3() + DVec3::splat(0.5);
         let seed = self.seed_entity();
         self.add_entity(Entity::falling(at, id, seed));

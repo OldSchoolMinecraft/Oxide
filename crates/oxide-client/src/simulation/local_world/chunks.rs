@@ -151,6 +151,19 @@ impl LocalWorld {
         decoration::decorate_around(self, &generator, key);
     }
 
+    /// Whether this is a falling block that has not begun to fall: at rest in the middle of
+    /// the block it is made from.
+    fn never_fell(&self, entity: &Entity) -> bool {
+        let Kind::Falling { block, .. } = entity.kind else {
+            return false;
+        };
+        let cell = entity.position.floor();
+        entity.motion.velocity == DVec3::ZERO
+            && entity.position == cell + DVec3::splat(0.5)
+            && block != block::AIR
+            && self.terrain.block(cell.as_ivec3()) == block
+    }
+
     /// Chunk.onChunkLoad for a chunk read from its save: it joins the world, with its
     /// entities, tile entities and signs.
     pub(super) fn join_loaded(&mut self, key: ChunkKey, mut loaded: LoadedChunk) {
@@ -163,6 +176,14 @@ impl LocalWorld {
                 let seed = self.entity_seeds.long() as u64;
                 // World.addLoadedEntities joins them wherever they are.
                 match Entity::from_nbt(&tag, seed) {
+                    // Made where no entity moved, as earlier versions did, and never moved: the
+                    // block is still a block, and is to fall by itself (`spawn_falling`).
+                    Some(entity) if self.never_fell(&entity) => {
+                        let p = entity.position.floor().as_ivec3();
+                        let id = self.terrain.block(p);
+                        let when = self.time + block_update::tick_rate(id);
+                        self.ticks.wait(p, id, when);
+                    }
                     Some(entity) => self.join(entity),
                     None => kept.push(tag),
                 }
