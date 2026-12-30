@@ -96,7 +96,7 @@ impl App {
 
     /// What the minimap that was built into the game left for the world now entered, for a
     /// mod that takes its place.
-    fn read_old_minimap(&mut self, scope: &str) {
+    pub(crate) fn read_old_minimap(&mut self, scope: &str) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.mod_draw.old_minimap = old_minimap::OldMinimap::read(

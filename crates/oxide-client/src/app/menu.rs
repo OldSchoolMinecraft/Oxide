@@ -147,6 +147,10 @@ impl App {
         Ok(())
     }
     pub(super) fn leave_game(&mut self, return_to: gui::Screen) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.mod_draw.old_minimap = None;
+        }
         self.auto_login.disconnect();
         self.gui.sign = None;
         self.statistics.add(1004, 1);

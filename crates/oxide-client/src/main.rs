@@ -771,6 +771,9 @@ fn main() -> Result<()> {
         benchmark,
         benchmark_valid: None,
     };
+    if let Some(address) = app.options.server.clone() {
+        app.read_old_minimap(&format!("server:{address}"));
+    }
     event_loop.set_control_flow(ControlFlow::Wait);
     // The browser's own event loop drives the page; this returns at once.
     #[cfg(target_arch = "wasm32")]
