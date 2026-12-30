@@ -1,93 +1,4 @@
 #[test]
-fn minimap_settings_pages() {
-    use super::*;
-    use crate::settings::Setting;
-
-    let mut gui = Gui::new(true);
-    let size = (960, 720);
-    let (scale, (w, h)) = gui_size(size);
-    let mut click = |screen, action| {
-        gui.screen = screen;
-        let button = buttons(&gui, w, h)
-            .into_iter()
-            .find(|button| button.action == action)
-            .unwrap();
-        let [x, y, width, height] = button.rect;
-        gui.click([(x + width / 2.) * scale, (y + height / 2.) * scale], size)
-    };
-    assert_eq!(
-        click(Screen::MinimapSettings, Action::MinimapDisplay),
-        Some(Action::MinimapDisplay)
-    );
-    assert_eq!(
-        click(Screen::MinimapDisplay, Action::Change(Setting::MapScale)),
-        Some(Action::Change(Setting::MapScale))
-    );
-    for setting in [Setting::MapPlayerMarkerShape, Setting::MapPlayerMarkerColor] {
-        assert_eq!(
-            click(Screen::MinimapDisplay, Action::Change(setting)),
-            Some(Action::Change(setting))
-        );
-        assert_eq!(
-            click(
-                Screen::MinimapDisplay,
-                Action::PreviousPlayerMarker(setting)
-            ),
-            Some(Action::PreviousPlayerMarker(setting))
-        );
-    }
-    assert_eq!(
-        click(Screen::MinimapSurface, Action::SettingsDone),
-        Some(Action::SettingsDone)
-    );
-    gui.screen = Screen::MinimapSettings;
-    gui.minimap_access = Some(Default::default());
-    let rows = buttons(&gui, w, h);
-    assert!(
-        rows.iter()
-            .any(|button| button.action == Action::MinimapRadar && !button.enabled)
-    );
-    assert!(
-        rows.iter()
-            .any(|button| button.action == Action::Change(Setting::MapCave) && !button.enabled)
-    );
-}
-
-#[test]
-fn minimap_controls_rebind_and_fit() {
-    use super::*;
-    let mut gui = Gui::new(true);
-    let size = (320, 240);
-    let (scale, (w, h)) = gui_size(size);
-    gui.screen = Screen::MinimapSettings;
-    let hub = buttons(&gui, w, h);
-    assert!(hub.iter().any(|b| b.action == Action::MinimapControls));
-    assert!(hub.iter().all(|b| b.rect[1] + b.rect[3] <= h));
-    gui.screen = Screen::MinimapControls;
-    let rows = buttons(&gui, w, h);
-    for i in crate::settings::MINIMAP_BINDINGS {
-        let row = rows
-            .iter()
-            .find(|b| b.action == Action::Rebind(i))
-            .expect("a row per minimap key");
-        assert!(row.label.starts_with(crate::settings::CONTROLS[i].0));
-        let [x, y, width, height] = row.rect;
-        assert_eq!(
-            gui.click([(x + width / 2.) * scale, (y + height / 2.) * scale], size),
-            Some(Action::Rebind(i))
-        );
-    }
-    assert!(rows.iter().any(|b| b.action == Action::SettingsDone));
-    gui.pending_binding = Some(crate::settings::MINIMAP_BINDINGS.start);
-    gui.options.bind(
-        crate::settings::MINIMAP_BINDINGS.start,
-        winit::keyboard::KeyCode::KeyN,
-    );
-    let rows = buttons(&gui, w, h);
-    assert!(rows.iter().any(|b| b.label == "Minimap menu: > N <"));
-}
-
-#[test]
 fn pets_screen_picks_a_pet_and_names_it() {
     use super::*;
     use crate::pet::{Coat, Pet};
@@ -424,7 +335,7 @@ fn chat_preferences_apply() {
     gui.options.chat_focused_height = 36;
     gui.options.chat_opacity = 50;
     gui.options.chat_colors = false;
-    let (messages, _) = gui.build_layers(size, [0.; 2], &widths, Some(&chat), None);
+    let (messages, _) = gui.build_layers(size, [0.; 2], &widths, Some(&chat));
     assert_eq!(gui.chat_link_hits.borrow().len(), 4);
     assert!(messages.vertices.iter().any(|vertex| {
         vertex.mode == 13. && vertex.shade == 128. / 255. && vertex.tint == [1.; 3]
@@ -471,7 +382,7 @@ fn chat_omega_is_an_option() {
     );
 }
 
-/// Chat Omega and Invert Front View share the eighth row of Oxide Settings, over Done; Discord Status says
+/// Chat Omega is on the eighth row of Oxide Settings, over Done; Discord Status says
 /// why it shows nothing when the pointer is over it.
 #[test]
 fn chat_omega_sits_in_oxide_settings() {
@@ -497,7 +408,7 @@ fn chat_omega_sits_in_oxide_settings() {
         assert_eq!(front.label, "Invert Front View: OFF");
         assert_eq!(
             front.rect,
-            [omega.rect[0] + 160., omega.rect[1], omega.rect[2], 20.]
+            [omega.rect[0], omega.rect[1] - 96., omega.rect[2], 20.]
         );
         for button in &all {
             if button.action != omega.action {
@@ -1544,7 +1455,7 @@ fn chat_below_screens_and_fades() {
     ] {
         gui.screen = screen;
         gui.options_parent = Screen::Pause;
-        let (messages, modal) = gui.build_layers((960, 720), [0.; 2], &[6; 256], Some(&chat), None);
+        let (messages, modal) = gui.build_layers((960, 720), [0.; 2], &[6; 256], Some(&chat));
         assert!(!messages.indices.is_empty(), "{screen:?}");
         let combined = gui.build((960, 720), [0.; 2], &[6; 256], Some(&chat));
         assert_eq!(
@@ -2169,7 +2080,7 @@ fn hmi_screens_match_layout() {
             .find(|button| button.action == action)
             .map(|button| (button.rect, button.label, button.enabled))
     };
-    // Oxide Settings opens HMI's options beside the minimap's.
+    // Oxide Settings opens HMI's options beside the pets.
     gui.screen = Screen::OxideSettings;
     let (rect, label, _) = at(&gui, Action::ItemsSettings).unwrap();
     assert_eq!(
@@ -2177,7 +2088,7 @@ fn hmi_screens_match_layout() {
         ([w / 2. + 5., h / 6. + 10., 150., 20.], "HowManyItems...")
     );
     assert_eq!(
-        at(&gui, Action::MinimapSettings).unwrap().0,
+        at(&gui, Action::Pets).unwrap().0,
         [w / 2. - 155., h / 6. + 10., 150., 20.]
     );
     // GuiOptionsHMI: six GuiSmallButtons in two columns, then Keybinds, the viewer's
@@ -2869,14 +2780,13 @@ fn opengl_is_acknowledged_at_launch() {
 }
 
 /// Every key there is can be bound somewhere, and only in one place: the Controls screen's two
-/// pages, the minimap's page and the Voice Chat screen.
+/// pages and the Voice Chat screen.
 #[test]
 fn every_key_has_a_place_to_be_bound() {
-    use crate::settings::{CONTROLS, MIC_MUTE_BINDING, MINIMAP_BINDINGS, PUSH_TO_TALK_BINDING};
+    use crate::settings::{CONTROLS, MIC_MUTE_BINDING, PUSH_TO_TALK_BINDING};
     let mut places: Vec<usize> = CONTROL_ORDER
         .into_iter()
         .chain(MORE_CONTROLS)
-        .chain(MINIMAP_BINDINGS)
         .chain([PUSH_TO_TALK_BINDING, MIC_MUTE_BINDING])
         .collect();
     places.sort_unstable();
@@ -2893,7 +2803,7 @@ fn every_key_has_a_place_to_be_bound() {
         label(Action::Rebind(crate::settings::SCREENSHOT_BINDING)),
         Some("F2")
     );
-    assert_eq!(label(Action::Rebind(35)), Some("9"));
+    assert_eq!(label(Action::Rebind(31)), Some("9"));
     assert_eq!(
         label(Action::Rebind(crate::settings::ORBIT_BINDING)),
         Some("F6")

@@ -692,7 +692,7 @@ fn has_knows_features_and_functions() {
         print(oxide.blocked("ui"), oxide.api.major, oxide.api.minor, oxide.api.version)
         "#,
     );
-    assert_eq!(log_of(&state), ["true true true false", "nil 0 13 0.13"]);
+    assert_eq!(log_of(&state), ["true true true false", "nil 0 14 0.14"]);
 }
 
 /// Every function under `oxide`, by the name the registry would list it under.
@@ -1110,6 +1110,7 @@ fn a_map_is_asked_for_and_reports_its_picture() {
             print(pcall(map.render, map, { x = 0, z = 0 }))
         end)
         oxide.events.on("frame", function() print(map:busy(), map:drawn()) end)
+        oxide.events.on("chat", function() print(map:stale()) end)
         oxide.events.on("leave", function()
             for i = 1, 5 do
                 if not pcall(oxide.world.map) then print("maps", i) break end
@@ -1132,6 +1133,8 @@ fn a_map_is_asked_for_and_reports_its_picture() {
             center: [10, 65, -21],
             radius: 3,
             cave: true,
+            pack: false,
+            background: None,
             lighting: 2,
             undulate: false,
             depth: true,
@@ -1154,6 +1157,21 @@ fn a_map_is_asked_for_and_reports_its_picture() {
     vm.emit(&Event::Frame(0.016), &mut budget(), &mut errors);
     vm.emit(&Event::Leave, &mut budget(), &mut errors);
     assert_eq!(errors, []);
+    // Whether what it shows has changed: the light, or a chunk of its land and no other.
+    let area = state.borrow().maps[0].asked.unwrap();
+    assert!(area.holds((-3, -6)) && area.holds((0, -2)));
+    assert!(!area.holds((-5, -2)) && !area.holds((0, 3)));
+    let mut stale = || {
+        vm.emit(&Event::Chat(String::new()), &mut budget(), &mut errors);
+        log_of(&state).pop().unwrap()
+    };
+    assert_eq!(stale(), "false");
+    view.borrow_mut().darkness = 4;
+    assert_eq!(stale(), "true");
+    view.borrow_mut().darkness = 0;
+    assert_eq!(stale(), "false");
+    state.borrow_mut().maps[0].stale = true;
+    assert_eq!(stale(), "true");
     let log = log_of(&state);
     assert_eq!(log[0], "128 128 false nil nil nil");
     assert!(log[1].starts_with("false") && log[1].contains("64, 128, 256 or 512"));
@@ -1250,6 +1268,7 @@ fn entities_and_the_client_are_read_from_the_view() {
                 name: "Alex".into(),
                 position: [1.5, 64., -2.5],
                 yaw: 90.,
+                invisible: false,
                 pose: None,
             },
             EntityView {
@@ -1259,6 +1278,7 @@ fn entities_and_the_client_are_read_from_the_view() {
                 name: String::new(),
                 position: [0., 70., 0.],
                 yaw: -45.,
+                invisible: false,
                 pose: None,
             },
         ];

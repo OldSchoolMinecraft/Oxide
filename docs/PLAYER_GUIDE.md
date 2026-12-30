@@ -48,7 +48,7 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | Tab (in chat) | Complete a player's name; press again for the next |
 | Left Ctrl | Zoom |
 | B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll or use arrows to turn pages; Manage arranges slots and shortcuts |
-| M, X, C | Minimap settings, large map, add waypoint |
+| M, Z, X, C | Minimap settings, zoom, large map, add waypoint, with the [Oxide Minimap mod](../mods/oxide-minimap/README.md) |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
 | F6 | 360 camera on or off: the mouse circles the camera all the way round you, over the top and under, and you keep facing the way you were |
@@ -542,7 +542,7 @@ mute a player with `/hydranet mute <player>`.
 
 **Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the
 containers' titles and the items' names in it. Oxide's own additions (Oxide Settings, the
-minimap, emotes, pets) have no translation in 1.6.4 and stay in English.
+emotes, pets) have no translation in 1.6.4 and stay in English.
 
 The translations are Mojang's and are not part of Oxide. The first time the list or a
 language is wanted, the client downloads it from Mojang's servers into `lang` in its data
@@ -584,8 +584,10 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   wherever you have put Sneak.
 - **Hotbar keys in a container:** point at a slot and press 1–9 to swap it with that hotbar slot.
   If both hold the same item, the hotbar's stack is filled up from the other.
-- **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
+- **Built-in mods:** HowManyItems and SinglePlayerCommands. `/help` in a
   singleplayer world lists the commands.
+- **Minimap:** a mod since it left the client. Install **Oxide Minimap** from **Mods > Get Mods...**;
+  it goes on from the options, keys and waypoints you had. Rei's Minimap is there too.
 - **Lua mods:** the title screen's **Mods** button switches them on and off. See the
   [modding guide](MODDING.md#installing-a-mod).
 - **Video Settings:** the hand's field of view, brightness, smooth zoom, cloud height, GUI scale,

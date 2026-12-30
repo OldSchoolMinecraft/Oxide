@@ -17,8 +17,8 @@ const MAX_FRAMES: u32 = 256;
 use crate::modding::{
     mod_events::{
         HostView, MAX_COMMANDS, MAX_TEXTURE_BYTES, MAX_TEXTURE_SIDE, MAX_TEXTURES, MAX_TILE_SIDE,
-        MAX_TILES, MapRequest, ModCommand, ModState, PackPicture, TextureSlot, TextureUpload,
-        TileFrames, TileSlot, next_texture,
+        MAX_TILES, MapArea, MapRequest, ModCommand, ModState, PackPicture, TextureSlot,
+        TextureUpload, TileFrames, TileSlot, next_texture,
     },
     mod_ui,
     mod_world::StillModel,
@@ -29,7 +29,7 @@ pub(super) struct Handle {
     pub texture: u32,
     pub width: u32,
     pub height: u32,
-    pub linear: Cell<bool>,
+    pub filter: Cell<mod_ui::Filter>,
     /// Which of the mod's maps this is, if it is one.
     pub map: Option<usize>,
     pub state: Rc<RefCell<ModState>>,
@@ -40,19 +40,20 @@ impl Handle {
     pub fn image(&self) -> mod_ui::Image {
         mod_ui::Image {
             texture: self.texture,
-            linear: self.linear.get(),
+            filter: self.filter.get(),
         }
     }
 }
 
-/// `"nearest"` or `"linear"`, as a filter's name.
-pub(super) fn filter(name: Option<&str>, default: bool) -> mlua::Result<bool> {
+/// `"nearest"`, `"linear"` or `"sharp"`, as a filter's name.
+pub(super) fn filter(name: Option<&str>, default: mod_ui::Filter) -> mlua::Result<mod_ui::Filter> {
     match name {
         None => Ok(default),
-        Some("nearest") => Ok(false),
-        Some("linear") => Ok(true),
+        Some("nearest") => Ok(mod_ui::Filter::Nearest),
+        Some("linear") => Ok(mod_ui::Filter::Linear),
+        Some("sharp") => Ok(mod_ui::Filter::Sharp),
         Some(other) => Err(mlua::Error::runtime(format!(
-            "a filter is \"nearest\" or \"linear\", not \"{other}\""
+            "a filter is \"nearest\", \"linear\" or \"sharp\", not \"{other}\""
         ))),
     }
 }
@@ -79,6 +80,15 @@ fn map_request(handle: &Handle, options: &Table) -> mlua::Result<MapRequest> {
             )));
         }
     };
+    let pack = match options.get::<Option<String>>("style")?.as_deref() {
+        None | Some("rei") => false,
+        Some("pack") => true,
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "a map's style is \"rei\" or \"pack\", not \"{other}\""
+            )));
+        }
+    };
     let lighting = match options.get::<Option<String>>("lighting")?.as_deref() {
         None | Some("dynamic") => 0,
         Some("day") => 1,
@@ -102,6 +112,10 @@ fn map_request(handle: &Handle, options: &Table) -> mlua::Result<MapRequest> {
             8
         },
         cave,
+        pack,
+        background: options
+            .get::<Option<u32>>("background")?
+            .map(|rgb| rgb & 0xFFFFFF),
         lighting,
         undulate: flag("undulate", true)?,
         depth: flag("depth", true)?,
@@ -126,7 +140,8 @@ impl UserData for Handle {
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("set_filter", |_, this, name: String| {
-            this.linear.set(filter(Some(&name), false)?);
+            this.filter
+                .set(filter(Some(&name), mod_ui::Filter::Nearest)?);
             Ok(())
         });
         methods.add_method("render", |_, this, options: Table| {
@@ -143,7 +158,14 @@ impl UserData for Handle {
             if state.maps[map].busy || state.commands.len() >= MAX_COMMANDS {
                 return Ok(false);
             }
-            state.maps[map].busy = true;
+            let slot = &mut state.maps[map];
+            slot.busy = true;
+            slot.stale = false;
+            slot.asked = Some(MapArea {
+                center: [request.center[0], request.center[2]],
+                reach: (request.radius as i32 * 16 + 16).min(request.side as i32 / 2 + 1),
+                darkness: this.view.borrow().darkness,
+            });
             state.commands.push(ModCommand::RenderMap(request));
             Ok(true)
         });
@@ -151,6 +173,13 @@ impl UserData for Handle {
             Ok(this
                 .map
                 .is_some_and(|map| this.state.borrow().maps[map].busy))
+        });
+        methods.add_method("stale", |_, this, ()| {
+            let darkness = this.view.borrow().darkness;
+            Ok(this.map.is_some_and(|map| {
+                let slot = this.state.borrow().maps[map];
+                slot.stale || slot.asked.is_none_or(|area| area.darkness != darkness)
+            }))
         });
         methods.add_method("drawn", |_, this, ()| {
             let drawn = this.map.and_then(|map| this.state.borrow().maps[map].drawn);
@@ -246,9 +275,12 @@ fn font(context: &Context, name: &str, options: Option<&Table>) -> mlua::Result<
     };
     let (columns, rows) = (count("columns", 16, 64)?, count("rows", 16, 64)?);
     let (height, spacing) = (size("height", 8.)?, size("spacing", 1.)?);
-    let linear = match options {
-        Some(options) => filter(options.get::<Option<String>>("filter")?.as_deref(), false)?,
-        None => false,
+    let filter = match options {
+        Some(options) => filter(
+            options.get::<Option<String>>("filter")?.as_deref(),
+            mod_ui::Filter::Nearest,
+        )?,
+        None => mod_ui::Filter::Nearest,
     };
     let chars: Vec<char> = match options {
         Some(options) => options.get::<Option<String>>("chars")?,
@@ -305,7 +337,7 @@ fn font(context: &Context, name: &str, options: Option<&Table>) -> mlua::Result<
         id: next_texture(),
         width: sheet.width(),
         height: sheet.height(),
-        linear,
+        linear: filter.linear(),
     };
     state.textures.push(slot);
     state.uploads.push(TextureUpload {
@@ -318,7 +350,7 @@ fn font(context: &Context, name: &str, options: Option<&Table>) -> mlua::Result<
         font: Rc::new(mod_ui::Font {
             image: mod_ui::Image {
                 texture: slot.id,
-                linear,
+                filter,
             },
             height,
             letters,
@@ -334,18 +366,19 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     assets.raw_set(
         "image",
         lua.create_function(move |_, (path, options): (String, Option<Table>)| {
-            let linear = match &options {
-                Some(options) => {
-                    filter(options.get::<Option<String>>("filter")?.as_deref(), false)?
-                }
-                None => false,
+            let filter = match &options {
+                Some(options) => filter(
+                    options.get::<Option<String>>("filter")?.as_deref(),
+                    mod_ui::Filter::Nearest,
+                )?,
+                None => mod_ui::Filter::Nearest,
             };
             let name = path.trim_start_matches("assets/").replace('\\', "/");
             let handle = |slot: TextureSlot| Handle {
                 texture: slot.id,
                 width: slot.width,
                 height: slot.height,
-                linear: Cell::new(linear),
+                filter: Cell::new(filter),
                 map: None,
                 state: loading.state.clone(),
                 view: loading.view.clone(),
@@ -366,7 +399,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 id: next_texture(),
                 width: image.width(),
                 height: image.height(),
-                linear,
+                linear: filter.linear(),
             };
             state.textures.push(slot);
             state.uploads.push(TextureUpload {
@@ -400,7 +433,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 // counted in shares of the sheet.
                 width: 256,
                 height: 256,
-                linear: Cell::new(false),
+                filter: Cell::default(),
                 map: None,
                 state: game.state.clone(),
                 view: game.view.clone(),

@@ -42,6 +42,9 @@ pub(super) fn entity_row(lua: &Lua, entity: &EntityView) -> mlua::Result<Table> 
     row.raw_set("y", entity.position[1])?;
     row.raw_set("z", entity.position[2])?;
     row.raw_set("yaw", entity.yaw)?;
+    if entity.invisible {
+        row.raw_set("invisible", true)?;
+    }
     if let Some(pose) = &entity.pose {
         row.raw_set("body_yaw", pose.body_yaw)?;
         row.raw_set("head_turn", pose.head_turn)?;
@@ -355,12 +358,14 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 side,
                 busy: false,
                 drawn: None,
+                asked: None,
+                stale: true,
             });
             Ok(Handle {
                 texture: slot.id,
                 width: side,
                 height: side,
-                linear: Cell::new(false),
+                filter: Cell::default(),
                 map: Some(state.maps.len() - 1),
                 state: mapping.state.clone(),
                 view: mapping.view.clone(),

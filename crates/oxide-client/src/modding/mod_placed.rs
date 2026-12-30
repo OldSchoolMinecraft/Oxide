@@ -296,7 +296,7 @@ impl Things {
                 source: part
                     .image
                     .map_or(Source::White, |image| Source::Texture(image.texture)),
-                linear: part.image.is_some_and(|image| image.linear),
+                linear: part.image.is_some_and(|image| image.filter.linear()),
                 mask: None,
             };
             let mut track = [[0.; 4]; TRACK];

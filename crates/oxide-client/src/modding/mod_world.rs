@@ -261,7 +261,7 @@ impl WorldList {
             let uvs = [[0., high], [wide, high], [wide, 0.], [0., 0.]];
             self.quad(
                 Source::Texture(image.texture),
-                image.linear,
+                image.filter.linear(),
                 std::array::from_fn(|n| (corner(face[n]), uvs[n])),
                 look,
             );
@@ -361,7 +361,7 @@ impl WorldList {
         self.billboard(
             Image {
                 texture,
-                linear: false,
+                filter: super::mod_ui::Filter::Nearest,
             },
             center,
             [size, size],
@@ -387,7 +387,12 @@ impl WorldList {
             (self.facing(center, w, h), [u1, v0]),
             (self.facing(center, -w, h), [u0, v0]),
         ];
-        self.quad(Source::Texture(image.texture), image.linear, corners, look);
+        self.quad(
+            Source::Texture(image.texture),
+            image.filter.linear(),
+            corners,
+            look,
+        );
     }
 
     /// A line of text that faces the camera, its middle at `center` and its letters `scale`
@@ -448,7 +453,7 @@ impl WorldList {
             let dim = |shift: u32| ((look.rgb >> shift & 255) as f32 * shade).min(255.) as u32;
             self.quad(
                 Source::Texture(image.texture),
-                image.linear,
+                image.filter.linear(),
                 corners.map(|(at, uv)| (foot + (place * at).as_dvec3(), uv)),
                 Look {
                     rgb: dim(16) << 16 | dim(8) << 8 | dim(0),

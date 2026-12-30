@@ -100,6 +100,7 @@ fn a_mods_creatures_are_drawn() -> Result<()> {
             name: name.clone(),
             position: feet.to_array(),
             yaw: 180.,
+            invisible: false,
             pose: Some(PoseView {
                 body_yaw: 180.,
                 head_turn: 0.,

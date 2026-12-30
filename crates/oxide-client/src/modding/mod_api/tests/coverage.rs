@@ -80,6 +80,7 @@ fn world() -> HostView {
         gui_scale: 2.,
         in_world: true,
         server: "play.example".into(),
+        friend: Some("0a1b".into()),
         player: crate::modding::mod_events::PlayerView {
             position: [8.5, 65., 8.5],
             on_ground: true,
@@ -100,12 +101,22 @@ fn world() -> HostView {
             name: "Alex".into(),
             position: [1., 65., 1.],
             yaw: 0.,
+            invisible: false,
             pose: None,
         }],
         blocks: Some(Arc::new(WorldView {
             chunks: [((0, 0), chunk)].into(),
             rain: 0.5,
             thunder: 0.,
+        })),
+        old_minimap: Some(Arc::new(crate::modding::old_minimap::OldMinimap {
+            options: [("map_zoom".into(), "3".into())].into(),
+            keys: [("menu".into(), "N".into())].into(),
+            waypoints: vec![crate::modding::old_minimap::Waypoint {
+                name: "Home".into(),
+                position: [-14, 65, 22],
+                dimension: 0,
+            }],
         })),
         time: Some(6000.),
         controls: [true, false, false, false, false, false],

@@ -183,6 +183,12 @@ pub const API: &[Entry] = &[
         "The address of the server joined, or nil.",
     ),
     entry(
+        "client.friend",
+        "() -> string?",
+        "client.read",
+        "In a friend's world, a word of 32 letters and digits for its host, the same on every visit, to keep things by; `client.server` says the same of every friend's. It is not the invite and does not say who they are. Nil anywhere else.",
+    ),
+    entry(
         "client.world",
         "() -> string?",
         "client.read",
@@ -193,6 +199,12 @@ pub const API: &[Entry] = &[
         "() -> number",
         "client.read",
         "How many pixels a GUI unit is: 1, 2, 3 or more.",
+    ),
+    entry(
+        "client.old_minimap",
+        "() -> { options: { [string]: string }, keys: { [string]: string }, waypoints: { { name: string, x: number, y: number, z: number, dimension: number } } }?",
+        "client.read",
+        "What the minimap that was built into the game before it became a mod left on this computer, for a map mod to go on from: its options as `options.txt` has them (`map_zoom` is `\"1\"`), its keys by Beta's names (`menu`, `zoom`, `large` and `waypoint`), and its waypoints in the world being played. Nil if it left nothing, or outside a world. Nothing can be written there: keep what you take in `oxide.storage`.",
     ),
     entry(
         "client.debug_shown",
@@ -372,7 +384,7 @@ pub const API: &[Entry] = &[
         "assets.image",
         "(path: string, options: { filter: string? }?) -> Image",
         "ui",
-        "An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 256 images and maps, 16 MiB decoded, none over 1024 pixels a side.",
+        "An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default), `linear` or `sharp` (`set_filter`). A mod holds 256 images and maps, 16 MiB decoded, none over 1024 pixels a side.",
     ),
     entry(
         "assets.game",
@@ -660,7 +672,7 @@ pub const API: &[Entry] = &[
         "entities.list",
         "() -> { Entity }",
         "entities.read",
-        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it.",
+        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). `invisible` is true for one the game draws nothing of. They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it.",
     ),
     entry(
         "inventory.slots",
@@ -1179,7 +1191,7 @@ pub const EVENT_DOCS: [(&str, &str, &str); 32] = [
 
 /// The canvas a HUD layer or a screen draws with.
 #[cfg(test)]
-pub const CANVAS: [(&str, &str, &str); 17] = [
+pub const CANVAS: [(&str, &str, &str); 18] = [
     (
         "text",
         "(self: Canvas, x: number, y: number, text: string, color: number?, options: { shadow: boolean?, alpha: number?, font: Font? }?) -> ()",
@@ -1194,6 +1206,11 @@ pub const CANVAS: [(&str, &str, &str); 17] = [
         "item",
         "(self: Canvas, item: number | { [any]: any }, x: number, y: number, options: { size: number?, alpha: number? }?) -> ()",
         "An item's icon over a square from `x`, `y`, `size` units a side (16, a slot's, if left out), as the game's slots show one: a block that is a whole cube turned to show its top and sides, anything else flat, and the count in the corner when there are more than one. `item` is an id, `{ id, count, damage }` or a stack as `inventory.slots` gives one.",
+    ),
+    (
+        "head",
+        "(self: Canvas, name: string, x: number, y: number, size: number, alpha: number?) -> ()",
+        "A player's head from the front, hat and all, `size` units a side with its middle at `x`, `y`. A player whose skin the client has not got, as before it comes, has the texture pack's; names are taken in any case.",
     ),
     (
         "image",
@@ -1745,13 +1762,13 @@ pub const SCREEN: [(&str, &str, &str); 6] = [
 
 /// What an image and a map can do, besides being drawn.
 #[cfg(test)]
-pub const IMAGE: [(&str, &str, &str); 6] = [
+pub const IMAGE: [(&str, &str, &str); 7] = [
     ("width", "number", "The image's width in pixels."),
     ("height", "number", "The image's height in pixels."),
     (
         "set_filter",
         "(self: Image, filter: string) -> ()",
-        "`nearest` or `linear`: how the image is drawn from now on.",
+        "`nearest`, `linear` or `sharp`: how the image is drawn from now on. `sharp` keeps each texel one flat colour with a smooth edge a pixel wide, however large or turned the image is.",
     ),
     (
         "render",
@@ -1764,6 +1781,11 @@ pub const IMAGE: [(&str, &str, &str); 6] = [
         "Maps only. Whether a picture is still being drawn.",
     ),
     (
+        "stale",
+        "(self: Map) -> boolean",
+        "Maps only. Whether the land of the last picture asked for has changed since: a chunk of it loaded or was built in, the sky over it grew darker or lighter, or the texture pack changed. True before the first. It does not say that the player has walked off: compare `drawn`.",
+    ),
+    (
         "drawn",
         "(self: Map) -> (number?, number?, number?)",
         "Maps only. The `x` and `z` at the centre of the picture the texture holds, and how many pictures it has held; nothing before the first.",
@@ -1772,7 +1794,7 @@ pub const IMAGE: [(&str, &str, &str); 6] = [
 
 /// A map picture's options (`map:render`).
 #[cfg(test)]
-pub const MAP_OPTIONS: [(&str, &str, &str); 14] = [
+pub const MAP_OPTIONS: [(&str, &str, &str); 16] = [
     ("x", "number", "The block at the picture's centre."),
     (
         "y",
@@ -1789,6 +1811,16 @@ pub const MAP_OPTIONS: [(&str, &str, &str); 14] = [
         "mode",
         "string?",
         "`surface` (the default) or `cave`: open space around `y`, in green.",
+    ),
+    (
+        "style",
+        "string?",
+        "`rei` (the default): Rei's Minimap's own colours and shading. `pack`: each block in the average colour of its tile in the texture pack in use, mods' blocks too, with water darker as it deepens; `depth`, `omit_height` and `light_angle` do nothing there, and the Nether is read from `y` down, below its ceiling. The cave view is the same in both.",
+    ),
+    (
+        "background",
+        "number?",
+        "What shows, as `0xRRGGBB`, where no chunk is loaded and through what is seen through. Those parts are clear if left out.",
     ),
     (
         "lighting",
@@ -1833,7 +1865,7 @@ pub const MAP_OPTIONS: [(&str, &str, &str); 14] = [
     (
         "slime",
         "boolean?",
-        "Chunks slimes spawn in are tinted red, in the overworld. Off if left out.",
+        "Chunks slimes spawn in are tinted, red or in the `pack` style green, in the overworld, where the world's seed is known. Off if left out.",
     ),
 ];
 
@@ -2350,7 +2382,7 @@ pub fn definitions() -> String {
     table("Form", &FORM);
     table("FormSpec", &FORM_SPEC);
     text.push_str(
-        "export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number, body_yaw: number?, head_turn: number?, pitch: number?, limb_phase: number?, limb_amount: number?, hurt: number?, dying: number?, health: number?, flags: number?, burning: boolean?, partial: number?, shown: { number }?, shown_before: { number }? }\n\nexport type Creature = { id: number, name: string, mod: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, yaw: number, pitch: number, width: number, height: number, health: number, hurt: number, dying: number, on_ground: boolean, in_water: boolean, collided: boolean, fire: number, ticks: number, fall: number, target: number?, rider: number?, riding: number?, flags: number, data: any, shown: { number }, has_path: boolean, strafe: number, forward: number, jumping: boolean }\n\n",
+        "export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number, invisible: boolean?, body_yaw: number?, head_turn: number?, pitch: number?, limb_phase: number?, limb_amount: number?, hurt: number?, dying: number?, health: number?, flags: number?, burning: boolean?, partial: number?, shown: { number }?, shown_before: { number }? }\n\nexport type Creature = { id: number, name: string, mod: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, yaw: number, pitch: number, width: number, height: number, health: number, hurt: number, dying: number, on_ground: boolean, in_water: boolean, collided: boolean, fire: number, ticks: number, fall: number, target: number?, rider: number?, riding: number?, flags: number, data: any, shown: { number }, has_path: boolean, strafe: number, forward: number, jumping: boolean }\n\n",
     );
     text.push_str(
         "export type Item = { id: number, count: number, damage: number, name: string?, max_damage: number? }\n\n",

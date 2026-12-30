@@ -474,7 +474,8 @@ impl App {
 
     fn enter_friend(&mut self, joined: Joined, scope: &str) -> Result<()> {
         let path = joined.path;
-        self.load_waypoints(format!("friend:{scope}"));
+        self.read_old_minimap(&format!("friend:{scope}"));
+        self.mod_draw.friend = Some(scope.to_owned());
         // Nobody else is told whose world it is.
         self.options.server = Some(p2p::LABEL.into());
         self.enter_world(joined.session, None)?;

@@ -1095,41 +1095,6 @@ fn packet_session() -> Result<PacketSession> {
 }
 
 #[test]
-fn rei_minimap_access_is_connection_scoped() -> Result<()> {
-    let (mut session, packets, _, _peer) = packet_session()?;
-    let login = || Packet::Login {
-        entity: 1,
-        seed: 173,
-        dimension: 0,
-    };
-    let banner = || Packet::Chat("Welcome §0§0§1§2§e§f!".into());
-    deliver(&mut session, &packets, banner())?;
-    assert!(session.minimap_access.is_none());
-    deliver(&mut session, &packets, login())?;
-    deliver(&mut session, &packets, banner())?;
-    assert!(
-        session
-            .minimap_access
-            .is_some_and(|access| access.cave() && access.radar())
-    );
-    deliver(&mut session, &packets, login())?;
-    assert!(session.minimap_access.is_none());
-    let options = crate::settings::Settings::default();
-    assert!(
-        !session
-            .effective_minimap_access(options.map_radar_unannounced, Instant::now())
-            .radar()
-    );
-    session.minimap_welcome_until = Some(Instant::now() - Duration::from_secs(1));
-    deliver(&mut session, &packets, banner())?;
-    assert!(session.minimap_access.is_none());
-    let fallback = session.effective_minimap_access(options.map_radar_unannounced, Instant::now());
-    assert!(fallback.radar_category(crate::minimap::RADAR_PLAYER));
-    assert!(!fallback.cave());
-    Ok(())
-}
-
-#[test]
 fn self_disguise_needs_server_confirmation() -> Result<()> {
     use crate::entities::Kind;
     let (mut session, packets, sent, _peer) = packet_session()?;

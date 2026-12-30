@@ -23,16 +23,6 @@ pub(crate) fn taken_keys(options: &settings::Settings) -> Vec<KeyCode> {
     keys
 }
 
-/// The keys of the parts of the game a mod may stand in for (`replaces` in its manifest):
-/// free for mods while one does.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn freed_keys(options: &settings::Settings) -> Vec<(&'static str, Vec<KeyCode>)> {
-    vec![(
-        "minimap",
-        options.bindings[settings::MINIMAP_BINDINGS].to_vec(),
-    )]
-}
-
 /// What the game holds for its mods' drawing.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -44,6 +34,9 @@ pub(crate) struct Drawing {
     scene: mod_world::WorldComposite,
     /// The maps being drawn for mods.
     maps: mod_map::Maps,
+    /// The atlas's tiles as the maps colour their blocks by them, once one has been asked for
+    /// since the atlas last changed.
+    tile_colors: Option<Arc<mod_map::TileColors>>,
     /// A mod's screen is the one the game is showing.
     shown: bool,
     /// The blocks near the player as the mods read them, when it was filled in and about
@@ -77,6 +70,10 @@ pub(crate) struct Drawing {
     /// What spreads the light mods gave a colour, while one has, and how it is shown.
     glow: Option<crate::glow::Worker>,
     glow_look: Option<crate::renderer::GlowLook>,
+    /// The word for the host of the friend's world being played (`p2p::join::scope`).
+    pub(crate) friend: Option<String>,
+    /// What the minimap that was built into the game left for the world being played.
+    pub(crate) old_minimap: Option<Arc<crate::modding::old_minimap::OldMinimap>>,
     /// The emotes the client knows, as the mods are given them.
     emotes: Arc<Vec<(String, String)>>,
 }
@@ -465,6 +462,18 @@ impl App {
                 .filter(|playing| !playing.stopping())
                 .map(|playing| playing.clip.id.clone()),
             emotes: self.mod_draw.emotes.clone(),
+            heads: if self.mods.wants_heads() {
+                Arc::new(
+                    self.appearances
+                        .layers()
+                        .map(|(name, layer)| (name.clone(), layer))
+                        .collect(),
+                )
+            } else {
+                Arc::default()
+            },
+            old_minimap: self.mod_draw.old_minimap.clone(),
+            friend: self.mod_draw.friend.clone(),
         }
     }
 
@@ -555,6 +564,7 @@ impl App {
                     name,
                     position: feet.to_array(),
                     yaw: yaw.to_degrees(),
+                    invisible: entity.byte(0) & 0x20 != 0,
                     pose: matches!(entity.kind, Kind::Mob(_) | Kind::Modded { .. }).then(|| {
                         let angles = entity.model_angles(now);
                         let (limb_phase, limb_amount) = entity.limb_pose(now);
@@ -687,9 +697,7 @@ impl App {
             if let Some(renderer) = &mut self.renderer {
                 renderer.reload_assets(&self.atlas);
             }
-            // The minimap colours a block by its tile: the mods' are only now painted.
-            self.minimap_palette = minimap::Palette::from_atlas(&self.atlas.pixels);
-            self.minimap.invalidate();
+            self.mod_atlas_changed();
             // Set before the remesh below, which sorts faces by these tiles.
             mesh::set_opaque_tiles(self.atlas.opaque_tiles());
         }
@@ -950,9 +958,11 @@ impl App {
         self.mod_draw.paint_items(atlas);
     }
 
-    /// Whether the game's own minimap is the one in use: not while a mod stands in for it.
-    pub(super) fn native_minimap(&self) -> bool {
-        !self.mods.replaces("minimap")
+    /// The atlas has other pictures: the mods' maps, whose blocks have their tiles' colours,
+    /// are drawn in the old ones.
+    pub(super) fn mod_atlas_changed(&mut self) {
+        self.mod_draw.tile_colors = None;
+        self.mods.colours_changed();
     }
 
     /// Before the player's tick: the mods' timers, the session's events and the ticks owed.
@@ -986,7 +996,6 @@ impl App {
         self.refresh_mod_emotes();
         let view = self.mod_view(None);
         let taken = taken_keys(&self.gui.options);
-        self.mods.set_freed_keys(freed_keys(&self.gui.options));
         // What happened to the mods' blocks and items in a singleplayer world.
         if let Some(session) = &mut self.remote {
             self.mods.world_events(session.take_local_mod_events());
@@ -1019,10 +1028,49 @@ impl App {
         self.sync_mod_screen();
     }
 
+    /// The mods' new textures to the renderer, and those they are done with taken from it.
+    fn hand_mod_textures(&mut self) {
+        let (uploads, dropped) = self.mods.take_textures();
+        if let Some(renderer) = &mut self.renderer {
+            for upload in uploads {
+                renderer.upload_mod_texture(upload.id, upload.width, upload.height, &upload.rgba);
+            }
+            for id in dropped {
+                renderer.drop_mod_texture(id);
+            }
+        }
+    }
+
+    /// The maps that have been drawn since the last frame. Their textures are there: a map
+    /// starts out clear.
+    fn take_mod_maps(&mut self) {
+        for picture in self.mod_draw.maps.finished() {
+            let drawn = !picture.rgba.is_empty();
+            // A mod that stopped meanwhile has no use for the picture.
+            if self
+                .mods
+                .map_drawn(picture.texture, drawn.then_some(picture.center))
+                && drawn
+                && let Some(renderer) = &mut self.renderer
+            {
+                renderer.upload_mod_texture(
+                    picture.texture,
+                    picture.side,
+                    picture.side,
+                    &picture.rgba,
+                );
+            }
+        }
+    }
+
     /// A frame: the mods' `frame` event, their HUD layers where the game's HUD shows, and
     /// the open screen; then their textures go to the renderer. `camera` is the one the
     /// frame is drawn from.
     pub(super) fn mods_frame(&mut self, camera: &Camera, seconds: f64) {
+        // A map's new picture and where its middle is must be of the same frame: they are taken
+        // before the mods draw, not between that and the frame.
+        self.hand_mod_textures();
+        self.take_mod_maps();
         if !self.mods.idle() {
             self.sync_mod_screen();
             let hud = self.hud_visible
@@ -1050,35 +1098,7 @@ impl App {
             self.mods
                 .set_game_pictures(&pack, std::sync::Arc::new(pictures));
         }
-        // New textures come before the maps' pictures: a map starts out clear.
-        let (uploads, dropped) = self.mods.take_textures();
-        if let Some(renderer) = &mut self.renderer {
-            for upload in uploads {
-                renderer.upload_mod_texture(upload.id, upload.width, upload.height, &upload.rgba);
-            }
-            for id in dropped {
-                renderer.drop_mod_texture(id);
-            }
-        }
-        if !self.mods.idle() {
-            for picture in self.mod_draw.maps.finished() {
-                let drawn = !picture.rgba.is_empty();
-                // A mod that stopped meanwhile has no use for the picture.
-                if self
-                    .mods
-                    .map_drawn(picture.texture, drawn.then_some(picture.center))
-                    && drawn
-                    && let Some(renderer) = &mut self.renderer
-                {
-                    renderer.upload_mod_texture(
-                        picture.texture,
-                        picture.side,
-                        picture.side,
-                        &picture.rgba,
-                    );
-                }
-            }
-        }
+        self.hand_mod_textures();
         self.mods
             .compose(&mut self.mod_draw.hud, &mut self.mod_draw.screen);
         self.mods.compose_world(&mut self.mod_draw.scene);
@@ -1576,11 +1596,20 @@ impl App {
     /// lines to send as the player.
     fn apply_mods(&mut self) {
         for request in self.mods.take_map_requests() {
+            let tiles = request.pack.then(|| {
+                self.mod_draw
+                    .tile_colors
+                    .get_or_insert_with(|| {
+                        Arc::new(mod_map::TileColors::from_atlas(&self.atlas.pixels))
+                    })
+                    .clone()
+            });
             match &self.remote {
-                Some(session) => self
-                    .mod_draw
-                    .maps
-                    .start(&session.terrain, session.seed, request),
+                Some(session) => {
+                    self.mod_draw
+                        .maps
+                        .start(&session.terrain, session.seed, tiles, request)
+                }
                 None => {
                     self.mods.map_drawn(request.texture, None);
                 }
@@ -1668,9 +1697,6 @@ impl App {
     pub(super) fn update_mods(&mut self, _paused: bool) {}
     pub(super) fn mods_frame(&mut self, _camera: &Camera, _seconds: f64) {}
     pub(super) fn draw_mods(&mut self, _split: u32) {}
-    pub(super) fn native_minimap(&self) -> bool {
-        true
-    }
     pub(super) fn mod_weather_on(&self) -> bool {
         false
     }

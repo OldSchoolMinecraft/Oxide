@@ -9,9 +9,9 @@ same map colours and shading, the same five option pages with the same names, va
 colours and defaults, the same key config, waypoint list and waypoint editor, and the same
 rule on servers.
 
-While the mod is switched on it stands in for Oxide's own minimap (`"replaces"` in
-`mod.json`): that one is not drawn and its keys are free. Switch the mod off on the Mods
-screen and Oxide's own is back.
+Oxide's own minimap is a mod too, `oxide-minimap`. While this one is switched on, that one stays
+hidden and leaves it the keys. (Clients from before that have it built in, and `"replaces"` in
+`mod.json` hides it there.)
 
 ## Install
 

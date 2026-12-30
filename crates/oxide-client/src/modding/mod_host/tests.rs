@@ -804,11 +804,8 @@ fn rei(name: &str) -> (PathBuf, ModHost) {
     let root = scratch(name).join("mods");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/rei-minimap");
     copy_pack(&source, &root.join("local/rei-minimap"));
-    // The minimap's own keys are among the game's until a mod stands in for it.
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut taken = vec![KeyCode::ControlLeft, KeyCode::KeyW];
-    taken.extend(&minimap);
-    let host = ModHost::with_keys(root.clone(), None, taken, vec![("minimap", minimap)]);
+    let taken = vec![KeyCode::ControlLeft, KeyCode::KeyW];
+    let host = ModHost::new(root.clone(), None, taken);
     (root, host)
 }
 
@@ -856,8 +853,7 @@ fn the_rei_minimap_port_draws_its_map_and_its_menu() {
         "{:#?}",
         host.log(20)
     );
-    // It stands in for the game's minimap, whose keys are then its own: the original's.
-    assert!(host.replaces("minimap"));
+    // Its keys are the original's.
     let bound: Vec<(String, Option<KeyCode>)> = row
         .bindings
         .iter()
@@ -1087,82 +1083,6 @@ fn a_stopped_mod_gives_up_its_images_and_maps() {
     cleanup(&root);
 }
 
-#[test]
-fn a_mod_that_replaces_part_of_the_game_has_its_keys() {
-    let stand_in = (
-        "stand-in",
-        r#","replaces":["minimap"]"#,
-        r#"
-        oxide.input.bind({ id = "menu", default = "M" }, function() end)
-        oxide.input.bind({ id = "walk", default = "W" }, function() end)
-        oxide.events.on("tick", function()
-            print("set: " .. tostring(oxide.input.set_key("walk", "Z")))
-        end)
-        "#,
-    );
-    let other = (
-        "bystander",
-        "",
-        r#"oxide.input.bind({ id = "map", default = "X" }, function() end)"#,
-    );
-    let keys = |host: &ModHost, id: &str| -> Vec<Option<KeyCode>> {
-        host.rows()
-            .into_iter()
-            .find(|row| row.id == id)
-            .unwrap()
-            .bindings
-            .iter()
-            .map(|(_, _, key)| *key)
-            .collect()
-    };
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX];
-    let taken = vec![KeyCode::KeyW, KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX];
-    let root = mods_folder("host-replaces", &[stand_in, other]);
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        taken.clone(),
-        vec![("minimap", minimap.clone())],
-    );
-    assert!(host.replaces("minimap") && !host.replaces("chat"));
-    // The minimap's keys are free, for every mod; the game's other keys are not.
-    assert_eq!(keys(&host, "stand-in"), [Some(KeyCode::KeyM), None]);
-    assert_eq!(keys(&host, "bystander"), [Some(KeyCode::KeyX)]);
-    host.advance(in_world(), false, Vec::new(), &taken, 0.05);
-    assert!(logged(&host, "set: true"));
-    assert_eq!(
-        keys(&host, "stand-in"),
-        [Some(KeyCode::KeyM), Some(KeyCode::KeyZ)]
-    );
-    // A key a mod gave itself is remembered like one the player chose.
-    let saved = std::fs::read_to_string(root.join("state.json")).unwrap();
-    assert!(
-        saved.contains("\"walk\"") && saved.contains("\"Z\""),
-        "{saved}"
-    );
-    assert!(
-        host.rebind("bystander", "map", Some(KeyCode::KeyW))
-            .is_err()
-    );
-    // Switched off, it replaces nothing: the minimap's keys are the game's again.
-    host.set_enabled("stand-in", false).unwrap();
-    assert!(!host.replaces("minimap"));
-    assert!(
-        host.rebind("bystander", "map", Some(KeyCode::KeyM))
-            .is_err()
-    );
-    drop(host);
-    cleanup(&root);
-
-    // Without such a mod the minimap's keys are taken, as any of the game's are.
-    let root = mods_folder("host-replaces-none", &[other]);
-    let host = ModHost::with_keys(root.clone(), None, taken, vec![("minimap", minimap)]);
-    assert!(!host.replaces("minimap"));
-    assert_eq!(keys(&host, "bystander"), [None]);
-    drop(host);
-    cleanup(&root);
-}
-
 /// Answers the map requests a frame made, as the game does once the picture is drawn.
 fn draw_maps(host: &mut ModHost) -> Vec<crate::modding::mod_events::MapRequest> {
     let requests = host.take_map_requests();
@@ -1239,13 +1159,7 @@ fn the_rei_minimap_port_keeps_waypoints_and_follows_its_keys() {
         r#"{"options":{"MAP_SHAPE":"ROUND","DEATH_POINT":"ENABLE","DEFAULT_ZOOM":"X2_0"}}"#,
     )
     .unwrap();
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     let view = standing(true, (0., 0.));
     frame(&mut host, &view);
     healthy(&mut host);
@@ -1340,13 +1254,7 @@ fn the_rei_minimap_port_keeps_waypoints_and_follows_its_keys() {
     assert_eq!(saved["options"]["MAP_SHAPE"], "ROUND");
 
     // The waypoints are there again the next time the world is entered.
-    let minimap = vec![KeyCode::KeyM];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     frame(&mut host, &view);
     assert_eq!(
         host.take_chat(),
@@ -1373,6 +1281,7 @@ fn rei_minimap_frame_cost() {
                 -20.5 + f64::from(i / 9) * 3.,
             ],
             yaw: 0.,
+            invisible: false,
             pose: None,
         })
         .collect();
@@ -1421,13 +1330,7 @@ fn the_rei_minimap_port_marks_waypoints_in_the_world() {
             "-1":[["Portal",10,65,-31,true,255,0]]}}"#,
     )
     .unwrap();
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     let mut view = standing(true, (0., 0.));
     frame(&mut host, &view);
     draw_maps(&mut host);
@@ -1945,6 +1848,7 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     cleanup(&root);
 }
 
+mod minimap;
 mod play;
 mod sky;
 mod visitor;

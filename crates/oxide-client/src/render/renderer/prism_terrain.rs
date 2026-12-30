@@ -3795,7 +3795,7 @@ impl EntityProgram {
 fn sheet_view(renderer: &Renderer, sheet: Sheet) -> Option<wgpu::TextureView> {
     let (texture, layer) = match sheet {
         Sheet::Atlas => (&renderer.atlas_texture, 0),
-        Sheet::Skin(layer) => (&renderer.prism_skins, layer),
+        Sheet::Skin(layer) => (&renderer.skin_texture, layer),
         Sheet::Player(layer) => (&renderer.player_textures, layer),
         Sheet::Ui(layer) => (&renderer.ui_texture, layer),
         Sheet::Paintings => (&renderer.prism_sheets[0], 0),

@@ -138,7 +138,7 @@ fn source(image: &Value) -> mlua::Result<(Source, bool)> {
         Value::Nil => Ok((Source::White, false)),
         Value::UserData(data) => {
             let image = picture(data)?;
-            Ok((Source::Texture(image.texture), image.linear))
+            Ok((Source::Texture(image.texture), image.filter.linear()))
         }
         _ => Err(mlua::Error::runtime(
             "a shape is drawn from an image, or from nil for a plain colour",

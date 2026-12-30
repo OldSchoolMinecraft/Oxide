@@ -169,8 +169,6 @@ pub struct ModHost {
     rotation: usize,
     /// Keys the game's own controls have, which a mod's default may not take.
     taken: Vec<KeyCode>,
-    /// The keys of each part of the game a mod may stand in for: free while one does.
-    freed: Vec<(&'static str, Vec<KeyCode>)>,
     chat: VecDeque<String>,
     sends: Vec<String>,
     /// The mod whose screen is open, by its id.
@@ -187,6 +185,7 @@ pub struct ModHost {
     map_requests: Vec<MapRequest>,
     /// The mods' clock when the entities need no longer be filled in.
     entities_until: f64,
+    heads_until: f64,
     /// And when the blocks near the player need not be.
     world_until: f64,
     /// The mods' atlas tiles or block models changed since the game last took them.
@@ -294,7 +293,6 @@ impl ModHost {
             last_flush: 0.,
             rotation: 0,
             taken: Vec::new(),
-            freed: Vec::new(),
             chat: VecDeque::new(),
             sends: Vec::new(),
             screen: None,
@@ -304,6 +302,7 @@ impl ModHost {
             game_pictures: None,
             game_filled: Default::default(),
             map_requests: Vec::new(),
+            heads_until: 0.,
             entities_until: 0.,
             world_until: 0.,
             tiles_dirty: false,
@@ -332,21 +331,8 @@ impl ModHost {
 
     /// Finds the mods under `root` and the one being developed, and starts them. `taken`
     /// are the keys the game's controls already have.
-    #[cfg(test)]
     pub fn new(root: PathBuf, dev: Option<PathBuf>, taken: Vec<KeyCode>) -> Self {
-        Self::with_keys(root, dev, taken, Vec::new())
-    }
-
-    /// `new`, with the keys of the parts of the game a mod may stand in for (`replaces`):
-    /// they are among `taken`, and free while a mod replaces their part.
-    pub fn with_keys(
-        root: PathBuf,
-        dev: Option<PathBuf>,
-        taken: Vec<KeyCode>,
-        freed: Vec<(&'static str, Vec<KeyCode>)>,
-    ) -> Self {
         let mut host = Self::inactive();
-        host.freed = freed;
         host.choices = Choices::load(root.join("state.json"));
         host.root = root;
         host.active = true;
@@ -775,6 +761,9 @@ impl ModHost {
             if std::mem::take(&mut state.reads_entities) {
                 self.entities_until = self.clock + ENTITIES_KEPT;
             }
+            if std::mem::take(&mut state.reads_heads) {
+                self.heads_until = self.clock + ENTITIES_KEPT;
+            }
             if std::mem::take(&mut state.reads_world) {
                 self.world_until = self.clock + WORLD_KEPT;
             }
@@ -1037,26 +1026,7 @@ impl ModHost {
         });
     }
 
-    /// Whether a mod that is switched on stands in for this part of the game (`replaces` in
-    /// its manifest).
-    pub fn replaces(&self, part: &str) -> bool {
-        self.active
-            && self.slots.iter().any(|slot| {
-                slot.status == Status::Enabled
-                    && slot
-                        .pack
-                        .as_ref()
-                        .is_some_and(|pack| pack.manifest.replaces.iter().any(|p| p == part))
-            })
-    }
-
-    /// The keys of the game's parts a mod may stand in for, as the player has them now.
-    pub fn set_freed_keys(&mut self, freed: Vec<(&'static str, Vec<KeyCode>)>) {
-        self.freed = freed;
-    }
-
-    /// The keys the game's own controls have now: all of them, less those of the parts a
-    /// mod stands in for.
+    /// The keys the game's own controls have now.
     fn game_keys(&self) -> Vec<KeyCode> {
         let mut keys = Vec::new();
         self.game_keys_into(&mut keys);
@@ -1065,11 +1035,6 @@ impl ModHost {
 
     fn game_keys_into(&self, keys: &mut Vec<KeyCode>) {
         keys.clone_from(&self.taken);
-        for (part, freed) in &self.freed {
-            if self.replaces(part) {
-                keys.retain(|key| !freed.contains(key));
-            }
-        }
     }
 
     /// Whether a mod read the entities lately: the game's view should hold them.
@@ -1077,6 +1042,12 @@ impl ModHost {
         self.clock < self.entities_until
             || self.listened("entity_added")
             || self.listened("entity_removed")
+    }
+
+    /// Whether a mod drew a player's head lately: the game's view should say where the skins
+    /// are.
+    pub fn wants_heads(&self) -> bool {
+        self.clock < self.heads_until
     }
 
     /// Whether a mod read the blocks or the weather lately: the game's view should hold
@@ -1508,11 +1479,35 @@ impl ModHost {
                 if let Some(center) = center {
                     let count = map.drawn.map_or(0, |(_, count)| count);
                     map.drawn = Some((center, count.wrapping_add(1)));
+                } else {
+                    map.stale = true;
                 }
                 return true;
             }
         }
         false
+    }
+
+    /// Chunks the maps may have been drawn from have changed: a map that shows one is stale.
+    pub fn chunks_changed<'a>(&self, chunks: impl Iterator<Item = &'a (i32, i32)> + Clone) {
+        for slot in &self.slots {
+            for map in &mut slot.state.borrow_mut().maps {
+                if !map.stale
+                    && let Some(area) = map.asked
+                {
+                    map.stale = chunks.clone().any(|&chunk| area.holds(chunk));
+                }
+            }
+        }
+    }
+
+    /// Every map is drawn in colours the game no longer has.
+    pub fn colours_changed(&self) {
+        for slot in &self.slots {
+            for map in &mut slot.state.borrow_mut().maps {
+                map.stale = true;
+            }
+        }
     }
 
     /// Gives each binding the mod just made its key: the player's choice if they made one,

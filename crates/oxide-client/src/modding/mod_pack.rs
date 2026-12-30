@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub const FORMAT: u64 = 1;
 /// The API this client implements, as major and minor. Major 0 is not frozen: a minor step
 /// may still change what a function does.
-pub const API_VERSION: (u32, u32) = (0, 13);
+pub const API_VERSION: (u32, u32) = (0, 14);
 /// The API's features: the names a manifest may list under `uses`, and the names a server
 /// will be able to block.
 pub const FEATURES: [&str; 21] = [
@@ -48,8 +48,6 @@ const MAX_SCRIPT: u64 = 1024 * 1024;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 /// An image a mod may load, as the file it is in the pack.
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
-/// The parts of the game a mod may say it stands in for (`replaces`).
-pub const REPLACEABLE: [&str; 1] = ["minimap"];
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 /// A zip entry may inflate to this many times its packed size, past the first mebibyte.
 const MAX_RATIO: u64 = 200;
@@ -153,9 +151,6 @@ pub struct Manifest {
     pub uses: Vec<String>,
     pub depends: Vec<(String, Range)>,
     pub conflicts: Vec<String>,
-    /// The parts of the game this mod stands in for while it runs, from `REPLACEABLE`: the
-    /// game's own is switched off, and its keys are free.
-    pub replaces: Vec<String>,
     /// `"scope": "server"`: the mod belongs to the server that sent it.
     pub server_scope: bool,
     pub memory_mib: u32,
@@ -280,14 +275,6 @@ impl Manifest {
                 "\"conflicts\" names {other:?}, which is not an id"
             );
         }
-        let replaces = list("replaces", 32)?;
-        for part in &replaces {
-            ensure!(
-                REPLACEABLE.contains(&part.as_str()),
-                "\"replaces\" names {part:?}; a mod can replace: {}",
-                REPLACEABLE.join(", ")
-            );
-        }
         let server_scope = match text("scope", 16)?.as_deref() {
             None | Some("any") => false,
             Some("server") => true,
@@ -317,7 +304,6 @@ impl Manifest {
             uses,
             depends,
             conflicts,
-            replaces,
             server_scope,
             memory_mib,
         })
