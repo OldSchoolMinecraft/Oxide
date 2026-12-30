@@ -76,6 +76,8 @@ pub(crate) struct Drawing {
     pub(crate) old_minimap: Option<Arc<crate::modding::old_minimap::OldMinimap>>,
     /// How the frame the mods are drawing is seen, if one of them says.
     perspective: Option<camera::Perspective>,
+    /// Since when a turn of theirs waits for the world's tick to end.
+    turn_due: Option<Instant>,
     /// The emotes the client knows, as the mods are given them.
     emotes: Arc<Vec<(String, String)>>,
 }
@@ -86,6 +88,11 @@ pub(crate) struct Drawing {
 const MOD_WORLD_REACH: i32 = 10;
 #[cfg(not(target_arch = "wasm32"))]
 const MOD_WORLD_AGE: Duration = Duration::from_millis(50);
+
+/// How long the mods' turn waits for the world's tick, cut over several frames, to end: as long
+/// as a HUD's drawing stands. Frames further apart than this have whole ticks or no wait.
+#[cfg(not(target_arch = "wasm32"))]
+const TURN_WAIT: Duration = Duration::from_millis(4);
 
 /// The side in pixels up to which the atlas's tiles are enlarged for a mod's picture.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1036,10 +1043,15 @@ impl App {
         if let Some(session) = &mut self.remote {
             self.mods.world_events(session.take_local_mod_events());
         }
-        if self
-            .mods
-            .due(self.remote.is_some(), paused, !chat.is_empty())
-        {
+        let due = (self.mods).due(self.remote.is_some(), paused, !chat.is_empty());
+        // The world's tick may be under way, cut into parts for some frames to share. A turn
+        // would have what is left of it done at once: it waits a little for it to end.
+        let waits = due
+            && chat.is_empty()
+            && self.remote.as_ref().is_some_and(|s| s.local_mid_tick())
+            && (self.mod_draw.turn_due.get_or_insert_with(Instant::now)).elapsed() < TURN_WAIT;
+        if due && !waits {
+            self.mod_draw.turn_due = None;
             // The frames since had nothing for the mods to do, and left the entities as they were.
             if self.mods.view_old() {
                 self.refresh_mod_entities();

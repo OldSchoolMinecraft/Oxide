@@ -449,6 +449,10 @@ impl Session {
     ) -> Option<R> {
         self.with_world(|session, world| f(world, &mut session.inventory))
     }
+    /// Whether a tick of the singleplayer world is under way, some of it still to be done.
+    pub fn local_mid_tick(&self) -> bool {
+        self.local.as_ref().is_some_and(|world| world.mid_tick())
+    }
     /// Whether the singleplayer world tells the mods of each of its ticks.
     pub fn set_local_mod_ticks(&mut self, wanted: bool) {
         if let Some(world) = &mut self.local {
