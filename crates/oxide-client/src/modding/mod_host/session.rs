@@ -9,7 +9,73 @@ use super::*;
 pub const MAX_SESSION_PACKS: usize = 64;
 const MAX_SESSION_MEMORY_MIB: u32 = 1024;
 
-const VISITING: &str = "Mods can be changed again after leaving this world.";
+const VISITING: &str = "It can be changed again after leaving this world.";
+const HOSTING: &str = "It can be changed again once your world is no longer open to friends.";
+
+const GOES_ALONG: &str = "it goes with this world";
+const MAKES: &str = "it adds to what a world is made of";
+const CHANGES: &str = "it can change the world";
+
+/// The functions that add to what a world is made of (`Content`).
+const MAKERS: [&str; 8] = [
+    "blocks.add",
+    "items.add",
+    "items.claim",
+    "recipes.add",
+    "recipes.smelt",
+    "liquids.add",
+    "dimensions.add",
+    "entities.add",
+];
+/// The features whose every function changes the world or what players carry in it.
+const CHANGING: [&str; 2] = ["world.write", "inventory.write"];
+/// The functions outside these that do something to whichever player a mod is told of, who
+/// may be a guest.
+const HANDLERS: [&str; 6] = [
+    "player.hurt",
+    "player.heal",
+    "player.set_max_health",
+    "player.mount",
+    "player.travel",
+    "player.launch",
+];
+
+/// How far a mod reaches beyond the player who runs it, by what its manifest and its scripts
+/// name. A mod that is off can be told by this alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Reach {
+    /// It adds to what a world is made of, or says it goes with its world.
+    makes: bool,
+    /// It can change the world or the players in it, where the world is this game's own.
+    changes: bool,
+}
+
+impl Reach {
+    pub(super) fn of(pack: &Pack) -> Self {
+        let mut reach = Self {
+            makes: pack.manifest.server_scope,
+            changes: (pack.manifest.uses.iter()).any(|used| CHANGING.contains(&used.as_str())),
+        };
+        let scripts = pack
+            .scripts
+            .iter()
+            .filter(|(name, _)| !name.starts_with('@'));
+        for (_, source) in scripts {
+            for (at, start) in source.match_indices("oxide.") {
+                let rest = &source[at + start.len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                    .unwrap_or(rest.len());
+                let name = &rest[..end];
+                reach.makes |= MAKERS.contains(&name);
+                reach.changes |= HANDLERS.contains(&name)
+                    || (crate::mod_api::registry::API.iter())
+                        .any(|entry| entry.name == name && CHANGING.contains(&entry.feature));
+            }
+        }
+        reach
+    }
+}
 
 /// The mods of the world being visited, and what they put aside.
 pub(super) struct Visit {
@@ -25,23 +91,51 @@ impl Visit {
 }
 
 impl ModHost {
-    /// Why the mods running must stay as they are, if they must.
+    /// Until when the mods that reach beyond this player must stay as they are, if they must:
+    /// others play in the same world.
     pub(super) fn fixed(&self) -> Option<&'static str> {
-        self.session.as_ref().map(|_| VISITING).or(self.frozen)
+        let hosting = self.frozen.as_ref().map(|_| HOSTING);
+        self.session.as_ref().map(|_| VISITING).or(hosting)
     }
 
-    /// Holds the mods as they are while others play in this world with the same ones, or
-    /// (`None`) lets them change again.
-    pub fn freeze(&mut self, why: Option<&'static str>) {
-        self.frozen = why;
+    /// Holds the mods that others in this world run as well, and those that can change it, as
+    /// they are for as long as it is open to them; or lets them change again.
+    pub fn freeze(&mut self, hold: bool) {
+        self.frozen = hold.then(|| self.shared_ids().into_iter().map(str::to_owned).collect());
+    }
+
+    /// Why the mod cannot be switched on or off now, if it cannot. One that changes only what
+    /// this player sees, hears and presses always can.
+    pub(super) fn held(&self, slot: &Slot) -> Option<&'static str> {
+        self.fixed()?;
+        let shared = self.frozen.as_ref();
+        if slot.source == Source::Session || shared.is_some_and(|ids| ids.contains(&slot.id)) {
+            Some(GOES_ALONG)
+        } else if slot.reach.makes || !slot.state.borrow().content.is_empty() {
+            Some(MAKES)
+        } else if slot.reach.changes && self.session.is_none() {
+            // On a visit the world is its host's, and nothing a mod here does changes it.
+            Some(CHANGES)
+        } else {
+            None
+        }
     }
 
     /// The running mods that everybody in this player's world must run as well: those that
     /// add to what it is made of, those that say they go with their world (`"scope":
     /// "server"`), and what these depend on. In the order they start.
     pub fn shared(&self) -> Vec<Pack> {
+        let wanted = self.shared_ids();
+        self.slots
+            .iter()
+            .filter(|slot| slot.vm.is_some() && wanted.contains(slot.id.as_str()))
+            .filter_map(|slot| slot.pack.clone())
+            .collect()
+    }
+
+    fn shared_ids(&self) -> BTreeSet<&str> {
         let running: Vec<&Slot> = self.slots.iter().filter(|slot| slot.vm.is_some()).collect();
-        let mut wanted: std::collections::BTreeSet<&str> = running
+        let mut wanted: BTreeSet<&str> = running
             .iter()
             .filter(|slot| {
                 !slot.state.borrow().content.is_empty()
@@ -57,11 +151,7 @@ impl ModHost {
                 wanted.extend(pack.manifest.depends.iter().map(|(id, _)| id.as_str()));
             }
         }
-        running
-            .iter()
-            .filter(|slot| wanted.contains(slot.id.as_str()))
-            .filter_map(|slot| slot.pack.clone())
-            .collect()
+        wanted
     }
 
     /// Runs `packs`, the mods of a world about to be joined, in place of the player's own

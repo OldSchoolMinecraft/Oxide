@@ -7,7 +7,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -109,6 +109,7 @@ struct Slot {
     source: Source,
     path: PathBuf,
     pack: Option<Pack>,
+    reach: session::Reach,
     status: Status,
     state: Rc<RefCell<ModState>>,
     vm: Option<Vm>,
@@ -129,6 +130,8 @@ pub struct Row {
     pub description: String,
     pub source: Source,
     pub status: Status,
+    /// Why it cannot be switched on or off now, if it cannot.
+    pub held: Option<&'static str>,
     /// The bytes its VM holds; 0 when it is not running.
     pub memory: usize,
     /// Each binding's id, its name and its key.
@@ -151,8 +154,8 @@ pub struct ModHost {
     root: PathBuf,
     /// The visit to another player's world, while there is one.
     session: Option<session::Visit>,
-    /// Which mods run must not change now, as other players run the same ones; and why.
-    frozen: Option<&'static str>,
+    /// While this player's world is open to others, the ids of the mods these run as well.
+    frozen: Option<BTreeSet<String>>,
     active: bool,
     slots: Vec<Slot>,
     view: Rc<RefCell<HostView>>,
@@ -526,6 +529,7 @@ impl ModHost {
             version: manifest.map_or_else(String::new, |m| m.version.to_string()),
             source,
             path: path.to_owned(),
+            reach: pack.as_ref().map(session::Reach::of).unwrap_or_default(),
             pack,
             status,
             state: Rc::default(),
@@ -2060,6 +2064,7 @@ impl ModHost {
                     .map_or_else(String::new, |pack| pack.manifest.description.clone()),
                 source: slot.source,
                 status: slot.status.clone(),
+                held: self.held(slot),
                 memory: slot.vm.as_ref().map_or(0, Vm::memory),
                 bindings: slot
                     .state
@@ -2079,11 +2084,14 @@ impl ModHost {
             .ok_or_else(|| format!("There is no mod \"{id}\". /mods lists them."))
     }
 
-    /// Switches a mod on or off, and remembers it.
+    /// Switches a mod on or off, and remembers it. While others play in the same world, only
+    /// one that is this player's own affair.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<String, String> {
         let index = self.find(id)?;
-        if let Some(why) = self.fixed() {
-            return Err(why.into());
+        let fixed = self.fixed();
+        if let (Some(until), Some(why)) = (fixed, self.held(&self.slots[index])) {
+            let name = &self.slots[index].name;
+            return Err(format!("{name} is locked: {why}. {until}"));
         }
         self.guard(Err("Mods are off.".into()), |host| {
             let name = host.slots[index].name.clone();
@@ -2093,7 +2101,18 @@ impl ModHost {
             host.choices.set_disabled(id, !enabled);
             if enabled {
                 if host.slots[index].vm.is_none() {
-                    host.reload(index);
+                    let before = host.slots[index].status.clone();
+                    match fixed {
+                        None => host.reload(index),
+                        // As it was read and looked over, whatever its files are now.
+                        Some(_) => host.start(index),
+                    }
+                    // Its scripts did not show that it adds to the world until they ran.
+                    if let (Some(until), Some(why)) = (fixed, host.held(&host.slots[index])) {
+                        host.choices.set_disabled(id, before == Status::Disabled);
+                        host.stop(index, Some("disable"), before);
+                        return Err(format!("{name} is locked: {why}. {until}"));
+                    }
                 }
                 Ok(match &host.slots[index].status {
                     Status::Enabled => format!("{name} is on."),

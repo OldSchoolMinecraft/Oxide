@@ -23,8 +23,6 @@ const STATUS_EVERY: Duration = Duration::from_millis(250);
 /// How long after a connection was lost it is tried again, one after the other.
 #[cfg(not(target_arch = "wasm32"))]
 const RETRIES: [u64; 5] = [1, 2, 4, 8, 15];
-#[cfg(not(target_arch = "wasm32"))]
-const MODS_FROZEN: &str = "Mods cannot be changed while your world is open to friends.";
 /// A world's file of the players its owner has banned, a key and a name on each line.
 #[cfg(not(target_arch = "wasm32"))]
 const BANNED_FILE: &str = "banned-friends.txt";
@@ -39,7 +37,7 @@ pub(crate) struct Party {
     /// The way back to it: how many tries have been made, and when the next is due.
     returning: Option<(usize, Instant)>,
     shown: Option<Instant>,
-    /// Mods are held as they are, for a world that is or was open.
+    /// The mods friends share are held as they are, for a world that is or was open.
     frozen: bool,
 }
 
@@ -276,7 +274,7 @@ impl App {
         };
         let world = self.playing_world.clone();
         session.host(Door::open(identity, options, world, name, shelf, banned)?)?;
-        self.mods.freeze(Some(MODS_FROZEN));
+        self.mods.freeze(true);
         self.party.frozen = true;
         Ok(())
     }
@@ -358,7 +356,7 @@ impl App {
         if !hosting {
             self.gui.friends.hosting = None;
             if std::mem::take(&mut self.party.frozen) {
-                self.mods.freeze(None);
+                self.mods.freeze(false);
             }
         } else if (self.party.shown).is_none_or(|shown| shown.elapsed() >= STATUS_EVERY) {
             self.party.shown = Some(Instant::now());

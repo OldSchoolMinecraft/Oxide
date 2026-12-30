@@ -1303,6 +1303,12 @@ the guests, who allow them before they join, and run on both sides:
 - **On a guest's game** a mod runs as it does on a server: it can draw, read and play sounds,
   but the world is the host's, and nothing it changes there counts.
 
+A mod that changes only its player's own game is not sent, and each player can switch theirs on and
+off while they play together. Locked meanwhile are the mods that go with the world, any that
+calls what adds to a world (`blocks.add`, `items.add` and the like) and, for the host, any that
+can change it: one that lists or calls `world.write` or `inventory.write`, or calls
+`player.hurt`, `heal`, `set_max_health`, `mount`, `travel` or `launch`.
+
 `ui.open` for a guest returns false and tells them that only the host can open it so far. The
 looks a mod gives a block in one place, and sounds it plays for a guest's action, stay on the
 host's game. A pack over 64 MiB, or 256 MiB for all of a world's mods, cannot be shared.

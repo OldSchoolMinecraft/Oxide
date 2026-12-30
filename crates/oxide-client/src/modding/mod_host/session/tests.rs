@@ -101,8 +101,8 @@ fn a_visit_swaps_the_mods_and_puts_them_back() {
     );
     let content = mine.take_content().unwrap();
     assert_eq!(content.owners.get(&97).map(String::as_str), Some("gears"));
-    // Nothing changes under a visit, and the folder is not read into it.
-    assert!(mine.set_enabled("map", false).is_err());
+    // What the world needs stays under a visit, and the folder is not read into it.
+    assert!(mine.set_enabled("gears", false).is_err());
     assert!(!mine.rescan());
     assert!(mine.command("/mods reload").unwrap()[0].contains("after leaving"));
     assert_eq!(on(&mine).len(), 2);
@@ -116,6 +116,105 @@ fn a_visit_swaps_the_mods_and_puts_them_back() {
     drop((mine, owner));
     cleanup(&root);
     cleanup(&theirs);
+}
+
+fn held(host: &ModHost) -> Vec<String> {
+    let rows = host.rows().into_iter();
+    rows.filter(|row| row.held.is_some())
+        .map(|row| row.id)
+        .collect()
+}
+
+#[test]
+fn a_visitor_switches_what_is_theirs_alone() {
+    let (theirs, owner) = host("session-switch-host", &[("gears", "", BLOCK)]);
+    let hidden = "local b = oxide.blocks\nb.add(98, { name = 'Ore', tile = 1 })";
+    let (root, mut mine) = host(
+        "session-switch",
+        &[
+            ("bushes", "", "return {}"),
+            ("sky", "", "return {}"),
+            ("builder", "", "return oxide.world.set_block"),
+            ("ores", "", BLOCK),
+            ("sly", "", hidden),
+        ],
+    );
+    for id in ["sky", "ores", "sly"] {
+        mine.set_enabled(id, false).unwrap();
+    }
+    assert!(held(&mine).is_empty());
+    mine.begin_session("cafe01", sent(&owner)).unwrap();
+    assert_eq!(held(&mine), ["gears", "ores"]);
+    mine.set_enabled("bushes", false).unwrap();
+    mine.set_enabled("sky", true).unwrap();
+    // The world is its host's: what would change it does nothing here.
+    mine.set_enabled("builder", false).unwrap();
+    mine.set_enabled("builder", true).unwrap();
+    let error = mine.set_enabled("ores", true).unwrap_err();
+    assert!(error.contains("after leaving"), "{error}");
+    // One whose scripts do not show it is stopped as soon as it adds a block.
+    assert!(mine.set_enabled("sly", true).is_err());
+    let content = mine.take_content().unwrap();
+    assert_eq!(content.blocks.keys().copied().collect::<Vec<_>>(), [97]);
+    let ids = |host: &ModHost| -> Vec<String> { on(host).into_iter().map(|(id, _)| id).collect() };
+    assert_eq!(ids(&mine), ["builder", "gears", "sky"]);
+    mine.end_session();
+    // The choices are kept, here and when the game is next started.
+    assert_eq!(ids(&mine), ["builder", "sky"]);
+    drop(mine);
+    let again = ModHost::new(root.clone(), None, Vec::new());
+    assert_eq!(ids(&again), ["builder", "sky"]);
+    drop((again, owner));
+    cleanup(&root);
+    cleanup(&theirs);
+}
+
+#[test]
+fn a_host_switches_what_is_theirs_alone() {
+    let (root, mut mine) = host(
+        "session-switch-open",
+        &[
+            ("base", "", "return {}"),
+            ("builder", "", "return oxide.world.set_block"),
+            ("bushes", "", "return {}"),
+            ("gears", r#","depends":{"base":"*"}"#, BLOCK),
+            ("ores", "", BLOCK),
+        ],
+    );
+    mine.set_enabled("ores", false).unwrap();
+    mine.freeze(true);
+    assert_eq!(held(&mine), ["base", "builder", "gears", "ores"]);
+    for id in held(&mine) {
+        let error = mine.set_enabled(&id, id == "ores").unwrap_err();
+        assert!(error.contains("open to friends"), "{error}");
+    }
+    mine.set_enabled("bushes", false).unwrap();
+    mine.set_enabled("bushes", true).unwrap();
+    mine.freeze(false);
+    mine.set_enabled("gears", false).unwrap();
+    drop(mine);
+    cleanup(&root);
+}
+
+/// The mods that come with the game, by whether they can be switched among friends.
+#[test]
+fn the_games_own_mods_are_told_apart() {
+    for name in MAKERS.iter().chain(&HANDLERS) {
+        assert!(crate::mod_api::registry::has(name), "{name}");
+    }
+    let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+    for entry in std::fs::read_dir(mods).unwrap().flatten() {
+        if entry.path().is_dir() {
+            let pack = Pack::open(&entry.path()).unwrap();
+            let alone = Reach::of(&pack) == Reach::default();
+            assert_eq!(
+                alone,
+                pack.manifest.id != "buildcraft",
+                "{:?}",
+                entry.path()
+            );
+        }
+    }
 }
 
 #[test]

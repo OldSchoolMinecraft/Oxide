@@ -1276,12 +1276,16 @@ impl App {
                     mod_host::Source::Session => format!("{} (from this world)", row.id),
                 };
                 let (detail, usable, failed) = match &row.status {
-                    mod_host::Status::Enabled | mod_host::Status::Disabled => (from, true, false),
+                    mod_host::Status::Enabled | mod_host::Status::Disabled => {
+                        let detail = row.held.map_or(from, |why| format!("Locked: {why}"));
+                        (detail, true, false)
+                    }
                     mod_host::Status::Faulted(reason) => (format!("Stopped: {reason}"), true, true),
                     mod_host::Status::Rejected(reason) => {
                         (format!("Not loaded: {reason}"), false, true)
                     }
                 };
+                let usable = usable && row.held.is_none();
                 menus::ModRow {
                     on: row.status == mod_host::Status::Enabled,
                     usable,

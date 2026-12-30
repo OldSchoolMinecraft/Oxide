@@ -428,6 +428,11 @@ They are checked against what the host listed, kept in `mods/cache`, and run in 
 sandbox as any other mod, only while you are in that world. If one needs another version of
 Oxide, you are told so instead of joining.
 
+Mods that change only your own game, such as Better Leaves or Better Night Sky, can be switched
+on and off at any time under **Mods...** in the pause menu, whether you host or visit. Those that
+go with the world or can change it are marked **Locked** there until you leave the world or stop
+hosting.
+
 ### What is different from a server
 
 - The whole party is in one dimension: when the host takes a portal, everybody goes along.
