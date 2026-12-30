@@ -16,7 +16,8 @@ use crate::{
     generation::Biome,
     geometry::BoundingBox,
     modding::mod_events::{
-        EntityView, MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView, next_texture,
+        ALL_ENTITIES, EntityView, MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView,
+        entity_kind, next_texture,
     },
 };
 
@@ -376,37 +377,33 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
 
     let entities = lua.create_table()?;
     let listing = context.clone();
+    let rows = super::entity_rows::Rows::new(lua)?;
     entities.raw_set(
         "list",
         lua.create_function(move |lua, kinds: Value| {
-            // A row is a table to make, and there may be thousands: those not asked for are
-            // passed over before that.
-            let kinds: Option<Vec<String>> = match kinds {
-                Value::Nil => None,
-                Value::String(kind) => Some(vec![kind.to_str()?.to_owned()]),
-                Value::Table(kinds) => Some(kinds.sequence_values().collect::<mlua::Result<_>>()?),
+            let mut wanted = 0;
+            match kinds {
+                Value::Nil => wanted = ALL_ENTITIES,
+                Value::String(kind) => wanted = entity_kind(&kind.to_str()?),
+                Value::Table(kinds) => {
+                    for kind in kinds.sequence_values::<mlua::LuaString>() {
+                        wanted |= entity_kind(&kind?.to_str()?);
+                    }
+                }
                 _ => {
                     return Err(mlua::Error::runtime(
                         "the kinds of entity to list are a string or a list of them",
                     ));
                 }
-            };
-            listing.state.borrow_mut().reads_entities = true;
+            }
+            listing.state.borrow_mut().reads_entities |= wanted;
             let view = listing.view.borrow();
-            let list = lua.create_table()?;
             if !view.in_world {
-                return Ok(list);
+                return lua.create_table();
             }
-            for entity in &view.entities {
-                if kinds
-                    .as_ref()
-                    .is_some_and(|kinds| !kinds.iter().any(|kind| kind == entity.kind))
-                {
-                    continue;
-                }
-                list.raw_push(entity_row(lua, entity)?)?;
-            }
-            Ok(list)
+            // Other mods may have asked for more kinds than this one.
+            let listed = (view.entities.iter()).filter(|e| entity_kind(e.kind) & wanted != 0);
+            rows.list(lua, listed)
         })?,
     )?;
     oxide.raw_set("entities", entities)

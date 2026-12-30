@@ -87,13 +87,13 @@ impl Stage {
                 matrix: camera.relative_matrix(SIZE.0 as f32 / SIZE.1 as f32),
                 eye: camera.precise_position(),
             }),
-            entities: vec![
+            entities: Arc::new(vec![
                 entity(5, "player", 0, "Alex", [20.5, 72., 8.5], 90.),
                 entity(6, "animal", 90, "", [8.5, 70., 30.5], 0.),
                 entity(7, "mob", 50, "", [-10.5, 60., -4.5], 200.),
                 entity(8, "squid", 94, "", [0.5, 50., 24.], 0.),
                 entity(9, "slime", 55, "", [30.5, 66., 0.5], 0.),
-            ],
+            ]),
             heads: Arc::new([("steve".into(), 0), ("alex".into(), 2)].into()),
             ..HostView::default()
         };

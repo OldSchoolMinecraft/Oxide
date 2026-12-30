@@ -19,8 +19,9 @@ use super::{
     mod_api::{Budget, CallError, Failure, Peers, Pointer, Vm},
     mod_console::Console,
     mod_events::{
-        ClipRequest, EmoteRequest, Event, HostView, Level, LoopCommand, MAX_DISPLAY_TICKS,
-        MapRequest, ModCommand, ModState, SoundRequest, TextureUpload, TileSlot, WorldView,
+        ALL_ENTITIES, CameraView, ClipRequest, ENTITY_KINDS, EmoteRequest, Event, HostView, Level,
+        LoopCommand, MAX_DISPLAY_TICKS, MapRequest, ModCommand, ModState, SoundRequest,
+        TextureUpload, TileSlot, WorldView,
     },
     mod_pack::{self, Pack},
     mod_store::{Choices, Storage},
@@ -81,9 +82,25 @@ const WORLD_ORDERS: usize = 16384;
 /// Blocks told of as changed in one chunk at a time: more than this is another chunk in its
 /// place, and is told of as that.
 const CHUNK_CHANGES: usize = 512;
+/// How long what a HUD layer drew is drawn again without asking the mod: 250 times a second is
+/// as often as any screen shows.
+const HUD_KEPT: f64 = 0.004;
 /// Escape pressed again within this long closes a screen whatever the screen says.
 const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 const NOTICE: &str = "§e[Mods]§f ";
+
+/// What the HUD layers are given to draw by, but for what moves with the player.
+#[derive(Clone, Copy, PartialEq)]
+struct HudLook {
+    camera: Option<CameraView>,
+    gui: (f32, f32),
+    gui_scale: f32,
+    window: (u32, u32),
+    screen: Option<&'static str>,
+    debug_shown: bool,
+    dimension: i8,
+    in_world: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -179,6 +196,8 @@ pub struct ModHost {
     /// Seconds of updates so far: the mods' clock.
     clock: f64,
     last_update: Option<Instant>,
+    /// The time since the mods last had a turn.
+    since_turn: f64,
     in_world: bool,
     tick_debt: f64,
     last_scan: Instant,
@@ -202,7 +221,10 @@ pub struct ModHost {
     game_filled: std::collections::HashSet<u32>,
     map_requests: Vec<MapRequest>,
     /// The mods' clock when the entities need no longer be filled in.
-    entities_until: f64,
+    /// For each of `ENTITY_KINDS`.
+    entities_until: [f64; ENTITY_KINDS.len()],
+    /// What the HUD layers' drawing depends on besides the time, when they last ran.
+    hud_look: Option<HudLook>,
     heads_until: f64,
     /// And when the blocks near the player need not be.
     world_until: f64,
@@ -304,6 +326,7 @@ impl ModHost {
             choices: Choices::default(),
             clock: 0.,
             last_update: None,
+            since_turn: 0.,
             in_world: false,
             tick_debt: 0.,
             last_scan: Instant::now(),
@@ -321,7 +344,8 @@ impl ModHost {
             game_filled: Default::default(),
             map_requests: Vec::new(),
             heads_until: 0.,
-            entities_until: 0.,
+            entities_until: [0.; ENTITY_KINDS.len()],
+            hud_look: None,
             world_until: 0.,
             tiles_dirty: false,
             item_tiles_dirty: false,
@@ -777,8 +801,11 @@ impl ModHost {
         let (log, commands, overflowed, rebinds) = {
             let mut state = state.borrow_mut();
             self.uploads.append(&mut state.uploads);
-            if std::mem::take(&mut state.reads_entities) {
-                self.entities_until = self.clock + ENTITIES_KEPT;
+            let read = std::mem::take(&mut state.reads_entities);
+            for (kind, until) in self.entities_until.iter_mut().enumerate() {
+                if read & 1 << kind != 0 {
+                    *until = self.clock + ENTITIES_KEPT;
+                }
             }
             if std::mem::take(&mut state.reads_heads) {
                 self.heads_until = self.clock + ENTITIES_KEPT;
@@ -1056,11 +1083,14 @@ impl ModHost {
         keys.clone_from(&self.taken);
     }
 
-    /// Whether a mod read the entities lately: the game's view should hold them.
-    pub fn wants_entities(&self) -> bool {
-        self.clock < self.entities_until
-            || self.listened("entity_added")
-            || self.listened("entity_removed")
+    /// The kinds of entity a mod read lately, as a mask: the game's view should hold them.
+    pub fn wanted_entities(&self) -> u16 {
+        if self.listened("entity_added") || self.listened("entity_removed") {
+            return ALL_ENTITIES;
+        }
+        (self.entities_until.iter().enumerate())
+            .filter(|(_, until)| self.clock < **until)
+            .fold(0, |kinds, (kind, _)| kinds | 1 << kind)
     }
 
     /// Whether a mod drew a player's head lately: the game's view should say where the skins
@@ -1160,7 +1190,7 @@ impl ModHost {
                 for gone in before.difference(&ids) {
                     self.tell(Event::EntityRemoved(*gone));
                 }
-                for entity in &view.entities {
+                for entity in view.entities.iter() {
                     if !before.contains(&entity.id) {
                         self.tell(Event::EntityAdded(entity.clone()));
                     }
@@ -1493,8 +1523,11 @@ impl ModHost {
     pub fn map_drawn(&mut self, texture: u32, center: Option<[i32; 2]>) -> bool {
         for slot in &self.slots {
             let mut state = slot.state.borrow_mut();
+            let state = &mut *state;
             if let Some(map) = state.maps.iter_mut().find(|map| map.texture == texture) {
                 map.busy = false;
+                // Its HUD is of the picture before.
+                state.hud_at = None;
                 if let Some(center) = center {
                     let count = map.drawn.map_or(0, |(_, count)| count);
                     map.drawn = Some((center, count.wrapping_add(1)));
@@ -1606,15 +1639,44 @@ impl ModHost {
         }
     }
 
-    /// The game's turn: `view` is the game now, `chat` the lines that arrived, `taken` the
-    /// keys its own controls have. Runs timers, the session's events and the ticks owed.
-    pub fn update(&mut self, view: HostView, paused: bool, chat: Vec<String>, taken: &[KeyCode]) {
+    /// Lets the time since the last call pass, and says whether the mods have to be given a
+    /// turn (`update`): a tick, a timer or something to be told of is due. A turn finishes the
+    /// singleplayer world's tick and costs time whether or not a script runs in it, and at a
+    /// thousand frames a second hardly any has one to run.
+    pub fn due(&mut self, in_world: bool, paused: bool, chat: bool) -> bool {
         let now = Instant::now();
         let seconds = self
             .last_update
-            .map_or(0., |last| now.duration_since(last).as_secs_f64());
+            .map_or(TICK, |last| now.duration_since(last).as_secs_f64());
         self.last_update = Some(now);
-        self.advance(view, paused, chat, taken, seconds);
+        self.pass(in_world, paused, chat, seconds)
+    }
+
+    fn pass(&mut self, in_world: bool, paused: bool, chat: bool, seconds: f64) -> bool {
+        self.clock += seconds.clamp(0., 1.);
+        self.since_turn += seconds;
+        if in_world && !paused {
+            self.tick_debt = (self.tick_debt + seconds).min(TICK * 5.);
+        }
+        // What the mods may ask of the world between two turns starts anew all the same.
+        for slot in &self.slots {
+            slot.state.borrow_mut().world_asked = 0;
+        }
+        chat || in_world != self.in_world
+            || self.tick_debt >= TICK
+            || self.since_turn >= TICK
+            || !self.events.is_empty()
+            || !self.world_told.is_empty()
+            || (self.slots.iter())
+                .filter_map(|slot| slot.vm.as_ref())
+                .any(|vm| vm.timer_due(self.clock))
+    }
+
+    /// The game's turn, when it is `due`: `view` is the game now, `chat` the lines that
+    /// arrived, `taken` the keys its own controls have. Runs timers, the session's events and
+    /// the ticks owed.
+    pub fn update(&mut self, view: HostView, paused: bool, chat: Vec<String>, taken: &[KeyCode]) {
+        self.advance(view, paused, chat, taken, 0.);
     }
 
     /// `update` with the time passed given, as the tests give it.
@@ -1628,6 +1690,7 @@ impl ModHost {
     ) {
         self.guard((), |host| {
             host.clock += seconds.clamp(0., 1.);
+            host.since_turn = 0.;
             view.now = host.clock;
             let (in_world, singleplayer, server) =
                 (view.in_world, view.singleplayer, view.server.clone());
@@ -1808,7 +1871,6 @@ impl ModHost {
             };
             for slot in &host.slots {
                 let mut state = slot.state.borrow_mut();
-                state.draw.clear();
                 state.screen_draw.clear();
                 state.world_draw.begin(camera);
             }
@@ -1824,10 +1886,8 @@ impl ModHost {
                     }
                     vm.show_things();
                 }
-                if hud && vm.draws() {
-                    vm.draw_hud(budget, errors);
-                }
             });
+            host.draw_huds(hud, &mut budget);
             if let Some(index) = host.screen_slot() {
                 let mut errors = Vec::new();
                 if let Some(vm) = &host.slots[index].vm {
@@ -1836,6 +1896,64 @@ impl ModHost {
                 host.settle(index, errors);
             }
         });
+    }
+
+    /// Has the HUD layers draw. What each drew stands for `HUD_KEPT`, far shorter than a
+    /// screen shows a frame for, so that a HUD costs what it is worth and not what the frame
+    /// rate makes of it. It is drawn again at once when the screen or the window is another,
+    /// a map it may show has a new picture, or, for one that follows the camera, when that
+    /// moved.
+    fn draw_huds(&mut self, shown: bool, budget: &mut Budget) {
+        let look = {
+            let view = self.view.borrow();
+            HudLook {
+                camera: view.camera,
+                gui: view.gui,
+                gui_scale: view.gui_scale,
+                window: view.window,
+                screen: view.screen,
+                debug_shown: view.debug_shown,
+                dimension: view.player.dimension,
+                in_world: view.in_world,
+            }
+        };
+        let last = self.hud_look.replace(look);
+        let moved = last.as_ref().is_none_or(|last| last.camera != look.camera);
+        let same = last.is_some_and(|last| {
+            HudLook {
+                camera: look.camera,
+                ..last
+            } == look
+        });
+        let clock = self.clock;
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            let Some(vm) = slot.vm.as_ref().filter(|vm| shown && vm.draws()) else {
+                let mut state = slot.state.borrow_mut();
+                state.draw.clear();
+                state.hud_at = None;
+                continue;
+            };
+            {
+                let mut state = slot.state.borrow_mut();
+                let kept = same
+                    && !(moved && state.hud_follows_camera)
+                    && (state.hud_at).is_some_and(|at| at < clock && clock < at + HUD_KEPT);
+                if kept {
+                    continue;
+                }
+                state.draw.clear();
+                state.hud_at = Some(clock);
+                state.reads_camera = false;
+            }
+            let mut errors = Vec::new();
+            vm.draw_hud(budget, &mut errors);
+            {
+                let mut state = slot.state.borrow_mut();
+                state.hud_follows_camera = state.reads_camera;
+            }
+            self.settle(index, errors);
+        }
     }
 
     /// What the mods drew this frame: their HUD layers into `hud`, and the open screen into

@@ -5872,7 +5872,8 @@ fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
                     }),
                 })
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         host.frame(Some(drawn), 0.05, true);
         let mut composite = crate::modding::mod_world::WorldComposite::default();
         host.compose_world(&mut composite);

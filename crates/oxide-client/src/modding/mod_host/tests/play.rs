@@ -269,7 +269,7 @@ fn mods_are_told_what_happens_in_the_world() {
     );
     let mut host = host(&root);
     // The game is asked to fill in what the events are worked out from.
-    assert!(host.wants_world() && host.wants_entities());
+    assert!(host.wants_world() && host.wanted_entities() != 0);
     let world = |chunks: &[((i32, i32), &std::sync::Arc<crate::chunk::Chunk>)]| {
         Some(std::sync::Arc::new(crate::modding::mod_events::WorldView {
             chunks: chunks
@@ -292,7 +292,7 @@ fn mods_are_told_what_happens_in_the_world() {
     let chunk = crate::chunk::Chunk::new();
     let mut view = playing();
     view.entities_known = true;
-    view.entities = vec![alex];
+    view.entities = std::sync::Arc::new(vec![alex]);
     view.blocks = world(&[((0, 0), &chunk), ((-1, 2), &chunk)]);
     let mut seen = 0;
     let mut told = |host: &mut ModHost, view: &HostView| {
@@ -333,7 +333,7 @@ fn mods_are_told_what_happens_in_the_world() {
             "block_changed -12 71 32 0 2 0 0"
         ]
     );
-    view.entities.clear();
+    view.entities = Default::default();
     view.emote = Some("wave".into());
     view.gui = (300., 200.);
     view.blocks = world(&[((0, 0), &chunk)]);

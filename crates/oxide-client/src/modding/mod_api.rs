@@ -18,6 +18,7 @@ mod content;
 mod convert;
 mod core;
 mod creatures;
+mod entity_rows;
 mod fog;
 mod input;
 mod inventory;
@@ -887,6 +888,11 @@ impl Vm {
 
     pub fn has_timers(&self) -> bool {
         !self.context.callbacks.borrow().timers.is_empty()
+    }
+
+    /// Whether one of the mod's timers is due at `now`.
+    pub fn timer_due(&self, now: f64) -> bool {
+        (self.context.callbacks.borrow().timers.iter()).any(|timer| timer.due <= now)
     }
 
     /// The function bound to the mod's key `id`.

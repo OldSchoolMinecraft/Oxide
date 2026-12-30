@@ -94,7 +94,7 @@ fn world() -> HostView {
                 * glam::Mat4::look_to_rh(glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y),
             eye: glam::DVec3::new(8.5, 66.62, 8.5),
         }),
-        entities: vec![crate::modding::mod_events::EntityView {
+        entities: Arc::new(vec![crate::modding::mod_events::EntityView {
             id: 7,
             kind: "player",
             species: 0,
@@ -103,7 +103,7 @@ fn world() -> HostView {
             yaw: 0.,
             invisible: false,
             pose: None,
-        }],
+        }]),
         blocks: Some(Arc::new(WorldView {
             chunks: [((0, 0), chunk)].into(),
             rain: 0.5,

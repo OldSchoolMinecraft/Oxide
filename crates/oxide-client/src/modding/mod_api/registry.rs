@@ -348,7 +348,7 @@ pub const API: &[Entry] = &[
         "ui.hud",
         "(name: string, draw: (d: Canvas) -> ()) -> ()",
         "ui",
-        "Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called every frame the HUD is shown.",
+        "Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called while the HUD is shown, for every frame up to 250 a second; past that what it last drew is shown again, unless it asked where the camera is and that moved.",
     ),
     entry(
         "ui.remove_hud",

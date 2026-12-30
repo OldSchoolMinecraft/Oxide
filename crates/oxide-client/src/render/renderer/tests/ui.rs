@@ -2865,7 +2865,8 @@ fn rei_minimap_mod_renders() -> Result<()> {
             invisible: false,
             pose: None,
         },
-    ];
+    ]
+    .into();
     frame(&mut host, &mut renderer, &view);
     // A waypoint: C, a name, Enter through the fields.
     press(&mut host, &mut renderer, &view, KeyCode::KeyC, &mut frame);

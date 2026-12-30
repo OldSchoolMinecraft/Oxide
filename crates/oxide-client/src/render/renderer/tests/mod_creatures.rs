@@ -143,7 +143,7 @@ fn a_mods_creatures_are_drawn() -> Result<()> {
             }),
             blocks: Some(blocks.clone()),
             time: Some(time),
-            entities: vec![entity],
+            entities: vec![entity].into(),
             ..HostView::default()
         };
         // Twice: the first frame loads the kind's model and pictures.

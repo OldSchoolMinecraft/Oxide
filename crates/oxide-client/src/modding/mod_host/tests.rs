@@ -1018,6 +1018,95 @@ fn a_screen_closes_on_escape_unless_it_takes_the_key() {
     cleanup(&root);
 }
 
+/// What a HUD layer drew stands for a few milliseconds of frames, and is drawn anew at once
+/// where it would be wrong: the camera under a mark in the world, a map's new picture, another
+/// window or screen.
+#[test]
+fn a_hud_is_not_drawn_again_for_every_frame() {
+    let counting = |more: &str| {
+        format!(
+            r#"local n = 0
+            local map = oxide.world.map(64)
+            oxide.input.bind({{ id = "map", default = "M" }}, function()
+                map:render({{ x = 0, y = 0, z = 0 }})
+            end)
+            oxide.ui.hud("it", function(d) n += 1 d:rect(n, 0, 1, 1) {more} end)"#
+        )
+    };
+    let (plain, marks) = (counting(""), counting("oxide.camera.project(0, 0, 0)"));
+    let root = mods_folder(
+        "host-kept",
+        &[("a-plain", "", &plain), ("b-marks", "", &marks)],
+    );
+    let mut host = host(&root);
+    let mut view = in_world();
+    view.camera = Some(crate::modding::mod_events::CameraView {
+        matrix: glam::Mat4::IDENTITY,
+        eye: glam::DVec3::ZERO,
+    });
+    // How often each has drawn, which is where its rectangle is.
+    let drawn = |host: &mut ModHost, view: &HostView, seconds: f64| {
+        host.pass(true, false, false, seconds);
+        host.frame(Some(view.clone()), seconds, true);
+        let (mut hud, mut screen) = Default::default();
+        host.compose(&mut hud, &mut screen);
+        assert_eq!(hud.vertices.len(), 8);
+        [hud.vertices[3].position[0], hud.vertices[7].position[0]]
+    };
+    step(&mut host, &view, 0.05);
+    assert_eq!(drawn(&mut host, &view, 0.001), [1., 1.]);
+    assert_eq!(drawn(&mut host, &view, 0.001), [1., 1.]);
+    assert_eq!(drawn(&mut host, &view, 0.001), [1., 1.]);
+    assert_eq!(drawn(&mut host, &view, 0.0035), [2., 2.]);
+    view.camera.as_mut().unwrap().eye.x = 1.;
+    assert_eq!(drawn(&mut host, &view, 0.001), [2., 3.]);
+    view.gui = (100., 50.);
+    assert_eq!(drawn(&mut host, &view, 0.001), [3., 4.]);
+    view.screen = Some("chat");
+    assert_eq!(drawn(&mut host, &view, 0.001), [4., 5.]);
+    assert!(host.key_pressed(KeyCode::KeyM));
+    for request in host.take_map_requests() {
+        host.map_drawn(request.texture, Some([0, 0]));
+    }
+    // The key is the first mod's, and so is the picture.
+    assert_eq!(drawn(&mut host, &view, 0.001), [5., 5.]);
+    drop(host);
+    cleanup(&root);
+}
+
+/// The mods have a turn when something is due in it, and not for every frame.
+#[test]
+fn a_turn_waits_for_something_to_be_due() {
+    let main = r#"
+        local timers, ticks = 0, 0
+        oxide.timer.every(0.02, function() timers += 1 end)
+        oxide.events.on("tick", function() ticks += 1 end)
+        oxide.events.on("chat", function()
+            print(`{ticks >= 19 and ticks <= 20} {timers >= 19 and timers <= 20} {ticks} {timers}`)
+        end)
+    "#;
+    let root = mods_folder("host-due", &[("a", "", main)]);
+    let mut host = host(&root);
+    let view = in_world();
+    // Going into the world is told at once.
+    assert!(host.pass(true, false, false, 0.));
+    host.advance(view.clone(), false, Vec::new(), &[], 0.);
+    let mut turns = 0;
+    for _ in 0..1000 {
+        if host.pass(true, false, false, 0.001) {
+            turns += 1;
+            host.advance(view.clone(), false, Vec::new(), &[], 0.);
+        }
+    }
+    assert!(turns < 80, "{turns} turns");
+    // A second of play: each tick in its time, each timer in its own (a tick at the least), and a line of chat at once.
+    assert!(host.pass(true, false, true, 0.));
+    host.advance(view, false, vec!["said".into()], &[], 0.);
+    assert!(logged(&host, "true true"), "{:?}", host.log(5));
+    drop(host);
+    cleanup(&root);
+}
+
 /// However long one mod takes over a frame, the others' HUD layers and the open screen are
 /// drawn in it: they do not flash, or stay away for good.
 #[test]
@@ -1321,7 +1410,8 @@ fn rei_minimap_frame_cost() {
             invisible: false,
             pose: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     frame(&mut host, &view);
     draw_maps(&mut host);
     let time = |label: &str, host: &mut ModHost, view: &HostView| {

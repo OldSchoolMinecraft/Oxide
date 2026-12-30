@@ -750,7 +750,7 @@ API version 0.14.
 | `oxide.player.set_movement(movement: Movement?) -> ()` | `player.move` | Changes how the player moves, until it is called again; nil gives the game's own movement back. The fields are listed below. Where several mods change the same one, the mod that spoke last wins; different ones work together. A server still decides which moves it accepts, and counts falls for itself. |
 | `oxide.chat.print(text: string) -> ()` | none | Adds a line to the player's own chat. Nothing is sent. `§` colour codes work. |
 | `oxide.chat.send(text: string) -> boolean` | `chat.send` | Sends a line of chat as the player: at most 100 characters, 5 lines in 10 seconds. The player sees which mod sent it. False if it was not sent. |
-| `oxide.ui.hud(name: string, draw: (d: Canvas) -> ()) -> ()` | `ui` | Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called every frame the HUD is shown. |
+| `oxide.ui.hud(name: string, draw: (d: Canvas) -> ()) -> ()` | `ui` | Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called while the HUD is shown, for every frame up to 250 a second; past that what it last drew is shown again, unless it asked where the camera is and that moved. |
 | `oxide.ui.remove_hud(name: string) -> boolean` | `ui` | Removes a HUD layer. True if there was one. |
 | `oxide.ui.open(screen: Screen) -> boolean` | `ui` | Shows a screen of the mod's over the game and gives it the pointer and the keys; the mod's open screen, if it has one, is replaced. `screen` is a table of the functions listed below, each optional. False if a menu of the game's is open or the player is in no world. |
 | `oxide.ui.close() -> boolean` | `ui` | Closes the mod's screen and gives the player control again. True if one was open. |

@@ -42,6 +42,8 @@ pub(crate) struct Drawing {
     /// The blocks near the player as the mods read them, when it was filled in and about
     /// which chunk; `None` while no mod reads them.
     world: Option<(Arc<mod_events::WorldView>, Instant, (i32, i32))>,
+    /// The entities the mods read, as the last frame has them, and which kinds these are.
+    entities: (u16, Arc<Vec<mod_events::EntityView>>),
     /// The atlas tiles the mods have filled, and what the atlas held there before.
     tiles: Vec<mod_events::TileSlot>,
     saved_tiles: Vec<(u16, image::RgbaImage)>,
@@ -398,11 +400,7 @@ impl App {
                 matrix: camera.relative_matrix(window.0 as f32 / window.1.max(1) as f32),
                 eye: camera.precise_position(),
             }),
-            entities: if self.mods.wants_entities() {
-                self.mod_entities()
-            } else {
-                Vec::new()
-            },
+            entities: self.mod_draw.entities.1.clone(),
             blocks: self
                 .mod_draw
                 .world
@@ -445,7 +443,7 @@ impl App {
                 .as_ref()
                 .map(|session| mod_inventory(&session.inventory))
                 .unwrap_or_default(),
-            entities_known: self.mods.wants_entities(),
+            entities_known: self.mod_draw.entities.0 == mod_events::ALL_ENTITIES,
             climate: self
                 .remote
                 .as_ref()
@@ -526,8 +524,23 @@ impl App {
             .filter(|_| self.remote.is_some() && self.emote_editor.is_none())
     }
 
-    /// The other entities, as a mod reads them.
-    fn mod_entities(&self) -> Vec<mod_events::EntityView> {
+    /// Has the entities the mods read be as this frame draws them: once a frame, and only
+    /// the kinds they ask for.
+    fn refresh_mod_entities(&mut self) {
+        let kinds = if self.remote.is_some() {
+            self.mods.wanted_entities()
+        } else {
+            0
+        };
+        if kinds != 0 {
+            self.mod_draw.entities = (kinds, Arc::new(self.mod_entities(kinds)));
+        } else if self.mod_draw.entities.0 != 0 {
+            self.mod_draw.entities = Default::default();
+        }
+    }
+
+    /// The other entities of these kinds, as a mod reads them.
+    fn mod_entities(&self, kinds: u16) -> Vec<mod_events::EntityView> {
         use crate::entities::Kind;
         let Some(session) = &self.remote else {
             return Vec::new();
@@ -538,8 +551,7 @@ impl App {
             .tracked
             .iter()
             .filter(|(id, _)| **id != 0 && Some(**id) != session.entities.own_id)
-            .map(|(id, entity)| {
-                let (feet, yaw) = entity.transform(now);
+            .filter_map(|(id, entity)| {
                 let (kind, name) = match &entity.kind {
                     Kind::Player(name) => ("player", name.clone()),
                     // EntityAnimal: pig, sheep, cow, chicken and wolf.
@@ -554,7 +566,11 @@ impl App {
                     Kind::Painting { .. } => ("painting", String::new()),
                     Kind::Object { .. } => ("object", String::new()),
                 };
-                mod_events::EntityView {
+                if mod_events::entity_kind(kind) & kinds == 0 {
+                    return None;
+                }
+                let (feet, yaw) = entity.transform(now);
+                Some(mod_events::EntityView {
                     id: *id,
                     kind,
                     species: match entity.kind {
@@ -584,7 +600,7 @@ impl App {
                             shown: entity.shown,
                         }
                     }),
-                }
+                })
             })
             .collect()
     }
@@ -994,24 +1010,29 @@ impl App {
         self.sync_mod_screen();
         self.refresh_mod_world();
         self.refresh_mod_emotes();
-        let view = self.mod_view(None);
-        let taken = taken_keys(&self.gui.options);
         // What happened to the mods' blocks and items in a singleplayer world.
         if let Some(session) = &mut self.remote {
             self.mods.world_events(session.take_local_mod_events());
         }
-        // A singleplayer world is lent to them for their turn: what they ask of it is done at
-        // once (`mod_live`).
-        let mods = &mut self.mods;
-        let lent = self.remote.as_mut().and_then(|session| {
-            session.with_local(|world, inventory| {
-                let mut live = crate::local_world::Live::new(world, inventory);
-                let _lent = crate::modding::mod_live::lend(&mut live);
-                mods.update(view.clone(), paused, chat.clone(), &taken);
-            })
-        });
-        if lent.is_none() {
-            self.mods.update(view, paused, chat, &taken);
+        if self
+            .mods
+            .due(self.remote.is_some(), paused, !chat.is_empty())
+        {
+            let view = self.mod_view(None);
+            let taken = taken_keys(&self.gui.options);
+            // A singleplayer world is lent to them for their turn: what they ask of it is done at
+            // once (`mod_live`).
+            let mods = &mut self.mods;
+            let lent = self.remote.as_mut().and_then(|session| {
+                session.with_local(|world, inventory| {
+                    let mut live = crate::local_world::Live::new(world, inventory);
+                    let _lent = crate::modding::mod_live::lend(&mut live);
+                    mods.update(view.clone(), paused, chat.clone(), &taken);
+                })
+            });
+            if lent.is_none() {
+                self.mods.update(view, paused, chat, &taken);
+            }
         }
         // And what they ask of it in return.
         let orders = self.mods.take_world_orders();
@@ -1073,6 +1094,7 @@ impl App {
         self.take_mod_maps();
         if !self.mods.idle() {
             self.sync_mod_screen();
+            self.refresh_mod_entities();
             let hud = self.hud_visible
                 && self.remote.is_some()
                 && self.gui.shows_world()

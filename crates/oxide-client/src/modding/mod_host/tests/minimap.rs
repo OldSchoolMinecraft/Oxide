@@ -46,7 +46,7 @@ fn view(singleplayer: bool) -> HostView {
         pose: None,
     };
     HostView {
-        entities: vec![entity(3, "player", "Alex"), entity(4, "animal", "")],
+        entities: Arc::new(vec![entity(3, "player", "Alex"), entity(4, "animal", "")]),
         player: PlayerView {
             health: 20,
             ..standing(singleplayer, (0., 0.)).player

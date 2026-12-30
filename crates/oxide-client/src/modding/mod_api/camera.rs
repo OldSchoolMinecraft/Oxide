@@ -63,10 +63,12 @@ fn view_spec(table: &Table) -> mlua::Result<ViewSpec> {
 
 pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Result<()> {
     let camera = lua.create_table()?;
-    let view = context.view.clone();
+    // A HUD layer that asks where the camera is has to be drawn again when it moves.
+    let (view, state) = (context.view.clone(), context.state.clone());
     camera.raw_set(
         "project",
         lua.create_function(move |lua, (x, y, z): (f64, f64, f64)| {
+            state.borrow_mut().reads_camera = true;
             let view = view.borrow();
             let Some(camera) = view.camera.filter(|_| view.in_world) else {
                 return Ok(MultiValue::new());
@@ -90,10 +92,11 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 .into_lua_multi(lua)
         })?,
     )?;
-    let view = context.view.clone();
+    let (view, state) = (context.view.clone(), context.state.clone());
     camera.raw_set(
         "position",
         lua.create_function(move |lua, ()| {
+            state.borrow_mut().reads_camera = true;
             let view = view.borrow();
             match view.camera.filter(|_| view.in_world) {
                 Some(camera) => (camera.eye.x, camera.eye.y, camera.eye.z).into_lua_multi(lua),
@@ -101,10 +104,11 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             }
         })?,
     )?;
-    let view = context.view.clone();
+    let (view, state) = (context.view.clone(), context.state.clone());
     camera.raw_set(
         "direction",
         lua.create_function(move |lua, ()| {
+            state.borrow_mut().reads_camera = true;
             let view = view.borrow();
             let Some(camera) = view.camera.filter(|_| view.in_world) else {
                 return Ok(MultiValue::new());

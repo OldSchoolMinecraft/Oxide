@@ -1260,7 +1260,7 @@ fn entities_and_the_client_are_read_from_the_view() {
         let mut view = view.borrow_mut();
         view.gui_scale = 3.;
         view.world = "New World".into();
-        view.entities = vec![
+        view.entities = Arc::new(vec![
             EntityView {
                 id: 7,
                 kind: "player",
@@ -1281,12 +1281,12 @@ fn entities_and_the_client_are_read_from_the_view() {
                 invisible: false,
                 pose: None,
             },
-        ];
+        ]);
     }
     let mut errors = Vec::new();
     // Outside a world there are no entities and no world.
     vm.emit(&Event::Tick, &mut budget(), &mut errors);
-    assert!(std::mem::take(&mut state.borrow_mut().reads_entities));
+    assert_ne!(std::mem::take(&mut state.borrow_mut().reads_entities), 0);
     {
         let mut view = view.borrow_mut();
         view.in_world = true;
@@ -1296,7 +1296,7 @@ fn entities_and_the_client_are_read_from_the_view() {
     }
     vm.emit(&Event::Tick, &mut budget(), &mut errors);
     assert_eq!(errors, []);
-    assert!(state.borrow().reads_entities);
+    assert_ne!(state.borrow().reads_entities, 0);
     assert_eq!(
         log_of(&state),
         [

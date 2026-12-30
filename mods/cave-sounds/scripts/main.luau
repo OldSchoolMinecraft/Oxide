@@ -29,7 +29,7 @@ local function players(): { number }
 		table.insert(list, y + EYES)
 		table.insert(list, z)
 	end
-	for _, entity in oxide.entities.list() do
+	for _, entity in oxide.entities.list("player") do
 		if entity.kind == "player" then
 			table.insert(list, entity.x)
 			table.insert(list, entity.y)

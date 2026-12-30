@@ -71,6 +71,18 @@ impl MovementChange {
     }
 }
 
+/// The kinds of entity a mod may read, each a bit of a mask by its place here.
+pub const ENTITY_KINDS: [&str; 9] = [
+    "player", "animal", "mob", "slime", "squid", "item", "object", "painting", "mod",
+];
+/// The mask of every kind.
+pub const ALL_ENTITIES: u16 = (1 << ENTITY_KINDS.len()) - 1;
+
+/// A kind's bit; none for a word that is no kind.
+pub fn entity_kind(name: &str) -> u16 {
+    (ENTITY_KINDS.iter().position(|kind| *kind == name)).map_or(0, |at| 1 << at)
+}
+
 /// Another entity in the world, as a mod may read it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntityView {
@@ -299,8 +311,9 @@ pub struct HostView {
     pub player: PlayerView,
     /// The camera of the frame being drawn; between frames, the last one's.
     pub camera: Option<CameraView>,
-    /// The other entities the client knows of. Filled only while a mod reads them.
-    pub entities: Vec<EntityView>,
+    /// The other entities the client knows of, as the last frame drawn has them: those of the
+    /// kinds the mods read, and only while they do.
+    pub entities: Arc<Vec<EntityView>>,
     /// The blocks near the player. Filled only while a mod reads them; a view without
     /// them keeps the last one's.
     pub blocks: Option<Arc<WorldView>>,
@@ -354,7 +367,7 @@ impl Default for HostView {
             world: String::new(),
             player: PlayerView::default(),
             camera: None,
-            entities: Vec::new(),
+            entities: Arc::default(),
             blocks: None,
             weather: None,
             time: None,
@@ -899,8 +912,13 @@ pub struct ModState {
     /// The other running mods, and what each lets the rest call.
     pub peers: super::mod_api::Peers,
     pub storage: Storage,
-    /// This frame's drawing, layer after layer.
+    /// What its HUD layers last drew, layer after layer.
     pub draw: DrawList,
+    /// When its HUD layers last ran, by the host's clock, and whether they asked where the
+    /// camera is: `draw` stands for a few milliseconds, or until the camera moves.
+    pub hud_at: Option<f64>,
+    pub reads_camera: bool,
+    pub hud_follows_camera: bool,
     /// This frame's drawing of the mod's screen, over everything else.
     pub screen_draw: DrawList,
     /// The mod has a screen it means to be open.
@@ -914,7 +932,8 @@ pub struct ModState {
     pub uploads: Vec<TextureUpload>,
     pub maps: Vec<MapSlot>,
     /// The mod read the entities lately: the game goes on filling them in.
-    pub reads_entities: bool,
+    /// The kinds it read, as a mask.
+    pub reads_entities: u16,
     /// The mod drew a player's head lately: the game goes on saying where the skins are.
     pub reads_heads: bool,
     /// The mod read the blocks or the weather lately: the game goes on filling them in.
