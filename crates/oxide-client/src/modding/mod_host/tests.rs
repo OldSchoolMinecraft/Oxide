@@ -777,6 +777,56 @@ fn the_toggle_sneak_port_makes_the_sneak_key_a_switch() {
     cleanup(&root);
 }
 
+/// `mods/fps-counter` draws what a mod that writes the right number there draws.
+#[test]
+fn the_fps_counter_counts_every_frame() {
+    let root = mods_folder("host-fps-counter", &[]);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/fps-counter");
+    copy_pack(&source, &root.join("local/fps-counter"));
+    let mut host = host(&root);
+    assert_eq!(status(&host, "fps-counter"), Status::Enabled);
+    let drawn = |host: &mut ModHost, view: &HostView, frames: u32, seconds: f64| {
+        step(host, view, 0.05);
+        for _ in 0..frames {
+            host.frame(Some(view.clone()), seconds, true);
+        }
+        // Past the time a HUD's last drawing is kept for.
+        step(host, view, 0.05);
+        host.frame(Some(view.clone()), seconds, true);
+        let (mut hud, mut screen) = Default::default();
+        host.compose(&mut hud, &mut screen);
+        format!("{:?}", hud.vertices)
+    };
+    let expected = |text: &str| {
+        let main = format!("oxide.ui.hud('x', function(d) d:text(2, 2, '{text}', 0xFFFFFF) end)");
+        let root = mods_folder("host-fps-expected", &[("expected", "", &main)]);
+        let mut host = self::host(&root);
+        let picture = drawn(&mut host, &in_world(), 1, 0.016);
+        drop(host);
+        cleanup(&root);
+        picture
+    };
+    let nothing = "[]";
+    // Nothing until there is something to say, then the rate, slow or far past the 250 times
+    // a second a HUD is drawn.
+    let view = in_world();
+    assert_eq!(drawn(&mut host, &view, 1, 0.015625), nothing);
+    assert_eq!(drawn(&mut host, &view, 40, 0.015625), expected("64 FPS"));
+    assert_eq!(
+        drawn(&mut host, &view, 2000, 1. / 1024.),
+        expected("1024 FPS")
+    );
+    // The F3 screen has the corner to itself.
+    let debugging = HostView {
+        debug_shown: true,
+        ..in_world()
+    };
+    assert_eq!(drawn(&mut host, &debugging, 1, 0.015625), nothing);
+    assert_ne!(drawn(&mut host, &view, 1, 0.015625), nothing);
+    drop(host);
+    cleanup(&root);
+}
+
 /// Copies a pack's folder, with its scripts and images, into a mods folder.
 fn copy_pack(source: &Path, target: &Path) {
     std::fs::create_dir_all(target).unwrap();
