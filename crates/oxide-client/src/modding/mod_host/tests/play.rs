@@ -286,6 +286,7 @@ fn mods_are_told_what_happens_in_the_world() {
         name: "Alex".into(),
         position: [0.; 3],
         yaw: 0.,
+        invisible: false,
         pose: None,
     };
     let chunk = crate::chunk::Chunk::new();

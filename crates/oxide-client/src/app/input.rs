@@ -398,12 +398,6 @@ impl App {
             && settings::function_key(key)
             && key == self.gui.options.bindings[settings::SCREENSHOT_BINDING];
         if self.gui.screen != gui::Screen::Game && !screenshot {
-            if event.repeat
-                && self.gui.screen == gui::Screen::MinimapSettings
-                && self.gui.options.command_key(key) == Some(KeyCode::KeyM)
-            {
-                return;
-            }
             if event.state == ElementState::Pressed {
                 self.menu_key(key, event.text.as_deref(), event_loop);
             }
@@ -592,19 +586,6 @@ impl App {
                     gui::Action::Change(settings::Setting::RenderDistance),
                     event_loop,
                 );
-            }
-            // The minimap's keys are a mod's while one stands in for it.
-            KeyCode::KeyM | KeyCode::KeyZ | KeyCode::KeyX | KeyCode::KeyC
-                if !self.native_minimap() => {}
-            KeyCode::KeyM => {
-                self.menu_action(gui::Action::MinimapSettings, event_loop);
-            }
-            KeyCode::KeyZ if self.gui.options.minimap => {
-                self.menu_action(gui::Action::Change(settings::Setting::MapZoom), event_loop);
-            }
-            KeyCode::KeyX if self.gui.options.minimap => self.minimap.toggle_large(),
-            KeyCode::KeyC if self.gui.options.minimap => {
-                self.menu_action(gui::Action::AddWaypoint, event_loop)
             }
             KeyCode::F11 => {
                 self.menu_action(

@@ -403,8 +403,6 @@ struct PredictedBlockChange {
 }
 
 pub struct Session {
-    pub minimap_access: Option<crate::minimap::Access>,
-    minimap_welcome_until: Option<Instant>,
     /// Render-only self disguise confirmed by MobDisguise's server messages: a mob, or
     /// another player by name.
     pub own_disguise: Option<crate::entities::Kind>,
@@ -756,8 +754,6 @@ impl Session {
     }
     fn blank(connection: Option<Connection>) -> Self {
         Self {
-            minimap_access: Default::default(),
-            minimap_welcome_until: None,
             own_disguise: None,
             wrapped_chat: None,
             block_predictions: BTreeMap::new(),
@@ -1201,17 +1197,6 @@ impl Session {
             }
             Command::Dig { .. } | Command::Hit(_) | Command::Pat => Ok(()),
         }
-    }
-
-    pub fn effective_minimap_access(
-        &self,
-        unannounced: bool,
-        now: Instant,
-    ) -> crate::minimap::Access {
-        let welcome_finished = self
-            .minimap_welcome_until
-            .is_none_or(|deadline| now >= deadline);
-        crate::minimap::Access::multiplayer(self.minimap_access, unannounced && welcome_finished)
     }
     /// EntityPlayerSP.dropCurrentItem, or Packet14 status 4 to the server: throw one of the
     /// held stack.

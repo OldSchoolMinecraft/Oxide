@@ -194,9 +194,7 @@ impl Gui {
     }
     pub fn text(&mut self, text: &str) {
         let naming = matches!(self.screen, Screen::CreateWorld | Screen::RenameWorld);
-        let limit = if self.screen == Screen::AddWaypoint {
-            24
-        } else if self.screen == Screen::LogoText {
+        let limit = if self.screen == Screen::LogoText {
             20
         } else if self.screen == Screen::Username {
             16
@@ -286,7 +284,6 @@ impl Gui {
                 | Screen::LoginSettings
                 | Screen::LogoText
                 | Screen::Pets
-                | Screen::AddWaypoint
                 | Screen::Username
         ) {
             &mut self.input

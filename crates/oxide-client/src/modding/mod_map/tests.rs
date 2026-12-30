@@ -12,6 +12,8 @@ fn plain() -> MapRequest {
         center: [0, 64, 0],
         radius: 2,
         cave: false,
+        pack: false,
+        background: None,
         lighting: 3,
         undulate: false,
         depth: false,
@@ -57,6 +59,7 @@ fn picture(terrain: &Terrain, request: &MapRequest) -> Vec<u8> {
         Some(1),
         request,
         &mut Biomes::default(),
+        None,
         &AtomicBool::new(false),
     )
     .unwrap()
@@ -308,6 +311,7 @@ fn grass_takes_the_biomes_colour_and_slime_chunks_their_tint() {
         None,
         &around,
         &mut Biomes::default(),
+        None,
         &AtomicBool::new(false),
     )
     .unwrap();
@@ -371,13 +375,13 @@ fn the_cave_view_shows_open_space_about_the_player() {
 fn pictures_are_drawn_on_a_worker_one_a_texture() {
     let world = terrain(1, flat(block::STONE));
     let mut maps = Maps::default();
-    maps.start(&world, None, plain());
+    maps.start(&world, None, None, plain());
     // A second picture for the same texture waits for the first.
-    maps.start(&world, None, plain());
+    maps.start(&world, None, None, plain());
     let mut other = plain();
     other.texture = 2;
     other.center = [5, 64, -7];
-    maps.start(&world, None, other);
+    maps.start(&world, None, None, other);
     let mut pictures = Vec::new();
     for _ in 0..500 {
         pictures.extend(maps.finished());
@@ -394,7 +398,7 @@ fn pictures_are_drawn_on_a_worker_one_a_texture() {
     assert_eq!(pictures[0].rgba, picture(&world, &plain()));
     assert!(maps.finished().is_empty());
     // A picture given up is named, so that its map is not left waiting.
-    maps.start(&world, None, plain());
+    maps.start(&world, None, None, plain());
     assert_eq!(maps.cancel(), [1]);
     assert!(maps.finished().is_empty());
     // A drawing that is told to stop draws nothing.
@@ -403,6 +407,7 @@ fn pictures_are_drawn_on_a_worker_one_a_texture() {
         None,
         &plain(),
         &mut Biomes::default(),
+        None,
         &AtomicBool::new(true),
     );
     assert!(stopped.is_none());

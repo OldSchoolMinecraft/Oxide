@@ -5867,6 +5867,7 @@ fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
                     name: l.species.saved_name(),
                     position: e.position.to_array(),
                     yaw: e.yaw,
+                    invisible: false,
                     pose: Some(crate::modding::mod_events::PoseView {
                         body_yaw: l.body_yaw,
                         head_turn: e.yaw - l.body_yaw,

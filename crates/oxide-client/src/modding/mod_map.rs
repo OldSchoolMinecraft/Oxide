@@ -5,13 +5,18 @@
 //! The picture is Rei's Minimap's (v1.8 for Beta 1.7.3), block for block: its table of block
 //! colours, its compositing of see-through blocks, its light table, its slope and height
 //! shading, its biome tint and its cave view. `surface` and `cave` below follow
-//! `ReiMinimap.surfaceCalc` and `caveCalc`.
+//! `ReiMinimap.surfaceCalc` and `caveCalc`. In the `pack` style the surface is drawn in the
+//! texture pack's colours instead (`pack.rs`).
+
+mod pack;
 
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
+
+pub use pack::TileColors;
 
 use super::mod_events::MapRequest;
 use crate::{biome::rgb, chunk::Chunk, terrain::Terrain};
@@ -530,6 +535,32 @@ pub fn draw(
     seed: Option<i64>,
     request: &MapRequest,
     biomes: &mut Biomes,
+    tiles: Option<&TileColors>,
+    cancelled: &AtomicBool,
+) -> Option<Vec<u8>> {
+    let mut rgba = if request.pack && !request.cave {
+        pack::draw(terrain, seed, request, tiles, cancelled)?
+    } else {
+        draw_rei(terrain, seed, request, biomes, cancelled)?
+    };
+    if let Some(background) = request.background {
+        let background = rgb(background).map(|channel| channel * 255.);
+        for texel in rgba.chunks_exact_mut(4).filter(|texel| texel[3] != 255) {
+            let alpha = f32::from(texel[3]) / 255.;
+            for (channel, under) in texel.iter_mut().zip(background) {
+                *channel = (f32::from(*channel) * alpha + under * (1. - alpha)).round() as u8;
+            }
+            texel[3] = 255;
+        }
+    }
+    Some(rgba)
+}
+
+fn draw_rei(
+    terrain: &Terrain,
+    seed: Option<i64>,
+    request: &MapRequest,
+    biomes: &mut Biomes,
     cancelled: &AtomicBool,
 ) -> Option<Vec<u8>> {
     let side = request.side as i32;
@@ -681,15 +712,28 @@ pub struct Maps {
 }
 
 impl Maps {
-    /// Starts drawing `request` from the chunks `terrain` has now. Nothing happens if a
-    /// picture for the same texture is still being drawn.
-    pub fn start(&mut self, terrain: &Terrain, seed: Option<i64>, request: MapRequest) {
+    /// Starts drawing `request` from the chunks `terrain` has now, in the colours of `tiles` if
+    /// it is in the pack's. Nothing happens if a picture for the same texture is still being
+    /// drawn.
+    pub fn start(
+        &mut self,
+        terrain: &Terrain,
+        seed: Option<i64>,
+        tiles: Option<Arc<TileColors>>,
+        request: MapRequest,
+    ) {
         if self.jobs.iter().any(|job| job.texture == request.texture) {
             return;
         }
         // The worker draws from the chunks as they are now: they are shared, not copied.
         let mut snapshot = Terrain::empty();
         snapshot.lighting = terrain.lighting.clone();
+        // Rei's style asks for day and night by its own table of light.
+        match request.lighting {
+            1 if request.pack => snapshot.lighting.sky_subtracted = 0,
+            2 if request.pack => snapshot.lighting.sky_subtracted = 11,
+            _ => {}
+        }
         let (chunk_x, chunk_z) = (request.center[0] >> 4, request.center[2] >> 4);
         let reach = request.radius.min(16) as i32 + 1;
         for x in chunk_x - reach..=chunk_x + reach {
@@ -709,7 +753,15 @@ impl Maps {
                 let mut biomes = biomes
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(rgba) = draw(&snapshot, seed, &request, &mut biomes, &stop) {
+                let drawn = draw(
+                    &snapshot,
+                    seed,
+                    &request,
+                    &mut biomes,
+                    tiles.as_deref(),
+                    &stop,
+                );
+                if let Some(rgba) = drawn {
                     let _ = send.send(Picture {
                         texture: request.texture,
                         side: request.side,

@@ -73,7 +73,7 @@ impl Gui {
         widths: &[u8; 256],
         chat: Option<&VecDeque<(String, Instant)>>,
     ) -> Mesh {
-        let (chat, screen) = self.build_layers(size, cursor, widths, chat, None);
+        let (chat, screen) = self.build_layers(size, cursor, widths, chat);
         let mut mesh = chat;
         mesh.append(screen);
         mesh
@@ -84,7 +84,6 @@ impl Gui {
         cursor: [f32; 2],
         widths: &[u8; 256],
         chat: Option<&VecDeque<(String, Instant)>>,
-        local_look: Option<crate::player_appearance::Look>,
     ) -> (Mesh, Mesh) {
         // The menus are drawn in the chosen language.
         let _translating = crate::lang::translating();
@@ -97,7 +96,6 @@ impl Gui {
         let mouse = cursor.map(|v| v / scale);
         self.draw_background(&mut b, w, h);
         let pointed = self.draw_screen(&mut b, w, h, mouse);
-        self.draw_minimap_panel(&mut b, w, h, local_look);
         let sensitivity_mouse = if self.screen == Screen::Options {
             sensitivity_pointer(cursor, size, (w, h))
         } else {
@@ -208,7 +206,6 @@ impl Gui {
                 | Screen::Travelling
         ) || (self.screen.is_shaders() && !self.shows_world())
             || (self.screen == Screen::OpenGlWarning && !self.shows_world())
-            || (self.screen.minimap_settings().is_some() && !self.shows_world())
             || (matches!(self.screen, Screen::ItemsOptions | Screen::ItemsControls)
                 && !self.shows_world())
             || (matches!(
@@ -244,8 +241,6 @@ impl Gui {
             self.screen,
             Screen::Pause
                 | Screen::SaveLogin
-                | Screen::Waypoints
-                | Screen::AddWaypoint
                 | Screen::Options
                 | Screen::SoundSettings
                 | Screen::RaytracedAudio
@@ -268,7 +263,6 @@ impl Gui {
                 | Screen::ItemsControls
                 | Screen::OpenGlWarning
         ) || self.screen.is_shaders()
-            || self.screen.minimap_settings().is_some()
         {
             // GuiScreen.drawDefaultBackground over the world.
             crate::menus::world_background(b, w, h);
@@ -317,17 +311,8 @@ impl Gui {
                     mouse,
                 );
             }
-            Screen::Waypoints => self.draw_waypoints(b, w),
             Screen::VoiceChat => self.draw_voice(b, w, h),
             Screen::VoicePlayers => self.draw_voice_players(b, w),
-            Screen::AddWaypoint => {
-                b.center("Add Waypoint", w / 2., 48., [1.; 3]);
-                b.text("Name this location", w / 2. - 100., 88., [0.75; 3]);
-                self.text_field(b, w / 2. - 100., 104., &self.input, true);
-                if let Some(([x, y, z], _)) = self.waypoint_location {
-                    b.center(&format!("{x}, {y}, {z}"), w / 2., 132., [0.75; 3]);
-                }
-            }
             #[cfg(debug_assertions)]
             Screen::Shaders => self.draw_shaders(b, w),
             Screen::Options
@@ -929,23 +914,6 @@ impl Gui {
         );
     }
 
-    fn draw_waypoints(&self, b: &mut Builder<'_>, w: f32) {
-        b.center("Waypoints", w / 2., 20., [1.; 3]);
-        if self.waypoint_rows.is_empty() {
-            b.center("No waypoints yet", w / 2., 72., [0.75; 3]);
-        }
-        for (row, label) in self
-            .waypoint_rows
-            .iter()
-            .skip(self.waypoint_page * 5)
-            .take(5)
-            .enumerate()
-        {
-            let label = fit(label, b, 212.);
-            b.text(&label, w / 2. - 142., 48. + row as f32 * 23., [1.; 3]);
-        }
-    }
-
     #[cfg(debug_assertions)]
     fn draw_shaders(&self, b: &mut Builder<'_>, w: f32) {
         b.center("Shaders (Debug)", w / 2., 20., [1.; 3]);
@@ -1272,46 +1240,6 @@ impl Gui {
         }
     }
 
-    fn draw_minimap_panel(
-        &self,
-        b: &mut Builder<'_>,
-        w: f32,
-        h: f32,
-        local_look: Option<crate::player_appearance::Look>,
-    ) {
-        if let Some((title, settings)) = self.screen.minimap_settings() {
-            let hub = self.screen == Screen::MinimapSettings;
-            let [x, y, width, height] = minimap_panel(w, h, settings, self.screen);
-            b.solid([x, y, width, height], [0.045, 0.08, 0.10]);
-            b.solid([x, y, 3., height], [0.25, 0.68, 0.70]);
-            b.text(title, x + 10., y + 8., [0.80, 0.94, 0.95]);
-            if hub {
-                let first = crate::settings::MINIMAP_BINDINGS.start;
-                let [zoom, large, waypoint] =
-                    [1, 2, 3].map(|i| key_name(self.options.bindings[first + i]));
-                let shortcuts = format!("{zoom} Zoom   {large} Large map   {waypoint} Waypoint");
-                let shortcuts = fit(&shortcuts, b, width - 20.);
-                b.text(&shortcuts, x + 10., y + height - 14., [0.67, 0.79, 0.81]);
-            } else if self.screen == Screen::MinimapDisplay {
-                let center = glam::Vec2::new(x + 73., y + height - 14.);
-                b.text("Preview", x + 10., center.y - 4., [0.80, 0.94, 0.95]);
-                b.solid(
-                    [center.x - 14., center.y - 10., 28., 20.],
-                    [0.09, 0.19, 0.22],
-                );
-                crate::minimap::draw_player_marker(
-                    b,
-                    center,
-                    0.,
-                    1.25,
-                    self.options.map_player_marker_shape,
-                    self.options.map_player_marker_color,
-                    local_look,
-                );
-            }
-        }
-    }
-
     fn draw_buttons(
         &self,
         b: &mut Builder<'_>,
@@ -1357,8 +1285,6 @@ impl Gui {
                 let left = (x + (width - 14. - b.width(&button.label)) / 2.).floor();
                 crate::menus::check_box(b, left, y + 5., !self.options.opengl_warning);
                 b.text(&button.label, left + 14., y + 6., color);
-            } else if self.screen.minimap_settings().is_some() {
-                draw_minimap_button(b, &button, mouse);
             } else if button.label.contains('\n') {
                 draw_two_line_button(b, &button, mouse);
             } else {

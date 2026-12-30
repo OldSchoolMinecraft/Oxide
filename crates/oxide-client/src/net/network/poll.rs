@@ -245,8 +245,6 @@ impl Session {
                 seed,
                 dimension,
             } => {
-                self.minimap_access = Default::default();
-                self.minimap_welcome_until = Some(Instant::now() + Duration::from_secs(10));
                 println!(
                     "{} login accepted: entity {entity}, seed {seed}, dimension {dimension}",
                     self.version().name()
@@ -370,14 +368,6 @@ impl Session {
                 )?;
             }
             Packet::Chat(message) => {
-                if self
-                    .minimap_welcome_until
-                    .is_some_and(|deadline| Instant::now() < deadline)
-                    && let Some(access) = crate::minimap::Access::from_welcome(&message)
-                {
-                    self.minimap_access = Some(access);
-                    self.minimap_welcome_until = None;
-                }
                 // The line by itself, and then the message it may be the end of:
                 // MobDisguise's word that a player disguise is off is too long for one line.
                 let whole = self.whole_chat(&message, Instant::now());

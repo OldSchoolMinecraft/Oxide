@@ -425,7 +425,7 @@ fn chat_layers_and_shadows_render() -> Result<()> {
         let (mut base, _, window) =
             hud.build_layers(&inventory, (960, 720), &atlas.ui.glyph_widths, None);
         let (messages, screen) =
-            gui.build_layers((960, 720), [0.; 2], &atlas.ui.glyph_widths, chat, None);
+            gui.build_layers((960, 720), [0.; 2], &atlas.ui.glyph_widths, chat);
         base.append(messages);
         base.append(screen);
         base.append(window);
@@ -1014,115 +1014,13 @@ fn menus_inventory_water_leaves_and_string_render() -> Result<()> {
         (960, 720),
     ))?;
     r.snapshot(&camera, &dir.join("water-leaves.png"))?;
-    let mut map = crate::minimap::Minimap::default();
-    let mut overlay = Mesh::default();
-    let pose = crate::protocol::Pose {
-        feet: glam::DVec3::new(8.6, 18., 8.5),
-        yaw: 45.,
-        pitch: 0.,
-    };
-    let palette = crate::minimap::Palette::from_atlas(&atlas.pixels);
-    let map_frame_time = std::time::Instant::now();
-    let mut radar_entities = crate::entities::Entities::default();
-    radar_entities.apply(
-        crate::entities::Update::Spawn {
-            id: 7,
-            kind: crate::entities::Kind::Player("Traveler".into()),
-            position: glam::DVec3::new(11.5, 18., 11.5),
-            yaw: 0.,
-            pitch: 0.,
-            metadata: Default::default(),
-        },
-        map_frame_time,
-    )?;
-    let frame = || crate::minimap::Frame {
-        size: (960, 720),
-        glyphs: &atlas.ui.glyph_widths,
-        now: map_frame_time,
-        world: crate::minimap::WorldOverlay {
-            access: crate::minimap::Access::LOCAL,
-            entities: Some(&radar_entities),
-            ..Default::default()
-        },
-        palette: Some(&palette),
-        local_look: None,
-    };
-    map.waypoints.push(crate::minimap::Waypoint {
-        name: "Lookout".into(),
-        position: [6, 15, 5],
-        dimension: 0,
-    });
-    let mut settings = crate::settings::Settings {
-        map_zoom: 4,
-        map_lighting: false,
-        map_radar: true,
-        ..Default::default()
-    };
-    map.configure(&settings);
-    map.append_world_markers(&mut overlay, &camera, 0, (960, 720), &atlas.ui.glyph_widths);
-    map.append_world(&mut overlay, &terrain, pose, frame());
-    if let Some(upload) = map.take_upload() {
-        r.upload_minimap(&upload);
-    }
-    r.replace_ui(&overlay, false);
-    r.snapshot(&camera, &dir.join("minimap.png"))?;
-    let filtered = r.capture_image()?;
-    let mut map_vertices = overlay.vertices.iter().filter(|vertex| vertex.mode == 53.);
-    let [left, bottom, texel_width] = map_vertices.next().unwrap().position;
-    let [right, top, _] = map_vertices.nth(1).unwrap().position;
-    // Sample two interior pixels of a wood tile in the checkerboard.
-    let x = (left + right) / 2. + (7.5 - pose.feet.x as f32) * texel_width;
-    let y = ((top + bottom) / 2. + (1.5 - pose.feet.z as f32) * texel_width) as u32;
-    assert_eq!(
-        filtered.get_pixel((x - 0.22 * texel_width) as u32, y),
-        filtered.get_pixel((x + 0.22 * texel_width) as u32, y),
-        "Zoomed terrain should stay sharp inside a block"
-    );
-    settings.map_filtering = false;
-    map.configure(&settings);
-    let mut nearest = Mesh::default();
-    map.append_world_markers(&mut nearest, &camera, 0, (960, 720), &atlas.ui.glyph_widths);
-    map.append_world(&mut nearest, &terrain, pose, frame());
-    r.replace_ui(&nearest, false);
-    assert_ne!(
-        filtered,
-        r.capture_image()?,
-        "Map filtering should change terrain edges"
-    );
-    settings.map_filtering = true;
-    settings.map_cave = true;
-    settings.map_round = true;
-    settings.map_heading_up = true;
-    settings.map_transparent = true;
-    settings.map_player_marker_shape = 1;
-    settings.map_player_marker_color = 4;
-    map.configure(&settings);
-    let mut cave_overlay = Mesh::default();
-    map.append_world(&mut cave_overlay, &terrain, pose, frame());
-    if let Some(upload) = map.take_upload() {
-        r.upload_minimap(&upload);
-    }
-    r.replace_ui(&cave_overlay, false);
-    r.snapshot(&camera, &dir.join("minimap-cave.png"))?;
-    settings.map_player_marker_shape = crate::minimap::HEAD_ARROW;
-    map.configure(&settings);
-    let mut head_arrow_overlay = Mesh::default();
-    map.append_world(&mut head_arrow_overlay, &terrain, pose, frame());
-    r.replace_ui(&head_arrow_overlay, false);
-    r.snapshot(&camera, &dir.join("minimap-head-arrow.png"))?;
     let mut gui = Gui::new(true);
-    gui.options.map_player_marker_shape = settings.map_player_marker_shape;
-    gui.options.map_player_marker_color = settings.map_player_marker_color;
     for (screen, name) in [
         (Screen::Main, "main-menu"),
         (Screen::OxideSettings, "oxide-settings-credits"),
         (Screen::Credits, "credits-menu"),
         (Screen::Multiplayer, "multiplayer-menu"),
         (Screen::Pause, "pause-menu"),
-        (Screen::MinimapSettings, "minimap-settings"),
-        (Screen::MinimapDisplay, "minimap-display-options"),
-        (Screen::MinimapSurface, "minimap-surface-options"),
-        (Screen::MinimapRadar, "minimap-radar-options"),
         (Screen::Death, "death-menu"),
         (Screen::Respawning, "respawning-menu"),
     ] {
@@ -2679,13 +2577,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
     let root = scratch("render-rei-minimap").join("mods");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/rei-minimap");
     copy_pack(&source, &root.join("local/rei-minimap"));
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     let (scale, gui) = crate::hud::gui_size(size);
     let mut view = HostView {
         in_world: true,
@@ -2720,7 +2612,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             }
             for request in host.take_map_requests() {
                 let stop = std::sync::atomic::AtomicBool::new(false);
-                let rgba = mod_map::draw(&terrain, Some(seed), &request, &mut biomes, &stop)
+                let rgba = mod_map::draw(&terrain, Some(seed), &request, &mut biomes, None, &stop)
                     .expect("the map is drawn");
                 if host.map_drawn(
                     request.texture,
@@ -2813,6 +2705,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: "Alex".into(),
             position: [20.5, 70., 8.5],
             yaw: 90.,
+            invisible: false,
             pose: None,
         },
         EntityView {
@@ -2822,6 +2715,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: String::new(),
             position: [8.5, 70., 30.5],
             yaw: 0.,
+            invisible: false,
             pose: None,
         },
         EntityView {
@@ -2831,6 +2725,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: String::new(),
             position: [-10.5, 60., -4.5],
             yaw: 200.,
+            invisible: false,
             pose: None,
         },
         EntityView {
@@ -2840,6 +2735,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
             name: String::new(),
             position: [0.5, 90., 0.5],
             yaw: 0.,
+            invisible: false,
             pose: None,
         },
     ];
@@ -2937,7 +2833,7 @@ fn wrapped_chat_and_opengl_warning_render() -> Result<()> {
         let mut renderer =
             pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, size))?;
         renderer.update_camera(&Camera::new(&terrain));
-        let (mut ui, screen) = gui.build_layers(size, [0.; 2], &atlas.ui.glyph_widths, chat, None);
+        let (mut ui, screen) = gui.build_layers(size, [0.; 2], &atlas.ui.glyph_widths, chat);
         ui.append(screen);
         renderer.replace_ui(&ui, true);
         renderer.capture_image()?.save(dir.join(name))?;
@@ -3062,7 +2958,7 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
     let mut capture = |hud: &Hud, name: &str| -> Result<image::RgbaImage> {
         let (mut ui, _, window) = hud.build_layers(&inventory, size, &atlas.ui.glyph_widths, None);
         let (messages, screen) =
-            gui.build_layers(size, [0.; 2], &atlas.ui.glyph_widths, Some(&chat), None);
+            gui.build_layers(size, [0.; 2], &atlas.ui.glyph_widths, Some(&chat));
         ui.append(messages);
         ui.append(screen);
         ui.append(window);
@@ -3108,8 +3004,7 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
         asking.ask_username = true;
         asking.options.username = typed.into();
         asking.open_title();
-        let (mut ui, screen) =
-            asking.build_layers(small, [0.; 2], &atlas.ui.glyph_widths, None, None);
+        let (mut ui, screen) = asking.build_layers(small, [0.; 2], &atlas.ui.glyph_widths, None);
         ui.append(screen);
         let mut renderer =
             pollster::block_on(Renderer::new(None, &Mesh::build(&terrain), &atlas, small))?;
@@ -3122,7 +3017,7 @@ fn player_list_and_oxide_marks_render() -> Result<()> {
         let mut settings = Gui::new(true);
         settings.screen = Screen::OxideSettings;
         settings.discord_unconfigured = true;
-        settings.build_layers(small, [0.; 2], &atlas.ui.glyph_widths, None, None)
+        settings.build_layers(small, [0.; 2], &atlas.ui.glyph_widths, None)
     };
     let mut ui = settings_ui;
     ui.append(screen);

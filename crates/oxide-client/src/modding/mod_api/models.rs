@@ -254,7 +254,7 @@ pub(super) fn load(
         StillModel {
             image: Image {
                 texture: slot.id,
-                linear: false,
+                filter: crate::modding::mod_ui::Filter::Nearest,
             },
             faces,
         },

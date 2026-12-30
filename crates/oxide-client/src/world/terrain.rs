@@ -54,7 +54,7 @@ impl Dirty {
     pub fn clear(&mut self) {
         self.0.clear();
     }
-    pub fn keys(&self) -> impl Iterator<Item = &ChunkPos> + '_ {
+    pub fn keys(&self) -> impl Iterator<Item = &ChunkPos> + Clone + '_ {
         self.0.keys()
     }
     pub fn iter(&self) -> impl Iterator<Item = (ChunkPos, u8)> + '_ {

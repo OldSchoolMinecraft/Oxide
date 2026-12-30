@@ -149,58 +149,6 @@ fn menu_logo_migrates_and_round_trips() -> Result<()> {
 use super::*;
 
 #[test]
-fn minimap_defaults_respect_saved() -> Result<()> {
-    let path = std::env::temp_dir().join(format!("oxide-map-indicator-{}.txt", std::process::id()));
-    std::fs::write(
-        &path,
-        "map_radar:false\nmap_radar_unannounced:false\nmap_radar_categories:62\n",
-    )?;
-    let defaults = Settings::default();
-    assert!(defaults.map_radar && defaults.map_radar_unannounced);
-    assert_eq!(defaults.map_radar_categories, crate::minimap::RADAR_PLAYER);
-    assert_eq!(
-        defaults.label(Setting::MapPlayerMarkerShape),
-        "Player indicator: Arrow"
-    );
-    assert_eq!(
-        defaults.label(Setting::MapPlayerMarkerColor),
-        "Indicator colour: Red"
-    );
-
-    let mut saved = Settings::load(&path);
-    assert!(!saved.map_radar && !saved.map_radar_unannounced);
-    assert_eq!(saved.map_radar_categories, crate::minimap::RADAR_ALL);
-    saved.change(Setting::MapPlayerMarkerShape);
-    saved.change(Setting::MapPlayerMarkerColor);
-    saved.save(&path)?;
-    assert_eq!(Settings::load(&path), saved);
-    assert_eq!(
-        saved.label(Setting::MapPlayerMarkerShape),
-        "Player indicator: Chevron"
-    );
-    assert_eq!(
-        saved.label(Setting::MapPlayerMarkerColor),
-        "Indicator colour: Orange"
-    );
-    saved.cycle_player_marker(Setting::MapPlayerMarkerShape, false);
-    saved.cycle_player_marker(Setting::MapPlayerMarkerShape, false);
-    saved.cycle_player_marker(Setting::MapPlayerMarkerColor, false);
-    saved.cycle_player_marker(Setting::MapPlayerMarkerColor, false);
-    assert_eq!(
-        saved.label(Setting::MapPlayerMarkerShape),
-        "Player indicator: Head Arrow"
-    );
-    assert_eq!(
-        saved.label(Setting::MapPlayerMarkerColor),
-        "Indicator colour: White"
-    );
-    saved.save(&path)?;
-    assert_eq!(Settings::load(&path), saved);
-    std::fs::remove_file(path)?;
-    Ok(())
-}
-
-#[test]
 fn render_distances_cycle_and_preserve_legacy_ids() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-view-{}.txt", std::process::id()));
     for (id, chunks) in [16, 8, 4, 2].into_iter().enumerate() {
@@ -698,31 +646,48 @@ fn list_players_takes_tab_from_flight_speed() -> Result<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+/// The options file's numbers for the keys are what they were when four of them were the
+/// built-in minimap's: an action keeps its key, and those four lines are left as they are.
 #[test]
-fn minimap_keys_bind_and_migrate() -> Result<()> {
+fn keys_keep_their_lines_without_the_minimaps() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-map-keys-{}.txt", std::process::id()));
-    // Drop was on M before the minimap menu could move: Drop keeps it.
-    std::fs::write(&path, "oxide_flight_bindings:true\nkey_7:KeyM\n")?;
+    let lines = "key_12:KeyK\nkey_13:KeyJ\nkey_16:KeyC\nkey_17:KeyM\nkey_36:F7\nmap_zoom:3\n";
+    std::fs::write(&path, format!("oxide_flight_bindings:true\n{lines}"))?;
     let mut options = Settings::load(&path);
-    let [menu, zoom, large, waypoint] = [13, 14, 15, 16].map(|i| options.bindings[i]);
-    assert_eq!(options.command_key(KeyCode::KeyM), Some(KeyCode::KeyQ));
-    assert_eq!(menu, KeyCode::KeyB);
-    assert_eq!(options.command_key(KeyCode::KeyB), Some(KeyCode::KeyM));
-    assert_eq!(
-        [zoom, large, waypoint],
-        [KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC]
-    );
-    options.bind(16, KeyCode::KeyN);
-    assert_eq!(options.command_key(KeyCode::KeyN), Some(KeyCode::KeyC));
-    // N was Mute microphone's: that action takes C in the swap, so no action is left without one.
-    assert_eq!(
-        options.command_key(KeyCode::KeyC),
-        Some(crate::settings::CONTROLS[crate::settings::MIC_MUTE_BINDING].1)
-    );
+    assert_eq!(options.bindings.len(), CONTROLS.len());
+    assert_eq!(options.bindings[ZOOM_BINDING], KeyCode::KeyK);
+    assert_eq!(options.bindings[EMOTE_BINDING], KeyCode::KeyM);
+    assert_eq!(options.bindings[ORBIT_BINDING], KeyCode::F7);
+    assert_eq!(options.bindings[HOTBAR_BINDINGS.start], KeyCode::Digit1);
+    for (index, name) in [
+        (EMOTE_BINDING, "Emote wheel"),
+        (PUSH_TO_TALK_BINDING, "Push to talk"),
+        (MIC_MUTE_BINDING, "Mute microphone"),
+        (LIST_BINDING, "List Players"),
+        (COMMAND_BINDING, "Open Command"),
+        (HIDE_HUD_BINDING, "Hide HUD"),
+        (SCREENSHOT_BINDING, "Screenshot"),
+        (DEBUG_BINDING, "Debug Screen"),
+        (CAMERA_BINDING, "Camera View"),
+        (FULLSCREEN_BINDING, "Fullscreen"),
+        (HOTBAR_BINDINGS.end - 1, "Hotbar Slot 9"),
+        (ORBIT_BINDING, "360 Camera"),
+    ] {
+        assert_eq!(CONTROLS[index].0, name);
+    }
+    // The minimap's keys are nobody's now.
+    assert_eq!(options.command_key(KeyCode::KeyX), Some(KeyCode::KeyX));
+    options.bind(EMOTE_BINDING, KeyCode::KeyU);
     options.save(&path)?;
-    let saved = Settings::load(&path);
-    assert_eq!(saved.bindings[16], KeyCode::KeyN);
-    assert_eq!(saved.bindings[13], KeyCode::KeyB);
+    let saved = std::fs::read_to_string(&path)?;
+    let expected = lines.replace("key_17:KeyM", "key_17:KeyU");
+    for line in expected.lines() {
+        assert!(
+            saved.lines().any(|other| other == line),
+            "{line} in {saved}"
+        );
+    }
+    assert!(!saved.contains("key_37"));
     std::fs::remove_file(path)?;
     Ok(())
 }
@@ -740,9 +705,9 @@ fn chat_and_zoom_keep_bindings() -> Result<()> {
     assert_eq!(options.bindings[ZOOM_BINDING], KeyCode::ControlRight);
     std::fs::write(&path, "key_0:ControlRight\nkey_1:KeyB\nkey_8:ControlLeft\n")?;
     let fallback = Settings::load(&path);
-    // G is Flight speed's now: zoom takes the next free key.
-    assert_eq!(fallback.bindings[ZOOM_BINDING], KeyCode::KeyH);
-    assert_eq!(fallback.command_key(KeyCode::KeyC), Some(KeyCode::KeyC));
+    // B is Back's here: zoom takes the next free key.
+    assert_eq!(fallback.bindings[ZOOM_BINDING], KeyCode::KeyC);
+    assert_eq!(fallback.bindings[EMOTE_BINDING], KeyCode::KeyH);
     options.bind(CHAT_BINDING, KeyCode::KeyY);
     options.bind(ZOOM_BINDING, KeyCode::KeyV);
     assert_eq!(options.command_key(KeyCode::KeyY), Some(KeyCode::KeyT));
