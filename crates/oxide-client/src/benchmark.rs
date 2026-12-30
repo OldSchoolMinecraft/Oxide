@@ -17,6 +17,7 @@ pub mod engines;
 pub mod forest;
 pub mod lights;
 pub mod loading;
+pub mod rehearsal;
 mod report;
 mod system;
 

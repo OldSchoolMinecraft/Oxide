@@ -3,6 +3,8 @@
 //! which has no mods, gets hooks that do nothing.
 
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::frame_metrics::mod_time::{Stage, stage};
 
 /// The Get Mods screen's list of the repository's mods as last read, and the jobs reading it
 /// and downloading from it.
@@ -27,11 +29,6 @@ pub(crate) fn taken_keys(options: &settings::Settings) -> Vec<KeyCode> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct Drawing {
-    /// This frame's HUD layers and screen, as the renderer takes them.
-    hud: mod_ui::Composite,
-    screen: mod_ui::Composite,
-    /// What they draw in the world this frame.
-    scene: mod_world::WorldComposite,
     /// The maps being drawn for mods.
     maps: mod_map::Maps,
     /// The atlas's tiles as the maps colour their blocks by them, once one has been asked for
@@ -44,6 +41,7 @@ pub(crate) struct Drawing {
     world: Option<(Arc<mod_events::WorldView>, Instant, (i32, i32))>,
     /// The entities the mods read, as the last frame has them, and which kinds these are.
     entities: (u16, Arc<Vec<mod_events::EntityView>>),
+    spare_entities: Arc<Vec<mod_events::EntityView>>,
     /// The atlas tiles the mods have filled, and what the atlas held there before.
     tiles: Vec<mod_events::TileSlot>,
     saved_tiles: Vec<(u16, image::RgbaImage)>,
@@ -76,6 +74,8 @@ pub(crate) struct Drawing {
     pub(crate) friend: Option<String>,
     /// What the minimap that was built into the game left for the world being played.
     pub(crate) old_minimap: Option<Arc<crate::modding::old_minimap::OldMinimap>>,
+    /// How the frame the mods are drawing is seen, if one of them says.
+    perspective: Option<camera::Perspective>,
     /// The emotes the client knows, as the mods are given them.
     emotes: Arc<Vec<(String, String)>>,
 }
@@ -368,6 +368,7 @@ impl App {
     }
 
     fn mod_view(&self, camera: Option<&Camera>) -> mod_events::HostView {
+        let _counting = stage(Stage::View);
         let window = if self.window.is_some() {
             self.window_size
         } else {
@@ -518,6 +519,10 @@ impl App {
 
     /// The perspective a mod sets, if one does.
     pub(super) fn mod_perspective(&self) -> Option<camera::Perspective> {
+        // While they draw it stays what it was: the frame is seen one way from first to last.
+        if self.mods.away() {
+            return self.mod_draw.perspective;
+        }
         self.mods
             .view_change()
             .2
@@ -527,87 +532,100 @@ impl App {
     /// Has the entities the mods read be as this frame draws them: once a frame, and only
     /// the kinds they ask for.
     fn refresh_mod_entities(&mut self) {
+        let _counting = stage(Stage::Entities);
         let kinds = if self.remote.is_some() {
             self.mods.wanted_entities()
         } else {
             0
         };
         if kinds != 0 {
-            self.mod_draw.entities = (kinds, Arc::new(self.mod_entities(kinds)));
+            // The list before the last is nobody's by now: its room is used again.
+            let mut list = std::mem::take(&mut self.mod_draw.spare_entities);
+            if Arc::get_mut(&mut list).is_none() {
+                list = Arc::default();
+            }
+            if let Some(list) = Arc::get_mut(&mut list) {
+                list.clear();
+                list.extend(self.mod_entities(kinds));
+            }
+            let last = std::mem::replace(&mut self.mod_draw.entities, (kinds, list));
+            self.mod_draw.spare_entities = last.1;
         } else if self.mod_draw.entities.0 != 0 {
             self.mod_draw.entities = Default::default();
         }
     }
 
     /// The other entities of these kinds, as a mod reads them.
-    fn mod_entities(&self, kinds: u16) -> Vec<mod_events::EntityView> {
+    fn mod_entities(&self, kinds: u16) -> impl Iterator<Item = mod_events::EntityView> {
         use crate::entities::Kind;
-        let Some(session) = &self.remote else {
-            return Vec::new();
-        };
         let now = Instant::now();
-        session
-            .entities
-            .tracked
-            .iter()
-            .filter(|(id, _)| **id != 0 && Some(**id) != session.entities.own_id)
-            .filter_map(|(id, entity)| {
-                let (kind, name) = match &entity.kind {
-                    Kind::Player(name) => ("player", name.clone()),
-                    // EntityAnimal: pig, sheep, cow, chicken and wolf.
-                    Kind::Mob(90..=93 | 95) => ("animal", String::new()),
-                    Kind::Mob(94) => ("squid", String::new()),
-                    Kind::Mob(55) => ("slime", String::new()),
-                    Kind::Mob(_) => ("mob", String::new()),
-                    Kind::Modded { number, .. } => {
-                        ("mod", crate::content::mob_name(*number).unwrap_or_default())
-                    }
-                    Kind::Item { .. } => ("item", String::new()),
-                    Kind::Painting { .. } => ("painting", String::new()),
-                    Kind::Object { .. } => ("object", String::new()),
-                };
-                if mod_events::entity_kind(kind) & kinds == 0 {
-                    return None;
-                }
-                let (feet, yaw) = entity.transform(now);
-                Some(mod_events::EntityView {
-                    id: *id,
-                    kind,
-                    species: match entity.kind {
-                        Kind::Mob(species) => species,
-                        _ => 0,
-                    },
-                    name,
-                    position: feet.to_array(),
-                    yaw: yaw.to_degrees(),
-                    invisible: entity.byte(0) & 0x20 != 0,
-                    pose: matches!(entity.kind, Kind::Mob(_) | Kind::Modded { .. }).then(|| {
-                        let angles = entity.model_angles(now);
-                        let (limb_phase, limb_amount) = entity.limb_pose(now);
-                        let (hurt, death) = entity.hurt_and_death();
-                        mod_events::PoseView {
-                            body_yaw: angles.body_yaw.to_degrees(),
-                            head_turn: angles.head_turn.to_degrees(),
-                            pitch: angles.pitch.to_degrees(),
-                            limb_phase,
-                            limb_amount,
-                            hurt,
-                            death,
-                            health: entity.byte(18),
-                            flags: entity.byte(16),
-                            burning: entity.byte(0) & 1 != 0,
-                            partial: entity.partial_tick(now),
-                            shown: entity.shown,
+        let entities = self.remote.as_ref().map(|session| &session.entities);
+        entities.into_iter().flat_map(move |entities| {
+            let own = entities.own_id;
+            entities
+                .tracked
+                .iter()
+                .filter(move |(id, _)| **id != 0 && Some(**id) != own)
+                .filter_map(move |(id, entity)| {
+                    let (kind, name) = match &entity.kind {
+                        Kind::Player(name) => ("player", name.clone()),
+                        // EntityAnimal: pig, sheep, cow, chicken and wolf.
+                        Kind::Mob(90..=93 | 95) => ("animal", String::new()),
+                        Kind::Mob(94) => ("squid", String::new()),
+                        Kind::Mob(55) => ("slime", String::new()),
+                        Kind::Mob(_) => ("mob", String::new()),
+                        Kind::Modded { number, .. } => {
+                            ("mod", crate::content::mob_name(*number).unwrap_or_default())
                         }
-                    }),
+                        Kind::Item { .. } => ("item", String::new()),
+                        Kind::Painting { .. } => ("painting", String::new()),
+                        Kind::Object { .. } => ("object", String::new()),
+                    };
+                    if mod_events::entity_kind(kind) & kinds == 0 {
+                        return None;
+                    }
+                    let (feet, yaw) = entity.transform(now);
+                    Some(mod_events::EntityView {
+                        id: *id,
+                        kind,
+                        species: match entity.kind {
+                            Kind::Mob(species) => species,
+                            _ => 0,
+                        },
+                        name,
+                        position: feet.to_array(),
+                        yaw: yaw.to_degrees(),
+                        invisible: entity.byte(0) & 0x20 != 0,
+                        pose: matches!(entity.kind, Kind::Mob(_) | Kind::Modded { .. }).then(
+                            || {
+                                let angles = entity.model_angles(now);
+                                let (limb_phase, limb_amount) = entity.limb_pose(now);
+                                let (hurt, death) = entity.hurt_and_death();
+                                mod_events::PoseView {
+                                    body_yaw: angles.body_yaw.to_degrees(),
+                                    head_turn: angles.head_turn.to_degrees(),
+                                    pitch: angles.pitch.to_degrees(),
+                                    limb_phase,
+                                    limb_amount,
+                                    hurt,
+                                    death,
+                                    health: entity.byte(18),
+                                    flags: entity.byte(16),
+                                    burning: entity.byte(0) & 1 != 0,
+                                    partial: entity.partial_tick(now),
+                                    shown: entity.shown,
+                                }
+                            },
+                        ),
+                    })
                 })
-            })
-            .collect()
+        })
     }
 
     /// Keeps the blocks the mods read near the player and no older than a tick, while a
     /// mod reads them. The chunks are shared with the world, not copied.
     fn refresh_mod_world(&mut self) {
+        let _counting = stage(Stage::Blocks);
         let Some(session) = self.remote.as_ref().filter(|_| self.mods.wants_world()) else {
             self.mod_draw.world = None;
             return;
@@ -663,6 +681,7 @@ impl App {
     /// The mods' atlas tiles and block models, when they have changed: the atlas is
     /// painted again, the mesher told, and the terrain drawn again.
     pub(super) fn sync_mod_terrain(&mut self) {
+        let _counting = stage(Stage::Looks);
         let tiles = self.mods.take_tiles();
         let models = self.mods.take_models();
         let lights = self.mods.take_light_colors();
@@ -849,6 +868,7 @@ impl App {
     /// its clouds as their builder has them, its rain where it falls, and the sky and the
     /// fog dimmed under it.
     fn update_mod_weather(&mut self, camera: &Camera) {
+        let _counting = stage(Stage::Looks);
         use crate::modding::mod_weather::{CloudVolume, WeatherField, precipitation};
         // A change that leaves the clouds what they were (the sunset's colour switched on
         // or off, say) keeps them as they are built.
@@ -950,6 +970,7 @@ impl App {
     /// The sky a mod draws: the stars and lines it fixed, when they change, and what it
     /// has in the sky for this frame.
     fn update_mod_sky(&mut self) {
+        let _counting = stage(Stage::Looks);
         let fixed = self.mods.take_sky();
         let frame = self.mods.sky_frame();
         self.mod_draw.sky_darkness = frame.as_ref().map_or(0., |frame| frame.darkness);
@@ -983,6 +1004,7 @@ impl App {
 
     /// Before the player's tick: the mods' timers, the session's events and the ticks owed.
     pub(super) fn update_mods(&mut self, paused: bool) {
+        let _counting = stage(Stage::Host);
         let chat = self
             .remote
             .as_mut()
@@ -1018,18 +1040,25 @@ impl App {
             .mods
             .due(self.remote.is_some(), paused, !chat.is_empty())
         {
+            // The frames since had nothing for the mods to do, and left the entities as they were.
+            if self.mods.view_old() {
+                self.refresh_mod_entities();
+            }
             let view = self.mod_view(None);
             let taken = taken_keys(&self.gui.options);
             // A singleplayer world is lent to them for their turn: what they ask of it is done at
             // once (`mod_live`).
             let mods = &mut self.mods;
+            let lending = stage(Stage::Lend);
             let lent = self.remote.as_mut().and_then(|session| {
                 session.with_local(|world, inventory| {
+                    let _counting = stage(Stage::Host);
                     let mut live = crate::local_world::Live::new(world, inventory);
                     let _lent = crate::modding::mod_live::lend(&mut live);
                     mods.update(view.clone(), paused, chat.clone(), &taken);
                 })
             });
+            drop(lending);
             if lent.is_none() {
                 self.mods.update(view, paused, chat, &taken);
             }
@@ -1037,11 +1066,13 @@ impl App {
         // And what they ask of it in return.
         let orders = self.mods.take_world_orders();
         if let Some(session) = &mut self.remote {
+            let _counting = stage(Stage::Lend);
             session.order_local(orders);
         }
         // The display ticks Beta gave the blocks the mods listen for since the last turn.
         let hits = self.ambient.take_display_hits();
-        if self.remote.is_some() && !paused {
+        if self.remote.is_some() && !paused && !hits.is_empty() {
+            self.freshen_mods();
             self.mods.display_ticks(&hits);
         }
         self.ambient.watch_blocks(self.mods.watched_blocks());
@@ -1065,6 +1096,7 @@ impl App {
     /// The maps that have been drawn since the last frame. Their textures are there: a map
     /// starts out clear.
     fn take_mod_maps(&mut self) {
+        let _counting = stage(Stage::Maps);
         for picture in self.mod_draw.maps.finished() {
             let drawn = !picture.rgba.is_empty();
             // A mod that stopped meanwhile has no use for the picture.
@@ -1084,23 +1116,79 @@ impl App {
         }
     }
 
-    /// A frame: the mods' `frame` event, their HUD layers where the game's HUD shows, and
-    /// the open screen; then their textures go to the renderer. `camera` is the one the
-    /// frame is drawn from.
-    pub(super) fn mods_frame(&mut self, camera: &Camera, seconds: f64) {
+    /// What decides whether what the mods drew last still stands.
+    fn mod_look(&self, camera: &Camera) -> mod_host::HudLook {
+        let window = if self.window.is_some() {
+            self.window_size
+        } else {
+            (0, 0)
+        };
+        let (gui_scale, gui) = hud::gui_size(window);
+        mod_host::HudLook {
+            camera: Some(mod_events::CameraView {
+                matrix: camera.relative_matrix(window.0 as f32 / window.1.max(1) as f32),
+                eye: camera.precise_position(),
+            }),
+            gui,
+            gui_scale,
+            window,
+            screen: self.mod_screen(),
+            debug_shown: self.show_performance,
+            dimension: self.remote.as_ref().map_or(0, |s| s.dimension),
+            in_world: self.remote.is_some(),
+        }
+    }
+
+    pub(super) fn mods_draw_heads(&self) -> bool {
+        self.mods.wants_heads()
+    }
+
+    /// Before a script is run between a turn or a frame and the next, for a key or a click: it
+    /// reads the game as it is now, where the last frames had nothing for the mods to do.
+    fn freshen_mods(&mut self) {
+        if self.mods.view_old() {
+            self.refresh_mod_entities();
+            let view = self.mod_view(None);
+            self.mods.show(view);
+        }
+    }
+
+    /// A frame begins: the mods' `frame` event, their HUD layers where the game's HUD shows,
+    /// and the open screen are drawn, beside what the game does until `mods_frame`. `camera` is
+    /// the one the frame is drawn from.
+    pub(super) fn begin_mods_frame(&mut self, camera: &Camera, seconds: f64) {
+        let _counting = stage(Stage::Host);
         // A map's new picture and where its middle is must be of the same frame: they are taken
         // before the mods draw, not between that and the frame.
         self.hand_mod_textures();
         self.take_mod_maps();
         if !self.mods.idle() {
             self.sync_mod_screen();
-            self.refresh_mod_entities();
             let hud = self.hud_visible
                 && self.remote.is_some()
                 && self.gui.shows_world()
                 && self.emote_editor.is_none();
-            let view = self.mod_view(Some(camera));
-            self.mods.frame(Some(view), seconds, hud);
+            let look = self.mod_look(camera);
+            if self.mods.draws_frame(&look, hud) {
+                self.refresh_mod_entities();
+                let view = self.mod_view(Some(camera));
+                self.mod_draw.perspective = self.mod_perspective();
+                self.mods.draw(view, seconds, hud);
+            } else {
+                self.mods.pass_by(look);
+            }
+        }
+    }
+
+    /// The mods' drawing is there: what they asked for meanwhile is done, and their drawing
+    /// and textures go to the renderer.
+    pub(super) fn mods_frame(&mut self, camera: &Camera) {
+        // Of the drawing that is still to be done, what the mods have no part in goes first.
+        if let Some(renderer) = &mut self.renderer {
+            renderer.look_ahead(camera);
+        }
+        let _counting = stage(Stage::Host);
+        if !self.mods.idle() {
             self.apply_mods();
             self.sync_mod_screen();
         }
@@ -1110,8 +1198,11 @@ impl App {
         self.update_mod_weather(camera);
         self.update_mod_sky();
         // The game's pictures that mods' models may wear, from the texture pack in use.
-        let pack = format!("{}|{}", self.atlas.source, self.gui.options.texture_pack);
-        if self.mods.game_pictures_pack() != Some(pack.as_str()) {
+        let worn = (self.mods.game_pictures_pack())
+            .and_then(|pack| pack.strip_prefix(&*self.atlas.source))
+            .and_then(|pack| pack.strip_prefix('|'));
+        if worn != Some(self.gui.options.texture_pack.as_str()) {
+            let pack = format!("{}|{}", self.atlas.source, self.gui.options.texture_pack);
             let pictures = assets::SKIN_FILES
                 .iter()
                 .zip(&self.atlas.skins)
@@ -1120,11 +1211,12 @@ impl App {
             self.mods
                 .set_game_pictures(&pack, std::sync::Arc::new(pictures));
         }
+        let _counting = stage(Stage::Upload);
         self.hand_mod_textures();
-        self.mods
-            .compose(&mut self.mod_draw.hud, &mut self.mod_draw.screen);
-        self.mods.compose_world(&mut self.mod_draw.scene);
-        if let Some(session) = &self.remote {
+        self.mods.finish_drawing();
+        if let Some(session) = &self.remote
+            && self.ambient.has_pictures()
+        {
             let mut particles = mod_world::WorldList::default();
             particles.begin(Some(mod_events::CameraView {
                 matrix: camera
@@ -1132,18 +1224,19 @@ impl App {
                 eye: camera.precise_position(),
             }));
             self.ambient.draw_pictures(&session.terrain, &mut particles);
-            self.mod_draw.scene.append(&particles);
+            self.mods.drawn().scene.append(&particles);
         }
         if let Some(renderer) = &mut self.renderer {
-            renderer.replace_mod_world(&self.mod_draw.scene);
+            renderer.replace_mod_world(&self.mods.drawn().scene);
         }
     }
 
     /// Hands the renderer what the mods drew this frame. `split` is how much of the UI's
     /// mesh, in indices, their HUD layers are drawn over: the game's HUD and chat.
     pub(super) fn draw_mods(&mut self, split: u32) {
+        let _counting = stage(Stage::Upload);
         if let Some(renderer) = &mut self.renderer {
-            renderer.replace_mod_draw(&self.mod_draw.hud, &self.mod_draw.screen, split);
+            renderer.replace_mod_draw(self.mods.drawn(), split);
         }
     }
 
@@ -1195,14 +1288,18 @@ impl App {
         } else {
             mod_api::Pointer::Released(button)
         };
-        self.mods.screen_pointer(pointer, self.mod_pointer());
+        self.freshen_mods();
+        let at = self.mod_pointer();
+        self.mods.screen_pointer(pointer, at);
         self.apply_mods();
         self.sync_mod_screen();
     }
 
     pub(super) fn mod_screen_wheel(&mut self, notches: f32) {
+        self.freshen_mods();
+        let at = self.mod_pointer();
         self.mods
-            .screen_pointer(mod_api::Pointer::Scrolled(notches), self.mod_pointer());
+            .screen_pointer(mod_api::Pointer::Scrolled(notches), at);
         self.apply_mods();
         self.sync_mod_screen();
     }
@@ -1211,6 +1308,7 @@ impl App {
     pub(super) fn mod_screen_key(&mut self, key: KeyCode, text: Option<&str>) {
         let shift =
             self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+        self.freshen_mods();
         self.mods.screen_key(key, text, shift);
         self.apply_mods();
         self.sync_mod_screen();
@@ -1218,6 +1316,7 @@ impl App {
 
     /// A key pressed while the player has control: the mods bound to it hear of it.
     pub(super) fn mods_key(&mut self, key: KeyCode) {
+        self.freshen_mods();
         if self.mods.key_pressed(key) {
             self.apply_mods();
         }
@@ -1598,6 +1697,7 @@ impl App {
 
     /// `/mods ...` typed in chat: answered here, and true so that it is sent nowhere.
     pub(super) fn mods_command(&mut self, line: &str) -> bool {
+        self.freshen_mods();
         let Some(lines) = self.mods.command(line) else {
             return false;
         };
@@ -1632,6 +1732,7 @@ impl App {
             });
             match &self.remote {
                 Some(session) => {
+                    let _counting = stage(Stage::Maps);
                     self.mod_draw
                         .maps
                         .start(&session.terrain, session.seed, tiles, request)
@@ -1721,7 +1822,11 @@ impl App {
 #[cfg(target_arch = "wasm32")]
 impl App {
     pub(super) fn update_mods(&mut self, _paused: bool) {}
-    pub(super) fn mods_frame(&mut self, _camera: &Camera, _seconds: f64) {}
+    pub(super) fn mods_draw_heads(&self) -> bool {
+        false
+    }
+    pub(super) fn begin_mods_frame(&mut self, _camera: &Camera, _seconds: f64) {}
+    pub(super) fn mods_frame(&mut self, _camera: &Camera) {}
     pub(super) fn draw_mods(&mut self, _split: u32) {}
     pub(super) fn mod_weather_on(&self) -> bool {
         false

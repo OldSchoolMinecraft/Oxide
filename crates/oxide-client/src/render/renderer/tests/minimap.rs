@@ -168,9 +168,9 @@ impl Stage {
                 );
             }
         }
-        let (mut hud, mut screen) = (Composite::default(), Composite::default());
-        host.compose(&mut hud, &mut screen);
-        self.renderer.replace_mod_draw(&hud, &screen, u32::MAX);
+        let mut drawn = crate::modding::mod_host::Drawn::default();
+        host.put_together(&mut drawn);
+        self.renderer.replace_mod_draw(&drawn, u32::MAX);
         let chat = host.take_chat();
         assert_eq!(chat, [""; 0], "{:#?}", host.log(20));
         assert_eq!(host.rows()[0].status, Status::Enabled);

@@ -5,18 +5,15 @@ local read, test = buffer.readf64, bit32.btest
 
 return function(data: buffer, count: number, names: { string })
 	local list = table.create(count)
-	local at, named = 0, 0
+	local at = 0
 	for index = 1, count do
 		local flags = read(data, at + 56)
 		local species: number? = read(data, at + 16)
 		if species == 0 then
 			species = nil
 		end
-		local name = nil
-		if test(flags, 2) then
-			named += 1
-			name = names[named]
-		end
+		-- None has the number 0.
+		local name = names[flags // 16]
 		local row: any
 		if test(flags, 4) then
 			local dying: number? = read(data, at + 112)

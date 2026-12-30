@@ -750,6 +750,8 @@ pub struct Renderer {
     hidden: Option<hidden::Hidden>,
     /// Distance, frustum culling and fog culling at `camera_position` and `frustum`.
     /// None after any change to the meshes or their connectivity.
+    /// What `look_ahead` took for the frame being made.
+    looked_ms: f64,
     visibility_settings: Option<VisibilityOptions>,
     entities: DynamicMesh,
     lightning_mesh: DynamicMesh,

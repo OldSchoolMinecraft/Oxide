@@ -4,15 +4,18 @@
 
 use std::cell::RefCell;
 
-use mlua::{Buffer, Function, Lua, Table};
+use mlua::{Buffer, Function, IntoLuaMulti, Lua, Table};
 
 use crate::modding::mod_events::{ENTITY_KINDS, EntityView};
 
 const INVISIBLE: u32 = 1;
-const NAMED: u32 = 2;
 const POSED: u32 = 4;
 const SHOWN: u32 = 8;
+/// The name's number is what the flags have more than these.
+const NAME: u32 = 16;
 
+/// Rows made in the VM from numbers packed here: `F` 64-bit floats and more a row, and beside
+/// them the names, each of which is given once.
 pub(super) struct Rows {
     make: Function,
     /// Used again by the next list where that fits in it.
@@ -21,10 +24,14 @@ pub(super) struct Rows {
 }
 
 impl Rows {
+    /// What `entities.list` gives.
     pub fn new(lua: &Lua) -> mlua::Result<Self> {
-        let chunk = lua
-            .load(include_str!("entity_rows.luau"))
-            .set_name("=oxide entities");
+        Self::made_by(lua, include_str!("entity_rows.luau"))
+    }
+
+    /// Those the client's script `source` makes.
+    pub fn made_by(lua: &Lua, source: &str) -> mlua::Result<Self> {
+        let chunk = lua.load(source).set_name("=oxide entities");
         Ok(Self {
             make: chunk.call(ENTITY_KINDS.to_vec())?,
             buffer: RefCell::default(),
@@ -37,16 +44,25 @@ impl Rows {
         lua: &Lua,
         entities: impl Iterator<Item = &'a EntityView>,
     ) -> mlua::Result<Table> {
+        self.rows(lua, entities, (), pack)
+    }
+
+    /// A row for each of `things`, whose numbers `pack` adds to what it is given. `beside` goes
+    /// to the script as it is.
+    pub fn rows<'a, T: 'a>(
+        &self,
+        lua: &Lua,
+        things: impl Iterator<Item = &'a T>,
+        beside: impl IntoLuaMulti,
+        pack: impl Fn(&mut Vec<u8>, &mut Names<'a>, &'a T),
+    ) -> mlua::Result<Table> {
         let mut packed = self.packed.borrow_mut();
         packed.clear();
-        let mut names = Vec::new();
+        let mut names = Names::default();
         let mut count = 0;
-        for entity in entities {
+        for thing in things {
             count += 1;
-            pack(&mut packed, entity);
-            if !entity.name.is_empty() {
-                names.push(entity.name.as_str());
-            }
+            pack(&mut packed, &mut names, thing);
         }
         if count == 0 {
             return lua.create_table();
@@ -64,19 +80,39 @@ impl Rows {
                 lua.create_buffer(&*packed)?
             }
         };
-        let list = self.make.call((&buffer, count, names));
+        let mut all = (&buffer, count, names.0).into_lua_multi(lua)?;
+        all.extend(beside.into_lua_multi(lua)?);
+        let list = self.make.call(all);
         *held = Some(buffer);
         list
     }
 }
 
-fn pack(into: &mut Vec<u8>, entity: &EntityView) {
+/// The names in a list of rows: few, and each on many of them.
+#[derive(Default)]
+pub(super) struct Names<'a>(Vec<&'a str>);
+
+impl<'a> Names<'a> {
+    /// The number of `name` among them, from 1; 0 for none.
+    pub fn number(&mut self, name: &'a str) -> u32 {
+        if name.is_empty() {
+            return 0;
+        }
+        let at = self.0.iter().position(|held| *held == name);
+        at.unwrap_or_else(|| {
+            self.0.push(name);
+            self.0.len() - 1
+        }) as u32
+            + 1
+    }
+}
+
+fn pack<'a>(into: &mut Vec<u8>, names: &mut Names<'a>, entity: &'a EntityView) {
     let mut put = |number: f64| into.extend_from_slice(&number.to_le_bytes());
     let kind = ENTITY_KINDS.iter().position(|kind| *kind == entity.kind);
     let shown = entity.pose.is_some() && entity.kind == "mod";
     let flags = [
         (INVISIBLE, entity.invisible),
-        (NAMED, !entity.name.is_empty()),
         (POSED, entity.pose.is_some()),
         (SHOWN, shown),
     ];
@@ -86,7 +122,9 @@ fn pack(into: &mut Vec<u8>, entity: &EntityView) {
     put(f64::from(entity.species));
     entity.position.into_iter().for_each(&mut put);
     put(f64::from(entity.yaw));
-    put(f64::from(flags.sum::<u32>()));
+    put(f64::from(
+        flags.sum::<u32>() + NAME * names.number(&entity.name),
+    ));
     let Some(pose) = &entity.pose else {
         return;
     };

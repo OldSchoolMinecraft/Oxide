@@ -30,6 +30,21 @@ const SCRIPT: &str = r#"
         { "d:text", function(w, d) for i = 1, N do d:text(1, 2, "Engines: 30") end end },
         { "tiles.set", function(w, d) for i = 1, N do oxide.tiles.set(1, 2, 3, small) end end },
     }
+    local part = function(name, x)
+        return { name = name, pivot = { x, 12, 0 }, boxes = { { -2, 0, -2, 4, 12, 4, u = 0, v = 16 } } }
+    end
+    local beast = oxide.assets.parts({ texture = dot, width = 64, height = 32, parts = {
+        part("head", 0), part("body", 0), part("leg1", 1), part("leg2", 2), part("leg3", 3), part("leg4", 4),
+    } })
+    local held = { yaw = 90, light = 0.8, pose = {} }
+    for _, name in { "head", "body", "leg1", "leg2", "leg3", "leg4" } do
+        held.pose[name] = { 0.1, 0.2, 0 }
+    end
+    local bare = { yaw = 90, light = 0.8 }
+    table.insert(cases, { "w:model", function(w, d) for i = 1, N do w:model(beast, 0, 64, 0, bare) end end })
+    table.insert(cases, { "w:model, posed", function(w, d) for i = 1, N do w:model(beast, 0, 64, 0, held) end end })
+    table.insert(cases, { "entities.list, each", function(w, d) oxide.entities.list() end })
+    table.insert(cases, { "world.time", function(w, d) for i = 1, N do world.time() end end })
     if oxide.render.place then
         local many = {}
         for _ = 1, 100 do table.move(corners, 1, 20, #many + 1, many) end
@@ -73,6 +88,21 @@ fn api_costs() {
         view.gui = (400., 200.);
         view.in_world = true;
         view.singleplayer = true;
+        // A hundred, so that what the list costs is told for each.
+        view.entities = std::sync::Arc::new(
+            (0..100)
+                .map(|id| crate::modding::mod_events::EntityView {
+                    id,
+                    kind: "mod",
+                    species: 0,
+                    name: "aether:moa".into(),
+                    position: [0.; 3],
+                    yaw: 0.,
+                    invisible: false,
+                    pose: Some(Default::default()),
+                })
+                .collect(),
+        );
         let mut chunks = crate::chunk_map::ChunkMap::new();
         chunks.insert((0, 0), crate::chunk::Chunk::new());
         view.blocks = Some(std::sync::Arc::new(crate::modding::mod_events::WorldView {

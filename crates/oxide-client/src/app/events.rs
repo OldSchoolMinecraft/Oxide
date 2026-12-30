@@ -51,6 +51,7 @@ impl ApplicationHandler for App {
                 self.occluded = occluded;
                 self.resume_redraw(was_drawable);
             }
+            WindowEvent::Focused(false) if self.rehearsal.is_some() => {}
             WindowEvent::Focused(false) => {
                 self.gui.release_server_scroll();
                 self.gui.release();
@@ -334,6 +335,9 @@ impl ApplicationHandler for App {
         #[cfg(debug_assertions)]
         self.sync_debug_shaders();
         // The mods' timers, events and ticks, before the player moves.
+        if self.rehearsal.is_some() {
+            self.drive_rehearsal(event_loop);
+        }
         self.update_mods(paused);
         if !paused {
             self.update_commands();

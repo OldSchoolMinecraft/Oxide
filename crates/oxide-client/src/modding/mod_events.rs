@@ -572,10 +572,45 @@ pub struct PackPicture {
     pub of: [u32; 2],
 }
 
+/// Which of `FREE_TILES` are taken, and which of `FREE_ITEM_TILES`.
+#[derive(Default)]
+struct Taken {
+    tiles: std::sync::Mutex<Vec<u16>>,
+    items: std::sync::Mutex<Vec<u8>>,
+}
+
+/// The tiles taken by the mods of a game: those of the thread that has it, which it shares with
+/// the thread the mods draw on.
+#[derive(Clone, Default)]
+pub struct TilesTaken(Arc<Taken>);
+
 thread_local! {
-    /// Which of `FREE_TILES` are taken. The mods run on the game's thread alone.
-    static TILES_TAKEN: std::cell::RefCell<[bool; FREE_TILES.len()]> =
-        const { std::cell::RefCell::new([false; FREE_TILES.len()]) };
+    static TILES_TAKEN: std::cell::RefCell<TilesTaken> = std::cell::RefCell::default();
+}
+
+impl TilesTaken {
+    pub fn here() -> Self {
+        TILES_TAKEN.with_borrow(Clone::clone)
+    }
+
+    /// Has this thread's mods take from these.
+    pub fn share(self) {
+        TILES_TAKEN.set(self);
+    }
+}
+
+/// The first of `free` that is not taken, now taken.
+fn take_free<T: Copy + PartialEq>(free: &[T], taken: &std::sync::Mutex<Vec<T>>) -> Option<T> {
+    let mut taken = taken.lock().ok()?;
+    let tile = *free.iter().find(|tile| !taken.contains(tile))?;
+    taken.push(tile);
+    Some(tile)
+}
+
+fn give_back<T: Copy + PartialEq>(tiles: &[T], taken: &std::sync::Mutex<Vec<T>>) {
+    if let Ok(mut taken) = taken.lock() {
+        taken.retain(|tile| !tiles.contains(tile));
+    }
 }
 
 /// The atlas tiles a mod holds. They are free again when this is dropped, with the mod.
@@ -585,11 +620,7 @@ pub struct TileClaims(Vec<u16>);
 impl TileClaims {
     /// One more tile, or `None` when every free tile of the atlas is taken.
     pub fn claim(&mut self) -> Option<u16> {
-        let tile = TILES_TAKEN.with_borrow_mut(|taken| {
-            let index = taken.iter().position(|taken| !taken)?;
-            taken[index] = true;
-            Some(FREE_TILES[index])
-        })?;
+        let tile = take_free(&FREE_TILES, &TilesTaken::here().0.tiles)?;
         self.0.push(tile);
         Some(tile)
     }
@@ -598,21 +629,8 @@ impl TileClaims {
 impl Drop for TileClaims {
     fn drop(&mut self) {
         // The thread's own store may already be gone when the game is closing.
-        let _ = TILES_TAKEN.try_with(|taken| {
-            let mut taken = taken.borrow_mut();
-            for tile in &self.0 {
-                if let Some(index) = FREE_TILES.iter().position(|free| free == tile) {
-                    taken[index] = false;
-                }
-            }
-        });
+        let _ = TILES_TAKEN.try_with(|taken| give_back(&self.0, &taken.borrow().0.tiles));
     }
-}
-
-thread_local! {
-    /// Which of `FREE_ITEM_TILES` are taken.
-    static ITEM_TILES_TAKEN: std::cell::RefCell<[bool; FREE_ITEM_TILES.len()]> =
-        const { std::cell::RefCell::new([false; FREE_ITEM_TILES.len()]) };
 }
 
 /// The tiles of the sheet of items a mod holds. They are free again when this is dropped.
@@ -622,11 +640,7 @@ pub struct ItemTileClaims(Vec<u8>);
 impl ItemTileClaims {
     /// One more tile, or `None` when every free tile of the sheet is taken.
     pub fn claim(&mut self) -> Option<u8> {
-        let tile = ITEM_TILES_TAKEN.with_borrow_mut(|taken| {
-            let index = taken.iter().position(|taken| !taken)?;
-            taken[index] = true;
-            Some(FREE_ITEM_TILES[index])
-        })?;
+        let tile = take_free(&FREE_ITEM_TILES, &TilesTaken::here().0.items)?;
         self.0.push(tile);
         Some(tile)
     }
@@ -634,14 +648,7 @@ impl ItemTileClaims {
 
 impl Drop for ItemTileClaims {
     fn drop(&mut self) {
-        let _ = ITEM_TILES_TAKEN.try_with(|taken| {
-            let mut taken = taken.borrow_mut();
-            for tile in &self.0 {
-                if let Some(index) = FREE_ITEM_TILES.iter().position(|free| free == tile) {
-                    taken[index] = false;
-                }
-            }
-        });
+        let _ = TILES_TAKEN.try_with(|taken| give_back(&self.0, &taken.borrow().0.items));
     }
 }
 

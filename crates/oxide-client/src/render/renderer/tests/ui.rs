@@ -2723,7 +2723,7 @@ fn rei_minimap_mod_renders() -> Result<()> {
         ..HostView::default()
     };
     let mut biomes = mod_map::Biomes::default();
-    let (mut hud, mut screen) = (Composite::default(), Composite::default());
+    let mut drawn = crate::modding::mod_host::Drawn::default();
     // One frame of the game: the mods' update and frame, their maps drawn at once, their
     // textures handed over, and what they drew given to the renderer.
     let mut frame = |host: &mut ModHost, renderer: &mut Renderer, view: &HostView| {
@@ -2749,8 +2749,8 @@ fn rei_minimap_mod_renders() -> Result<()> {
                 }
             }
         }
-        host.compose(&mut hud, &mut screen);
-        renderer.replace_mod_draw(&hud, &screen, u32::MAX);
+        host.put_together(&mut drawn);
+        renderer.replace_mod_draw(&drawn, u32::MAX);
         let chat = host.take_chat();
         let row = host.rows().remove(0);
         assert!(

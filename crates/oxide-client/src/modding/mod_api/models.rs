@@ -8,6 +8,7 @@ use mlua::{AnyUserData, Table, UserData, UserDataFields, Value};
 use super::{Context, assets::reserve};
 use crate::{
     emote::model::{Cube, CubeUv, Model, ModelBone, TEXTURE_SIDE, Texture},
+    entity_mesh::ReadyModel,
     modding::{
         mod_events::{TextureSlot, TextureUpload, next_texture},
         mod_ui::Image,
@@ -22,6 +23,8 @@ pub(super) struct ModelHandle {
     pub model: Rc<StillModel>,
     /// The model's bones, for `w:model` to hold it another way than it rests (`pose`).
     pub bones: Rc<Model>,
+    /// The same, to be drawn in a pose.
+    pub ready: Rc<ReadyModel>,
 }
 
 /// The bones one model of parts may have, and the boxes of one bone.

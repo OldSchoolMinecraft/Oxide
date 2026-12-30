@@ -445,3 +445,73 @@ fn a_form_answers_the_pointer_and_the_keys() {
         "{log:?}"
     );
 }
+
+/// A pose read in one go is drawn corner for corner as one read a thing at a time, which a table
+/// with a metatable is; and what is wrong with one is told either way.
+#[test]
+fn a_pose_is_drawn_the_same_however_it_is_read() {
+    let (vm, state, view) = running_with(
+        r#"
+        local model = oxide.assets.parts({
+            texture = oxide.assets.image("dot.png"), width = 64, height = 32,
+            parts = {
+                { name = "body", pivot = { 0, 16, 0 }, boxes = { { -4, -8, -2, 8, 8, 4, u = 16, v = 16 } } },
+                { name = "head", parent = "body", pivot = { 0, 8, 0 }, rotation = { 0.1, 0, 0 },
+                  boxes = { { -4, -8, -4, 8, 8, 8, inflate = 0.5, mirror = true }, { 0, 0, 0, 4, 0, 4 } } },
+                { name = "wing", pivot = { 3, 2, 1 }, boxes = { { 0, 0, 0, 1, 9, 4, u = 3 } } },
+            },
+        })
+        local poses = {
+            {},
+            { body = { 0.3, -0.7, 1.9 }, head = { 1 }, wing = false },
+            { body = { x = 3, sy = 0.5 }, head = { 0.1, 0.2, 0.3, y = -2, z = 4, scale = 1.5, sx = 0.2 } },
+            { body = { hide = true }, wing = { 2, hide = false }, tail = { 9, 9, 9, x = 1 } },
+            { wing = { 0, 0, 1, scale = 0 }, head = { [4] = "x", other = {} } },
+            { head = { nil, 5 } },
+        }
+        local wrong = {
+            { body = true }, { body = 5 }, { body = { "x" } }, { body = { 1, sx = {} } },
+        }
+        local shown, plain = 0, true
+        oxide.commands.add("show", function(words) shown, plain = tonumber(words[1]), words[2] == "plain" end)
+        oxide.render.world("beast", function(w)
+            local pose = poses[shown] or wrong[shown - #poses]
+            if not plain then pose = setmetatable(table.clone(pose), {}) end
+            w:model(model, 1.5, 64, -2.25, { pose = pose, yaw = 33, light = 0.8, color = 0xFF8040, sy = 1.2 })
+        end)
+        "#,
+        &[("dot.png", png(4, 4, [255; 4]))],
+    );
+    let camera = crate::modding::mod_events::CameraView {
+        matrix: glam::Mat4::IDENTITY,
+        eye: glam::DVec3::new(0.1, 60.7, 3.3),
+    };
+    {
+        let mut view = view.borrow_mut();
+        view.in_world = true;
+        view.camera = Some(camera);
+    }
+    let draw = |pose: usize, how: &str| {
+        let mut errors = Vec::new();
+        let words = vec![pose.to_string(), how.into()];
+        vm.command_typed("show", words, "", &mut budget(), &mut errors);
+        assert_eq!(errors, []);
+        state.borrow_mut().world_draw.begin(Some(camera));
+        vm.draw_world(&mut budget(), &mut errors);
+        let drawn = state.borrow().world_draw.vertices.clone();
+        (drawn, errors.len())
+    };
+    let mut pictures = Vec::new();
+    for pose in 1..=10 {
+        let (at_once, slowly) = (draw(pose, "plain"), draw(pose, "asked"));
+        assert_eq!(at_once, slowly, "pose {pose}");
+        assert_eq!(at_once.1, usize::from(pose > 6), "pose {pose}");
+        assert_eq!(at_once.0.is_empty(), pose > 6, "pose {pose}");
+        pictures.push(at_once.0);
+    }
+    for (at, picture) in pictures[..6].iter().enumerate() {
+        // The last says nothing a pose can: it rests, as the first does.
+        let same = pictures[..at].iter().position(|other| other == picture);
+        assert_eq!(same, (at == 5).then_some(0), "pose {at}");
+    }
+}

@@ -342,7 +342,6 @@ impl DrawList {
         had
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
@@ -871,7 +870,7 @@ pub fn letters(
 }
 
 /// Several lists as one, in the order they were added: what the renderer is given.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Composite {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,

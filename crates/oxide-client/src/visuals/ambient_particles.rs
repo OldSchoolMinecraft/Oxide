@@ -832,6 +832,12 @@ impl Ambient {
         self.pictures.push((live, spec));
         true
     }
+    /// Whether there are particles with pictures of the mods' own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn has_pictures(&self) -> bool {
+        !self.pictures.is_empty()
+    }
+
     /// Adds the particles with pictures of the mods' own to what they draw in the world.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn draw_pictures(

@@ -25,13 +25,21 @@ impl App {
         self.update_emote(now, dt);
         let mut view = self.frame_view(now);
         self.mod_camera(&mut view, dt);
+        // The heads mods draw are of the skins there are by then.
+        let heads = self.mods_draw_heads();
+        if !heads {
+            self.begin_mods_frame(&view, f64::from(dt));
+        }
         self.update_surroundings(&view);
+        if heads {
+            self.begin_mods_frame(&view, f64::from(dt));
+        }
         self.build_entities(&view, now);
         self.update_signs_and_instruments(&view, dt);
         self.effects.advance(dt.min(0.1));
         self.build_particles(&view, dt);
         self.build_effects(&view, now);
-        self.mods_frame(&view, f64::from(dt));
+        self.mods_frame(&view);
         self.update_far_land(&view);
         self.build_ui(&view);
         // The textures of the emote models this frame's meshes drew for the first time.
@@ -51,6 +59,10 @@ impl App {
         if let (Some(b), Some(r)) = (&mut self.benchmark, &self.renderer) {
             b.frame(interval.as_secs_f64(), &r.stats, self.update_cpu_ms);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let beside = self.mods.spent();
+        #[cfg(target_arch = "wasm32")]
+        let beside = None;
         if let Some(log) = &mut self.frame_log {
             let stats = self
                 .renderer
@@ -62,6 +74,7 @@ impl App {
                 self.update_cpu_ms,
                 stats,
                 view.position,
+                beside,
             ) {
                 eprintln!("Frame logging stopped: {error}");
                 self.frame_log = None;

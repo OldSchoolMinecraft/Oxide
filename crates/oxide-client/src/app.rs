@@ -21,6 +21,7 @@ mod menu;
 pub(crate) mod mods;
 mod pets;
 mod presence;
+mod rehearsing;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod touch;
 #[cfg(not(target_arch = "wasm32"))]
@@ -355,6 +356,9 @@ impl App {
         self.last_frame = Instant::now();
         if self.benchmark.is_some() {
             self.start_benchmark_world();
+        } else if let Err(error) = self.start_rehearsal() {
+            self.gui.error = format!("{error:#}");
+            self.gui.screen = gui::Screen::Error;
         }
     }
 

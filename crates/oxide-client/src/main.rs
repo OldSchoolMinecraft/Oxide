@@ -153,6 +153,13 @@ struct Options {
     /// release builds have no shader packs.
     #[arg(long, value_name = "PACK", requires = "benchmark")]
     benchmark_shaders: Option<PathBuf>,
+    /// Play one of the saved worlds from a script, with the saved options and the mods, and exit
+    /// (`benchmark::rehearsal`). For a frame log of a real world: use it on a copy of the data
+    /// folder (OXIDE_HOME), as the world is played and saved.
+    #[arg(long, value_name = "FILE", conflicts_with_all = [
+        "benchmark", "server", "snapshot", "entity_preview", "import_world",
+    ])]
+    rehearse: Option<PathBuf>,
     /// Local legacy resources or Minecraft/launcher directory for sounds and music.
     #[arg(long)]
     sounds: Option<PathBuf>,
@@ -606,6 +613,9 @@ fn main() -> Result<()> {
         .map(frame_metrics::FrameLog::create)
         .transpose()
         .context("Opening frame timing log")?;
+    let rehearsal = (options.rehearse.as_deref())
+        .map(benchmark::rehearsal::Rehearsal::read)
+        .transpose()?;
     let mut statistics = match &benchmark {
         Some(b) => statistics::Statistics::from_path(&b.root().join("stats.json")),
         None => statistics::Statistics::load(&options.username),
@@ -627,18 +637,20 @@ fn main() -> Result<()> {
     let spc = commands::Spc::new(commands::Spc::folder());
     // Lua mods. The previews run without them, and so does the benchmark unless it is given one.
     #[cfg(not(target_arch = "wasm32"))]
-    let mods = if benchmark.is_some() && options.mod_dev.is_none()
-        || options.entity_preview
-        || options.no_mods
-    {
-        mod_host::ModHost::inactive()
-    } else {
-        mod_host::ModHost::new(
-            settings::root().join("mods"),
-            options.mod_dev.clone(),
-            app::mods::taken_keys(&saved),
-        )
-    };
+    let mods = mod_lane::Lane::new(
+        if benchmark.is_some() && options.mod_dev.is_none()
+            || options.entity_preview
+            || options.no_mods
+        {
+            mod_host::ModHost::inactive()
+        } else {
+            mod_host::ModHost::new(
+                settings::root().join("mods"),
+                options.mod_dev.clone(),
+                app::mods::taken_keys(&saved),
+            )
+        },
+    );
     let mut app = App {
         #[cfg(not(target_arch = "wasm32"))]
         mods,
@@ -769,6 +781,8 @@ fn main() -> Result<()> {
         last_frame: Instant::now(),
         redraw_requested: None,
         error: None,
+        rehearsal,
+        rehearsed: Instant::now(),
         benchmark_root: benchmark.as_ref().map(|b| b.root().to_owned()),
         benchmark,
         benchmark_valid: None,
@@ -840,7 +854,7 @@ impl Drop for Connecting {
 struct App {
     /// The Lua mods (`app::mods`).
     #[cfg(not(target_arch = "wasm32"))]
-    mods: mod_host::ModHost,
+    mods: mod_lane::Lane,
     /// What the mods draw, their maps being drawn, and whether a mod's screen is shown.
     #[cfg(not(target_arch = "wasm32"))]
     mod_draw: app::mods::Drawing,
@@ -982,6 +996,9 @@ struct App {
     redraw_requested: Option<Instant>,
     error: Option<anyhow::Error>,
     benchmark: Option<benchmark::Benchmark>,
+    /// The script the game is played from (`--rehearse`), and when it was last looked at.
+    rehearsal: Option<benchmark::rehearsal::Rehearsal>,
+    rehearsed: Instant,
     benchmark_root: Option<PathBuf>,
     benchmark_valid: Option<bool>,
 }

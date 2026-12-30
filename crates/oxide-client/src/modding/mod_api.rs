@@ -55,7 +55,7 @@ use super::{
     mod_events::{self, Event, HostView, ModCommand, ModState, WorldView},
     mod_pack::Pack,
 };
-use crate::terrain::Terrain;
+use crate::{frame_metrics::mod_time, terrain::Terrain};
 pub use mods::Peers;
 
 /// Why a call into a mod failed.
@@ -479,7 +479,9 @@ impl Vm {
         self.deadline.set(Some(started + budget.per_call));
         #[cfg(test)]
         CALLS.with(|calls| calls.set(calls.get() + 1));
+        let counting = mod_time::script(&self.context.state.borrow().id);
         let result = function.call::<R>(arguments);
+        drop(counting);
         self.deadline.set(None);
         // A call that was kept waiting past its own limit is charged its limit, no more:
         // the wait was not the mods' doing, and the others' turns are not taken for it.
@@ -968,6 +970,7 @@ impl Vm {
 
     /// What the mod has standing in the world, for this frame. The script is not called.
     pub fn show_things(&self) {
+        let _counting = mod_time::stage(mod_time::Stage::Things);
         let mut state = self.context.state.borrow_mut();
         let state = &mut *state;
         let view = self.context.view.borrow();

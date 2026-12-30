@@ -14,6 +14,7 @@ use super::{Context, models::ModelHandle};
 
 /// The most frames a moving tile has.
 const MAX_FRAMES: u32 = 256;
+use crate::entity_mesh::ReadyModel;
 use crate::modding::{
     mod_events::{
         HostView, MAX_COMMANDS, MAX_TEXTURE_BYTES, MAX_TEXTURE_SIDE, MAX_TEXTURES, MAX_TILE_SIDE,
@@ -449,7 +450,11 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         })?,
     )?;
     let modelling = context.clone();
-    type Loaded = (Rc<StillModel>, Rc<crate::emote::model::Model>);
+    type Loaded = (
+        Rc<StillModel>,
+        Rc<crate::emote::model::Model>,
+        Rc<ReadyModel>,
+    );
     let models: Rc<RefCell<BTreeMap<String, Loaded>>> = Rc::default();
     assets.raw_set(
         "model",
@@ -457,8 +462,9 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             let clean = |path: &str| path.trim_start_matches("assets/").replace('\\', "/");
             let (name, texture) = (clean(&path), texture.as_deref().map(clean));
             let key = format!("{name}|{}", texture.as_deref().unwrap_or_default());
-            if let Some((model, bones)) = models.borrow().get(&key) {
+            if let Some((model, bones, ready)) = models.borrow().get(&key) {
                 return Ok(ModelHandle {
+                    ready: ready.clone(),
                     model: model.clone(),
                     bones: bones.clone(),
                 });
@@ -467,11 +473,16 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 .map_err(|error| {
                     mlua::Error::runtime(format!("the model assets/{name}: {error:#}"))
                 })?;
+            let ready = Rc::new(ReadyModel::new(&bones));
             let (model, bones) = (Rc::new(model), Rc::new(bones));
             models
                 .borrow_mut()
-                .insert(key, (model.clone(), bones.clone()));
-            Ok(ModelHandle { model, bones })
+                .insert(key, (model.clone(), bones.clone(), ready.clone()));
+            Ok(ModelHandle {
+                ready,
+                model,
+                bones,
+            })
         })?,
     )?;
     assets.raw_set(
@@ -480,6 +491,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
             let (model, bones) = super::models::parts(&spec)?;
             Ok(ModelHandle {
                 model: Rc::new(model),
+                ready: Rc::new(ReadyModel::new(&bones)),
                 bones: Rc::new(bones),
             })
         })?,

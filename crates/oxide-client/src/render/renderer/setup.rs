@@ -452,6 +452,7 @@ impl Renderer {
             section_walk: Default::default(),
             visible_chunks: Vec::new(),
             visibility_settings: None,
+            looked_ms: 0.,
             entities: DynamicMesh::default(),
             lightning_mesh: DynamicMesh::default(),
             hand: DynamicMesh::default(),

@@ -33,26 +33,25 @@ struct Lit<'a> {
 fn seen_from(matrix: glam::Mat4) -> Option<glam::DVec3> {
     let rows = matrix.as_dmat4().transpose();
     let [x, y, w] = [rows.x_axis, rows.y_axis, rows.w_axis];
-    let turn =
-        glam::DMat3::from_cols(x.truncate(), y.truncate(), w.truncate()).transpose();
+    let turn = glam::DMat3::from_cols(x.truncate(), y.truncate(), w.truncate()).transpose();
     let from = turn.inverse() * -glam::DVec3::new(x.w, y.w, w.w);
     (turn.determinant().abs() > 1e-9 && from.is_finite()).then_some(from)
 }
 
 impl Renderer {
-    pub(super) fn update_camera(&mut self, camera: &Camera) {
-        self.stats.scaled_scene_size = self.active_scaled_scene().map(|scene| scene.size);
-        let atmosphere_started = web_time::Instant::now();
-        let ticks = self.atmosphere.started.elapsed().as_secs_f64() * 20.;
-        let view = self.land_reach();
-        self.stats.cloud_mesh_upload_bytes =
-            self.atmosphere
-                .update(&self.device, &self.queue, camera, self.size, ticks, view);
-        self.stats.atmosphere_ms = atmosphere_started.elapsed().as_secs_f64() * 1000.;
-        let position = camera.precise_position();
+    /// Works out which chunks `camera` sees, ahead of `draw`: that finds it done, and does it
+    /// again only if something it depends on has changed since.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn look_ahead(&mut self, camera: &Camera) {
         let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
+        self.looked_ms = self.find_visible(camera.precise_position(), relative);
+    }
+
+    /// The chunks seen from `position`, if they are not those of the last call; the time it
+    /// took, in milliseconds.
+    fn find_visible(&mut self, position: glam::DVec3, relative: glam::Mat4) -> f64 {
+        let started = web_time::Instant::now();
         let frustum = Frustum::new(relative);
-        let visibility_started = web_time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
         self.update_near(position);
         let settings = self.visibility_options();
@@ -78,8 +77,23 @@ impl Renderer {
             self.stats.terrain_triangles = (indices + self.index_count as usize) / 3;
             self.stats.terrain_draws = draws + usize::from(self.index_count > 0);
         }
+        started.elapsed().as_secs_f64() * 1000.
+    }
+
+    pub(super) fn update_camera(&mut self, camera: &Camera) {
+        self.stats.scaled_scene_size = self.active_scaled_scene().map(|scene| scene.size);
+        let atmosphere_started = web_time::Instant::now();
+        let ticks = self.atmosphere.started.elapsed().as_secs_f64() * 20.;
+        let view = self.land_reach();
+        self.stats.cloud_mesh_upload_bytes =
+            self.atmosphere
+                .update(&self.device, &self.queue, camera, self.size, ticks, view);
+        self.stats.atmosphere_ms = atmosphere_started.elapsed().as_secs_f64() * 1000.;
+        let position = camera.precise_position();
+        let relative = camera.relative_matrix(self.size.0 as f32 / self.size.1 as f32);
+        self.stats.visibility_ms = std::mem::take(&mut self.looked_ms);
+        self.stats.visibility_ms += self.find_visible(position, relative);
         self.stats.water_triangles = self.water_mesh.count as usize / 3;
-        self.stats.visibility_ms = visibility_started.elapsed().as_secs_f64() * 1000.;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.prepare_lod(camera);

@@ -27,7 +27,11 @@ use super::{
     mod_store::{Choices, Storage},
     mod_ui::Composite,
 };
-use crate::{ambient_particles::ModParticle, mesh::BlockModel};
+use crate::{
+    ambient_particles::ModParticle,
+    frame_metrics::mod_time::{Stage, stage},
+    mesh::BlockModel,
+};
 
 mod session;
 pub use session::MAX_SESSION_PACKS;
@@ -91,15 +95,71 @@ const NOTICE: &str = "§e[Mods]§f ";
 
 /// What the HUD layers are given to draw by, but for what moves with the player.
 #[derive(Clone, Copy, PartialEq)]
-struct HudLook {
-    camera: Option<CameraView>,
-    gui: (f32, f32),
-    gui_scale: f32,
-    window: (u32, u32),
-    screen: Option<&'static str>,
-    debug_shown: bool,
-    dimension: i8,
-    in_world: bool,
+pub struct HudLook {
+    pub camera: Option<CameraView>,
+    pub gui: (f32, f32),
+    pub gui_scale: f32,
+    pub window: (u32, u32),
+    pub screen: Option<&'static str>,
+    pub debug_shown: bool,
+    pub dimension: i8,
+    pub in_world: bool,
+}
+
+impl HudLook {
+    fn of(view: &HostView) -> Self {
+        Self {
+            camera: view.camera,
+            gui: view.gui,
+            gui_scale: view.gui_scale,
+            window: view.window,
+            screen: view.screen,
+            debug_shown: view.debug_shown,
+            dimension: view.player.dimension,
+            in_world: view.in_world,
+        }
+    }
+
+    /// Whether it is as `last` but for the camera, and whether that moved.
+    fn beside(&self, last: Option<Self>) -> (bool, bool) {
+        let Some(last) = last else {
+            return (false, true);
+        };
+        let still = Self {
+            camera: self.camera,
+            ..last
+        };
+        (still == *self, last.camera != self.camera)
+    }
+}
+
+/// What the mods drew, as the renderer takes it. The versions are others when what they are of
+/// is.
+#[derive(Default)]
+pub struct Drawn {
+    pub hud: Composite,
+    pub screen: Composite,
+    pub hud_version: u64,
+    pub screen_version: u64,
+    /// Whose screen it is.
+    screen_of: Option<String>,
+    pub scene: super::mod_world::WorldComposite,
+    /// The host's `hud_drawn` that `hud` was put together from.
+    hud_drawn: Option<u64>,
+    /// For the next one, which is compared with the last.
+    spare: Composite,
+}
+
+impl Drawn {
+    /// Puts `next` in the place of `held` if it is not the same drawing.
+    fn replace(held: &mut Composite, next: &mut Composite, version: &mut u64) {
+        if held != next {
+            static VERSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            std::mem::swap(held, next);
+            // No two drawings have the same, whoever holds them.
+            *version = VERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +285,10 @@ pub struct ModHost {
     entities_until: [f64; ENTITY_KINDS.len()],
     /// What the HUD layers' drawing depends on besides the time, when they last ran.
     hud_look: Option<HudLook>,
+    /// Goes up when any mod's HUD layers are drawn anew or taken away.
+    hud_drawn: u64,
+    /// Frames went by that the mods had nothing to do in: `view` is not of the last one.
+    view_old: bool,
     heads_until: f64,
     /// And when the blocks near the player need not be.
     world_until: f64,
@@ -346,6 +410,8 @@ impl ModHost {
             heads_until: 0.,
             entities_until: [0.; ENTITY_KINDS.len()],
             hud_look: None,
+            hud_drawn: 0,
+            view_old: false,
             world_until: 0.,
             tiles_dirty: false,
             item_tiles_dirty: false,
@@ -738,6 +804,7 @@ impl ModHost {
                 );
             }
         }
+        self.hud_drawn += 1;
         let slot = &mut self.slots[index];
         slot.vm = None;
         let state = std::mem::take(&mut slot.state);
@@ -1132,6 +1199,7 @@ impl ModHost {
 
     /// Works out from the view what happened since it was last looked at.
     fn notice(&mut self, joined: bool) {
+        let _counting = stage(Stage::Notice);
         let view = self.view.clone();
         let view = view.borrow();
         let seen = std::mem::take(&mut self.seen);
@@ -1542,6 +1610,7 @@ impl ModHost {
 
     /// Chunks the maps may have been drawn from have changed: a map that shows one is stale.
     pub fn chunks_changed<'a>(&self, chunks: impl Iterator<Item = &'a (i32, i32)> + Clone) {
+        let _counting = stage(Stage::Maps);
         for slot in &self.slots {
             for map in &mut slot.state.borrow_mut().maps {
                 if !map.stale
@@ -1691,6 +1760,7 @@ impl ModHost {
         self.guard((), |host| {
             host.clock += seconds.clamp(0., 1.);
             host.since_turn = 0.;
+            host.view_old = false;
             view.now = host.clock;
             let (in_world, singleplayer, server) =
                 (view.in_world, view.singleplayer, view.server.clone());
@@ -1856,6 +1926,7 @@ impl ModHost {
         self.guard((), |host| {
             if let Some(mut view) = view {
                 view.now = host.clock;
+                host.view_old = false;
                 {
                     // The last frame's lists of keys, seldom other than this one's.
                     let mut last = host.view.borrow_mut();
@@ -1904,44 +1975,25 @@ impl ModHost {
     /// a map it may show has a new picture, or, for one that follows the camera, when that
     /// moved.
     fn draw_huds(&mut self, shown: bool, budget: &mut Budget) {
-        let look = {
-            let view = self.view.borrow();
-            HudLook {
-                camera: view.camera,
-                gui: view.gui,
-                gui_scale: view.gui_scale,
-                window: view.window,
-                screen: view.screen,
-                debug_shown: view.debug_shown,
-                dimension: view.player.dimension,
-                in_world: view.in_world,
-            }
-        };
-        let last = self.hud_look.replace(look);
-        let moved = last.as_ref().is_none_or(|last| last.camera != look.camera);
-        let same = last.is_some_and(|last| {
-            HudLook {
-                camera: look.camera,
-                ..last
-            } == look
-        });
+        let look = HudLook::of(&self.view.borrow());
+        let beside = look.beside(self.hud_look.replace(look));
         let clock = self.clock;
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
             let Some(vm) = slot.vm.as_ref().filter(|vm| shown && vm.draws()) else {
                 let mut state = slot.state.borrow_mut();
-                state.draw.clear();
-                state.hud_at = None;
+                if state.hud_at.take().is_some() || !state.draw.is_empty() {
+                    state.draw.clear();
+                    self.hud_drawn += 1;
+                }
                 continue;
             };
             {
                 let mut state = slot.state.borrow_mut();
-                let kept = same
-                    && !(moved && state.hud_follows_camera)
-                    && (state.hud_at).is_some_and(|at| at < clock && clock < at + HUD_KEPT);
-                if kept {
+                if Self::hud_kept(&state, clock, beside) {
                     continue;
                 }
+                self.hud_drawn += 1;
                 state.draw.clear();
                 state.hud_at = Some(clock);
                 state.reads_camera = false;
@@ -1956,8 +2008,98 @@ impl ModHost {
         }
     }
 
+    /// Whether what a mod's HUD layers drew stands for a frame whose look is `beside` the last
+    /// one's.
+    fn hud_kept(state: &ModState, clock: f64, (same, moved): (bool, bool)) -> bool {
+        same && !(moved && state.hud_follows_camera)
+            && (state.hud_at).is_some_and(|at| at < clock && clock < at + HUD_KEPT)
+    }
+
+    /// Whether the mods have anything to do in a frame of this look: a script to run, or
+    /// drawing of theirs to change. For one they have not, `pass_by` is all there is to it.
+    pub fn draws_frame(&self, look: &HudLook, hud: bool) -> bool {
+        if !self.active {
+            return false;
+        }
+        let beside = look.beside(self.hud_look);
+        let camera = look.camera.is_some() && look.in_world;
+        self.screen_slot().is_some()
+            || self.slots.iter().any(|slot| {
+                let Some(vm) = &slot.vm else {
+                    return false;
+                };
+                let state = slot.state.borrow();
+                let hud = if hud && vm.draws() {
+                    !Self::hud_kept(&state, self.clock, beside)
+                } else {
+                    state.hud_at.is_some() || !state.draw.is_empty()
+                };
+                hud || vm.listens("frame")
+                    || camera && (vm.draws_world() || !state.things.is_empty())
+                    || !state.world_draw.is_empty()
+                    || !state.screen_draw.is_empty()
+            })
+    }
+
+    /// A frame in which the mods have nothing to do.
+    pub fn pass_by(&mut self, look: HudLook) {
+        self.hud_look = Some(look);
+        self.view_old = true;
+        let mut view = self.view.borrow_mut();
+        (view.camera, view.now) = (look.camera, self.clock);
+    }
+
+    /// Whether the view is of an earlier frame than the last: it is to be given anew (`show`)
+    /// before a script is run that is not part of a turn or a frame.
+    pub fn view_old(&self) -> bool {
+        self.view_old
+    }
+
+    /// Gives the scripts the game as it is now, between a turn or a frame and the next.
+    pub fn show(&mut self, mut view: HostView) {
+        self.view_old = false;
+        view.now = self.clock;
+        self.fill_keys(&mut view);
+        let mut held = self.view.borrow_mut();
+        if view.camera.is_none() {
+            view.camera = held.camera;
+        }
+        *held = view;
+    }
+
+    /// What the mods drew this frame, into `drawn`: what is the same drawing as before stays.
+    pub fn put_together(&self, drawn: &mut Drawn) {
+        if drawn.hud_drawn != Some(self.hud_drawn) {
+            drawn.hud_drawn = Some(self.hud_drawn);
+            drawn.spare.clear();
+            for slot in self.slots.iter().filter(|slot| slot.vm.is_some()) {
+                drawn.spare.append(&slot.state.borrow().draw);
+            }
+            Drawn::replace(&mut drawn.hud, &mut drawn.spare, &mut drawn.hud_version);
+        }
+        drawn.spare.clear();
+        if let Some(index) = self.screen_slot() {
+            drawn
+                .spare
+                .append(&self.slots[index].state.borrow().screen_draw);
+        }
+        Drawn::replace(
+            &mut drawn.screen,
+            &mut drawn.spare,
+            &mut drawn.screen_version,
+        );
+        drawn.screen_of.clone_from(&self.screen);
+        self.compose_world(&mut drawn.scene);
+    }
+
+    /// Whether another screen is open than when `drawn` was put together.
+    pub fn screen_changed(&self, drawn: &Drawn) -> bool {
+        drawn.screen_of != self.screen
+    }
+
     /// What the mods drew this frame: their HUD layers into `hud`, and the open screen into
     /// `screen`.
+    #[cfg(test)]
     pub fn compose(&self, hud: &mut Composite, screen: &mut Composite) {
         hud.clear();
         screen.clear();
