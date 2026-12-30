@@ -42,13 +42,6 @@ pub enum Screen {
     #[cfg(debug_assertions)]
     Shaders,
     OxideSettings,
-    MinimapSettings,
-    MinimapDisplay,
-    MinimapSurface,
-    MinimapRadar,
-    MinimapControls,
-    Waypoints,
-    AddWaypoint,
     LogoText,
     /// Oxide's Pets screen: the pets to pick from, and the chosen one's name and age
     /// (`pets_menu`).
@@ -126,18 +119,6 @@ impl Screen {
         }
     }
 
-    fn minimap_settings(self) -> Option<(&'static str, &'static [crate::settings::Setting])> {
-        use crate::settings::Setting;
-        Some(match self {
-            Self::MinimapSettings => ("Oxide Minimap", &Setting::MAP[..]),
-            Self::MinimapDisplay => ("Minimap Options", &Setting::MAP_DISPLAY[..]),
-            Self::MinimapSurface => ("Surface Map Options", &Setting::MAP_SURFACE[..]),
-            Self::MinimapRadar => ("Entity Radar Options", &Setting::MAP_RADAR[..]),
-            Self::MinimapControls => ("Minimap Controls", &[][..]),
-            _ => return None,
-        })
-    }
-
     /// Screens whose keyboard events edit a text field, including ordinary typing and paste.
     pub fn accepts_text(self) -> bool {
         matches!(
@@ -151,7 +132,6 @@ impl Screen {
                 | Self::LoginSettings
                 | Self::LogoText
                 | Self::Pets
-                | Self::AddWaypoint
                 | Self::Username
                 | Self::FriendsConnection
                 | Self::JoinFriend
@@ -229,17 +209,6 @@ pub enum Action {
     VoicePlayerMute(usize),
     VoicePlayerVolume(usize, bool),
     VoicePlayersPage(bool),
-    MinimapSettings,
-    MinimapDisplay,
-    MinimapSurface,
-    MinimapRadar,
-    MinimapControls,
-    Waypoints,
-    AddWaypoint,
-    SaveWaypoint,
-    CancelWaypoint,
-    DeleteWaypoint(usize),
-    WaypointPage(bool),
     /// Takes the name typed on the Username screen.
     UsernameDone,
     /// Whether the OpenGL warning is shown at the next launch too.
@@ -268,7 +237,6 @@ pub enum Action {
     LoginDecline,
     ToggleSmoothLighting,
     Change(crate::settings::Setting),
-    PreviousPlayerMarker(crate::settings::Setting),
     SetSlider(Setting, f32),
     Performance,
     Detail,
@@ -387,16 +355,10 @@ pub struct Gui {
     pub name_focus: bool,
     pub scroll: usize,
     pub options_parent: Screen,
-    pub minimap_parent: Screen,
-    pub minimap_access: Option<crate::minimap::Access>,
-    pub waypoint_parent: Screen,
-    pub waypoint_location: Option<([i32; 3], i8)>,
-    pub waypoint_rows: Vec<String>,
     /// What the voice screens show (`voice_menu`).
     pub voice: VoicePanel,
     /// What the screens for playing with friends show (`friends`).
     pub friends: Friends,
-    pub waypoint_page: usize,
     pub pack_parent: Screen,
     /// The screen the Mods screen goes back to: the title screen or the pause menu.
     pub mods_parent: Screen,
@@ -504,8 +466,6 @@ impl Gui {
     pub fn shows_world(&self) -> bool {
         match self.screen {
             Screen::Game
-            | Screen::Waypoints
-            | Screen::AddWaypoint
             | Screen::SaveLogin
             | Screen::Pause
             | Screen::Sign
@@ -521,9 +481,6 @@ impl Gui {
             | Screen::Mod => true,
             Screen::P2pWarning => self.friends.returns == Some(Screen::Pause),
             Screen::OpenGlWarning => self.opengl_over_game,
-            screen if screen.minimap_settings().is_some() => {
-                self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
-            }
             screen if screen.is_shaders() => self.options_parent != Screen::Main,
             Screen::ItemsOptions | Screen::ItemsControls | Screen::ItemsTabs => {
                 self.items_parent == Screen::Game || self.options_parent != Screen::Main
@@ -742,14 +699,8 @@ impl Gui {
             name_focus: false,
             scroll: 0,
             options_parent: Screen::Main,
-            minimap_parent: Screen::Main,
-            minimap_access: None,
-            waypoint_parent: Screen::Game,
-            waypoint_location: None,
-            waypoint_rows: Vec::new(),
             voice: VoicePanel::default(),
             friends: Friends::default(),
-            waypoint_page: 0,
             pack_parent: Screen::Main,
             mods_parent: Screen::Main,
             items: Default::default(),
@@ -812,30 +763,6 @@ impl Gui {
         }
     }
 }
-fn draw_minimap_button(b: &mut Builder<'_>, button: &Button, mouse: [f32; 2]) {
-    let [x, y, w, h] = button.rect;
-    let (background, color) = if !button.enabled {
-        ([0.08, 0.13, 0.15], [0.56, 0.63, 0.65])
-    } else if inside(mouse, button.rect) {
-        ([0.16, 0.34, 0.36], [0.92, 1., 1.])
-    } else {
-        ([0.09, 0.19, 0.22], [0.81, 0.91, 0.92])
-    };
-    b.solid(button.rect, background);
-    let text_y = (y + (h - 8.) / 2.).floor();
-    if let Some((label, value)) = button.label.split_once(": ") {
-        let value_width = b.width(value);
-        let label = fit(label, b, w - value_width - 22.);
-        b.text(&label, x + 7., text_y, color);
-        b.text(value, x + w - value_width - 7., text_y, color);
-    } else if matches!(button.label.as_str(), "<" | ">") {
-        b.center(&button.label, x + w / 2., text_y, color);
-    } else {
-        let label = fit(&button.label, b, w - 14.);
-        b.center(&label, x + w / 2., text_y, color);
-    }
-}
-
 fn draw_button(
     b: &mut Builder<'_>,
     button: &Button,
@@ -1451,55 +1378,6 @@ struct Button {
     action: Action,
 }
 
-const MINIMAP_DESTINATIONS: [(&str, Action); 4] = [
-    ("Minimap Options", Action::MinimapDisplay),
-    ("Surface Map Options", Action::MinimapSurface),
-    ("Entity Radar Options", Action::MinimapRadar),
-    ("Minimap Controls", Action::MinimapControls),
-];
-
-fn minimap_row_height(screen: Screen) -> f32 {
-    if screen == Screen::MinimapDisplay {
-        12.
-    } else {
-        14.
-    }
-}
-
-fn minimap_setting_row(screen: Screen, setting: crate::settings::Setting) -> f32 {
-    if setting.is_player_marker() {
-        16.
-    } else {
-        minimap_row_height(screen)
-    }
-}
-
-fn minimap_panel(
-    w: f32,
-    h: f32,
-    settings: &[crate::settings::Setting],
-    screen: Screen,
-) -> [f32; 4] {
-    let width = (w - 16.).min(226.);
-    let row = minimap_row_height(screen);
-    let height = settings
-        .iter()
-        .map(|&setting| minimap_setting_row(screen, setting))
-        .sum::<f32>()
-        + 48.
-        + match screen {
-            Screen::MinimapSettings => row * MINIMAP_DESTINATIONS.len() as f32 + 16.,
-            // The controls page lists the minimap keys instead of settings.
-            Screen::MinimapControls => row * crate::settings::MINIMAP_BINDINGS.len() as f32,
-            _ => 0.,
-        };
-    [
-        ((w - width) / 2.).floor(),
-        ((h - height) / 2.).floor(),
-        width,
-        height,
-    ]
-}
 // GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla. List Players
 // follows Open Chat, as in release 1.6.4.
 const CONTROL_ORDER: [usize; 16] = [
@@ -1528,15 +1406,15 @@ const MORE_CONTROLS: [usize; 15] = [
     crate::settings::ORBIT_BINDING,
     crate::settings::DEBUG_BINDING,
     crate::settings::FULLSCREEN_BINDING,
+    23,
+    24,
+    25,
+    26,
     27,
     28,
     29,
     30,
     31,
-    32,
-    33,
-    34,
-    35,
 ];
 /// The mods' keys shown at a time: as many rows as the Controls screen has.
 pub(crate) const MOD_KEYS_SHOWN: usize = 14;

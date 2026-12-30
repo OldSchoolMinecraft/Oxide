@@ -759,6 +759,13 @@ impl Appearances {
             used[slot] = true;
         }
     }
+    /// The layer of each player's skin that has come, by the name in lower case.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn layers(&self) -> impl Iterator<Item = (&String, u32)> {
+        self.entries
+            .iter()
+            .filter_map(|(name, entry)| Some((name, entry.look?.layer)))
+    }
     pub fn look(&self, name: &str) -> Option<Look> {
         // Beta names fit on the stack. This also serves nameplates and the map.
         let mut key = [0; 16];

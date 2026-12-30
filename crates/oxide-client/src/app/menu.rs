@@ -67,7 +67,7 @@ impl App {
     }
     pub(super) fn play_world(&mut self, world: singleplayer::World) -> Result<()> {
         let jar = singleplayer::server_jar(self.options.singleplayer_server.as_deref())?;
-        self.load_waypoints(format!(
+        self.read_old_minimap(&format!(
             "world:{}",
             singleplayer::level_dir(&world).display()
         ));
@@ -147,7 +147,11 @@ impl App {
         Ok(())
     }
     pub(super) fn leave_game(&mut self, return_to: gui::Screen) {
-        self.minimap = minimap::Minimap::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.mod_draw.old_minimap = None;
+            self.mod_draw.friend = None;
+        }
         self.auto_login.disconnect();
         self.gui.sign = None;
         self.statistics.add(1004, 1);
@@ -307,6 +311,8 @@ impl App {
         let mut appearances =
             player_appearance::Appearances::new(&atlas.skins[assets::Skin::Player as usize])?;
         appearances.set_osm_disabled(self.gui.options.disable_osm_cosmetics);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mod_atlas_changed();
         let renderer = self
             .renderer
             .as_mut()
@@ -317,8 +323,6 @@ impl App {
         mesh::set_item_grass_tint(&atlas.colors);
         self.appearances = appearances;
         self.atlas = atlas;
-        self.minimap_palette = minimap::Palette::from_atlas(&self.atlas.pixels);
-        self.minimap.invalidate();
         let colors = Arc::new(self.atlas.colors.clone());
         if let Some(session) = &mut self.remote {
             session.terrain.lighting.colors = colors.clone();
@@ -464,19 +468,6 @@ impl App {
             | Action::ItemsTabToggle(_)
             | Action::ItemsViewerSize
             | Action::ItemsDone => self.item_settings_action(action),
-            Action::MinimapDisplay => self.gui.screen = Screen::MinimapDisplay,
-            Action::MinimapSurface => self.gui.screen = Screen::MinimapSurface,
-            Action::MinimapRadar => self.gui.screen = Screen::MinimapRadar,
-            Action::MinimapControls => {
-                self.gui.pending_binding = None;
-                self.gui.screen = Screen::MinimapControls;
-            }
-            Action::MinimapSettings => {
-                self.gui.minimap_access = self.multiplayer_minimap_access();
-                self.gui.minimap_parent = self.gui.screen;
-                self.gui.screen = Screen::MinimapSettings;
-                self.capture(false);
-            }
             Action::UsernameDone => {
                 let Some(name) = self.gui.finish_username() else {
                     return Ok(());
@@ -626,84 +617,6 @@ impl App {
                 self.gui.screen = self.gui.login_return;
                 self.capture(self.gui.screen == Screen::Game);
             }
-            Action::Waypoints => {
-                self.gui.waypoint_page = 0;
-                self.refresh_waypoint_rows();
-                self.gui.screen = Screen::Waypoints;
-            }
-            Action::WaypointPage(forward) => {
-                if forward {
-                    self.gui.waypoint_page += 1;
-                } else {
-                    self.gui.waypoint_page = self.gui.waypoint_page.saturating_sub(1);
-                }
-                self.refresh_waypoint_rows();
-            }
-            Action::AddWaypoint => {
-                let Some(session) = &self.remote else {
-                    return Ok(());
-                };
-                self.gui.waypoint_location = Some((
-                    self.player.feet.floor().as_ivec3().to_array(),
-                    session.dimension,
-                ));
-                self.gui.waypoint_parent = self.gui.screen;
-                self.gui.screen = Screen::AddWaypoint;
-                self.gui.input.clear();
-                self.gui.focus(false);
-                self.capture(false);
-            }
-            Action::SaveWaypoint => {
-                let name = self.gui.input.trim().to_owned();
-                if name.is_empty() {
-                    return Ok(());
-                }
-                let Some((position, dimension)) = self.gui.waypoint_location else {
-                    return Ok(());
-                };
-                let point = minimap::Waypoint {
-                    name,
-                    position,
-                    dimension,
-                };
-                self.minimap.add_waypoint(point, &waypoint_path())?;
-                self.refresh_waypoint_rows();
-                self.gui.waypoint_location = None;
-                self.gui.screen = self.gui.waypoint_parent;
-                if self.gui.screen == Screen::Game {
-                    self.capture(true);
-                }
-            }
-            Action::CancelWaypoint => {
-                self.gui.waypoint_location = None;
-                self.gui.screen = self.gui.waypoint_parent;
-                if self.gui.screen == Screen::Game {
-                    self.capture(true);
-                }
-            }
-            Action::DeleteWaypoint(index) => {
-                self.minimap.remove_waypoint(index, &waypoint_path())?;
-                self.refresh_waypoint_rows();
-            }
-            Action::SettingsDone
-                if matches!(
-                    self.gui.screen,
-                    Screen::Waypoints
-                        | Screen::MinimapDisplay
-                        | Screen::MinimapSurface
-                        | Screen::MinimapRadar
-                        | Screen::MinimapControls
-                ) =>
-            {
-                self.gui.pending_binding = None;
-                self.gui.screen = Screen::MinimapSettings;
-            }
-            Action::SettingsDone if self.gui.screen == Screen::MinimapSettings => {
-                self.gui.screen = self.gui.minimap_parent;
-                if self.gui.screen == Screen::Game {
-                    self.capture(true);
-                }
-            }
             Action::SettingsDone => {
                 self.gui.pending_binding = None;
                 self.gui.settings_back();
@@ -715,7 +628,7 @@ impl App {
                     lighting != (self.gui.options.fancy, self.gui.options.smooth_lighting),
                 );
             }
-            Action::Change(setting) | Action::PreviousPlayerMarker(setting) => {
+            Action::Change(setting) => {
                 if setting == settings::Setting::Difficulty
                     && self.remote.as_ref().is_some_and(|s| !s.is_local())
                     && self.local_server.is_none()
@@ -723,14 +636,7 @@ impl App {
                     return Ok(());
                 }
                 let fancy = self.gui.options.fancy;
-                if matches!(action, Action::PreviousPlayerMarker(_)) {
-                    self.gui.options.cycle_player_marker(setting, false);
-                } else {
-                    self.gui.options.change(setting);
-                }
-                if setting == settings::Setting::MapZoom {
-                    self.minimap.show_zoom(Instant::now());
-                }
+                self.gui.options.change(setting);
                 self.appearances
                     .set_osm_disabled(self.gui.options.disable_osm_cosmetics);
                 self.apply_options(
@@ -949,7 +855,7 @@ impl App {
                 }
                 let address = servers::address(&address)?;
                 self.options.server = Some(address.clone());
-                self.load_waypoints(format!("server:{address}"));
+                self.read_old_minimap(&format!("server:{address}"));
                 let (tx, rx) = std::sync::mpsc::channel();
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let stage = Arc::new(std::sync::atomic::AtomicU8::new(0));
@@ -1200,13 +1106,6 @@ impl App {
             self.menu_action(Action::Resume, event_loop);
             return;
         }
-        // The minimap menu key closes the minimap menu too.
-        if self.gui.screen == Screen::MinimapSettings
-            && self.gui.options.command_key(key) == Some(KeyCode::KeyM)
-        {
-            self.menu_action(Action::SettingsDone, event_loop);
-            return;
-        }
         if !matches!(key, KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter)
             && !self.gui.screen.accepts_text()
         {
@@ -1244,17 +1143,10 @@ impl App {
                 #[cfg(debug_assertions)]
                 Screen::Shaders => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::MultiplayerSettings => self.menu_action(Action::SettingsDone, event_loop),
-                Screen::MinimapSettings
-                | Screen::MinimapDisplay
-                | Screen::MinimapSurface
-                | Screen::MinimapRadar
-                | Screen::MinimapControls
-                | Screen::RaytracedAudio
+                Screen::RaytracedAudio
                 | Screen::Detail
                 | Screen::VoiceChat
-                | Screen::VoicePlayers
-                | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),
-                Screen::AddWaypoint => self.menu_action(Action::CancelWaypoint, event_loop),
+                | Screen::VoicePlayers => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::LogoText => self.menu_action(Action::CancelLogoText, event_loop),
                 Screen::Pets => self.menu_action(Action::PetsDone, event_loop),
                 Screen::Dogs => self.menu_action(Action::DogsDone, event_loop),
@@ -1348,8 +1240,6 @@ impl App {
                     } else {
                         self.capture(true);
                     }
-                } else if self.gui.screen == Screen::AddWaypoint {
-                    self.menu_action(Action::SaveWaypoint, event_loop);
                 } else if self.gui.screen == Screen::Username {
                     self.menu_action(Action::UsernameDone, event_loop);
                 } else if self.gui.screen == Screen::OpenGlWarning {

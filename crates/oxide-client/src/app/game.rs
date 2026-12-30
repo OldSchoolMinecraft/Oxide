@@ -8,7 +8,6 @@ const UPLOAD_SHARE: Duration = Duration::from_micros(120);
 
 impl App {
     pub(super) fn poll_remote(&mut self) -> Result<()> {
-        let native_minimap = self.native_minimap();
         let mod_sky_darkness = self.mod_sky_darkness();
         let Some(session) = &mut self.remote else {
             return Ok(());
@@ -16,28 +15,6 @@ impl App {
         let was_disconnected = session.disconnected.is_some();
         let old_health = session.health;
         session.poll()?;
-        if old_health > 0
-            && session.health <= 0
-            && self.gui.options.map_death_point
-            && native_minimap
-        {
-            let position = self.player.feet.floor().as_ivec3().to_array();
-            let dimension = session.dimension;
-            if !self.minimap.waypoints.iter().any(|point| {
-                point.name == "Death Point"
-                    && point.position == position
-                    && point.dimension == dimension
-            }) && let Err(error) = self.minimap.add_waypoint(
-                minimap::Waypoint {
-                    name: "Death Point".into(),
-                    position,
-                    dimension,
-                },
-                &waypoint_path(),
-            ) {
-                eprintln!("Saving death waypoint: {error:#}");
-            }
-        }
         if session.disconnected.is_some() {
             self.auto_login.disconnect();
         }
@@ -205,7 +182,8 @@ impl App {
             }
         }
         let closed = std::mem::take(&mut session.closed_window);
-        self.minimap.note_changed(&session.dirty);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mods.chunks_changed(session.dirty.keys());
         #[cfg(not(target_arch = "wasm32"))]
         self.far_land.note_changed(&session.dirty);
         let changed = !session.dirty.is_empty();
@@ -767,7 +745,8 @@ impl App {
             }
             if let Some(stream) = &mut self.chunk_stream {
                 // Leave unloads to poll_remote, which also removes their GPU buffers.
-                self.minimap.note_changed(&session.dirty);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.mods.chunks_changed(session.dirty.keys());
                 #[cfg(not(target_arch = "wasm32"))]
                 self.far_land.note_changed(&session.dirty);
                 session.dirty.retain(|&key, sections| {

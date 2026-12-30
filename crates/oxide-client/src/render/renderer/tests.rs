@@ -7,6 +7,7 @@ mod entities;
 mod forest;
 mod glow;
 mod lod;
+mod minimap;
 mod mod_creatures;
 mod mod_placed;
 mod mod_world;

@@ -533,7 +533,7 @@ impl Renderer {
         draw.fonts.clear();
         draw.groups.retain(|material, _| match material.source {
             Source::Font(_) => false,
-            Source::Texture(id) => id < mod_ui::GAME_SHEET,
+            Source::Texture(id) => id < mod_ui::PLAYER_SHEET,
             Source::White => true,
         });
     }
@@ -570,6 +570,23 @@ impl Renderer {
             Source::White => &draw.white,
             Source::Texture(mod_ui::TERRAIN_SHEET) => {
                 &self.atlas_texture.create_view(&Default::default())
+            }
+            Source::Texture(id @ mod_ui::PLAYER_SHEET..mod_ui::GAME_SHEET) => {
+                let (texture, layer) = if id == mod_ui::DEFAULT_SKIN {
+                    (&self.skin_texture, crate::assets::Skin::Player as u32)
+                } else {
+                    (&self.player_textures, id - mod_ui::PLAYER_SHEET)
+                };
+                if layer >= texture.depth_or_array_layers() {
+                    return None;
+                }
+                &texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("Mod draw skin"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
             }
             Source::Font(_) | Source::Texture(_) if sheet.is_some() => draw.fonts.get(&sheet?)?,
             Source::Font(_) => return None,

@@ -2,7 +2,10 @@
 //! read, the events it is told of, and the changes it asks for. Nothing here holds a
 //! reference into the game, so a script can keep none.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use winit::keyboard::KeyCode;
 
@@ -81,6 +84,8 @@ pub struct EntityView {
     pub position: [f64; 3],
     /// Degrees.
     pub yaw: f32,
+    /// The game draws nothing of it.
+    pub invisible: bool,
     /// A living thing's pose as the frame sees it; `None` for the rest.
     pub pose: Option<PoseView>,
 }
@@ -287,6 +292,8 @@ pub struct HostView {
     pub singleplayer: bool,
     /// The address joined, empty in singleplayer.
     pub server: String,
+    /// What the host of the friend's world joined is known by, if it is one.
+    pub friend: Option<String>,
     /// The singleplayer world's folder name, empty on a server.
     pub world: String,
     pub player: PlayerView,
@@ -318,6 +325,11 @@ pub struct HostView {
     pub climate: Option<Arc<crate::biome::Climate>>,
     /// How far the hour and the weather darken the sky's light, from 0 to 11.
     pub darkness: u8,
+    /// The layer the renderer holds each player's skin in, by the player's name in lower
+    /// case. Filled only while a mod draws heads.
+    pub heads: Arc<HashMap<String, u32>>,
+    /// What the minimap that was built into the game left behind for the world being played.
+    pub old_minimap: Option<Arc<super::old_minimap::OldMinimap>>,
     /// The emote the player is playing, by its id, and those the client knows: each its id
     /// and its name.
     pub emote: Option<String>,
@@ -338,6 +350,7 @@ impl Default for HostView {
             in_world: false,
             singleplayer: false,
             server: String::new(),
+            friend: None,
             world: String::new(),
             player: PlayerView::default(),
             camera: None,
@@ -352,6 +365,8 @@ impl Default for HostView {
             glyph_widths: [6; 256],
             inventory: InventoryView::default(),
             entities_known: false,
+            heads: Arc::default(),
+            old_minimap: None,
             climate: None,
             darkness: 0,
             emote: None,
@@ -658,7 +673,8 @@ pub const FREE_TILES: [u16; 70 + 256] = {
     tiles
 };
 
-/// A picture of the terrain from above, one texel a block, as Rei's Minimap draws it.
+/// A picture of the terrain from above, one texel a block, as Rei's Minimap draws it or in
+/// the texture pack's colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MapRequest {
     /// The host texture the picture goes to, `side` texels square.
@@ -670,6 +686,12 @@ pub struct MapRequest {
     pub radius: u32,
     /// Open space around `y`, in green, instead of the surface.
     pub cave: bool,
+    /// Each block in the colour of its tile in the texture pack in use (`mod_map/pack.rs`),
+    /// not in Rei's.
+    pub pack: bool,
+    /// What shows where there is nothing to draw and through what is seen through, as
+    /// `0xRRGGBB`; those parts are left clear if `None`.
+    pub background: Option<u32>,
     /// 0 the sky as it is, 1 day, 2 night, 3 no lighting.
     pub lighting: u8,
     /// Slopes are lit from one side and shaded on the other.
@@ -717,6 +739,28 @@ pub struct MapSlot {
     pub busy: bool,
     /// The centre of the picture the texture holds, and how many it has held.
     pub drawn: Option<([i32; 2], u32)>,
+    /// The land the last picture was asked of.
+    pub asked: Option<MapArea>,
+    /// Something in it has changed since, or the picture could not be drawn.
+    pub stale: bool,
+}
+
+/// The land of a map's picture, and how dark the sky over it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapArea {
+    pub center: [i32; 2],
+    /// How many blocks out from the centre it goes.
+    pub reach: i32,
+    pub darkness: u8,
+}
+
+impl MapArea {
+    /// Whether a chunk is in it.
+    pub fn holds(&self, (x, z): (i32, i32)) -> bool {
+        [(x, self.center[0]), (z, self.center[1])]
+            .iter()
+            .all(|&(chunk, at)| ((at - self.reach) >> 4..=(at + self.reach) >> 4).contains(&chunk))
+    }
 }
 
 /// A new id for a host texture.
@@ -871,6 +915,8 @@ pub struct ModState {
     pub maps: Vec<MapSlot>,
     /// The mod read the entities lately: the game goes on filling them in.
     pub reads_entities: bool,
+    /// The mod drew a player's head lately: the game goes on saying where the skins are.
+    pub reads_heads: bool,
     /// The mod read the blocks or the weather lately: the game goes on filling them in.
     pub reads_world: bool,
     /// The atlas tiles the mod filled, and whether the host has still to take them up.

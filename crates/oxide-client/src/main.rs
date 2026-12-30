@@ -621,12 +621,6 @@ fn main() -> Result<()> {
     {
         auto_login.begin(address, &options.username)?;
     }
-    let mut minimap = minimap::Minimap::default();
-    if let Some(address) = &options.server
-        && let Err(error) = minimap.set_scope(format!("server:{address}"), &waypoint_path())
-    {
-        eprintln!("Loading waypoints: {error:#}");
-    }
     let event_loop = EventLoop::<()>::with_user_event().build()?;
     // mod_HowManyItems: Config.init.
     let item_config = item_browser::Config::load(&item_browser::Config::path());
@@ -639,11 +633,10 @@ fn main() -> Result<()> {
     {
         mod_host::ModHost::inactive()
     } else {
-        mod_host::ModHost::with_keys(
+        mod_host::ModHost::new(
             settings::root().join("mods"),
             options.mod_dev.clone(),
             app::mods::taken_keys(&saved),
-            app::mods::freed_keys(&saved),
         )
     };
     let mut app = App {
@@ -672,8 +665,6 @@ fn main() -> Result<()> {
         frame_meter: frame_metrics::FrameMeter::default(),
         frame_log,
         update_cpu_ms: 0.,
-        minimap,
-        minimap_palette: minimap::Palette::from_atlas(&atlas.pixels),
         gui: {
             let mut gui = gui::Gui::new(main_menu);
             gui.startup_graphics_backend = saved.graphics_backend;
@@ -782,6 +773,9 @@ fn main() -> Result<()> {
         benchmark,
         benchmark_valid: None,
     };
+    if let Some(address) = app.options.server.clone() {
+        app.read_old_minimap(&format!("server:{address}"));
+    }
     event_loop.set_control_flow(ControlFlow::Wait);
     // The browser's own event loop drives the page; this returns at once.
     #[cfg(target_arch = "wasm32")]
@@ -855,8 +849,6 @@ struct App {
     party: app::friends::Party,
     far_land: app::far_land::FarLand,
     wake: EventLoopProxy<()>,
-    minimap: minimap::Minimap,
-    minimap_palette: minimap::Palette,
     local_server: Option<singleplayer::LocalServer>,
     saving: Option<std::sync::mpsc::Receiver<Result<()>>>,
     save_return: gui::Screen,
@@ -1003,10 +995,6 @@ fn spawn_job(job: impl FnOnce() + Send + 'static) {
 #[cfg(target_arch = "wasm32")]
 fn spawn_job(job: impl FnOnce() + 'static) {
     web::defer(job);
-}
-
-fn waypoint_path() -> PathBuf {
-    settings::root().join("waypoints.json")
 }
 
 fn frame_deadline(

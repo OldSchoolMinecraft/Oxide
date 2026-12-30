@@ -17,7 +17,6 @@ struct Camera {
 @group(0) @binding(5) var player_textures: texture_2d_array<f32>;
 @group(0) @binding(6) var paintings: texture_2d<f32>;
 @group(0) @binding(7) var particles: texture_2d<f32>;
-@group(0) @binding(8) var minimap_texture: texture_2d<f32>;
 @group(0) @binding(9) var light_table: texture_2d<f32>;
 @group(1) @binding(0) var<uniform> sign_origin: vec4<f32>;
 
@@ -327,60 +326,7 @@ fn ui_linear(uv: vec2<f32>, layer: i32) -> vec4<f32> {
     return mix(top,bottom,f.y);
 }
 
-fn minimap_texel(source: vec2<f32>, side: i32, filtering: bool, texel_pixels: f32) -> vec4<f32> {
-    let pixel = vec2<i32>(floor(source));
-    if any(pixel < vec2(0)) || any(pixel >= vec2(side)) {
-        return vec4(0.0);
-    }
-    if !filtering {
-        return textureLoad(minimap_texture, pixel, 0);
-    }
-    // At high zoom, limit the blend across each block boundary to one screen pixel.
-    let p = source - 0.5;
-    let lo = vec2<i32>(floor(p));
-    let a = clamp(lo, vec2(0), vec2(side - 1));
-    let b = clamp(lo + 1, vec2(0), vec2(side - 1));
-    let weight = clamp((fract(p) - 0.5) * max(1.0, texel_pixels) + 0.5, vec2(0.0), vec2(1.0));
-    let top = mix(textureLoad(minimap_texture, a, 0),
-        textureLoad(minimap_texture, vec2(b.x, a.y), 0), weight.x);
-    let bottom = mix(textureLoad(minimap_texture, vec2(a.x, b.y), 0),
-        textureLoad(minimap_texture, b, 0), weight.x);
-    return mix(top, bottom, weight.y);
-}
-
-fn minimap_color(in: VertexOut) -> vec4<f32> {
-    let local = in.tint.xy;
-    let axis = abs(local);
-    let radius = in.tint.z;
-    let round = (in.tile & 1u) != 0u;
-    let straight = max(axis.x, axis.y) - radius;
-    let chamfer = (axis.x + axis.y - 2.0 * radius + 2.0) * 0.7071068;
-    let radial = length(local);
-    let distance = select(max(straight, chamfer), radial - radius, round);
-    let edge = 1.0 - smoothstep(1.5 - in.shade, 1.5 + in.shade, distance);
-    let inner = 1.0 - smoothstep(-in.shade, in.shade, distance);
-    let terrain = minimap_texel(in.uv, i32(in.tile >> 3u), (in.tile & 2u) != 0u, in.distance);
-    let opacity = select(1.0, 0.7, (in.tile & 4u) != 0u);
-    let background = vec3(0.035, 0.08, 0.10);
-    // Light falls from the upper left onto a beveled graphite rim.
-    let square_normal = select(vec2(0.0, sign(local.y)), vec2(sign(local.x), 0.0), axis.x > axis.y);
-    let diagonal_normal = sign(local) * 0.7071068;
-    let corner_normal = select(square_normal, diagonal_normal, chamfer > straight);
-    let normal = select(corner_normal, local / max(radial, 0.01), round);
-    let light = clamp(0.54 - dot(normal, vec2(0.22, 0.43)), 0.0, 1.0);
-    let bevel = smoothstep(0.0, 0.5, distance) * (1.0 - smoothstep(0.9, 1.45, distance));
-    let metal = mix(vec3(0.30, 0.38, 0.40), vec3(0.74, 0.82, 0.83), light);
-    let frame = mix(vec3(0.11, 0.15, 0.18), metal, bevel);
-    let fill = terrain.rgb + background * (1.0 - terrain.a);
-    let alpha = mix(edge, opacity, inner);
-    let color = mix(frame * edge, fill * opacity, inner) / max(alpha, 0.001);
-    return vec4(color, alpha);
-}
-
 fn surface_color(in: VertexOut) -> vec4<f32> {
-    if in.mode == 53.0 {
-        return minimap_color(in);
-    }
     if in.mode == 55.0 {
         // Release 1.6.4's Unicode glyph pages, on the layers after the GUI's own: the
         // vertex names the layer.

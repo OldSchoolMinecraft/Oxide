@@ -120,11 +120,11 @@ fn images_and_text_are_batched_by_what_they_are_drawn_with() {
     let mut list = DrawList::default();
     let sharp = Image {
         texture: 3,
-        linear: false,
+        filter: Filter::Nearest,
     };
     let soft = Image {
         texture: 3,
-        linear: true,
+        filter: Filter::Linear,
     };
     list.image(
         sharp,
@@ -188,7 +188,7 @@ fn a_full_list_leaves_the_rest_out() {
     for texture in 0..MAX_BATCHES as u32 + 5 {
         let image = Image {
             texture,
-            linear: false,
+            filter: Filter::Nearest,
         };
         list.image(image, [0., 0., 1., 1.], [0., 0., 1., 1.], 0, 1.);
     }
@@ -206,7 +206,7 @@ fn lists_are_joined_in_order() {
     second.image(
         Image {
             texture: 9,
-            linear: true,
+            filter: Filter::Linear,
         },
         [0., 0., 1., 1.],
         [0., 0., 1., 1.],
@@ -224,4 +224,28 @@ fn lists_are_joined_in_order() {
     assert_eq!(all.batches[1].material.source, Source::Texture(9));
     all.clear();
     assert!(all.is_empty());
+}
+
+#[test]
+fn a_head_is_a_face_with_its_hat_and_sharp_images_say_so() {
+    let mut list = DrawList::default();
+    list.set_mask(9, [0., 0., 20., 20.], true);
+    list.head(PLAYER_SHEET + 4, [10., 10., 8.], 0.5);
+    list.clear_mask();
+    let image = Image {
+        texture: 3,
+        filter: Filter::Sharp,
+    };
+    list.image(image, [0., 0., 1., 1.], [0., 0., 1., 1.], 0xFFFFFF, 1.);
+    list.rect([0., 0., 1., 1.], 0, 1.);
+    let head = &list.vertices[..8];
+    assert_eq!((head[3].position, head[1].position), ([6., 6.], [14., 14.]));
+    assert_eq!((head[3].uv, head[1].uv), ([0.125, 0.125], [0.25, 0.25]));
+    assert_eq!((head[7].uv, head[5].uv), ([0.625, 0.125], [0.75, 0.25]));
+    assert!(head.iter().all(|v| v.color == [255, 255, 255, 128]));
+    let flags: Vec<u32> = list.vertices.chunks(4).map(|quad| quad[0].flags).collect();
+    assert_eq!(flags, [MASK_SOLID, MASK_SOLID, SHARP, 0]);
+    let batch = &list.batches[0].material;
+    assert_eq!(batch.source, Source::Texture(PLAYER_SHEET + 4));
+    assert!(!batch.linear && list.batches[1].material.linear);
 }

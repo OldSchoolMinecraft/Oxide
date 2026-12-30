@@ -95,34 +95,20 @@ impl App {
         }
     }
 
-    fn multiplayer_minimap_access(&self) -> Option<minimap::Access> {
-        let session = self.remote.as_ref()?;
-        (!session.is_local() && self.local_server.is_none()).then(|| {
-            session.effective_minimap_access(self.gui.options.map_radar_unannounced, Instant::now())
-        })
-    }
-
-    fn load_waypoints(&mut self, scope: String) {
-        self.minimap = minimap::Minimap::default();
-        if let Err(error) = self.minimap.set_scope(scope, &waypoint_path()) {
-            eprintln!("Loading waypoints: {error:#}");
+    /// What the minimap that was built into the game left for the world now entered, for a
+    /// mod that takes its place.
+    pub(crate) fn read_old_minimap(&mut self, scope: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.mod_draw.old_minimap = old_minimap::OldMinimap::read(
+                &settings::path(),
+                &settings::root().join("waypoints.json"),
+                scope,
+            )
+            .map(Arc::new);
         }
-    }
-
-    fn refresh_waypoint_rows(&mut self) {
-        self.gui.waypoint_rows = self
-            .minimap
-            .waypoints
-            .iter()
-            .map(|point| {
-                let [x, y, z] = point.position;
-                format!("{} ({x}, {y}, {z})", point.name)
-            })
-            .collect();
-        self.gui.waypoint_page = self
-            .gui
-            .waypoint_page
-            .min(self.gui.waypoint_rows.len().saturating_sub(1) / 5);
+        #[cfg(target_arch = "wasm32")]
+        let _ = scope;
     }
 
     fn wait_for_save(&mut self) {

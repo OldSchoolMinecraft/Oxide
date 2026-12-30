@@ -1,5 +1,6 @@
 use super::*;
 use crate::modding::mod_events::PlayerView;
+use crate::modding::mod_ui::Filter;
 
 const QUAD: Quad = [
     ([0., 0., 0.], [0., 0.]),
@@ -12,7 +13,7 @@ fn part(image: Option<u32>) -> Part {
     Part {
         image: image.map(|texture| Image {
             texture,
-            linear: false,
+            filter: Filter::Nearest,
         }),
         quads: vec![QUAD],
         goals: Vec::new(),
@@ -168,7 +169,7 @@ fn quads_are_free_once_taken_away_though_last_drawn() {
 fn a_box_is_drawn_whichever_way_its_corners_are_given() {
     let image = Image {
         texture: 1,
-        linear: false,
+        filter: Filter::Nearest,
     };
     let drawn = |corners: [f64; 6]| {
         let mut things = Things::default();

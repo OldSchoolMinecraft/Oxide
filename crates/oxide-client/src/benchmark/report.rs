@@ -139,7 +139,6 @@ fn settings_json(s: &Settings) -> Value {
         "fov": s.fov,
         "gui_scale": s.gui_scale,
         "view_bobbing": s.view_bobbing,
-        "minimap": s.minimap,
         "anaglyph": s.anaglyph,
         "texture_pack": s.texture_pack,
     })

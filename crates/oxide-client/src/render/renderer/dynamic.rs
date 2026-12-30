@@ -61,7 +61,7 @@ impl Renderer {
                 prism_entities::prepare(
                     vertices,
                     indices,
-                    self.prism_skins.width(),
+                    self.skin_texture.width(),
                     caster_range,
                     overlays,
                     crate::mesh::item_grass_tint(),

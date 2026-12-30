@@ -23,8 +23,10 @@ client.screen|return oxide.client.screen() == nil
 client.in_world|return oxide.client.in_world()
 client.singleplayer|return oxide.client.singleplayer() == false
 client.server|return oxide.client.server() == "play.example"
+client.friend|return oxide.client.friend() == "0a1b"
 client.world|return oxide.client.world() == nil
 client.gui_scale|return oxide.client.gui_scale() == 2
+client.old_minimap|local old = oxide.client.old_minimap() return old.options.map_zoom == "3" and old.keys.menu == "N" and old.waypoints[1].name == "Home" and old.waypoints[1].z == 22
 client.debug_shown|return oxide.client.debug_shown() == false
 input.bind|oxide.input.bind({ id = "k", default = "K" }, function() end) return true
 input.is_down|return oxide.input.is_down("forward") == true and not oxide.input.is_down("jump")

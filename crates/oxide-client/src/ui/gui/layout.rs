@@ -37,10 +37,6 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         );
         return b;
     }
-    if let Some((_, settings)) = screen.minimap_settings() {
-        minimap_buttons(gui, &mut add, w, h, settings);
-        return b;
-    }
     match screen {
         Screen::Sign => add(
             [x, h / 4. + 120., 200., 20.],
@@ -112,7 +108,6 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         | Screen::Detail => settings_buttons(gui, &mut add, w, h),
         Screen::SoundSettings => sound_buttons(gui, &mut add, w, h),
         Screen::RaytracedAudio => raytraced_buttons(gui, &mut add, w, h),
-        Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
         Screen::VoiceChat => voice_menu::voice_buttons(gui, &mut add, w, h),
         Screen::VoicePlayers => voice_menu::voice_players_buttons(gui, &mut add, w, h),
         Screen::P2pWarning
@@ -121,7 +116,6 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         | Screen::JoinFriend
         | Screen::JoinProgress
         | Screen::ModConsent => friends::friends_buttons(gui, &mut add, w, h),
-        Screen::AddWaypoint => add_waypoint_buttons(gui, &mut add, w, h),
         Screen::LogoText => {
             add([x, h - 52., 98., 20.], "Save", true, Action::SaveLogoText);
             add(
@@ -626,11 +620,12 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
             Screen::Performance if i >= 1 => i + 1,
-            // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
-            // beside Credits, the pets beside Discord, Classic Walk beside the item
-            // tooltips, the Creative menu beside the dropped items, and Chat Omega and
-            // Invert Front View on the eighth row, under the audio screens.
-            Screen::OxideSettings if i >= 7 => i + 7,
+            // Oxide Settings: Logo beside its editor, the pets beside HowManyItems, F3
+            // Watermark beside Credits, Invert Front View beside Discord, Classic Walk
+            // beside the item tooltips, the Creative menu beside the dropped items, and
+            // Chat Omega on the eighth row, under the audio screens.
+            Screen::OxideSettings if i == 8 => 6,
+            Screen::OxideSettings if i == 7 => 14,
             Screen::OxideSettings if i >= 2 => i + 5,
             Screen::OxideSettings if i == 1 => 4,
             _ => i,
@@ -752,12 +747,6 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     }
     if screen == Screen::OxideSettings {
         add(
-            [w / 2. - 155., top + 24., 150., 20.],
-            "Minimap Settings...",
-            true,
-            Action::MinimapSettings,
-        );
-        add(
             [w / 2. + 5., top + 24., 150., 20.],
             "HowManyItems...",
             true,
@@ -770,7 +759,7 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             Action::Credits,
         );
         add(
-            [w / 2. - 155., top + 72., 150., 20.],
+            [w / 2. - 155., top + 24., 150., 20.],
             "Pets...",
             true,
             Action::Pets,
@@ -802,59 +791,6 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         "Done",
         true,
         Action::SettingsDone,
-    );
-}
-
-fn waypoints_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
-    let x = w / 2. - 100.;
-    for (row, _) in gui
-        .waypoint_rows
-        .iter()
-        .skip(gui.waypoint_page * 5)
-        .take(5)
-        .enumerate()
-    {
-        add(
-            [w / 2. + 78., 42. + row as f32 * 23., 64., 20.],
-            "Delete",
-            true,
-            Action::DeleteWaypoint(gui.waypoint_page * 5 + row),
-        );
-    }
-    add(
-        [x, h - 68., 48., 20.],
-        "<",
-        gui.waypoint_page > 0,
-        Action::WaypointPage(false),
-    );
-    add(
-        [x + 52., h - 68., 96., 20.],
-        "Add...",
-        true,
-        Action::AddWaypoint,
-    );
-    add(
-        [x + 152., h - 68., 48., 20.],
-        ">",
-        (gui.waypoint_page + 1) * 5 < gui.waypoint_rows.len(),
-        Action::WaypointPage(true),
-    );
-    add([x, h - 40., 200., 20.], "Done", true, Action::SettingsDone);
-}
-
-fn add_waypoint_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
-    let x = w / 2. - 100.;
-    add(
-        [x, h - 52., 98., 20.],
-        "Add",
-        !gui.input.trim().is_empty(),
-        Action::SaveWaypoint,
-    );
-    add(
-        [x + 102., h - 52., 98., 20.],
-        "Cancel",
-        true,
-        Action::CancelWaypoint,
     );
 }
 
@@ -1346,115 +1282,4 @@ fn shader_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         Action::ShaderPage(true),
     );
     add([x, h - 28., 200., 20.], "Done", true, Action::SettingsDone);
-}
-
-fn minimap_buttons(
-    gui: &Gui,
-    add: &mut Add<'_>,
-    w: f32,
-    h: f32,
-    settings: &[crate::settings::Setting],
-) {
-    let screen = gui.screen;
-    use crate::settings::Setting;
-    let hub = screen == Screen::MinimapSettings;
-    let row = minimap_row_height(screen);
-    let [x, y, width, _] = minimap_panel(w, h, settings, screen);
-    let mut y = y + 22.;
-    if screen == Screen::MinimapControls {
-        for i in crate::settings::MINIMAP_BINDINGS {
-            let key = key_name(gui.options.bindings[i]);
-            let key = if gui.pending_binding == Some(i) {
-                format!("> {key} <")
-            } else {
-                key
-            };
-            let label = format!("{}: {key}", crate::settings::CONTROLS[i].0);
-            add(
-                [x + 10., y, width - 20., row - 1.],
-                &label,
-                true,
-                Action::Rebind(i),
-            );
-            y += row;
-        }
-    }
-    let radar = gui.minimap_access.is_none_or(|access| access.radar());
-    for &setting in settings {
-        let height = minimap_setting_row(screen, setting);
-        let enabled = match setting {
-            Setting::MapCave => gui.minimap_access.is_none_or(|access| access.cave()),
-            Setting::MapRadar => radar,
-            _ => setting.radar_category().is_none_or(|(flag, _)| {
-                gui.minimap_access
-                    .is_none_or(|access| access.radar_category(flag))
-            }),
-        };
-        let label = if setting == Setting::MapCave && !enabled {
-            "Map layer: Surface only".into()
-        } else {
-            gui.options.label(setting)
-        };
-        let left = x + 10.;
-        let arrow_width = 18.;
-        let control_width = width - 20.;
-        let label_width = if setting.is_player_marker() {
-            control_width - 2. * (arrow_width + 1.)
-        } else {
-            control_width
-        };
-        add(
-            [left, y, label_width, height - 1.],
-            &label,
-            enabled,
-            Action::Change(setting),
-        );
-        if setting.is_player_marker() {
-            let previous = left + label_width + 1.;
-            add(
-                [previous, y, arrow_width, height - 1.],
-                "<",
-                enabled,
-                Action::PreviousPlayerMarker(setting),
-            );
-            add(
-                [previous + arrow_width + 1., y, arrow_width, height - 1.],
-                ">",
-                enabled,
-                Action::Change(setting),
-            );
-        }
-        y += height;
-    }
-    if hub {
-        for (label, action) in MINIMAP_DESTINATIONS {
-            add(
-                [x + 10., y, width - 20., row - 1.],
-                label,
-                action != Action::MinimapRadar || radar,
-                action,
-            );
-            y += row;
-        }
-        let button_width = (width - 24.) / 2.;
-        add(
-            [x + 10., y + 4., button_width, 15.],
-            "Waypoints",
-            gui.shows_world(),
-            Action::Waypoints,
-        );
-        add(
-            [x + 14. + button_width, y + 4., button_width, 15.],
-            "Done",
-            true,
-            Action::SettingsDone,
-        );
-    } else {
-        add(
-            [x + width - 68., y + 4., 58., 15.],
-            "Back",
-            true,
-            Action::SettingsDone,
-        );
-    }
 }
