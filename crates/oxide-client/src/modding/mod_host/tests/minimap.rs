@@ -101,7 +101,8 @@ fn it_goes_on_from_the_map_that_was_built_in() {
     let mut seen = view(true);
     seen.old_minimap = Some(Arc::new(OldMinimap {
         options: text(&[
-            ("minimap", "true"),
+            // Whoever installs the mod wants its map, even if they had this one off.
+            ("minimap", "false"),
             ("map_zoom", "4"),
             ("map_round", "true"),
             ("map_corner", "9"),
@@ -128,6 +129,7 @@ fn it_goes_on_from_the_map_that_was_built_in() {
         assert_eq!(settings[id].as_f64(), Some(f64::from(value)), "{id}");
     }
     for (id, on) in [
+        ("enabled", true),
         ("round", true),
         ("players", false),
         ("animals", true),
@@ -142,6 +144,7 @@ fn it_goes_on_from_the_map_that_was_built_in() {
     // Once: what the player does after that is not undone by the old files.
     let mut changed = stored.clone();
     changed["settings"]["round"] = false.into();
+    changed["settings"]["enabled"] = false.into();
     changed["world:New World"] = serde_json::json!([]);
     cleanup(&root);
     let root = installed("host-minimap-old", Some(changed));
@@ -149,6 +152,7 @@ fn it_goes_on_from_the_map_that_was_built_in() {
     play(&mut host, &seen, &[]);
     let stored = kept(host, &root);
     assert_eq!(stored["settings"]["round"], false);
+    assert_eq!(stored["settings"]["enabled"], false);
     assert_eq!(stored["world:New World"].as_array().map(Vec::len), Some(0));
     cleanup(&root);
 }

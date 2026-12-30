@@ -670,9 +670,9 @@ pub const API: &[Entry] = &[
     ),
     entry(
         "entities.list",
-        "() -> { Entity }",
+        "(kinds: (string | { string })?) -> { Entity }",
         "entities.read",
-        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). `invisible` is true for one the game draws nothing of. They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it.",
+        "The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). `invisible` is true for one the game draws nothing of. They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it. With `kinds`, one of the kinds or a list of them, only those are given: ask for what you use, as a world may hold thousands of arrows and each one listed costs time.",
     ),
     entry(
         "inventory.slots",

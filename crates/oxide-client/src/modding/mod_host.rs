@@ -37,13 +37,28 @@ const TICK: f64 = 0.05;
 /// stuck, not slow ones: BuildCraft with hundreds of engines takes a few milliseconds a tick,
 /// and a mod that is stopped for being slow is worse for the player than a slow frame. The
 /// game stands still until the limit, so a mod that meets it is stopped the first time.
-/// `BATCH_LIMIT` is the time all the mods' callbacks share in one update or frame; once it
-/// is spent the rest wait for the next, and nobody is stopped for it.
+/// `BATCH_LIMIT` is the time all the mods' callbacks share in one update; once it is spent the
+/// rest wait for the next, and nobody is stopped for it. A frame has no such limit: what is
+/// not drawn in it is not there, so one slow mod would have the others' HUDs flash and their
+/// screens never show.
 /// The tests run many at once on every core, and a test's thread can be kept waiting longer
 /// than a mod may run: there the limits are wide, so that only a runaway script meets them.
 /// What the limits do is tested with limits of the tests' own (`mod_api/tests.rs`).
 const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
 const BATCH_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 8 });
+#[cfg(not(test))]
+const fn batch_limit() -> Duration {
+    BATCH_LIMIT
+}
+#[cfg(test)]
+thread_local! {
+    /// The batch limit of this thread's test, for one that has the mods run out of it.
+    static BATCH: std::cell::Cell<Duration> = const { std::cell::Cell::new(BATCH_LIMIT) };
+}
+#[cfg(test)]
+fn batch_limit() -> Duration {
+    BATCH.get()
+}
 const LOAD_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 2000 } else { 10_000 });
 const SHUTDOWN_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 3000 });
 /// This many failed callbacks in this long stop a mod.
@@ -932,7 +947,7 @@ impl ModHost {
         if let Some(vm) = &self.slots[index].vm {
             vm.screen_closed(
                 reason,
-                &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                &mut Budget::new(CALL_LIMIT, batch_limit()),
                 &mut errors,
             );
         }
@@ -977,7 +992,7 @@ impl ModHost {
                 vm.screen_pointer(
                     pointer,
                     at,
-                    &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                    &mut Budget::new(CALL_LIMIT, batch_limit()),
                     &mut errors,
                 );
             }
@@ -1016,7 +1031,7 @@ impl ModHost {
                     crate::key_names::name(Some(key)),
                     text.as_deref().filter(|text| !text.is_empty()),
                     shift,
-                    &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                    &mut Budget::new(CALL_LIMIT, batch_limit()),
                     &mut errors,
                 )
             });
@@ -1396,7 +1411,7 @@ impl ModHost {
         }
         self.guard((), |host| {
             let hits = &hits[..hits.len().min(MAX_DISPLAY_TICKS)];
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::new(CALL_LIMIT, batch_limit());
             host.each(&mut budget, |vm, budget, errors| {
                 vm.display_ticks(hits, budget, errors);
             });
@@ -1652,7 +1667,7 @@ impl ModHost {
             for event in std::mem::take(&mut host.world_told) {
                 host.tell(event);
             }
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::new(CALL_LIMIT, batch_limit());
             let clock = host.clock;
             host.each(&mut budget, |vm, budget, errors| {
                 if vm.has_timers() {
@@ -1797,7 +1812,7 @@ impl ModHost {
                 state.screen_draw.clear();
                 state.world_draw.begin(camera);
             }
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::single(CALL_LIMIT);
             let event = Event::Frame(seconds);
             host.each(&mut budget, |vm, budget, errors| {
                 if vm.listens("frame") {
@@ -1881,7 +1896,7 @@ impl ModHost {
         })?;
         self.guard(Some(Vec::new()), |host| {
             let mut errors = Vec::new();
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::new(CALL_LIMIT, batch_limit());
             if let Some(vm) = &host.slots[index].vm {
                 vm.command_typed(name, arguments, line, &mut budget, &mut errors);
             }
@@ -1909,7 +1924,7 @@ impl ModHost {
                 }
                 pressed = true;
                 let mut errors = Vec::new();
-                let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+                let mut budget = Budget::new(CALL_LIMIT, batch_limit());
                 if let Some(vm) = &host.slots[index].vm {
                     for id in &ids {
                         vm.binding_pressed(id, &mut budget, &mut errors);

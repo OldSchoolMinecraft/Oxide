@@ -6,7 +6,7 @@
 use std::cell::Cell;
 
 use glam::{DVec3, IVec3};
-use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Variadic};
+use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Value, Variadic};
 
 use super::{
     Context,
@@ -378,14 +378,32 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     let listing = context.clone();
     entities.raw_set(
         "list",
-        lua.create_function(move |lua, ()| {
+        lua.create_function(move |lua, kinds: Value| {
+            // A row is a table to make, and there may be thousands: those not asked for are
+            // passed over before that.
+            let kinds: Option<Vec<String>> = match kinds {
+                Value::Nil => None,
+                Value::String(kind) => Some(vec![kind.to_str()?.to_owned()]),
+                Value::Table(kinds) => Some(kinds.sequence_values().collect::<mlua::Result<_>>()?),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "the kinds of entity to list are a string or a list of them",
+                    ));
+                }
+            };
             listing.state.borrow_mut().reads_entities = true;
             let view = listing.view.borrow();
-            let list = lua.create_table_with_capacity(view.entities.len(), 0)?;
+            let list = lua.create_table()?;
             if !view.in_world {
                 return Ok(list);
             }
             for entity in &view.entities {
+                if kinds
+                    .as_ref()
+                    .is_some_and(|kinds| !kinds.iter().any(|kind| kind == entity.kind))
+                {
+                    continue;
+                }
                 list.raw_push(entity_row(lua, entity)?)?;
             }
             Ok(list)

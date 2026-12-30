@@ -99,7 +99,7 @@ camera.set|oxide.camera.set({ fov = 0.5, perspective = "back" }) oxide.camera.se
 camera.shake|return oxide.camera.shake(1, 0.5)
 render.world|oxide.render.world("marks", function() end) return true
 render.remove|oxide.render.world("gone", function() end) return oxide.render.remove("gone") and not oxide.render.remove("gone")
-entities.list|return oxide.entities.list()[1].name == "Alex"
+entities.list|return #oxide.entities.list() == 1 and #oxide.entities.list("player") == 1 and #oxide.entities.list({ "mob", "player" }) == 1 and #oxide.entities.list({ "mob" }) == 0
 inventory.slots|return oxide.inventory.slots()[36].id == 50
 inventory.selected|return oxide.inventory.selected() == 1
 inventory.held|return oxide.inventory.held().name == "Torch"

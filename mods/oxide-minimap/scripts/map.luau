@@ -222,12 +222,17 @@ end
 
 local function drawRadar(d: Canvas, cx: number, cy: number, radius: number, blocks: number, basis: number, round: boolean, px: number, py: number, pz: number)
 	local headSize = ({ 4, 6, 8 })[now.playerSize]
-	for _, entity in oxide.entities.list() do
+	-- Only the kinds that are shown: a world can hold thousands of arrows.
+	local shown = {}
+	for name, kind in KINDS do
+		if now[kind[1]] and access.allows(name) then
+			table.insert(shown, name)
+		end
+	end
+	for _, entity in oxide.entities.list(shown) do
 		local kind = KINDS[entity.kind]
 		if
 			kind
-			and now[kind[1]]
-			and access.allows(entity.kind)
 			and not entity.invisible
 			and not entity.dying
 			and (entity.kind ~= "mob" or MONSTERS[entity.species or 0])

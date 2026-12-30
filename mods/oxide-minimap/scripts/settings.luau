@@ -75,7 +75,8 @@ local function option(id: string, label: string, start: any, old: string, more: 
 end
 
 local HUB = {
-	option("enabled", "Minimap", true, "minimap"),
+	-- Not taken over: who installs the mod wants its map, whatever they made of the old one.
+	option("enabled", "Minimap", true, ""),
 	option("cave", "Map layer", false, "map_cave", { words = { "Cave", "Surface" }, needs = "cave" }),
 	option("deathPoint", "Death waypoint", false, "map_death_point"),
 	option("unannounced", "Radar without server flags", true, "map_radar_unannounced"),
@@ -150,6 +151,7 @@ local function take(item: Option, value: any)
 end
 
 local function save()
+	settings.now.version = 2
 	oxide.storage.set("settings", settings.now)
 end
 
@@ -161,6 +163,10 @@ function settings.load()
 			take(item, saved[item.id])
 		end
 	end)
+	-- The first version took over that the old map was off, and so was never seen.
+	if type(saved) == "table" and saved.version == nil then
+		settings.now.enabled = true
+	end
 end
 
 -- The first time the mod runs: the options of the minimap that was built into the game.

@@ -1018,6 +1018,43 @@ fn a_screen_closes_on_escape_unless_it_takes_the_key() {
     cleanup(&root);
 }
 
+/// However long one mod takes over a frame, the others' HUD layers and the open screen are
+/// drawn in it: they do not flash, or stay away for good.
+#[test]
+fn a_slow_mod_does_not_keep_the_others_from_drawing() {
+    // Nothing is left for whoever comes after the first.
+    BATCH.set(Duration::from_nanos(1));
+    let slow = (
+        "a-slow",
+        "",
+        r#"oxide.render.world("slow", function() for _ = 1, 20000 do math.sqrt(2) end end)"#,
+    );
+    let drawing = r#"
+        oxide.events.on("frame", function() print("frame") end)
+        oxide.ui.hud("map", function(d) d:rect(0, 0, 10, 10, 0xFF0000) end)
+        oxide.input.bind({ id = "menu", default = "M" }, function()
+            oxide.ui.open({ draw = function(d) d:rect(0, 0, 5, 5, 0x00FF00) end })
+        end)
+    "#;
+    let root = mods_folder("host-slow", &[slow, ("b-map", "", drawing)]);
+    let mut host = host(&root);
+    let mut view = in_world();
+    view.camera = Some(crate::modding::mod_events::CameraView {
+        matrix: glam::Mat4::IDENTITY,
+        eye: glam::DVec3::ZERO,
+    });
+    for turn in 0..6 {
+        assert_eq!(frame(&mut host, &view), (4, 0), "turn {turn}");
+    }
+    assert!(host.key_pressed(KeyCode::KeyM));
+    view.screen = Some("mod");
+    for turn in 0..6 {
+        assert_eq!(frame(&mut host, &view), (4, 4), "turn {turn}");
+    }
+    drop(host);
+    cleanup(&root);
+}
+
 #[test]
 fn a_stopped_mod_gives_up_its_images_and_maps() {
     let root = mods_folder(
