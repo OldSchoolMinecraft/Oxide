@@ -1,8 +1,10 @@
-//! Proximity voice chat between Oxide players, over a Hydra server's channel.
+//! Proximity voice chat: between Oxide players over a Hydra server's channel, or with the players
+//! of any client over an Evolutions server's voice relay. The channel is used where there is both.
 //!
 //! - [`capture`]: the microphone's thread: push to talk or voice activation, conditioning,
 //!   coding ([`codec`], Opus) and sending.
 //! - [`crate::hydra::voice`]: the voice's own stream on the Hydra connection.
+//! - [`crate::evolutions::voip`]: the relay.
 //! - [`jitter`]: each speaker's packets, held just long enough and decoded in order.
 //! - [`playback`]: a speaker's voice as a rodio source, played by [`crate::effects::Effects`]
 //!   where the speaker stands, through its panning and raytraced audio as any sound there is.
@@ -31,7 +33,11 @@ use web_time::{Duration, Instant};
 
 use crate::{
     effects::Effects,
-    hydra::{HydraChannel, VoiceConfig, voice::VoiceLink},
+    evolutions::{Uuid, voip},
+    hydra::{
+        HydraChannel, VoiceConfig,
+        voice::{self as wire, VoiceLink},
+    },
     settings::Settings,
 };
 
@@ -46,53 +52,156 @@ const ADAPT_EVERY: Duration = Duration::from_secs(2);
 /// Within this share of the range a voice is heard at its full volume.
 const NEAR: f64 = 0.15;
 
+/// The most speakers told apart on a voice relay at once.
+const MAX_RELAYED: usize = 256;
+
+/// What carries the voices.
+pub enum Link {
+    Hydra(VoiceLink),
+    Relay(voip::Relay),
+}
+
+impl Link {
+    /// Sends one frame of this player's voice at once or not at all; never blocks.
+    fn send(&self, seq: u16, end: bool, opus: &[u8]) {
+        match self {
+            Self::Hydra(link) => {
+                let flags = if end { wire::FRAME_END } else { 0 };
+                if let Ok(frame) = wire::frame(seq, flags, opus) {
+                    link.send(frame);
+                }
+            }
+            Self::Relay(relay) => relay.send(opus),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        match self {
+            Self::Hydra(link) => link.is_open(),
+            Self::Relay(relay) => relay.is_open(),
+        }
+    }
+
+    /// How many of this player's frames the connection is known to have lost.
+    fn dropped(&self) -> u64 {
+        match self {
+            Self::Hydra(link) => link.dropped(),
+            Self::Relay(_) => 0,
+        }
+    }
+}
+
+/// What a [`Link`] is to be open on.
+#[derive(Clone, PartialEq)]
+enum Route {
+    /// The Hydra channel with this id.
+    Hydra(usize),
+    Relay(voip::Offer),
+}
+
+/// A speaker on the voice relay, which knows them by UUID.
+#[derive(Clone, Copy)]
+struct Relayed {
+    /// What their voice is kept and played under. No entity has it: it is below them all.
+    voice: i32,
+    /// Where they said they are.
+    at: DVec3,
+    last: Instant,
+}
+
+/// The speakers heard on the voice relay a moment ago.
+#[derive(Default)]
+struct RelayedSpeakers {
+    speakers: HashMap<Uuid, Relayed>,
+    /// How many there have been, which numbers their voices.
+    seen: i32,
+}
+
 /// Voices heard on the voice stream, by speaker: filled on its reader thread.
 #[derive(Default)]
 struct Speakers {
     voices: Mutex<HashMap<i32, playback::Shared>>,
+    /// The speakers of a voice relay.
+    relayed: Mutex<RelayedSpeakers>,
     /// Speakers this player muted: their frames are not even decoded.
     muted: Mutex<HashSet<i32>>,
 }
 
 impl Speakers {
-    fn heard(&self, voice: crate::hydra::voice::Heard) {
-        if self
-            .muted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&voice.entity)
-        {
+    fn heard(&self, voice: wire::Heard) {
+        let Some(jitter) = self.jitter(voice.entity) else {
             return;
-        }
-        let jitter = {
-            let mut voices = self.voices.lock().unwrap_or_else(|e| e.into_inner());
-            match voices.get(&voice.entity) {
-                Some(jitter) => jitter.clone(),
-                None => match jitter::Jitter::new() {
-                    Ok(jitter) => {
-                        let jitter = Arc::new(Mutex::new(jitter));
-                        voices.insert(voice.entity, jitter.clone());
-                        jitter
-                    }
-                    Err(error) => {
-                        eprintln!("{error:#}");
-                        return;
-                    }
-                },
-            }
         };
         jitter.lock().unwrap_or_else(|e| e.into_inner()).push(
             voice.seq,
-            voice.flags & crate::hydra::voice::FRAME_END != 0,
+            voice.flags & wire::FRAME_END != 0,
             &voice.opus,
             Instant::now(),
         );
+    }
+
+    fn relayed(&self, heard: voip::Heard) {
+        let voice = {
+            let mut relayed = self.relayed.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if let Some(speaker) = relayed.speakers.get_mut(&heard.speaker) {
+                speaker.at = heard.at;
+                speaker.last = now;
+                speaker.voice
+            } else if relayed.speakers.len() < MAX_RELAYED {
+                // Entities are numbered from 0 up, so these never meet them.
+                relayed.seen = (relayed.seen + 1) % (i32::MAX / 2);
+                let voice = LOOPBACK + relayed.seen.max(1);
+                let speaker = Relayed {
+                    voice,
+                    at: heard.at,
+                    last: now,
+                };
+                relayed.speakers.insert(heard.speaker, speaker);
+                voice
+            } else {
+                return;
+            }
+        };
+        if let Some(jitter) = self.jitter(voice) {
+            let mut jitter = jitter.lock().unwrap_or_else(|e| e.into_inner());
+            jitter.push_unnumbered(&heard.opus, Instant::now());
+        }
+    }
+
+    /// Where the packets of `speaker` go; `None` for one this player muted.
+    fn jitter(&self, speaker: i32) -> Option<playback::Shared> {
+        let muted = self.muted.lock().unwrap_or_else(|e| e.into_inner());
+        if muted.contains(&speaker) {
+            return None;
+        }
+        drop(muted);
+        let mut voices = self.voices.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(jitter) = voices.get(&speaker) {
+            return Some(jitter.clone());
+        }
+        match jitter::Jitter::new() {
+            Ok(jitter) => {
+                let jitter = Arc::new(Mutex::new(jitter));
+                voices.insert(speaker, jitter.clone());
+                Some(jitter)
+            }
+            Err(error) => {
+                eprintln!("{error:#}");
+                None
+            }
+        }
     }
 
     fn clear(&self) {
         self.voices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.relayed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .speakers
             .clear();
     }
 }
@@ -103,12 +212,30 @@ pub struct World<'a> {
     pub hydra: Option<&'a HydraChannel>,
     /// What its voice chat is for this player, once it said.
     pub config: Option<VoiceConfig>,
+    /// The voice relay of an Evolutions server, where this player may use it, and whether they
+    /// may talk there.
+    pub relay: Option<(&'a voip::Offer, bool)>,
+    /// The name of a speaker on the relay, where it is known, and whether they are in this
+    /// player's voice party.
+    pub speaker: &'a dyn Fn(&Uuid) -> (Option<String>, bool),
     /// The other players in view: entity id, name and where their head is.
     pub players: Vec<(i32, String, DVec3)>,
     /// Where this player hears from.
     pub listener: DVec3,
     /// The push-to-talk key is held, in the game.
     pub push_to_talk: bool,
+}
+
+/// One speaker, as of this frame.
+struct Speaker {
+    /// Empty where it is not known.
+    name: String,
+    /// The player's entity, where they are in view.
+    entity: Option<i32>,
+    /// Where the voice comes from; `None` for no place.
+    position: Option<DVec3>,
+    /// How loud it is for how far away they are.
+    distance: f32,
 }
 
 /// Where voice chat stands, in a few words, for the Voice Chat screen.
@@ -131,8 +258,8 @@ pub struct VoiceChat {
     outlets: Arc<Mutex<capture::Outlets>>,
     capture: Option<capture::Capture>,
     capture_failed: Option<(Instant, String)>,
-    link: Option<(usize, Arc<VoiceLink>)>,
-    link_failed: Option<(usize, Instant)>,
+    link: Option<(Route, Arc<Link>)>,
+    link_failed: Option<(Route, Instant)>,
     /// What the server was last told of whether this player listens, and on which channel.
     told: Option<(usize, bool)>,
     speakers: Arc<Speakers>,
@@ -312,21 +439,41 @@ impl VoiceChat {
         let now = Instant::now();
         let channel = world.hydra.filter(|hydra| hydra.is_open());
         self.config = channel.and(world.config);
-        let available = self.config.is_some_and(|config| config.available);
-        let listening = settings.voice_chat && available;
+        let hydra_listening =
+            settings.voice_chat && self.config.is_some_and(|config| config.available);
+        let mut route = channel
+            .filter(|_| hydra_listening)
+            .map(|hydra| Route::Hydra(hydra.id()));
+        if !self.config.is_some_and(|config| config.available)
+            && let Some((offer, may_speak)) = world.relay
+        {
+            self.config = Some(VoiceConfig {
+                available: true,
+                may_speak,
+                range: voip::RANGE,
+                max_bitrate: codec::BITRATES[2],
+            });
+            route = settings.voice_chat.then(|| Route::Relay(offer.clone()));
+        }
+        let listening = route.is_some();
 
         // The server is told whether to send this player voices.
         match channel {
-            Some(hydra) if self.told != Some((hydra.id(), listening)) => {
-                if hydra.send(crate::hydra::channel::voice_state(listening)) {
-                    self.told = Some((hydra.id(), listening));
+            Some(hydra) if self.told != Some((hydra.id(), hydra_listening)) => {
+                if hydra.send(crate::hydra::channel::voice_state(hydra_listening)) {
+                    self.told = Some((hydra.id(), hydra_listening));
                 }
             }
             Some(_) => {}
             None => self.told = None,
         }
 
-        self.update_link(channel.filter(|_| listening), now);
+        self.update_link(route, channel, world.listener, now);
+        if let Some((_, link)) = &self.link
+            && let Link::Relay(relay) = &**link
+        {
+            relay.set_position(world.listener);
+        }
         let linked = self.link.as_ref().is_some_and(|(_, link)| link.is_open());
         let may_speak = self.config.is_some_and(|config| config.may_speak);
         let speaking = listening && may_speak && !settings.voice_mic_muted;
@@ -334,18 +481,14 @@ impl VoiceChat {
         self.update_controls(settings, world.push_to_talk, speaking && linked, now);
 
         // Speakers muted here are not decoded at all.
-        let names: HashMap<i32, &str> = world
-            .players
-            .iter()
-            .map(|(id, name, _)| (*id, name.as_str()))
-            .collect();
+        let speakers = self.whereabouts(&world);
         *self
             .speakers
             .muted
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = names
+            .unwrap_or_else(|e| e.into_inner()) = speakers
             .iter()
-            .filter(|(_, name)| settings.voice_player(name).muted)
+            .filter(|(_, speaker)| settings.voice_player(&speaker.name).muted)
             .map(|(id, _)| *id)
             .collect();
 
@@ -353,13 +496,61 @@ impl VoiceChat {
         {
             self.output_error = effects.set_voice_output(&settings.voice_output).err();
         }
-        self.update_playback(&world, settings, &names, effects, now);
+        self.update_playback(&world, settings, &speakers, effects, now);
     }
 
-    /// Opens the voice stream on the channel when there is one to open it on, and closes it
-    /// when there is not.
-    fn update_link(&mut self, channel: Option<&HydraChannel>, now: Instant) {
-        let Some(hydra) = channel else {
+    /// Everyone who may be heard, by what their voice is kept under: on the channel their entity.
+    fn whereabouts(&self, world: &World<'_>) -> HashMap<i32, Speaker> {
+        if !matches!(&self.link, Some((Route::Relay(_), _))) {
+            let range = self.config.map_or(0, |config| config.range);
+            let players = world.players.iter().map(|(id, name, at)| {
+                let speaker = Speaker {
+                    name: name.clone(),
+                    entity: Some(*id),
+                    position: Some(*at),
+                    distance: distance_gain(at.distance(world.listener), range),
+                };
+                (*id, speaker)
+            });
+            return players.collect();
+        }
+        let relayed = {
+            let relayed = self.speakers.relayed.lock();
+            let mut relayed = relayed.unwrap_or_else(|e| e.into_inner());
+            // Those whose voice has been stopped are gone, and are no longer asked about.
+            (relayed.speakers).retain(|_, speaker| speaker.last.elapsed() < SPEAKER_TIMEOUT);
+            relayed.speakers.clone()
+        };
+        let speakers = relayed
+            .into_iter()
+            .map(|(uuid, Relayed { voice, at, .. })| {
+                let (name, party) = (world.speaker)(&uuid);
+                let in_view = (name.as_ref()).and_then(|name| {
+                    let mut players = world.players.iter();
+                    players.find(|(_, player, _)| player.eq_ignore_ascii_case(name))
+                });
+                let speaker = Speaker {
+                    name: name.unwrap_or_default(),
+                    entity: in_view.map(|(id, ..)| *id),
+                    // A party member out of view may be in another world, where the place means nothing.
+                    position: in_view.map(|(.., head)| *head).or((!party).then_some(at)),
+                    // By the place that was sent, as on every client: a relay may choose it for that.
+                    distance: voip::gain(at.distance(world.listener), party),
+                };
+                (voice, speaker)
+            });
+        speakers.collect()
+    }
+
+    /// Opens the voice stream where there is one to open, and closes it when there is not.
+    fn update_link(
+        &mut self,
+        route: Option<Route>,
+        channel: Option<&HydraChannel>,
+        listener: DVec3,
+        now: Instant,
+    ) {
+        let Some(route) = route else {
             if self.link.take().is_some() {
                 self.outlets.lock().unwrap_or_else(|e| e.into_inner()).link = None;
                 self.speakers.clear();
@@ -367,36 +558,50 @@ impl VoiceChat {
             self.link_failed = None;
             return;
         };
-        let id = hydra.id();
         let current = self
             .link
             .as_ref()
-            .is_some_and(|(on, link)| *on == id && link.is_open());
+            .is_some_and(|(on, link)| *on == route && link.is_open());
         if current {
             return;
         }
         if self.link.take().is_some() {
             self.speakers.clear();
         }
-        if self
-            .link_failed
-            .is_some_and(|(on, when)| on == id && now.duration_since(when) < RETRY)
+        if (self.link_failed.as_ref())
+            .is_some_and(|(on, when)| *on == route && now.duration_since(*when) < RETRY)
         {
             return;
         }
         let speakers = self.speakers.clone();
-        match hydra.open_voice(move |voice| speakers.heard(voice)) {
+        let opened = match (&route, channel) {
+            (Route::Relay(offer), _) => {
+                // Its thread may fail later, to be tried again no sooner than this.
+                self.link_failed = Some((route.clone(), now));
+                voip::Relay::open(offer.clone(), listener, move |voice| {
+                    speakers.relayed(voice);
+                })
+                .map(Link::Relay)
+            }
+            (Route::Hydra(_), Some(hydra)) => hydra
+                .open_voice(move |voice| speakers.heard(voice))
+                .map(Link::Hydra),
+            (Route::Hydra(_), None) => return,
+        };
+        match opened {
             Ok(link) => {
                 let link = Arc::new(link);
                 self.outlets.lock().unwrap_or_else(|e| e.into_inner()).link = Some(link.clone());
                 self.adapted = (now, 0);
-                self.link = Some((id, link));
-                self.link_failed = None;
+                if matches!(route, Route::Hydra(_)) {
+                    self.link_failed = None;
+                }
+                self.link = Some((route, link));
             }
             Err(error) => {
                 eprintln!("Voice chat: {error:#}");
                 self.outlets.lock().unwrap_or_else(|e| e.into_inner()).link = None;
-                self.link_failed = Some((id, now));
+                self.link_failed = Some((route, now));
             }
         }
     }
@@ -478,16 +683,10 @@ impl VoiceChat {
         &mut self,
         world: &World<'_>,
         settings: &Settings,
-        names: &HashMap<i32, &str>,
+        speakers: &HashMap<i32, Speaker>,
         effects: &mut Effects,
         now: Instant,
     ) {
-        let positions: HashMap<i32, DVec3> = world
-            .players
-            .iter()
-            .map(|(id, _, position)| (*id, *position))
-            .collect();
-        let range = self.config.map_or(0, |config| config.range);
         let volume = f32::from(settings.voice_volume) / 100.;
         let mut heard: BTreeMap<i32, playback::Shared> = {
             let mut voices = self
@@ -525,7 +724,8 @@ impl VoiceChat {
 
         self.talking.clear();
         for (&id, jitter) in &heard {
-            let position = positions.get(&id).copied();
+            let speaker = speakers.get(&id);
+            let position = speaker.and_then(|speaker| speaker.position);
             if !effects.voice_playing(id) {
                 effects.voice_play(
                     id,
@@ -537,12 +737,10 @@ impl VoiceChat {
             let (own, distance) = if id == LOOPBACK {
                 (1., 1.)
             } else {
-                let player = names
-                    .get(&id)
-                    .map(|name| settings.voice_player(name))
+                let player = speaker
+                    .map(|speaker| settings.voice_player(&speaker.name))
                     .unwrap_or_default();
-                let distance =
-                    position.map_or(1., |at| distance_gain(at.distance(world.listener), range));
+                let distance = speaker.map_or(1., |speaker| speaker.distance);
                 (
                     if player.muted {
                         0.
@@ -559,10 +757,9 @@ impl VoiceChat {
                     .unwrap_or_else(|e| e.into_inner())
                     .speaking(now)
             {
-                let name = names
-                    .get(&id)
-                    .map_or_else(String::new, |name| (*name).to_owned());
-                self.talking.push((id, name));
+                let name = speaker.map_or_else(String::new, |speaker| speaker.name.clone());
+                let entity = speaker.and_then(|speaker| speaker.entity);
+                self.talking.push((entity.unwrap_or(id), name));
             }
         }
         effects.voice_retain(|id| heard.contains_key(&id));

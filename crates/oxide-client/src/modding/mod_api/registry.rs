@@ -1864,7 +1864,7 @@ pub const MOVEMENT: [(&str, &str, &str); 11] = [
     (
         "fly",
         "boolean?",
-        "Whether a second press of jump starts Creative flight, whatever the game mode. Landing ends it, and what was flown down does not hurt in singleplayer.",
+        "Whether a second press of jump starts Creative flight, whatever the game mode. On a server that speaks the Evolutions protocol, only where the server lets the player fly. Landing ends it, and what was flown down does not hurt in singleplayer.",
     ),
     (
         "fall_damage",

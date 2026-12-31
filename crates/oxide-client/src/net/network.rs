@@ -19,6 +19,7 @@ use glam::{DVec3, IVec3};
 
 use crate::{
     entities::Entities,
+    evolutions,
     inventory::Inventory,
     local_world::LocalWorld,
     protocol::{self, Packet, Pose},
@@ -198,16 +199,21 @@ impl Connection {
                             send_until_stopped(&events_sender, Packet::Position(pose), &reader_stop)?;
                         },
                         Packet::Ignored=>{},
-                        // A Hydra server answers our login's dimension marker, possibly before
-                        // its own Packet1Login. A bad offer never costs the game connection.
-                        Packet::EstablishChannel{host,port,protocol_version,token}=>{
-                            let offer=if login_sent {
-                                reader_hydra.establish(&host,port,protocol_version,&token)
+                        // Answered here, so that the time the server measures is the network's.
+                        Packet::ServerPing(time)=>send_until_stopped(&reader_commands, protocol::server_ping(time), &reader_stop)?,
+                        // May come before the server's own Packet1Login. Nothing is said to a
+                        // server that has not seen our login.
+                        Packet::Evolutions(event)=>if login_sent {
+                            if let evolutions::Event::Handshake {..}=event {
+                                send_until_stopped(&reader_commands, protocol::event(&evolutions::response())?, &reader_stop)?;
+                            }
+                            if let evolutions::Event::ChannelOffer(offer)=event {
+                                // A bad offer never costs the game connection.
+                                if let Err(error)=reader_hydra.establish(&offer) {
+                                    eprintln!("Ignoring Hydra channel offer: {error:#}");
+                                }
                             } else {
-                                Err(anyhow::anyhow!("offered before our login"))
-                            };
-                            if let Err(error)=offer {
-                                eprintln!("Ignoring Hydra channel offer: {error:#}");
+                                send_until_stopped(&events_sender, Packet::Evolutions(event), &reader_stop)?;
                             }
                         },
                         // NetLoginHandler: a newer server turns Alpha away; Beta 1.1_02 is next.
@@ -266,6 +272,19 @@ impl Session {
     /// for good on a server without voice chat. A channel that closed takes it with it.
     pub fn hydra_voice(&self) -> Option<crate::hydra::VoiceConfig> {
         self.hydra_voice.filter(|_| self.hydra_open())
+    }
+
+    /// The voice relay an Evolutions server offers, where this player may use it, and whether
+    /// they may talk there.
+    pub fn voice_relay(&self) -> Option<(&evolutions::voip::Offer, bool)> {
+        self.evolutions.voice()
+    }
+
+    /// The name of a speaker on that relay, where it is known, and whether they are in this
+    /// player's voice party.
+    pub fn voice_speaker(&self, speaker: &evolutions::Uuid) -> (Option<String>, bool) {
+        let (name, party) = self.evolutions.speaker(speaker);
+        (name.map(str::to_owned), party)
     }
 }
 
@@ -498,6 +517,8 @@ pub struct Session {
     remote_emotes: remote_emotes::RemoteEmotes,
     /// This player's permissions and the other players' status, from the same channel.
     hydra_status: hydra_status::HydraStatus,
+    /// What a server that speaks the Evolutions protocol said.
+    evolutions: evolutions::State,
     /// What the server's voice chat is for this player, once its channel said (VOICE_CONFIG).
     #[cfg(not(target_arch = "wasm32"))]
     hydra_voice: Option<crate::hydra::VoiceConfig>,
@@ -824,6 +845,7 @@ impl Session {
             last_position: Instant::now(),
             remote_emotes: Default::default(),
             hydra_status: Default::default(),
+            evolutions: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hydra_voice: None,
         }

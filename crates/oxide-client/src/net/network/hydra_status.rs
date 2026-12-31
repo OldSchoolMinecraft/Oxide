@@ -65,8 +65,14 @@ pub struct PlayerPet {
 impl Session {
     /// Whether the server granted this player `permission`, e.g. `oxide.staff.flight`. False
     /// without a Hydra server, before its list arrives, and once its channel is gone: a
-    /// permission the server can no longer take back is not held.
+    /// permission the server can no longer take back is not held. Flight may be granted by the
+    /// Evolutions protocol's FLY as well.
     pub fn permitted(&self, permission: &str) -> bool {
+        if permission == crate::flight::PERMISSION
+            && self.evolutions.granted(crate::evolutions::FLY)
+        {
+            return true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.hydra_status.permissions.has(permission) && self.hydra_open()
@@ -75,6 +81,23 @@ impl Session {
         {
             let _ = permission;
             false
+        }
+    }
+
+    /// Whether the server speaks the Evolutions protocol and has not let this player fly. This
+    /// client tells such a server that it keeps to that, so its mods must too.
+    pub fn flight_refused(&self) -> bool {
+        self.evolutions.active() && !self.permitted(crate::flight::PERMISSION)
+    }
+
+    /// Asks an Evolutions server for its player list when it is time to.
+    pub(super) fn request_player_list(&mut self, now: web_time::Instant) {
+        if let Some(connection) = &self.connection
+            && let Some(request) = self.evolutions.request(now)
+            && let Ok(packet) = crate::protocol::event(&request)
+        {
+            // A full queue loses it, and the next is asked for while the list is shown.
+            let _ = connection.outgoing.try_send(packet);
         }
     }
 
@@ -208,15 +231,16 @@ impl Session {
     }
 
     /// Who is online, for the tab list, completing names in chat and marking the Oxide players'
-    /// lines: the Hydra server's list while its channel is open, in its order. Without one, the
+    /// lines: the Hydra server's list while its channel is open, in its order, or else the one an
+    /// Evolutions server sent. Without either, the
     /// players in view in the order they came, after this player (`own_name`), with the Oxide
     /// mark an older Hydra server gave them by their entity. This player is on Oxide whatever the
     /// server says, and has the mark either way.
     pub fn player_list(&self, own_name: &str) -> PlayerList {
-        if let Some(players) = &self.hydra_status.listed
-            && self.hydra_open()
-        {
-            let mut players = players.clone();
+        let listed = (self.hydra_status.listed.clone())
+            .filter(|_| self.hydra_open())
+            .or_else(|| self.evolutions.list(own_name));
+        if let Some(mut players) = listed {
             for player in &mut players {
                 if !own_name.is_empty() && player.name.eq_ignore_ascii_case(own_name) {
                     player.flags |= FLAG_OXIDE;
@@ -258,6 +282,7 @@ impl Session {
     /// The tab list is being shown: from now on, the skins of the players in it are fetched for
     /// their heads, which a player who never opens it does not wait for.
     pub fn want_heads(&self) {
+        self.evolutions.show_list();
         self.hydra_status
             .heads_wanted
             .store(true, std::sync::atomic::Ordering::Relaxed);

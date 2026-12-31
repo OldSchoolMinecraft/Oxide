@@ -26,11 +26,11 @@ use cpal::{
 use web_time::Instant;
 
 use super::{
+    Link,
     codec::{Encoder, FRAME},
     dsp::{self, Conditioner, Gate, Resampler},
     playback,
 };
-use crate::hydra::voice::{self as wire, VoiceLink};
 
 /// After push to talk is let go, the voice runs on this many frames so the last word is whole.
 const PUSH_TO_TALK_TAIL: u32 = 8;
@@ -91,7 +91,7 @@ impl Controls {
 /// Where coded frames go: the server, and the microphone test's own playback.
 #[derive(Default)]
 pub struct Outlets {
-    pub link: Option<Arc<VoiceLink>>,
+    pub link: Option<Arc<Link>>,
     pub loopback: Option<playback::Shared>,
 }
 
@@ -399,10 +399,7 @@ impl Talk {
         self.seq = self.seq.wrapping_add(1);
         let outlets = outlets.lock().unwrap_or_else(|e| e.into_inner());
         if to_server && let Some(link) = &outlets.link {
-            let flags = if end { wire::FRAME_END } else { 0 };
-            if let Ok(frame) = wire::frame(seq, flags, packet) {
-                link.send(frame);
-            }
+            link.send(seq, end, packet);
         }
         if to_test && let Some(loopback) = &outlets.loopback {
             loopback.lock().unwrap_or_else(|e| e.into_inner()).push(
