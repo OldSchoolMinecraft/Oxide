@@ -28,6 +28,10 @@ use crate::hydra_flags::{FLAG_OXIDE, ListedPlayer};
 pub const CLIENT_TYPE: &str = "OXIDE";
 const PLAYER_LIST: &str = "core:player_list";
 /// The features this client has. One is named here only when every event of it is handled.
+#[cfg(not(target_arch = "wasm32"))]
+const FEATURES: [&str; 3] = [PLAYER_LIST, "core:ping", "oxide:channel"];
+/// A browser cannot open the raw TCP connection of a Hydra server's channel.
+#[cfg(target_arch = "wasm32")]
 const FEATURES: [&str; 2] = [PLAYER_LIST, "core:ping"];
 /// The privileges this client keeps to: it does none of these unless the server grants it.
 const PRIVILEGES: [&str; 2] = [FLY, SEE_LIST];
@@ -57,10 +61,30 @@ pub enum Event {
     /// CLIENT_PRIVILEGES: these are now so; the others stay as they were.
     Privileges(BTreeMap<String, bool>),
     PlayerList(Vec<Player>),
+    /// oxide:CHANNEL_OFFER, from the HydraProtocol plugin.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ChannelOffer(Offer),
     /// DISCONNECT: the protocol's session is over. The game goes on.
     Disconnect(String),
     /// Another event, or one that cannot be read.
     Unknown,
+}
+
+/// A Hydra server's side channel (`crate::hydra`), open at host:port. `token` is presented there
+/// and tells the server which player the channel belongs to. As it came: the channel checks it.
+#[derive(Clone, PartialEq)]
+pub struct Offer {
+    pub host: String,
+    pub port: i64,
+    pub version: i32,
+    pub token: String,
+}
+
+/// Without the token, which is a secret.
+impl std::fmt::Debug for Offer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Offer({}:{} v{})", self.host, self.port, self.version)
+    }
 }
 
 /// One player in a PLAYER_LIST.
@@ -107,6 +131,15 @@ pub fn decode(json: &str) -> Event {
             ),
             None => Event::Unknown,
         },
+        Some("oxide:CHANNEL_OFFER") => Event::ChannelOffer(Offer {
+            host: text(&data["host"]).to_owned(),
+            port: data["port"].as_i64().unwrap_or_default(),
+            version: data["version"]
+                .as_i64()
+                .and_then(|version| i32::try_from(version).ok())
+                .unwrap_or_default(),
+            token: text(&data["token"]).to_owned(),
+        }),
         Some("DISCONNECT") => Event::Disconnect(text(&data["reason"]).to_owned()),
         _ => Event::Unknown,
     }

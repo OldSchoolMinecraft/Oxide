@@ -233,8 +233,6 @@ impl Connection {
                     socket.events.send(Packet::Position(pose))?;
                 }
                 Packet::Ignored => {}
-                // A browser cannot open the raw TCP side channel a Hydra server offers.
-                Packet::EstablishChannel { .. } => {}
                 Packet::ServerPing(time) => {
                     self.outgoing.try_send(protocol::server_ping(time))?;
                 }

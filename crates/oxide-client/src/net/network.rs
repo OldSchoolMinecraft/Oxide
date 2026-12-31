@@ -199,18 +199,6 @@ impl Connection {
                             send_until_stopped(&events_sender, Packet::Position(pose), &reader_stop)?;
                         },
                         Packet::Ignored=>{},
-                        // A Hydra server answers our login's dimension marker, possibly before
-                        // its own Packet1Login. A bad offer never costs the game connection.
-                        Packet::EstablishChannel{host,port,protocol_version,token}=>{
-                            let offer=if login_sent {
-                                reader_hydra.establish(&host,port,protocol_version,&token)
-                            } else {
-                                Err(anyhow::anyhow!("offered before our login"))
-                            };
-                            if let Err(error)=offer {
-                                eprintln!("Ignoring Hydra channel offer: {error:#}");
-                            }
-                        },
                         // Answered here, so that the time the server measures is the network's.
                         Packet::ServerPing(time)=>send_until_stopped(&reader_commands, protocol::server_ping(time), &reader_stop)?,
                         // May come before the server's own Packet1Login. Nothing is said to a
@@ -219,7 +207,14 @@ impl Connection {
                             if let evolutions::Event::Handshake {..}=event {
                                 send_until_stopped(&reader_commands, protocol::event(&evolutions::response())?, &reader_stop)?;
                             }
-                            send_until_stopped(&events_sender, Packet::Evolutions(event), &reader_stop)?;
+                            if let evolutions::Event::ChannelOffer(offer)=event {
+                                // A bad offer never costs the game connection.
+                                if let Err(error)=reader_hydra.establish(&offer) {
+                                    eprintln!("Ignoring Hydra channel offer: {error:#}");
+                                }
+                            } else {
+                                send_until_stopped(&events_sender, Packet::Evolutions(event), &reader_stop)?;
+                            }
                         },
                         // NetLoginHandler: a newer server turns Alpha away; Beta 1.1_02 is next.
                         Packet::Disconnect(reason) if version==protocol::Version::Alpha126 && !logged_in && reason==protocol::alpha::OUTDATED => {

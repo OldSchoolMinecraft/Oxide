@@ -169,17 +169,6 @@ pub enum Packet {
     Respawn(Option<i8>),
     Chat(String),
     Disconnect(String),
-    /// Hydra Protocol Packet252EstablishChannel: open the side channel (`crate::hydra`) at host:port
-    /// and present `token` there, which tells the server which player the channel belongs to.
-    /// Sent by a Hydra server that saw its marker in our Packet1Login. The port
-    /// is the raw Java int; the channel code validates it. The browser build ignores it.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    EstablishChannel {
-        host: String,
-        port: i32,
-        protocol_version: i32,
-        token: String,
-    },
     /// Evolutions protocol packet 221 (`crate::evolutions`).
     Evolutions(crate::evolutions::Event),
     /// Evolutions protocol packet 222: the server's clock, to be sent back as it came.
@@ -418,12 +407,6 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
         }
         9 => Packet::Respawn(Some(read.read_java_byte()?)),
         255 => Packet::Disconnect(read.read_java_string16(32767)?),
-        252 => Packet::EstablishChannel {
-            host: read.read_java_string16(HYDRA_CHANNEL_HOST_LIMIT)?,
-            port: read.read_java_int()?,
-            protocol_version: read.read_java_int()?,
-            token: read.read_java_string16(HYDRA_CHANNEL_TOKEN_LIMIT)?,
-        },
         221 => Packet::Evolutions(crate::evolutions::decode(&read_event(read)?)),
         222 => Packet::ServerPing(read.read_java_long()?),
         // Fixed-size client-bound packet bodies.
@@ -989,27 +972,6 @@ pub fn handshake(username: &str) -> Result<Vec<u8>> {
 pub const EVOLUTIONS_LOGIN_DIMENSION: i8 = 41;
 /// Longest event, in UTF-16 units, that a packet 221 may carry.
 pub const EVENT_LIMIT: usize = 256_000;
-/// Longest host, in UTF-16 units, that Packet252EstablishChannel may carry.
-pub const HYDRA_CHANNEL_HOST_LIMIT: usize = 64;
-/// Longest channel token, in UTF-16 units.
-pub const HYDRA_CHANNEL_TOKEN_LIMIT: usize = 64;
-
-/// Packet252EstablishChannel as a Hydra server writes it: host, port, protocol version, token.
-#[cfg(test)]
-pub fn establish_channel(
-    host: &str,
-    port: i32,
-    protocol_version: i32,
-    token: &str,
-) -> Result<Vec<u8>> {
-    let mut bytes = vec![252];
-    bytes.write_java_string16(host)?;
-    bytes.write_java_int(port)?;
-    bytes.write_java_int(protocol_version)?;
-    bytes.write_java_string16(token)?;
-    Ok(bytes)
-}
-
 /// The JSON of a packet 221: an int count of UTF-16 units, then the units.
 fn read_event(read: &mut impl Read) -> Result<String> {
     let units = read.read_java_int()?;

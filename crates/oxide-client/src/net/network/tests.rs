@@ -3794,35 +3794,58 @@ fn alpha_server_roundtrip() -> Result<()> {
     Ok(())
 }
 
+fn offer(host: &str, port: i32, version: i32, token: &str) -> crate::evolutions::Offer {
+    crate::evolutions::Offer {
+        host: host.into(),
+        port: port.into(),
+        version,
+        token: token.into(),
+    }
+}
+
 #[test]
 fn hydra_channel_rejects_bad_offers() {
     let channel = crate::hydra::HydraChannel::default();
     // Version 1 was the channel on a TCPModem stream, which this client no longer speaks.
     for version in [0, 1, 3] {
         assert!(
-            channel.establish("127.0.0.1", 25570, version, "t").is_err(),
+            channel
+                .establish(&offer("127.0.0.1", 25570, version, "t"))
+                .is_err(),
             "version {version}"
         );
     }
-    assert!(channel.establish("127.0.0.1", 0, 2, "t").is_err(), "port 0");
     assert!(
-        channel.establish("127.0.0.1", 70_000, 2, "t").is_err(),
+        channel.establish(&offer("127.0.0.1", 0, 2, "t")).is_err(),
+        "port 0"
+    );
+    assert!(
+        channel
+            .establish(&offer("127.0.0.1", 70_000, 2, "t"))
+            .is_err(),
         "port range"
     );
-    assert!(channel.establish("", 25570, 2, "t").is_err(), "empty host");
     assert!(
-        channel.establish("127.0.0.1", 25570, 2, "").is_err(),
+        channel.establish(&offer("", 25570, 2, "t")).is_err(),
+        "empty host"
+    );
+    assert!(
+        channel
+            .establish(&offer("127.0.0.1", 25570, 2, ""))
+            .is_err(),
         "empty token"
     );
     assert!(
         channel
-            .establish("127.0.0.1", 25570, 2, &"t".repeat(65))
+            .establish(&offer("127.0.0.1", 25570, 2, &"t".repeat(65)))
             .is_err(),
         "long token"
     );
     channel.close();
     assert!(
-        channel.establish("127.0.0.1", 25570, 2, "t").is_err(),
+        channel
+            .establish(&offer("127.0.0.1", 25570, 2, "t"))
+            .is_err(),
         "closed"
     );
     assert!(!channel.is_open());
@@ -3995,13 +4018,16 @@ fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
             dimension == protocol::EVOLUTIONS_LOGIN_DIMENSION,
             "marker {dimension}"
         );
-        let mut bytes = protocol::establish_channel("127.0.0.1", channel_port, 2, "tok-1")?;
-        bytes.extend(protocol::establish_channel(
-            "127.0.0.1",
-            channel_port,
-            2,
-            "tok-2",
-        )?);
+        // The second offer is passed over.
+        let mut bytes = Vec::new();
+        for token in ["tok-1", "tok-2"] {
+            let offer = serde_json::json!({
+                "protocol": 1,
+                "type": "oxide:CHANNEL_OFFER",
+                "data": { "host": "127.0.0.1", "port": channel_port, "version": 2, "token": token },
+            });
+            bytes.extend(protocol::event(&offer.to_string())?);
+        }
         bytes.push(1); // login: entity id, unused string, seed, dimension
         bytes.extend(1_i32.to_be_bytes());
         bytes.write_java_string16("")?;
@@ -4216,7 +4242,7 @@ fn hydra_channel_refused_token_stays_closed() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = i32::from(listener.local_addr()?.port());
     let channel = crate::hydra::HydraChannel::default();
-    channel.establish("127.0.0.1", port, 2, "stale")?;
+    channel.establish(&offer("127.0.0.1", port, 2, "stale"))?;
     let (stream, _) = listener.accept()?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let hello = crate::hydra::channel::read_frame(&mut &stream, 1024)?.context("no HELLO")?;
@@ -4253,7 +4279,7 @@ fn hydra_channel_carries_a_features_own_channel() -> Result<()> {
             Ok(())
         })?;
     assert!(!hydra.send_realtime(vec![0, 0, 0, 2, 0x71, 1]), "not open");
-    hydra.establish("127.0.0.1", port, 2, "tok")?;
+    hydra.establish(&offer("127.0.0.1", port, 2, "tok"))?;
     let stream = accept_hydra_client(&listener, "tok")?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while !hydra.is_open() {
@@ -4707,8 +4733,9 @@ fn remote_emotes_outlast_their_entity_and_end() -> Result<()> {
 }
 
 /// The whole pipeline against a real server: Poseidon with the HydraProtocol plugin. Each Oxide
-/// session logs in with the Hydra marker, opens the channel the server offers, and sees the
-/// others' emotes on their player entities, including one already playing when it joined.
+/// session says in its login that it speaks the Evolutions protocol, opens the channel the server
+/// offers, and sees the others' emotes on their player entities, including one already playing
+/// when it joined. All three must spawn within sight of each other.
 #[test]
 #[ignore = "requires a Poseidon server running HydraProtocol in offline mode; OXIDE_HYDRA_SERVER selects its address"]
 fn live_hydra_server_relays_emotes_between_clients() -> Result<()> {
@@ -4790,8 +4817,12 @@ fn live_hydra_server_relays_emotes_between_clients() -> Result<()> {
     while emote_on(&carol, "Hydra_Bob").is_none() {
         ensure!(
             Instant::now() < until,
-            "Carol never saw Bob's emote (channel open: {})",
-            carol.hydra_open()
+            "Carol never saw Bob's emote (channel open: {}, sees him: {}, told of: {:?})",
+            carol.hydra_open(),
+            player_id(&carol, "Hydra_Bob").is_some(),
+            bob.entities
+                .own_id
+                .map(|id| carol.remote_emote(id).is_some())
         );
         pump(&mut [&mut alice, &mut bob, &mut carol])?;
     }

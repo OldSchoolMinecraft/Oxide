@@ -1,5 +1,5 @@
-//! The Hydra Protocol side channel: a connection of its own that the server offers with
-//! Packet252EstablishChannel.
+//! The Hydra Protocol side channel: a connection of its own that the server offers with an
+//! event of the Evolutions protocol ([`Offer`]).
 //!
 //! Three layers, each knowing nothing of the one above:
 //!
@@ -38,7 +38,7 @@ pub use channel::{ClientStatus, Event, VoiceConfig};
 pub use permissions::Permissions;
 use transport::{Channels, Delivery, Link};
 
-use crate::protocol::HYDRA_CHANNEL_HOST_LIMIT;
+use crate::evolutions::Offer;
 
 /// What this client calls itself in its CLIENT_STATUS.
 pub const CLIENT_NAME: &str = "Oxide";
@@ -163,29 +163,32 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Longest host, in UTF-16 units, that an offer may carry.
+const MAX_HOST: usize = 64;
+
 impl HydraChannel {
-    /// Validates a Packet252EstablishChannel and starts connecting in the background. Only the
-    /// first offer per game connection is used.
-    pub fn establish(
-        &self,
-        host: &str,
-        port: i32,
-        protocol_version: i32,
-        token: &str,
-    ) -> Result<()> {
+    /// Validates an offer and starts connecting in the background. Only the first offer per game
+    /// connection is used.
+    pub fn establish(&self, offer: &Offer) -> Result<()> {
+        let Offer {
+            host,
+            port,
+            version,
+            token,
+        } = offer;
         ensure!(
-            SUPPORTED_PROTOCOL_VERSIONS.contains(&protocol_version),
-            "unsupported channel protocol version {protocol_version}"
+            SUPPORTED_PROTOCOL_VERSIONS.contains(version),
+            "unsupported channel protocol version {version}"
         );
         ensure!(
-            !host.is_empty() && host.encode_utf16().count() <= HYDRA_CHANNEL_HOST_LIMIT,
+            !host.is_empty() && host.encode_utf16().count() <= MAX_HOST,
             "invalid channel host {host:?}"
         );
         ensure!(
             !token.is_empty() && token.len() <= channel::MAX_TOKEN,
             "invalid channel token"
         );
-        let port = u16::try_from(port)
+        let port = u16::try_from(*port)
             .ok()
             .filter(|&p| p != 0)
             .with_context(|| format!("invalid channel port {port}"))?;

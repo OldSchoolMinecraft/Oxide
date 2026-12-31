@@ -66,6 +66,22 @@ fn the_java_librarys_session_is_read() {
 }
 
 #[test]
+fn a_channel_offer_is_read_as_the_plugin_writes_it() {
+    // The HydraProtocol plugin's EvolutionsManagerTest has the same text.
+    let offer = decode(
+        r#"{"protocol":1,"type":"oxide:CHANNEL_OFFER","data":{"host":"play.example.net","port":25569,"version":2,"token":"0123abcd"}}"#,
+    );
+    let expected = Offer {
+        host: "play.example.net".into(),
+        port: 25569,
+        version: 2,
+        token: "0123abcd".into(),
+    };
+    assert_eq!(offer, Event::ChannelOffer(expected));
+    assert!(!format!("{offer:?}").contains("0123abcd"));
+}
+
+#[test]
 fn unreadable_events_are_passed_over() {
     for json in [
         "",
