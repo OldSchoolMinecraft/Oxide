@@ -21,10 +21,11 @@ impl App {
     pub(super) fn update_voice(&mut self) {
         let now = Instant::now();
         let push_to_talk = self.push_to_talk_held();
-        let (hydra, config, players) = match &self.remote {
+        let (hydra, config, relay, players) = match &self.remote {
             Some(session) => (
                 session.hydra_channel(),
                 session.hydra_voice(),
+                session.voice_relay(),
                 session
                     .entities
                     .tracked
@@ -38,12 +39,17 @@ impl App {
                     })
                     .collect(),
             ),
-            None => (None, None, Vec::new()),
+            None => (None, None, None, Vec::new()),
         };
         self.voice.update(
             voice::World {
                 hydra,
                 config,
+                relay,
+                speaker: &|uuid| {
+                    (self.remote.as_ref())
+                        .map_or((None, false), |session| session.voice_speaker(uuid))
+                },
                 players,
                 listener: self.camera.precise_position(),
                 push_to_talk,
@@ -85,7 +91,11 @@ impl App {
         }
         for (_, name) in self.voice.talking() {
             self.hud.voice.push(hud::VoiceLine {
-                text: name.clone(),
+                text: if name.is_empty() {
+                    "Another player".into()
+                } else {
+                    name.clone()
+                },
                 color: TALKING,
                 speaking: true,
             });
@@ -236,7 +246,9 @@ impl App {
             }
         }
         for (_, name) in self.voice.talking() {
-            add(name);
+            if !name.is_empty() {
+                add(name);
+            }
         }
         for name in self.gui.options.voice_players.keys() {
             add(name);

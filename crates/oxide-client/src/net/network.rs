@@ -273,6 +273,19 @@ impl Session {
     pub fn hydra_voice(&self) -> Option<crate::hydra::VoiceConfig> {
         self.hydra_voice.filter(|_| self.hydra_open())
     }
+
+    /// The voice relay an Evolutions server offers, where this player may use it, and whether
+    /// they may talk there.
+    pub fn voice_relay(&self) -> Option<(&evolutions::voip::Offer, bool)> {
+        self.evolutions.voice()
+    }
+
+    /// The name of a speaker on that relay, where it is known, and whether they are in this
+    /// player's voice party.
+    pub fn voice_speaker(&self, speaker: &evolutions::Uuid) -> (Option<String>, bool) {
+        let (name, party) = self.evolutions.speaker(speaker);
+        (name.map(str::to_owned), party)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

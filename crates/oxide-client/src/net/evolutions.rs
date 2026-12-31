@@ -22,6 +22,9 @@ use std::{
 use serde_json::{Value, json};
 use web_time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod voip;
+
 use crate::hydra_flags::{FLAG_OXIDE, ListedPlayer};
 
 /// What this client calls itself in its handshake, and how a player list names it.
@@ -29,25 +32,38 @@ pub const CLIENT_TYPE: &str = "OXIDE";
 const PLAYER_LIST: &str = "core:player_list";
 /// The features this client has. One is named here only when every event of it is handled.
 #[cfg(not(target_arch = "wasm32"))]
-const FEATURES: [&str; 3] = [PLAYER_LIST, "core:ping", "oxide:channel"];
-/// A browser cannot open the raw TCP connection of a Hydra server's channel.
+const FEATURES: [&str; 4] = [PLAYER_LIST, "core:ping", "core:voip", "oxide:channel"];
+/// A browser can open neither a Hydra server's channel nor a voice relay's.
 #[cfg(target_arch = "wasm32")]
 const FEATURES: [&str; 2] = [PLAYER_LIST, "core:ping"];
 /// The privileges this client keeps to: it does none of these unless the server grants it.
+#[cfg(not(target_arch = "wasm32"))]
+const PRIVILEGES: [&str; 4] = [FLY, SEE_LIST, VOICE, TALK];
+#[cfg(target_arch = "wasm32")]
 const PRIVILEGES: [&str; 2] = [FLY, SEE_LIST];
 /// Flying, by the client's own key or a mod.
 pub const FLY: &str = "FLY";
 /// Seeing the server's player list.
 const SEE_LIST: &str = "PLAYER_LIST";
+/// Using the server's voice relay, and being heard on it.
+#[cfg(not(target_arch = "wasm32"))]
+const VOICE: &str = "VOIP_CONNECT";
+#[cfg(not(target_arch = "wasm32"))]
+const TALK: &str = "VOIP_TALK";
 /// Grants every privilege of the standard.
 const DEVELOPER: &str = "DEVELOPER";
 /// The most privileges read from one event, as in the Java library.
 const MAX_PRIVILEGES: usize = 512;
+/// The most members read of a voice party.
+const MAX_PARTY: usize = 256;
 /// The most players listed, and the longest name shown for one, in characters.
 const MAX_PLAYERS: usize = 1000;
 const MAX_SHOWN_NAME: usize = 256;
 /// How often the list is asked for again while it is on the screen.
 const LIST_REFRESH: Duration = Duration::from_secs(3);
+
+/// A player's UUID on the server.
+pub type Uuid = [u8; 16];
 
 /// What a server says in a packet 221.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +80,11 @@ pub enum Event {
     /// oxide:CHANNEL_OFFER, from the HydraProtocol plugin.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ChannelOffer(Offer),
+    /// VOIP_OFFER of a version this client speaks: the server's voice relay.
+    #[cfg(not(target_arch = "wasm32"))]
+    VoiceOffer(voip::Offer),
+    /// VOIP_PARTY_UPDATE: who is in this player's voice party, with their names.
+    VoiceParty(Vec<(Uuid, String)>),
     /// DISCONNECT: the protocol's session is over. The game goes on.
     Disconnect(String),
     /// Another event, or one that cannot be read.
@@ -91,6 +112,7 @@ impl std::fmt::Debug for Offer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
     pub listed: ListedPlayer,
+    uuid: Option<Uuid>,
     vanished: bool,
     staff: bool,
 }
@@ -131,6 +153,21 @@ pub fn decode(json: &str) -> Event {
             ),
             None => Event::Unknown,
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("VOIP_OFFER") => match voip::Offer::read(data) {
+            Some(offer) => Event::VoiceOffer(offer),
+            // Another version's: a session already open goes on.
+            None => Event::Unknown,
+        },
+        Some("VOIP_PARTY_UPDATE") => Event::VoiceParty(
+            (data["members"].as_array().into_iter().flatten())
+                .filter_map(|member| {
+                    let name = text(&member["username"]).chars().take(MAX_SHOWN_NAME);
+                    Some((uuid(&member["uuid"])?, name.collect()))
+                })
+                .take(MAX_PARTY)
+                .collect(),
+        ),
         Some("oxide:CHANNEL_OFFER") => Event::ChannelOffer(Offer {
             host: text(&data["host"]).to_owned(),
             port: data["port"].as_i64().unwrap_or_default(),
@@ -147,6 +184,15 @@ pub fn decode(json: &str) -> Event {
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
+}
+
+/// A UUID as text, with or without its dashes.
+fn uuid(value: &Value) -> Option<Uuid> {
+    let digits: String = text(value).chars().filter(|&c| c != '-').collect();
+    if digits.len() != 32 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(u128::from_str_radix(&digits, 16).ok()?.to_be_bytes())
 }
 
 fn player(entry: &Value) -> Option<Player> {
@@ -167,6 +213,7 @@ fn player(entry: &Value) -> Option<Player> {
                 .filter(|&ping| ping >= 0)
                 .map(|ping| ping.min(i64::from(u16::MAX)) as u16),
         },
+        uuid: uuid(&entry["uuid"]),
         vanished: entry["isVanished"].as_bool() == Some(true),
         staff: entry["isStaff"].as_bool() == Some(true),
     })
@@ -249,6 +296,9 @@ struct Active {
     privileges: BTreeMap<String, bool>,
     list: Option<Vec<Player>>,
     list_asked: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    voice: Option<voip::Offer>,
+    party: Vec<(Uuid, String)>,
 }
 
 impl State {
@@ -269,6 +319,9 @@ impl State {
                 session.privileges.extend(privileges);
             }
             (Event::PlayerList(players), Some(session)) => session.list = Some(players),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Event::VoiceOffer(offer), Some(session)) => session.voice = Some(offer),
+            (Event::VoiceParty(members), Some(session)) => session.party = members,
             // Nothing counts outside a session.
             _ => {}
         }
@@ -301,6 +354,33 @@ impl State {
             .iter()
             .filter(|player| staff || !player.vanished || own(player));
         Some(seen.map(|player| player.listed.clone()).collect())
+    }
+
+    /// The server's voice relay, where this player may use it, and whether they may talk there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn voice(&self) -> Option<(&voip::Offer, bool)> {
+        let offer = self.session.as_ref()?.voice.as_ref()?;
+        self.granted(VOICE).then(|| (offer, self.granted(TALK)))
+    }
+
+    /// Who speaks as `speaker` on the voice relay, and whether they are in this player's party.
+    /// One not listed yet has no name, and the list is asked for again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn speaker(&self, speaker: &Uuid) -> (Option<&str>, bool) {
+        let Some(session) = &self.session else {
+            return (None, false);
+        };
+        let member = session.party.iter().find(|(uuid, _)| uuid == speaker);
+        let listed = (session.list.iter().flatten())
+            .find(|player| player.uuid.as_ref() == Some(speaker) && !player.vanished)
+            .map(|player| player.listed.name.as_str());
+        let name = listed.or(member
+            .map(|(_, name)| name.as_str())
+            .filter(|n| !n.is_empty()));
+        if name.is_none() {
+            self.show_list();
+        }
+        (name, member.is_some())
     }
 
     /// The tab list is being shown.

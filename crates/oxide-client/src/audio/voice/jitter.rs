@@ -118,7 +118,21 @@ impl Jitter {
 
     /// A packet from the network, `end` when it is the last of its burst.
     pub fn push(&mut self, seq: u16, end: bool, opus: &[u8], now: Instant) {
-        let seq = self.extend(seq);
+        self.insert(self.extend(seq), end, opus, now);
+    }
+
+    /// A packet from a network that does not number them: it plays after the ones before. A lost
+    /// one is not missed until the buffer runs dry, and the next then plays as soon as it comes.
+    pub fn push_unnumbered(&mut self, opus: &[u8], now: Instant) {
+        if self.state == State::Idle {
+            // The pause since the last burst says nothing of the network.
+            self.last_arrival = None;
+        }
+        let seq = self.highest.map_or(0, |highest| highest + 1).max(self.next);
+        self.insert(seq, false, opus, now);
+    }
+
+    fn insert(&mut self, seq: u64, end: bool, opus: &[u8], now: Instant) {
         self.stats.received += 1;
         self.last_received = Some(now);
         if let Some((then, before)) = self.last_arrival

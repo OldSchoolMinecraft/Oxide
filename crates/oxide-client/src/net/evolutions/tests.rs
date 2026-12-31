@@ -187,3 +187,48 @@ fn events_round_trip_and_keep_to_the_limit() {
     }
     assert!(protocol::event(&"x".repeat(protocol::EVENT_LIMIT + 1)).is_err());
 }
+
+#[test]
+fn a_voice_relay_needs_the_servers_leave() {
+    let uuid = |last: &str| format!("00000000-0000-0000-0000-0000000000{last}");
+    let offer = |version: u32| {
+        let data = json!({
+            "sender": uuid("01"), "code": "code", "voipIP": "127.0.0.1", "voipPort": 24454,
+            "compatabilityVersion": version,
+        });
+        decode(&encode("VOIP_OFFER", data))
+    };
+    assert_eq!(offer(3), Event::Unknown, "no version this client speaks");
+    let mut state = State::default();
+    state.apply(handshake());
+    state.apply(offer(1));
+    assert_eq!(state.voice(), None, "not granted yet");
+    state.apply(privileges(&[(VOICE, true)]));
+    assert_eq!(state.voice().map(|(_, talk)| talk), Some(false));
+    state.apply(privileges(&[(TALK, true)]));
+    assert_eq!(state.voice().map(|(_, talk)| talk), Some(true));
+
+    // A speaker nobody told of: the list is asked for again.
+    let start = Instant::now();
+    let speaker = |last: u8| {
+        let mut uuid = [0; 16];
+        uuid[15] = last;
+        uuid
+    };
+    state.apply(privileges(&[(SEE_LIST, true)]));
+    assert!(state.request(start).is_some());
+    assert_eq!(state.speaker(&speaker(2)), (None, false));
+    assert!(state.request(start + LIST_REFRESH).is_some());
+    let entry = |last: &str, vanished: bool| json!({ "uuid": uuid(last), "username": format!("P{last}"), "isVanished": vanished });
+    let players = json!({ "players": [entry("02", false), entry("03", true)] });
+    state.apply(decode(&encode("PLAYER_LIST", players)));
+    let members =
+        json!({ "members": [{ "uuid": uuid("04"), "username": "P04" }, { "uuid": "x" }] });
+    state.apply(decode(&encode("VOIP_PARTY_UPDATE", members)));
+    assert_eq!(state.speaker(&speaker(2)), (Some("P02"), false));
+    assert_eq!(state.speaker(&speaker(3)), (None, false), "vanished");
+    assert_eq!(state.speaker(&speaker(4)), (Some("P04"), true));
+
+    state.apply(handshake());
+    assert_eq!(state.voice(), None, "another server's");
+}
