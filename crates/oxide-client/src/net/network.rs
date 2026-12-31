@@ -19,6 +19,7 @@ use glam::{DVec3, IVec3};
 
 use crate::{
     entities::Entities,
+    evolutions,
     inventory::Inventory,
     local_world::LocalWorld,
     protocol::{self, Packet, Pose},
@@ -209,6 +210,16 @@ impl Connection {
                             if let Err(error)=offer {
                                 eprintln!("Ignoring Hydra channel offer: {error:#}");
                             }
+                        },
+                        // Answered here, so that the time the server measures is the network's.
+                        Packet::ServerPing(time)=>send_until_stopped(&reader_commands, protocol::server_ping(time), &reader_stop)?,
+                        // May come before the server's own Packet1Login. Nothing is said to a
+                        // server that has not seen our login.
+                        Packet::Evolutions(event)=>if login_sent {
+                            if let evolutions::Event::Handshake {..}=event {
+                                send_until_stopped(&reader_commands, protocol::event(&evolutions::response())?, &reader_stop)?;
+                            }
+                            send_until_stopped(&events_sender, Packet::Evolutions(event), &reader_stop)?;
                         },
                         // NetLoginHandler: a newer server turns Alpha away; Beta 1.1_02 is next.
                         Packet::Disconnect(reason) if version==protocol::Version::Alpha126 && !logged_in && reason==protocol::alpha::OUTDATED => {
@@ -498,6 +509,8 @@ pub struct Session {
     remote_emotes: remote_emotes::RemoteEmotes,
     /// This player's permissions and the other players' status, from the same channel.
     hydra_status: hydra_status::HydraStatus,
+    /// What a server that speaks the Evolutions protocol said.
+    evolutions: evolutions::State,
     /// What the server's voice chat is for this player, once its channel said (VOICE_CONFIG).
     #[cfg(not(target_arch = "wasm32"))]
     hydra_voice: Option<crate::hydra::VoiceConfig>,
@@ -824,6 +837,7 @@ impl Session {
             last_position: Instant::now(),
             remote_emotes: Default::default(),
             hydra_status: Default::default(),
+            evolutions: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hydra_voice: None,
         }

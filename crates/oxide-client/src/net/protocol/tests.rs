@@ -369,9 +369,9 @@ fn handshake_and_login_wire_bytes() -> Result<()> {
     assert_eq!(handshake("Hyd")?, vec![2, 0, 3, 0, 72, 0, 121, 0, 100]);
     assert_eq!(
         login("Hyd")?,
-        // The final byte is HYDRA_LOGIN_DIMENSION (bits 00 00 01 01), not dimension 0.
+        // The final byte is EVOLUTIONS_LOGIN_DIMENSION, not dimension 0.
         vec![
-            1, 0, 0, 0, 14, 0, 3, 0, 72, 0, 121, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 5
+            1, 0, 0, 0, 14, 0, 3, 0, 72, 0, 121, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 41
         ]
     );
     let quit = quit();

@@ -3,6 +3,7 @@
 pub mod auto_login;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod discord;
+pub mod evolutions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hydra;
 pub mod hydra_flags;

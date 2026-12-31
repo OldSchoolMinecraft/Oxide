@@ -1,5 +1,5 @@
 //! The Hydra Protocol side channel: a connection of its own that the server offers with
-//! Packet252EstablishChannel after it sees `protocol::HYDRA_LOGIN_DIMENSION` in our login.
+//! Packet252EstablishChannel.
 //!
 //! Three layers, each knowing nothing of the one above:
 //!

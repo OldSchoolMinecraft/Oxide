@@ -235,6 +235,18 @@ impl Connection {
                 Packet::Ignored => {}
                 // A browser cannot open the raw TCP side channel a Hydra server offers.
                 Packet::EstablishChannel { .. } => {}
+                Packet::ServerPing(time) => {
+                    self.outgoing.try_send(protocol::server_ping(time))?;
+                }
+                Packet::Evolutions(event) => {
+                    if socket.login_sent {
+                        if let evolutions::Event::Handshake { .. } = event {
+                            let response = protocol::event(&evolutions::response())?;
+                            self.outgoing.try_send(response)?;
+                        }
+                        socket.events.send(Packet::Evolutions(event))?;
+                    }
+                }
                 // NetLoginHandler: a newer server turns Alpha away; Beta 1.1_02 is next.
                 Packet::Disconnect(reason)
                     if self.version == protocol::Version::Alpha126

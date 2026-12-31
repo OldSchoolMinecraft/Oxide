@@ -171,7 +171,7 @@ pub enum Packet {
     Disconnect(String),
     /// Hydra Protocol Packet252EstablishChannel: open the side channel (`crate::hydra`) at host:port
     /// and present `token` there, which tells the server which player the channel belongs to.
-    /// Sent by a Hydra server that saw [`HYDRA_LOGIN_DIMENSION`] in our Packet1Login. The port
+    /// Sent by a Hydra server that saw its marker in our Packet1Login. The port
     /// is the raw Java int; the channel code validates it. The browser build ignores it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     EstablishChannel {
@@ -180,6 +180,10 @@ pub enum Packet {
         protocol_version: i32,
         token: String,
     },
+    /// Evolutions protocol packet 221 (`crate::evolutions`).
+    Evolutions(crate::evolutions::Event),
+    /// Evolutions protocol packet 222: the server's clock, to be sent back as it came.
+    ServerPing(i64),
     /// Alpha: the player's own inventory, -1 main, -2 crafting grid, -3 armour.
     PlayerInventory {
         kind: i32,
@@ -420,6 +424,8 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
             protocol_version: read.read_java_int()?,
             token: read.read_java_string16(HYDRA_CHANNEL_TOKEN_LIMIT)?,
         },
+        221 => Packet::Evolutions(crate::evolutions::decode(&read_event(read)?)),
+        222 => Packet::ServerPing(read.read_java_long()?),
         // Fixed-size client-bound packet bodies.
         4 => Packet::Time(read.read_java_long()?),
         5 => {
@@ -977,10 +983,12 @@ pub fn handshake(username: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The dimension byte Oxide sends in its Packet1Login: bits `00 00 01 01`. It tells a Hydra
-/// Protocol server that this client supports the side channel (`crate::hydra`); vanilla servers read the
-/// byte and ignore it.
-pub const HYDRA_LOGIN_DIMENSION: i8 = 0b0000_0101;
+/// The dimension byte Oxide sends in its Packet1Login: this client speaks the Evolutions protocol
+/// (`crate::evolutions`). Vanilla servers read the byte and ignore it. Up to version 1.2.2 it was
+/// 5, which asked a HydraProtocol server for its side channel (`crate::hydra`).
+pub const EVOLUTIONS_LOGIN_DIMENSION: i8 = 41;
+/// Longest event, in UTF-16 units, that a packet 221 may carry.
+pub const EVENT_LIMIT: usize = 256_000;
 /// Longest host, in UTF-16 units, that Packet252EstablishChannel may carry.
 pub const HYDRA_CHANNEL_HOST_LIMIT: usize = 64;
 /// Longest channel token, in UTF-16 units.
@@ -1002,12 +1010,49 @@ pub fn establish_channel(
     Ok(bytes)
 }
 
+/// The JSON of a packet 221: an int count of UTF-16 units, then the units.
+fn read_event(read: &mut impl Read) -> Result<String> {
+    let units = read.read_java_int()?;
+    ensure!(
+        (0..=EVENT_LIMIT as i32).contains(&units),
+        "Invalid event length {units}"
+    );
+    let mut bytes = Vec::new();
+    let length = units as usize * 2;
+    read.take(length as u64).read_to_end(&mut bytes)?;
+    if bytes.len() < length {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|unit| u16::from_be_bytes([unit[0], unit[1]]))
+        .collect();
+    Ok(String::from_utf16_lossy(&units))
+}
+
+/// Packet 221: an event of the Evolutions protocol, as JSON.
+pub fn event(json: &str) -> Result<Vec<u8>> {
+    let units: Vec<u16> = json.encode_utf16().collect();
+    ensure!(units.len() <= EVENT_LIMIT, "Event too long");
+    let mut bytes = vec![221];
+    bytes.write_java_int(units.len() as i32)?;
+    bytes.extend(units.into_iter().flat_map(u16::to_be_bytes));
+    Ok(bytes)
+}
+
+/// Packet 222: the server's ping, sent back.
+pub fn server_ping(time: i64) -> Vec<u8> {
+    let mut bytes = vec![222];
+    bytes.extend(time.to_be_bytes());
+    bytes
+}
+
 pub fn login(username: &str) -> Result<Vec<u8>> {
     let mut bytes = vec![1];
     bytes.write_java_int(14)?;
     bytes.write_java_string16(username)?;
     bytes.write_java_long(0)?;
-    bytes.write_java_byte(HYDRA_LOGIN_DIMENSION)?;
+    bytes.write_java_byte(EVOLUTIONS_LOGIN_DIMENSION)?;
     Ok(bytes)
 }
 

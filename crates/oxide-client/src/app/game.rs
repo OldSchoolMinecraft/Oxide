@@ -344,6 +344,11 @@ impl App {
         // Creative mode lets the player fly, off a mount.
         // A mod may let them fly in any mode, or not at all.
         self.player.movement = self.mod_movement();
+        if self.remote.as_ref().is_some_and(|s| s.flight_refused())
+            && self.player.movement.fly == Some(true)
+        {
+            self.player.movement.fly = None;
+        }
         self.player.sprint = self.mod_sprint();
         self.player.can_fly = self.remote.as_ref().is_some_and(|s| {
             s.vehicle.is_none() && self.player.movement.fly.unwrap_or_else(|| s.creative())

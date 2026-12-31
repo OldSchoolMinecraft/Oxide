@@ -345,6 +345,7 @@ impl Session {
                 self.terrain.update_sign(pos, lines);
             }
             Packet::Respawn(dimension) => self.apply_respawn(dimension.unwrap_or(self.dimension)),
+            Packet::Evolutions(event) => self.evolutions.apply(event),
             Packet::Retry(version) => self.rejoin(version)?,
             Packet::PlayerInventory { kind, stacks } => self.alpha_inventory(kind, &stacks),
             Packet::Pickup(stack) => self.alpha_pickup(stack),
