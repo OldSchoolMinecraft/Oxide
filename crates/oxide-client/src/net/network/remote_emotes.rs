@@ -122,6 +122,7 @@ impl Session {
         }
         self.pose_remote_players(now);
         self.apply_player_status();
+        self.request_player_list(now);
     }
 
     /// Another player started an emote `elapsed` ago. A clip this client cannot read is skipped.

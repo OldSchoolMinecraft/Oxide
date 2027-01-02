@@ -12,7 +12,7 @@ export type Movement = {
 	gravity: number?,
 	-- How high a step the player walks up without jumping, from 0 to 2 blocks: Beta's is 0.5.
 	step: number?,
-	-- Whether a second press of jump starts Creative flight, whatever the game mode. Landing ends it, and what was flown down does not hurt in singleplayer.
+	-- Whether a second press of jump starts Creative flight, whatever the game mode. On a server that speaks the Evolutions protocol, only where the server lets the player fly. Landing ends it, and what was flown down does not hurt in singleplayer.
 	fly: boolean?,
 	-- Whether falls hurt, in singleplayer. They do if left out.
 	fall_damage: boolean?,

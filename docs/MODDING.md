@@ -1058,7 +1058,7 @@ API version 0.13.
 | `movement.jump` | `number?` | How hard the player jumps. |
 | `movement.gravity` | `number?` | How hard the player is pulled down out of water; 0 and they float. |
 | `movement.step` | `number?` | How high a step the player walks up without jumping, from 0 to 2 blocks: Beta's is 0.5. |
-| `movement.fly` | `boolean?` | Whether a second press of jump starts Creative flight, whatever the game mode. Landing ends it, and what was flown down does not hurt in singleplayer. |
+| `movement.fly` | `boolean?` | Whether a second press of jump starts Creative flight, whatever the game mode. On a server that speaks the Evolutions protocol, only where the server lets the player fly. Landing ends it, and what was flown down does not hurt in singleplayer. |
 | `movement.fall_damage` | `boolean?` | Whether falls hurt, in singleplayer. They do if left out. |
 | `movement.dig` | `number?` | How many times as fast the player digs, in singleplayer: a tool that quickens as it wears. |
 | `movement.reach` | `number?` | How far the player reaches, blocks and creatures alike, from 1 to 32 blocks, in singleplayer: Beta's is 4 blocks, and 3 for creatures. |

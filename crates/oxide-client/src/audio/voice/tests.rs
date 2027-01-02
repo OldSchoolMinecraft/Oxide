@@ -58,6 +58,8 @@ fn nothing_opens_without_a_server_with_voice_chat() {
     voice.update(
         World {
             hydra: None,
+            relay: None,
+            speaker: &|_| (None, false),
             config: Some(VoiceConfig {
                 available: true,
                 may_speak: true,
@@ -165,4 +167,73 @@ fn the_bitrate_follows_quality_and_the_server() {
     voice.update_controls(&settings, true, true, now);
     assert!(voice.controls.held.load(Relaxed));
     assert_eq!(voice.controls.level_db(), dsp::FLOOR_DB);
+}
+
+/// The players on a voice relay are matched to their entities by name, heard from where they
+/// are, and as loud as the place they sent makes them.
+#[test]
+fn a_relays_speakers_are_placed_and_named() {
+    let voice = |at: DVec3, speaker: u8| voip::Heard {
+        speaker: [speaker; 16],
+        at,
+        opus: packet(),
+    };
+    let relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let offer = voip::Offer::read(&serde_json::json!({
+        "sender": "11111111-2222-3333-4444-555555555555",
+        "code": "code",
+        "voipIP": "127.0.0.1",
+        "voipPort": relay.local_addr().unwrap().port(),
+        "compatabilityVersion": 1,
+    }))
+    .unwrap();
+    let mut chat = VoiceChat::default();
+    let mut effects = Effects::new(None, None, false);
+    let settings = Settings {
+        voice_chat: true,
+        voice_mic_muted: true,
+        ..Settings::default()
+    };
+    let head = DVec3::new(30., 0., 0.);
+    let speaker = |uuid: &Uuid| match uuid[0] {
+        1 => (Some("Seen".to_owned()), false),
+        2 => (Some("Party".to_owned()), true),
+        _ => (None, false),
+    };
+    let world = || World {
+        hydra: None,
+        config: None,
+        relay: Some((&offer, true)),
+        speaker: &speaker,
+        players: vec![(7, "Seen".into(), head)],
+        listener: DVec3::ZERO,
+        push_to_talk: false,
+    };
+    chat.update(world(), &settings, &mut effects);
+    assert!(matches!(&chat.link, Some((Route::Relay(_), _))));
+    assert_eq!(chat.config().map(|config| config.range), Some(128));
+
+    chat.speakers.relayed(voice(DVec3::X * 64., 1));
+    chat.speakers.relayed(voice(DVec3::X * 900., 2));
+    chat.speakers.relayed(voice(DVec3::X * 32., 3));
+    let speakers = chat.whereabouts(&world());
+    let find = |name: &str| {
+        let (id, speaker) = speakers.iter().find(|(_, s)| s.name == name).unwrap();
+        assert!(*id < 0 && *id != LOOPBACK);
+        (speaker.entity, speaker.position, speaker.distance)
+    };
+    assert_eq!(find("Seen"), (Some(7), Some(head), 0.5));
+    assert_eq!(find("Party"), (None, None, 1.));
+    assert_eq!(find(""), (None, Some(DVec3::X * 32.), 0.75));
+
+    // The offer is gone, as when the server took the privilege back.
+    chat.update(
+        World {
+            relay: None,
+            ..world()
+        },
+        &settings,
+        &mut effects,
+    );
+    assert!(chat.link.is_none() && chat.config().is_none());
 }

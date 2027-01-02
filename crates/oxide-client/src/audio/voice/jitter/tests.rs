@@ -207,3 +207,36 @@ fn a_pile_up_after_a_stall_is_caught_up() {
     assert!(jitter.stats.skipped > 40 - MAX_BUFFER as u64);
     assert!(jitter.packets.len() <= jitter.target() + 4);
 }
+
+/// A network that numbers nothing: a pause between bursts, and packets lost inside one, cost no
+/// more than themselves.
+#[test]
+fn unnumbered_packets_are_never_late() {
+    let mut encoder = crate::voice::codec::Encoder::new(24_000).unwrap();
+    let opus = encoder.encode(&[0.1; FRAME]).unwrap().to_vec();
+    let mut jitter = Jitter::new().unwrap();
+    let mut out = [0.; FRAME];
+    let frame = Duration::from_millis(20);
+    let mut now = Instant::now();
+    let mut sent = 0;
+    for burst in 0..3 {
+        for index in 0..50 {
+            // One in ten is lost.
+            if index % 10 != 5 {
+                jitter.push_unnumbered(&opus, now);
+                sent += 1;
+            }
+            jitter.pull(&mut out, now);
+            now += frame;
+        }
+        assert!(jitter.target() <= 4, "burst {burst}: {}", jitter.target());
+        // Silence: what is held plays out, and the speaker goes quiet.
+        for _ in 0..200 {
+            jitter.pull(&mut out, now);
+            now += frame;
+        }
+        assert!(!jitter.busy());
+    }
+    assert_eq!((jitter.stats.late, jitter.stats.skipped), (0, 0));
+    assert_eq!(jitter.stats.played, sent);
+}
