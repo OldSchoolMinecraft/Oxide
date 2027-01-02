@@ -6,18 +6,8 @@ use std::sync::Arc;
 
 use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Value};
 
-use super::Context;
+use super::{Context, blocks::tile};
 use crate::modding::mod_weather::{Sampler, WeatherSpec};
-
-/// A tile of the terrain atlas from a script's number.
-fn tile(value: f64) -> mlua::Result<u8> {
-    if value.fract() != 0. || !(0. ..=255.).contains(&value) {
-        return Err(mlua::Error::runtime(
-            "a tile is a number from 0 to 255, such as oxide.assets.tile gives",
-        ));
-    }
-    Ok(value as u8)
-}
 
 fn spec(context: &Context, table: &Table) -> mlua::Result<WeatherSpec> {
     let map = |key: &str, smooth: bool| -> mlua::Result<Option<Sampler>> {

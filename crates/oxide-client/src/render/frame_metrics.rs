@@ -132,14 +132,13 @@ pub const PHASE_NAMES: [&str; PHASE_COUNT] = [
     "culling",
     "sky",
     "ui",
-    "minimap",
     "encode",
     "acquire",
     "present",
 ];
-pub const PHASE_COUNT: usize = 15;
+pub const PHASE_COUNT: usize = 14;
 /// Phases where the main thread mostly waits on the GPU or the display.
-pub const WAIT_PHASES: [usize; 2] = [13, 14];
+pub const WAIT_PHASES: [usize; 2] = [12, 13];
 
 pub fn phase_times(stats: &FrameStats, update_ms: f64) -> [f32; PHASE_COUNT] {
     let local = stats.local.stream_ms + stats.local.tick_ms + stats.local.light_ms;
@@ -155,7 +154,6 @@ pub fn phase_times(stats: &FrameStats, update_ms: f64) -> [f32; PHASE_COUNT] {
         stats.visibility_ms,
         stats.atmosphere_ms,
         stats.ui_ms,
-        stats.minimap_ms,
         stats.encode_ms,
         stats.surface_acquire_ms,
         stats.present_ms,
@@ -225,12 +223,16 @@ mod counting {
     static GLOBAL: Counting = Counting;
 }
 
+pub mod mod_time;
+
 pub struct FrameLog {
     writer: BufWriter<File>,
     started: Instant,
     frame: u64,
     refreshed: Instant,
     rss_bytes: Option<u64>,
+    /// The part of a rehearsal the frames are of.
+    pub part: String,
 }
 
 // Sample the kernel's resident-set counter, not virtual address space. Other
@@ -261,14 +263,19 @@ impl FrameLog {
         let mut writer = BufWriter::new(File::create(path)?);
         writeln!(
             writer,
-            "frame,elapsed_ms,frame_ms,redraw_wall_ms,update_cpu_ms,water_prepare_ms,visible_chunks,total_chunks,water_index_bytes,x,y,z,entity_mesh_ms,entities,visible_entities,entity_mesh_bytes,chunk_pending,chunk_running,chunk_latency_ms,chunk_mesh_ms,chunk_accepted,chunk_discarded,chunk_payload_bytes,rss_bytes,sign_text_ms,sign_text_upload_bytes,texture_animation_ms,ui_ms,ui_upload_bytes,minimap_ms,atmosphere_ms,surface_acquire_ms,cloud_mesh_upload_bytes,chunk_ms,chunk_uploads,particles_ms,visibility_ms,encode_ms,present_ms,terrain_draws,terrain_triangles,water_triangles,local_tick_ms,local_ticks,local_stream_ms,local_light_ms,scene_encode_ms,queue_submit_ms,cull_nodes,cull_branches,cull_skipped_sections,greedy_faces,greedy_quads,far_land_ms,far_land_draws,far_land_triangles"
+            "frame,elapsed_ms,frame_ms,redraw_wall_ms,update_cpu_ms,water_prepare_ms,visible_chunks,total_chunks,water_index_bytes,x,y,z,entity_mesh_ms,entities,visible_entities,entity_mesh_bytes,chunk_pending,chunk_running,chunk_latency_ms,chunk_mesh_ms,chunk_accepted,chunk_discarded,chunk_payload_bytes,rss_bytes,sign_text_ms,sign_text_upload_bytes,texture_animation_ms,ui_ms,ui_upload_bytes,atmosphere_ms,surface_acquire_ms,cloud_mesh_upload_bytes,chunk_ms,chunk_uploads,particles_ms,visibility_ms,encode_ms,present_ms,terrain_draws,terrain_triangles,water_triangles,local_tick_ms,local_ticks,local_stream_ms,local_light_ms,scene_encode_ms,queue_submit_ms,cull_nodes,cull_branches,cull_skipped_sections,greedy_faces,greedy_quads,far_land_ms,far_land_draws,far_land_triangles,part,mods_ms{},mods_scripts,mods_beside_ms,mods_beside",
+            mod_time::STAGES
+                .map(|(_, name)| format!(",mods_{name}_ms"))
+                .concat()
         )?;
+        mod_time::begin();
         Ok(Self {
             writer,
             started: Instant::now(),
             frame: 0,
             refreshed: Instant::now(),
             rss_bytes: resident_bytes(),
+            part: String::new(),
         })
     }
     pub fn record(
@@ -278,6 +285,7 @@ impl FrameLog {
         update_ms: f64,
         stats: FrameStats,
         position: glam::Vec3,
+        beside: Option<mod_time::Spent>,
     ) -> std::io::Result<()> {
         self.frame += 1;
         if self.refreshed.elapsed().as_secs_f64() >= 1. {
@@ -285,9 +293,10 @@ impl FrameLog {
             self.rss_bytes = resident_bytes();
             self.refreshed = Instant::now();
         }
-        writeln!(
+        let mods = mod_time::take();
+        write!(
             self.writer,
-            "{},{:.3},{frame_ms:.3},{redraw_ms:.3},{update_ms:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{},{}",
+            "{},{:.3},{frame_ms:.3},{redraw_ms:.3},{update_ms:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{},{},{},{:.5}",
             self.frame,
             self.started.elapsed().as_secs_f64() * 1000.,
             stats.water_prepare_ms,
@@ -314,7 +323,6 @@ impl FrameLog {
             stats.texture_animation_ms,
             stats.ui_ms,
             stats.ui_upload_bytes,
-            stats.minimap_ms,
             stats.atmosphere_ms,
             stats.surface_acquire_ms,
             stats.cloud_mesh_upload_bytes,
@@ -341,6 +349,18 @@ impl FrameLog {
             stats.far_land_ms,
             stats.far_land_draws,
             stats.far_land_triangles,
+            self.part,
+            mods.total,
+        )?;
+        for spent in mods.stages {
+            write!(self.writer, ",{spent:.5}")?;
+        }
+        // What the mods' own thread did beside this one, which it did not wait for all of.
+        let beside = beside.unwrap_or_default();
+        writeln!(
+            self.writer,
+            ",{},{:.5},{}",
+            mods.scripts, beside.total, beside.scripts
         )
     }
 }

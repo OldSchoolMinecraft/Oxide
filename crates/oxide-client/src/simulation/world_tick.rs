@@ -12,8 +12,8 @@ use crate::{
 use glam::{DVec3, IVec3};
 use web_time::Instant;
 
-/// How many chunks tick at random: those within 9 of the player's.
-pub(crate) const RANDOM_CHUNKS: usize = 19 * 19;
+/// How many chunks tick at random: those within 9 of a player's.
+const RANDOM_CHUNKS: usize = 19 * 19;
 
 /// EntityLightningBolt: where it struck, the seed of its own random (which the session's
 /// strike replays for its flashes), that random, its flash countdown and the flashes left.
@@ -258,39 +258,46 @@ impl<L: Level> Blocks<'_, L> {
         !snowy(biome) && biome != Biome::Desert
     }
 
-    /// World.updateBlocksAndPlayCaveSounds for the chunks within 9 of `centre`: a cave sound
-    /// when `cave` (soundCounter) runs out, lightning in storms, snow and ice in snowy biomes,
-    /// then 80 random block ticks per chunk. `listener` is the player's posX, posY (the eyes)
-    /// and posZ. Lightning sets fire when `ignite` is set; each bolt's random is seeded from
-    /// `seeds`. Begins with the `from`th chunk and goes on until it is `until`. Returns the bolts
-    /// and the chunk to go on with, `RANDOM_CHUNKS` when all are done.
+    /// World.updateBlocksAndPlayCaveSounds for the chunks within 9 of `first` and, after
+    /// those and each only once, of the `others`: a cave sound when `cave` (soundCounter) runs
+    /// out, lightning in storms, snow and ice in snowy biomes, then 80 random block ticks per
+    /// chunk. `listeners` are the players' posX, posY (the eyes) and posZ. Lightning sets fire
+    /// when `ignite` is set; each bolt's random is seeded from `seeds`. Begins with the `from`th
+    /// chunk and goes on until it is `until`. Returns the bolts and the chunk to go on with, or
+    /// `None` when all are done.
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn random_ticks(
         &mut self,
-        centre: ChunkKey,
+        (first, others): (ChunkKey, &[ChunkKey]),
         lcg: &mut i32,
         ignite: bool,
         seeds: &mut JavaRandom,
         cave: &mut i32,
-        listener: Option<DVec3>,
+        listeners: &[DVec3],
         from: usize,
         until: Option<Instant>,
-    ) -> (Vec<Bolt>, usize) {
+    ) -> (Vec<Bolt>, Option<usize>) {
         let mut strikes = Vec::new();
         if from == 0 && *cave > 0 {
             *cave -= 1;
         }
-        for at in from..RANDOM_CHUNKS {
+        for at in from..RANDOM_CHUNKS * (1 + others.len()) {
             if at > from && until.is_some_and(|until| Instant::now() >= until) {
-                return (strikes, at);
+                return (strikes, Some(at));
             }
-            let (dx, dz) = (at as i32 / 19 - 9, at as i32 % 19 - 9);
-            let chunk = (centre.0 + dx, centre.1 + dz);
-            if !self.level.loaded(chunk) {
+            let (n, at) = (at / RANDOM_CHUNKS, at as i32 % RANDOM_CHUNKS as i32);
+            let near = |c: &ChunkKey, chunk: ChunkKey| {
+                (c.0 - chunk.0).abs().max((c.1 - chunk.1).abs()) <= 9
+            };
+            let centre = if n == 0 { first } else { others[n - 1] };
+            let chunk = (centre.0 + at / 19 - 9, centre.1 + at % 19 - 9);
+            // One near somebody before has had its turn.
+            let mut before = std::iter::once(&first).chain(others).take(n);
+            if before.any(|c| near(c, chunk)) || !self.level.loaded(chunk) {
                 continue;
             }
             let base = IVec3::new(chunk.0 * 16, 0, chunk.1 * 16);
-            // A dark, sky-less air block near (but not right by) the player sounds.
+            // A dark, sky-less air block near (but not right by) a player sounds.
             if *cave == 0 {
                 let v = next(lcg);
                 let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
@@ -299,8 +306,11 @@ impl<L: Level> Blocks<'_, L> {
                     && self.saved_sky(p) == 0
                 {
                     let at = p.as_dvec3() + DVec3::splat(0.5);
-                    let near = listener.filter(|l| l.distance_squared(at) < 64.);
-                    if near.is_some_and(|l| l.distance_squared(at) > 4.) {
+                    // World.getClosestPlayer within 8 blocks.
+                    let nearest = (listeners.iter())
+                        .map(|l| l.distance_squared(at))
+                        .fold(f64::INFINITY, f64::min);
+                    if nearest < 64. && nearest > 4. {
                         let pitch = 0.8 + self.world_random.float() * 0.2;
                         self.level.play_sound("ambient.cave.cave", 0.7, pitch, at);
                         *cave = self.rand(12000) + 6000;
@@ -354,7 +364,7 @@ impl<L: Level> Blocks<'_, L> {
             }
             self.random_blocks(chunk, base, lcg);
         }
-        (strikes, RANDOM_CHUNKS)
+        (strikes, None)
     }
     /// The 80 random block ticks of one chunk. Ids are read from one borrow of
     /// the chunk until a block that ticks: nothing writes between those reads,

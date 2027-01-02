@@ -25,6 +25,10 @@ pub const MAX_CLIPS: usize = 16;
 /// layer of its GUI sheets, or the terrain atlas, `TERRAIN_SHEET`.
 pub const GAME_SHEET: u32 = u32::MAX - 63;
 pub const TERRAIN_SHEET: u32 = u32::MAX;
+/// The players' skins, by the layer the renderer holds each in, are the ids from here up; the
+/// texture pack's own skin, for a player whose skin has not come, is the last.
+pub const PLAYER_SHEET: u32 = GAME_SHEET - 1024;
+pub const DEFAULT_SKIN: u32 = GAME_SHEET - 1;
 /// The game's font is this layer of its GUI sheets.
 const FONT_LAYER: u32 = 3;
 /// Far enough off any screen is the same as off it.
@@ -48,6 +52,28 @@ pub struct Vertex {
 pub const MASK_CLEAR: u32 = 1;
 /// Drawn only where the mask's image is solid.
 pub const MASK_SOLID: u32 = 2;
+/// Drawn with `Filter::Sharp`; beside either of the masks' flags.
+pub const SHARP: u32 = 4;
+
+/// How an image is drawn between its texels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    /// The nearest one alone.
+    #[default]
+    Nearest,
+    /// Each runs into the next.
+    Linear,
+    /// Each is one flat colour, and only the pixel at its edge is a mix: smooth however the
+    /// image is turned or moved, and no blur however large it is drawn.
+    Sharp,
+}
+
+impl Filter {
+    /// Whether the card's own smoothing is on for it.
+    pub fn linear(self) -> bool {
+        self != Self::Nearest
+    }
+}
 
 /// What a batch's colour is multiplied with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,7 +181,7 @@ struct Mask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Image {
     pub texture: u32,
-    pub linear: bool,
+    pub filter: Filter,
 }
 
 /// A font of a mod's own: a sheet of letters in cells of one size, each as wide as it is.
@@ -316,7 +342,6 @@ impl DrawList {
         had
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
@@ -442,7 +467,8 @@ impl DrawList {
     }
 
     /// Adds a quad to the last batch. The corners go round the shape: place, then uv.
-    fn emit(&mut self, corners: [([f32; 2], [f32; 2]); 4], color: [u8; 4]) {
+    /// `look` is what its vertices' flags say beside the mask's.
+    fn emit(&mut self, corners: [([f32; 2], [f32; 2]); 4], color: [u8; 4], look: u32) {
         let base = self.vertices.len() as u32;
         let (place, flags) = self
             .mask
@@ -472,7 +498,7 @@ impl DrawList {
                         place.apply(*position)
                     },
                     color,
-                    flags,
+                    flags: flags | look,
                 });
             }
             for corner in 1..shape.len() as u32 - 1 {
@@ -494,7 +520,7 @@ impl DrawList {
                     place.apply(position)
                 },
                 color,
-                flags,
+                flags: flags | look,
             });
         }
         self.indices
@@ -521,6 +547,7 @@ impl DrawList {
                 ([x, y], [0.; 2]),
             ],
             color(rgb, alpha),
+            0,
         );
     }
 
@@ -556,7 +583,7 @@ impl DrawList {
         }
         let terrain = Image {
             texture: TERRAIN_SHEET,
-            linear: false,
+            filter: Filter::Nearest,
         };
         let pack = |tint: [f32; 3], shade: f32| {
             let channel = |c: f32| ((c * shade).clamp(0., 1.) * 255.).round() as u32;
@@ -624,7 +651,7 @@ impl DrawList {
                 (
                     Image {
                         texture: GAME_SHEET + 2,
-                        linear: false,
+                        filter: Filter::Nearest,
                     },
                     corner(0.),
                     corner(1.),
@@ -658,17 +685,32 @@ impl DrawList {
         if corners.iter().flatten().any(|v| !v.is_finite()) || !alpha.is_finite() {
             return;
         }
-        let (source, linear) = match image {
-            Some(image) => (Source::Texture(image.texture), image.linear),
-            None => (Source::White, false),
+        let (source, filter) = match image {
+            Some(image) => (Source::Texture(image.texture), image.filter),
+            None => (Source::White, Filter::Nearest),
         };
-        if !self.room(1, source, linear) {
+        if !self.room(1, source, filter.linear()) {
             return;
         }
         self.emit(
             corners.map(|[x, y, u, v]| ([x.clamp(-FAR, FAR), y.clamp(-FAR, FAR)], [u, v])),
             color(rgb, alpha),
+            if filter == Filter::Sharp { SHARP } else { 0 },
         );
+    }
+
+    /// A player's head, `size` units a side about `x`, `y`: the face of the skin the renderer
+    /// holds in `layer` (`DEFAULT_SKIN` for the pack's), with the hat over it.
+    pub fn head(&mut self, skin: u32, [x, y, size]: [f32; 3], alpha: f32) {
+        let image = Image {
+            texture: skin,
+            filter: Filter::Nearest,
+        };
+        let rect = [x - size / 2., y - size / 2., size, size];
+        for left in [8., 40.] {
+            let part = [left, 8., left + 8., 16.].map(|v| v / 64.);
+            self.image(image, rect, part, 0xFFFFFF, alpha);
+        }
     }
 
     /// A line of text in a font of the mod's own.
@@ -751,6 +793,7 @@ impl DrawList {
             self.emit(
                 [corner(0), corner(1), corner(2), corner(3)],
                 [r, g, b, alpha],
+                0,
             );
         }
     }
@@ -827,7 +870,7 @@ pub fn letters(
 }
 
 /// Several lists as one, in the order they were added: what the renderer is given.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Composite {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,

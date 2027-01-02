@@ -18,6 +18,7 @@ mod content;
 mod convert;
 mod core;
 mod creatures;
+mod entity_rows;
 mod fog;
 mod input;
 mod inventory;
@@ -51,10 +52,10 @@ use mlua::{
 };
 
 use super::{
-    mod_events::{Event, HostView, ModState, WorldView},
+    mod_events::{self, Event, HostView, ModCommand, ModState, WorldView},
     mod_pack::Pack,
 };
-use crate::terrain::Terrain;
+use crate::{frame_metrics::mod_time, terrain::Terrain};
 pub use mods::Peers;
 
 /// Why a call into a mod failed.
@@ -478,7 +479,9 @@ impl Vm {
         self.deadline.set(Some(started + budget.per_call));
         #[cfg(test)]
         CALLS.with(|calls| calls.set(calls.get() + 1));
+        let counting = mod_time::script(&self.context.state.borrow().id);
         let result = function.call::<R>(arguments);
+        drop(counting);
         self.deadline.set(None);
         // A call that was kept waiting past its own limit is charged its limit, no more:
         // the wait was not the mods' doing, and the others' turns are not taken for it.
@@ -540,7 +543,74 @@ impl Vm {
             .any(|(_, name, _)| *name == event)
     }
 
+    /// Tells the mod what a guest in the player's world did. The guest stands in for the
+    /// player meanwhile: the mod reads them and gives to them, and what it would do to this
+    /// game alone (a screen, flight, an emote) is left undone.
+    fn emit_for(
+        &self,
+        guest: i32,
+        event: &crate::content::WorldEvent,
+        budget: &mut Budget,
+        errors: &mut Vec<CallError>,
+    ) {
+        use crate::modding::mod_live;
+        let Some(actor) = mod_live::with(|world| world.act_as(Some(guest))).flatten() else {
+            return;
+        };
+        let guests = mod_events::PlayerView {
+            position: actor.position,
+            yaw: actor.yaw,
+            pitch: actor.pitch,
+            on_ground: actor.on_ground,
+            health: actor.health,
+            dimension: actor.dimension,
+            sneaking: actor.sneaking,
+            ..Default::default()
+        };
+        let carried = mod_events::InventoryView {
+            slots: actor.slots,
+            selected: actor.selected,
+            ..Default::default()
+        };
+        let own = {
+            let mut view = self.context.view.borrow_mut();
+            (
+                std::mem::replace(&mut view.player, guests),
+                std::mem::replace(&mut view.inventory, carried),
+            )
+        };
+        let before = {
+            let mut state = self.context.state.borrow_mut();
+            state.for_guest = true;
+            state.commands.len()
+        };
+        self.emit(&Event::World(event.clone()), budget, errors);
+        {
+            let mut state = self.context.state.borrow_mut();
+            state.for_guest = false;
+            let asked = state.commands.split_off(before);
+            for command in asked {
+                match command {
+                    ModCommand::ChatPrint(line) => {
+                        mod_live::with(|world| world.tell(line));
+                    }
+                    ModCommand::RenderMap(_) | ModCommand::Emit(..) | ModCommand::World(_) => {
+                        state.commands.push(command);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut view = self.context.view.borrow_mut();
+        (view.player, view.inventory) = own;
+        drop(view);
+        mod_live::with(|world| world.act_as(None));
+    }
+
     pub fn emit(&self, event: &Event, budget: &mut Budget, errors: &mut Vec<CallError>) {
+        if let Event::World(crate::content::WorldEvent::ByGuest { guest, event }) = event {
+            return self.emit_for(*guest, event, budget, errors);
+        }
         // Copied out first: a handler may add or remove handlers.
         let handlers: Vec<Function> = self
             .context
@@ -691,6 +761,8 @@ impl Vm {
                                 );
                             }
                         }
+                        // `emit_for` has taken it apart.
+                        WorldEvent::ByGuest { .. } => {}
                         WorldEvent::TileUnloaded { at, .. } => {
                             let [x, y, z] = at;
                             self.call(&handler, (x, y, z), budget, errors);
@@ -820,6 +892,11 @@ impl Vm {
         !self.context.callbacks.borrow().timers.is_empty()
     }
 
+    /// Whether one of the mod's timers is due at `now`.
+    pub fn timer_due(&self, now: f64) -> bool {
+        (self.context.callbacks.borrow().timers.iter()).any(|timer| timer.due <= now)
+    }
+
     /// The function bound to the mod's key `id`.
     pub fn binding_pressed(&self, id: &str, budget: &mut Budget, errors: &mut Vec<CallError>) {
         let function = self
@@ -893,6 +970,7 @@ impl Vm {
 
     /// What the mod has standing in the world, for this frame. The script is not called.
     pub fn show_things(&self) {
+        let _counting = mod_time::stage(mod_time::Stage::Things);
         let mut state = self.context.state.borrow_mut();
         let state = &mut *state;
         let view = self.context.view.borrow();

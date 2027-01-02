@@ -105,8 +105,9 @@ impl LocalWorld {
         b.since_hit = 10;
         b.damage += amount * 10;
         if b.damage > 40 {
-            if self.vehicle == Some(id) {
-                self.mount(id, boat);
+            let rider = self.players().find(|p| p.vehicle == Some(id)).map(|p| p.id);
+            if let Some(rider) = rider {
+                self.as_player(rider, |w| w.mount(id, boat));
             }
             self.break_boat(boat);
         }
@@ -130,6 +131,10 @@ impl LocalWorld {
     /// The player's motion as its own update while riding leaves it
     /// (EntityLiving.moveEntityWithHeading): its input at 0.02, slowed as in water or air.
     fn rider_motion(&self) -> DVec3 {
+        // A guest's client has slowed it already.
+        if self.acting != HOST {
+            return self.riding_input;
+        }
         let body = self.player_box();
         let wet = movement_environment::water_current(&self.terrain, body).0;
         let drag = if wet { 0.8_f32 } else { 0.91 };
@@ -160,7 +165,10 @@ impl LocalWorld {
                 afloat += 1. / 5.;
             }
         }
-        let rider = (boat.rider == Some(Target::Player)).then(|| self.rider_motion());
+        let rider = match boat.rider {
+            Some(Target::Player(p)) => self.as_player(p, |w| w.rider_motion()),
+            _ => None,
+        };
         let v = &mut boat.motion.velocity;
         if afloat < 1. {
             v.y += f64::from(0.04_f32) * (afloat * 2. - 1.);
@@ -281,10 +289,12 @@ impl LocalWorld {
                 .map(Entity::bounds)
                 .filter(|b| b.intersects(area)),
         );
-        let body = self.player_box();
-        if self.life.death_time <= 20 && body.intersects(area) {
-            boxes.push(body);
-        }
+        boxes.extend(
+            self.present()
+                .filter(|p| !p.gone())
+                .map(|p| p.bounds())
+                .filter(|b| b.intersects(area)),
+        );
         let (bb, moved) = crate::player::clip(start, delta, &boxes);
         boat.position = DVec3::new(
             (bb.min.x + bb.max.x) / 2.,

@@ -8,10 +8,17 @@
 //! Everything here but `entities.add` uses the singleplayer world while the game's turn runs
 //! the mods (`mod_live`), and does nothing outside it.
 
+use std::rc::Rc;
+
 use glam::{DVec3, IVec3};
 use mlua::{Lua, Table, Value};
 
-use super::{Context, content::MAX_WORLD_ORDERS, convert};
+use super::{
+    Context,
+    content::MAX_WORLD_ORDERS,
+    convert,
+    entity_rows::{Names, Rows},
+};
 use crate::{
     content::{Drop, MAX_MOBS, MobGait, MobKind, MobMind},
     modding::mod_live::{self, Creature, CreatureChange},
@@ -34,7 +41,7 @@ fn fail<T>(message: impl Into<String>) -> mlua::Result<T> {
 /// Who hit something, as a script is told: `"player"`, an entity's id, or nil.
 pub(super) fn attacker(lua: &Lua, by: Option<Target>) -> Value {
     match by {
-        Some(Target::Player) => lua
+        Some(Target::Player(_)) => lua
             .create_string("player")
             .map_or(Value::Nil, Value::String),
         Some(Target::Entity(id)) => Value::Integer(id.into()),
@@ -207,12 +214,62 @@ fn row(lua: &Lua, creature: &Creature) -> mlua::Result<Table> {
     Ok(row)
 }
 
-fn list(lua: &Lua, found: Vec<Creature>) -> mlua::Result<Table> {
-    let list = lua.create_table_with_capacity(found.len(), 0)?;
-    for (number, creature) in found.iter().enumerate() {
-        list.raw_set(number + 1, row(lua, creature)?)?;
+/// The numbers of a row, in the order `creature_rows.luau` reads them.
+fn pack<'a>(into: &mut Vec<u8>, names: &mut Names<'a>, creature: &'a Creature) {
+    let mut put = |number: f64| into.extend_from_slice(&number.to_le_bytes());
+    let flags = [
+        creature.modded,
+        creature.on_ground,
+        creature.in_water,
+        creature.collided,
+        creature.has_path,
+        creature.target.is_some(),
+        creature.rider.is_some(),
+        creature.riding.is_some(),
+    ];
+    let flags = (flags.iter().enumerate()).fold(0, |all, (bit, on)| all | u32::from(*on) << bit);
+    put(f64::from(creature.id));
+    put(f64::from(flags + 256 * names.number(&creature.name)));
+    creature.position.into_iter().for_each(&mut put);
+    creature.motion.into_iter().for_each(&mut put);
+    for number in [
+        creature.yaw,
+        creature.pitch,
+        creature.size.0,
+        creature.size.1,
+    ] {
+        put(f64::from(number));
     }
-    Ok(list)
+    for number in [
+        creature.health,
+        creature.hurt,
+        creature.dying,
+        creature.fire,
+        creature.ticks,
+    ] {
+        put(f64::from(number));
+    }
+    put(f64::from(creature.fall));
+    for other in [creature.target, creature.rider, creature.riding] {
+        put(f64::from(other.unwrap_or_default()));
+    }
+    put(f64::from(creature.flags));
+    put(f64::from(creature.steering.0));
+    put(f64::from(creature.steering.1));
+    put(f64::from(u8::from(creature.steering.2)));
+    for number in creature.shown {
+        put(f64::from(number));
+    }
+}
+
+fn list(lua: &Lua, rows: &Rows, found: &[Creature]) -> mlua::Result<Table> {
+    let data = lua.create_table()?;
+    for (number, creature) in found.iter().enumerate() {
+        if let Some(held) = &creature.data {
+            data.raw_set(number + 1, convert::from_json(lua, held)?)?;
+        }
+    }
+    rows.rows(lua, found.iter(), data, pack)
 }
 
 fn place(x: f64, y: f64, z: f64) -> mlua::Result<DVec3> {
@@ -414,13 +471,14 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         )?,
     )?;
 
-    let mine = context.clone();
+    let rows = Rc::new(Rows::made_by(lua, include_str!("creature_rows.luau"))?);
+    let (mine, making) = (context.clone(), rows.clone());
     entities.raw_set(
         "mine",
         lua.create_function(move |lua, ()| {
             let owner = mine.state.borrow().id.clone();
             let found = mod_live::with(|world| world.creatures(Some(&owner), None));
-            list(lua, found.unwrap_or_default())
+            list(lua, &making, &found.unwrap_or_default())
         })?,
     )?;
 
@@ -436,7 +494,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                     ));
                 }
                 let found = mod_live::with(|world| world.creatures(None, Some((min, max))));
-                list(lua, found.unwrap_or_default())
+                list(lua, &rows, &found.unwrap_or_default())
             },
         )?,
     )?;
@@ -629,4 +687,74 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows are what setting each key from outside gives (`row`, which `entities.get` gives).
+    #[test]
+    fn rows_are_as_those_made_one_by_one() {
+        let lua = Lua::new();
+        let rows = Rows::made_by(&lua, include_str!("creature_rows.luau")).unwrap();
+        let creatures: Vec<Creature> = (0..40)
+            .map(|n| {
+                let on = |bit: i32| n >> (bit % 5) & 1 != 0;
+                let real = |k: i32| (n * 31 + k) as f32 * 0.37 - 4.;
+                Creature {
+                    id: n * 1000 - 3,
+                    name: ["a:moa", "Pig", "a:swet"][n as usize % 3].into(),
+                    modded: on(0),
+                    position: [1, 2, 3].map(|k| f64::from(real(k)) * 1e5),
+                    motion: [4, 5, 6].map(|k| f64::from(real(k)) + 0.1),
+                    yaw: real(7),
+                    pitch: real(8),
+                    size: (real(9), real(10)),
+                    health: n - 5,
+                    hurt: n + 1,
+                    dying: n + 2,
+                    on_ground: on(1),
+                    in_water: on(2),
+                    collided: on(3),
+                    fire: n - 20,
+                    ticks: n * 77,
+                    fall: real(11),
+                    target: on(4).then_some(n % 3),
+                    rider: on(5).then_some(n + 7),
+                    riding: on(6).then_some(n + 8),
+                    flags: n as u8 * 6,
+                    data: on(7).then(|| {
+                        std::sync::Arc::new(serde_json::json!({ "coat": n, "list": [1, "b"] }))
+                    }),
+                    shown: std::array::from_fn(|k| real(12 + k as i32)),
+                    has_path: on(8),
+                    steering: (real(20), real(21), on(9)),
+                }
+            })
+            .collect();
+        let same: mlua::Function = lua
+            .load(
+                r#"local function same(a, b)
+                    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+                    for k, v in a do if not same(v, b[k]) then return false end end
+                    for k in b do if a[k] == nil then return false end end
+                    return true
+                end return same"#,
+            )
+            .eval()
+            .unwrap();
+        for shown in [&creatures[..], &creatures[3..5], &[]] {
+            let made = list(&lua, &rows, shown).unwrap();
+            assert_eq!(made.raw_len(), shown.len());
+            for (at, creature) in shown.iter().enumerate() {
+                let made: Table = made.raw_get(at + 1).unwrap();
+                let expected = row(&lua, creature).unwrap();
+                assert!(
+                    same.call::<bool>((&made, &expected)).unwrap(),
+                    "{creature:?}: {made:#?}"
+                );
+            }
+        }
+    }
 }

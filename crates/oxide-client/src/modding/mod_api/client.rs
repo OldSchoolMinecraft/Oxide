@@ -57,6 +57,14 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     )?;
     let view = context.view.clone();
     client.raw_set(
+        "friend",
+        lua.create_function(move |_, ()| {
+            let view = view.borrow();
+            Ok(view.friend.clone().filter(|_| view.in_world))
+        })?,
+    )?;
+    let view = context.view.clone();
+    client.raw_set(
         "gui_scale",
         lua.create_function(move |_, ()| Ok(view.borrow().gui_scale))?,
     )?;
@@ -74,6 +82,31 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 (view.in_world && view.singleplayer && !view.world.is_empty())
                     .then(|| view.world.clone()),
             )
+        })?,
+    )?;
+    let view = context.view.clone();
+    client.raw_set(
+        "old_minimap",
+        lua.create_function(move |lua, ()| {
+            let view = view.borrow();
+            let Some(old) = view.old_minimap.as_ref().filter(|_| view.in_world) else {
+                return Ok(None);
+            };
+            let row = lua.create_table()?;
+            row.raw_set("options", lua.create_table_from(old.options.clone())?)?;
+            row.raw_set("keys", lua.create_table_from(old.keys.clone())?)?;
+            let waypoints = lua.create_table_with_capacity(old.waypoints.len(), 0)?;
+            for point in &old.waypoints {
+                let entry = lua.create_table_with_capacity(0, 5)?;
+                entry.raw_set("name", point.name.as_str())?;
+                for (key, value) in ["x", "y", "z"].into_iter().zip(point.position) {
+                    entry.raw_set(key, value)?;
+                }
+                entry.raw_set("dimension", point.dimension)?;
+                waypoints.raw_push(entry)?;
+            }
+            row.raw_set("waypoints", waypoints)?;
+            Ok(Some(row))
         })?,
     )?;
     oxide.raw_set("client", client)

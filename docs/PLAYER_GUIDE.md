@@ -48,7 +48,7 @@ Offline, you can use the built-in Legacypack or your own texture pack.
 | Tab (in chat) | Complete a player's name; press again for the next |
 | Left Ctrl | Zoom |
 | B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll or use arrows to turn pages; Manage arranges slots and shortcuts |
-| M, X, C | Minimap settings, large map, add waypoint |
+| M, Z, X, C | Minimap settings, zoom, large map, add waypoint, with the [Oxide Minimap mod](../mods/oxide-minimap/README.md) |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
 | F6 | 360 camera on or off: the mouse circles the camera all the way round you, over the top and under, and you keep facing the way you were |
@@ -359,6 +359,87 @@ HydraProtocol plugin and have chosen to be listed. They come and go as they star
 to keep one, add it with **Add server**. Server owners turn this on with
 `server-list.enabled` in the plugin's config.
 
+## Playing with friends
+
+You can open a singleplayer world to friends, who join it straight from their own Oxide. No
+server is needed: your game runs the world for everybody. Each of you needs the same version
+of Oxide with this feature. The browser version cannot host or join.
+
+**To host**, open your world, press Escape and choose **Open to Friends**, beside **Mods...**, then
+**Open World**. Nothing has to be filled in. Oxide first looks for a way to let friends in, which
+can take some seconds; then press **Copy Invite** and send it to your friends privately: whoever has
+it can try to join. **New Invite** makes the old one worthless. The screen lists your guests, whom
+you can kick or ban. A ban also ends the invites given out before it, so copy the new one for
+the others. The world stays open until you press **Stop Hosting** or leave it, and it does not
+pause while it is open.
+
+**To join**, choose **Multiplayer > Join a Friend**, paste the invite and press **Join**. If the
+connection drops, your game tries to go back by itself a few times. The host's world keeps your
+place and inventory for the next visit. It knows you by a key your game keeps, not by your
+name, so a new installation of Oxide starts you afresh.
+
+### Your IP address
+
+A host chooses the kind of connection under **Open to Friends > Connection...**. A guest is only
+asked when the invite names a relay, or when Relay Only was chosen before.
+
+- **Connection: Direct** is the usual choice. You and the other side see each other's IP
+  address, as may anybody the invite is passed on to. An IP address tells roughly where you are
+  and can be used to attack your connection, so only play with people you trust.
+- **Connection: Relay Only** sends everything through a relay. The players do not see each
+  other's address, but whoever runs the relay sees everybody's, and that may be the host. What
+  is said between the games is encrypted, so the relay cannot read it.
+
+With a direct connection and no relay, Oxide's meeting server (`micro.os-mc.net`, UDP port 25571)
+sees the addresses of host and guests as well. It uses them only to tell the two games of each
+other, forgets them within a minute or so of last hearing from them, and never carries or sees the
+game. Relay Only does not use it.
+
+Oxide says this before you first host or join.
+
+### When a direct connection does not work
+
+Oxide asks your router to let guests in (UPnP and NAT-PMP). Where it will not, the meeting server
+tells both games of each other at the same moment, so that each opens its own router to the other
+("hole punching"). That works with most home routers without changing anything on them.
+
+It often does not work if one of the two is on a network that gives every connection a new port, as
+some mobile, company and shared provider networks do. Then either turn on UPnP in the host's router
+or use a relay, through which everything goes. **Oxide has no relay of its own**: somebody has to run
+one and give its address to the host, who types it into **Relay address** under **Connection...**.
+The invite carries it to the guests.
+
+If the meeting server cannot be reached, the host's screen says so and why the router stayed shut.
+
+The relay is a small program for a computer with a public address. Build and run it with:
+
+```bash
+cargo run --release -p oxide-p2p --bin oxide-relay
+```
+
+It listens on UDP port 25571, which must be open in the firewall. `--help` lists its limits.
+With `--introduce-only` it is a meeting server instead, as the one Oxide uses.
+
+### Mods
+
+A world's mods go along with it. Before you enter, Oxide shows which mods the world needs, with
+their versions and sizes, and nothing is downloaded or run until you press **Allow and Join**.
+They are checked against what the host listed, kept in `mods/cache`, and run in the same
+sandbox as any other mod, only while you are in that world. If one needs another version of
+Oxide, you are told so instead of joining.
+
+Mods that change only your own game, such as Better Leaves or Better Night Sky, can be switched
+on and off at any time under **Mods...** in the pause menu, whether you host or visit. Those that
+go with the world or can change it are marked **Locked** there until you leave the world or stop
+hosting.
+
+### What is different from a server
+
+- The whole party is in one dimension: when the host takes a portal, everybody goes along.
+- A modded machine's own screen opens only for the host.
+- Guests see a mod's blocks, but not always the shape they take in one place, such as a pipe's.
+- Oxide does not check guests for flying. Kick or ban whoever spoils the game.
+
 ## Item tooltips
 
 **Options > Oxide Settings > Item Tooltips** chooses how the name of the item under the pointer
@@ -466,7 +547,7 @@ mute a player with `/hydranet mute <player>`.
 
 **Options > Language...** lists release 1.6.4's languages. Choosing one draws the menus, the
 containers' titles and the items' names in it. Oxide's own additions (Oxide Settings, the
-minimap, emotes, pets) have no translation in 1.6.4 and stay in English.
+emotes, pets) have no translation in 1.6.4 and stay in English.
 
 The translations are Mojang's and are not part of Oxide. The first time the list or a
 language is wanted, the client downloads it from Mojang's servers into `lang` in its data
@@ -508,8 +589,10 @@ show, whatever Discord Status says: Oxide Settings then says so under its button
   wherever you have put Sneak.
 - **Hotbar keys in a container:** point at a slot and press 1–9 to swap it with that hotbar slot.
   If both hold the same item, the hotbar's stack is filled up from the other.
-- **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands. `/help` in a
+- **Built-in mods:** HowManyItems and SinglePlayerCommands. `/help` in a
   singleplayer world lists the commands.
+- **Minimap:** a mod since it left the client. Install **Oxide Minimap** from **Mods > Get Mods...**;
+  it goes on from the options, keys and waypoints you had. Rei's Minimap is there too.
 - **Lua mods:** the title screen's **Mods** button switches them on and off. See the
   [modding guide](MODDING.md#installing-a-mod).
 - **Video Settings:** the hand's field of view, brightness, smooth zoom, cloud height, GUI scale,

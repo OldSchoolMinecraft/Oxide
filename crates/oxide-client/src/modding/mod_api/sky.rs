@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use mlua::{Lua, Table, Value};
 
-use super::Context;
+use super::{Context, blocks::tile};
 use crate::modding::mod_sky::{
     MAX_HAZE, MAX_LINES, MAX_SPRITES, MAX_STARS, Mask, Place, SkyFrame, SkySpec, Sprite, Star,
     Texture,
@@ -54,10 +54,8 @@ fn texture(value: Value) -> mlua::Result<Texture> {
     };
     match value {
         Value::Nil => Ok(Texture::Dot),
-        Value::Integer(tile) if (0..=255).contains(&tile) => Ok(Texture::Tile(tile as u8)),
-        Value::Number(tile) if tile.fract() == 0. && (0. ..=255.).contains(&tile) => {
-            Ok(Texture::Tile(tile as u8))
-        }
+        Value::Integer(given) => Ok(Texture::Tile(tile(given as f64)?)),
+        Value::Number(given) => Ok(Texture::Tile(tile(given)?)),
         Value::String(name) => match &*name.to_str()? {
             "dot" => Ok(Texture::Dot),
             "square" => Ok(Texture::Square),

@@ -32,6 +32,7 @@ fn setting(main: &str) -> Loaded {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let ogg = std::fs::read(root.join("mods/better-weather/assets/sounds/rain.ogg")).unwrap();
     let pack = Pack {
+        source: Default::default(),
         manifest,
         scripts: [
             ("main", main),
@@ -79,6 +80,7 @@ fn world() -> HostView {
         gui_scale: 2.,
         in_world: true,
         server: "play.example".into(),
+        friend: Some("0a1b".into()),
         player: crate::modding::mod_events::PlayerView {
             position: [8.5, 65., 8.5],
             on_ground: true,
@@ -92,19 +94,29 @@ fn world() -> HostView {
                 * glam::Mat4::look_to_rh(glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y),
             eye: glam::DVec3::new(8.5, 66.62, 8.5),
         }),
-        entities: vec![crate::modding::mod_events::EntityView {
+        entities: Arc::new(vec![crate::modding::mod_events::EntityView {
             id: 7,
             kind: "player",
             species: 0,
             name: "Alex".into(),
             position: [1., 65., 1.],
             yaw: 0.,
+            invisible: false,
             pose: None,
-        }],
+        }]),
         blocks: Some(Arc::new(WorldView {
             chunks: [((0, 0), chunk)].into(),
             rain: 0.5,
             thunder: 0.,
+        })),
+        old_minimap: Some(Arc::new(crate::modding::old_minimap::OldMinimap {
+            options: [("map_zoom".into(), "3".into())].into(),
+            keys: [("menu".into(), "N".into())].into(),
+            waypoints: vec![crate::modding::old_minimap::Waypoint {
+                name: "Home".into(),
+                position: [-14, 65, 22],
+                dimension: 0,
+            }],
         })),
         time: Some(6000.),
         controls: [true, false, false, false, false, false],
@@ -435,6 +447,7 @@ fn a_mods_name_opens_nothing() {
         let manifest =
             format!(r#"{{"format":1,"id":"{id}","name":"{id}","version":"1.0.0","api":"0.1"}}"#);
         let pack = Pack {
+            source: Default::default(),
             manifest: Manifest::parse(manifest.as_bytes()).unwrap(),
             scripts: [("main".to_owned(), String::new())].into(),
             images: Default::default(),

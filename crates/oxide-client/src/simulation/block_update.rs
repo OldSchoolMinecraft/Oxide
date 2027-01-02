@@ -124,6 +124,8 @@ pub trait Level {
     }
     /// World.setBlockTileEntity with a new TileEntityPiston.
     fn set_piston(&mut self, _p: IVec3, _piston: crate::world_tiles::Piston) {}
+    /// World.playNoteAt for a piston: it pushes (0) or pulls back (1).
+    fn piston_told(&mut self, _p: IVec3, _action: u8, _facing: u8) {}
     /// Whether a minecart's box meets `bb`, for detector rails.
     fn minecart_in(&self, _bb: BoundingBox) -> bool {
         false
@@ -302,6 +304,13 @@ impl Ticks {
             self.due.insert((time + delay, self.serial), (p, id));
         }
     }
+    /// Has a block ticked at `when`, whether or not the land about it is loaded yet.
+    pub(crate) fn wait(&mut self, p: IVec3, id: u8, when: i64) {
+        if self.pending.entry(key(p)).or_default().insert((p, id)) {
+            self.serial += 1;
+            self.due.insert((when, self.serial), (p, id));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -324,7 +333,7 @@ impl Ticks {
 }
 
 /// Block.tickRate for the blocks that schedule ticks.
-fn tick_rate(id: u8) -> i64 {
+pub(crate) fn tick_rate(id: u8) -> i64 {
     match id {
         block::WATER_MOVING | block::WATER_STILL => 5,
         block::LAVA_MOVING | block::LAVA_STILL => 30,
@@ -639,10 +648,7 @@ impl<L: Level> Blocks<'_, L> {
         }
         let time = self.level.time() + delay;
         let ticks = self.level.ticks();
-        if ticks.pending.entry(key(p)).or_default().insert((p, id)) {
-            ticks.serial += 1;
-            ticks.due.insert((time, ticks.serial), (p, id));
-        }
+        ticks.wait(p, id, time);
     }
     /// World.TickUpdates: up to 1000 due ticks, each run if its area is loaded and the block is
     /// still there.

@@ -25,16 +25,23 @@ impl App {
         self.update_emote(now, dt);
         let mut view = self.frame_view(now);
         self.mod_camera(&mut view, dt);
+        // The heads mods draw are of the skins there are by then.
+        let heads = self.mods_draw_heads();
+        if !heads {
+            self.begin_mods_frame(&view, f64::from(dt));
+        }
         self.update_surroundings(&view);
+        if heads {
+            self.begin_mods_frame(&view, f64::from(dt));
+        }
         self.build_entities(&view, now);
         self.update_signs_and_instruments(&view, dt);
         self.effects.advance(dt.min(0.1));
         self.build_particles(&view, dt);
         self.build_effects(&view, now);
-        self.gui.minimap_access = self.multiplayer_minimap_access();
-        self.mods_frame(&view, f64::from(dt));
+        self.mods_frame(&view);
         self.update_far_land(&view);
-        self.build_ui(&view, now);
+        self.build_ui(&view);
         // The textures of the emote models this frame's meshes drew for the first time.
         if let Some(renderer) = &mut self.renderer {
             for (layer, pixels) in emote::model::layers::take_uploads() {
@@ -52,6 +59,10 @@ impl App {
         if let (Some(b), Some(r)) = (&mut self.benchmark, &self.renderer) {
             b.frame(interval.as_secs_f64(), &r.stats, self.update_cpu_ms);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let beside = self.mods.spent();
+        #[cfg(target_arch = "wasm32")]
+        let beside = None;
         if let Some(log) = &mut self.frame_log {
             let stats = self
                 .renderer
@@ -63,6 +74,7 @@ impl App {
                 self.update_cpu_ms,
                 stats,
                 view.position,
+                beside,
             ) {
                 eprintln!("Frame logging stopped: {error}");
                 self.frame_log = None;
@@ -200,7 +212,7 @@ impl App {
                 .keys
                 .contains(&self.gui.options.bindings[settings::LIST_BINDING]);
         self.hud.player_list = None;
-        if let Some(session) = self.remote.as_ref().filter(|s| listing && !s.is_local()) {
+        if let Some(session) = self.remote.as_ref().filter(|s| listing && s.is_shared()) {
             session.want_heads();
             let list = session.player_list(&self.options.username);
             let heads = list
@@ -256,7 +268,7 @@ impl App {
         );
         self.local_entities
             .set_local_swing(self.hand.swing_progress());
-        if let Some(session) = &self.remote {
+        if let Some(session) = &mut self.remote {
             for _ in 0..repeated_swings {
                 if let Err(error) = session.swing_arm() {
                     eprintln!("Arm animation packet failed: {error:#}");
@@ -763,8 +775,8 @@ impl App {
         }
     }
 
-    /// The menu or HUD, the minimap, chat and the container cursor.
-    fn build_ui(&mut self, view: &Camera, now: Instant) {
+    /// The menu or HUD, chat and the container cursor.
+    fn build_ui(&mut self, view: &Camera) {
         #[cfg(target_arch = "wasm32")]
         let touch_ui = self
             .window
@@ -784,12 +796,6 @@ impl App {
             .remote
             .as_ref()
             .map_or(&self.offline_inventory, |s| &s.inventory);
-        let terrain = self
-            .remote
-            .as_ref()
-            .map(|s| &s.terrain)
-            .or(self.offline.as_ref());
-        let mods_minimap = !self.native_minimap();
         let mut mods_split = u32::MAX;
         let shift = self.shift_held();
         if let Some(renderer) = &mut self.renderer {
@@ -805,13 +811,9 @@ impl App {
                 );
             }
             let chat = self.remote.as_ref().map(|s| &s.chat);
-            let (chat_ui, extra) = self.gui.build_layers(
-                size,
-                self.cursor,
-                &self.atlas.ui.glyph_widths,
-                chat,
-                self.hud.look,
-            );
+            let (chat_ui, extra) =
+                self.gui
+                    .build_layers(size, self.cursor, &self.atlas.ui.glyph_widths, chat);
             let world_ui = self.gui.shows_world();
             // The emote editor has the screen to itself: no hotbar or chat under its panels.
             let editing = self.emote_editor.is_some();
@@ -829,63 +831,6 @@ impl App {
             } else {
                 (Mesh::default(), Mesh::default(), Mesh::default())
             };
-            let minimap_started = Instant::now();
-            let native_minimap = !mods_minimap;
-            if self.gui.options.minimap
-                && native_minimap
-                && self.hud_visible
-                && !self.show_performance
-                && self.gui.screen == gui::Screen::Game
-                && inventory.window.is_none()
-                && self.items.viewer.is_none()
-                && !self.options.entity_preview
-                && let Some(terrain) = terrain
-                && !terrain.chunks.is_empty()
-            {
-                self.minimap.configure(&self.gui.options);
-                let world =
-                    self.remote
-                        .as_ref()
-                        .map_or_else(minimap::WorldOverlay::default, |session| {
-                            let local = session.is_local() || self.local_server.is_some();
-                            minimap::WorldOverlay {
-                                access: if local {
-                                    minimap::Access::LOCAL
-                                } else {
-                                    session.effective_minimap_access(
-                                        self.gui.options.map_radar_unannounced,
-                                        now,
-                                    )
-                                },
-                                entities: Some(&session.entities),
-                                appearances: Some(&self.appearances),
-                                seed: session.seed.filter(|_| local),
-                            }
-                        });
-                self.minimap.append_world_markers(
-                    &mut ui,
-                    view,
-                    terrain.lighting.dimension,
-                    size,
-                    &self.atlas.ui.glyph_widths,
-                );
-                let frame = minimap::Frame {
-                    size,
-                    glyphs: &self.atlas.ui.glyph_widths,
-                    now,
-                    world,
-                    palette: Some(&self.minimap_palette),
-                    local_look: self.hud.look,
-                };
-                self.minimap
-                    .append_world(&mut ui, terrain, self.camera.network_pose(), frame);
-                if let Some(upload) = self.minimap.take_upload() {
-                    renderer.upload_minimap(&upload);
-                }
-            } else {
-                self.minimap.invalidate();
-            }
-            let minimap_ms = minimap_started.elapsed().as_secs_f64() * 1000.;
             if world_ui
                 && !editing
                 && (self.hud_visible
@@ -1002,9 +947,8 @@ impl App {
                 renderer.replace_crosshair(&crosshair);
                 ui_bytes += crosshair.upload_bytes();
             }
-            renderer.stats.ui_ms = ui_started.elapsed().as_secs_f64() * 1000. - minimap_ms;
+            renderer.stats.ui_ms = ui_started.elapsed().as_secs_f64() * 1000.;
             renderer.stats.ui_upload_bytes = ui_bytes;
-            renderer.stats.minimap_ms = minimap_ms;
         }
         self.draw_mods(mods_split);
     }

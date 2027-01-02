@@ -465,7 +465,6 @@ pub struct FrameStats {
     pub texture_animation_ms: f64,
     pub ui_ms: f64,
     pub ui_upload_bytes: usize,
-    pub minimap_ms: f64,
     pub atmosphere_ms: f64,
     pub cloud_mesh_upload_bytes: usize,
     pub surface_acquire_ms: f64,
@@ -629,13 +628,13 @@ pub struct Renderer {
     prism_lightning_mesh: DynamicMesh,
     #[cfg(debug_assertions)]
     prism_weather_indices: Option<wgpu::Buffer>,
-    /// The skin array and the painting and particle sheets, which the native
-    /// path only reaches through its bind group.
-    #[cfg(debug_assertions)]
-    prism_skins: wgpu::Texture,
+    /// The game's own skins, a layer each: mods draw a player's head from it.
+    skin_texture: wgpu::Texture,
     /// The texture pack's normal and specular atlases, if it has them.
     #[cfg(debug_assertions)]
     prism_material_maps: [Option<wgpu::Texture>; 2],
+    /// The painting and particle sheets, which the native path only reaches through its
+    /// bind group.
     #[cfg(debug_assertions)]
     prism_sheets: [wgpu::Texture; 2],
     player_textures: wgpu::Texture,
@@ -686,7 +685,6 @@ pub struct Renderer {
     instruments: crate::item_animation::Instruments,
     ui_texture: wgpu::Texture,
     hand_sprite_sizes: [[u32; 2]; 2],
-    minimap_texture: wgpu::Texture,
     light_table: wgpu::Texture,
     light_table_dimension: i8,
     light_table_gamma: u8,
@@ -752,6 +750,8 @@ pub struct Renderer {
     hidden: Option<hidden::Hidden>,
     /// Distance, frustum culling and fog culling at `camera_position` and `frustum`.
     /// None after any change to the meshes or their connectivity.
+    /// What `look_ahead` took for the frame being made.
+    looked_ms: f64,
     visibility_settings: Option<VisibilityOptions>,
     entities: DynamicMesh,
     lightning_mesh: DynamicMesh,
@@ -862,9 +862,9 @@ fn asset_bindings(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
-    textures: [&wgpu::Texture; 8],
+    textures: [&wgpu::Texture; 7],
 ) -> wgpu::BindGroup {
-    let views: [_; 8] = std::array::from_fn(|i| {
+    let views: [_; 7] = std::array::from_fn(|i| {
         textures[i].create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(if i == 0 || i >= 4 {
                 wgpu::TextureViewDimension::D2
@@ -917,12 +917,8 @@ fn asset_bindings(
                 resource: wgpu::BindingResource::TextureView(&views[5]),
             },
             wgpu::BindGroupEntry {
-                binding: 8,
-                resource: wgpu::BindingResource::TextureView(&views[6]),
-            },
-            wgpu::BindGroupEntry {
                 binding: 9,
-                resource: wgpu::BindingResource::TextureView(&views[7]),
+                resource: wgpu::BindingResource::TextureView(&views[6]),
             },
         ],
     })
@@ -1227,7 +1223,6 @@ impl Renderer {
             &self.player_textures,
             &paintings,
             &particles,
-            &self.minimap_texture,
             &self.light_table,
         ];
         self.bindings = asset_bindings(&self.device, &layout, &self.uniform, textures);
@@ -1239,9 +1234,9 @@ impl Renderer {
         self.lod.set_atlas(&self.queue, atlas);
         // Before the pack pipeline rebuilds: it binds the sun and moon layers.
         self.ui_texture = ui;
+        self.skin_texture = skins;
         #[cfg(debug_assertions)]
         {
-            self.prism_skins = skins;
             self.prism_sheets = [paintings, particles];
             self.prism_material_maps = material_maps(&self.device, &self.queue, atlas);
             self.rebuild_prism_terrain();
@@ -1263,28 +1258,6 @@ impl Renderer {
             self.sign_text.clear();
             self.sign_font = atlas.ui.glyph_widths;
         }
-    }
-
-    pub fn upload_minimap(&self, upload: &crate::minimap::Upload) {
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.minimap_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &upload.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(upload.side * 4),
-                rows_per_image: Some(upload.side),
-            },
-            wgpu::Extent3d {
-                width: upload.side,
-                height: upload.side,
-                depth_or_array_layers: 1,
-            },
-        );
     }
 
     pub fn set_clouds(&mut self, enabled: bool) {

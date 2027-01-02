@@ -1,5 +1,4 @@
 //! Persistent client options. Never writes the reference Java installation.
-use crate::minimap::{PLAYER_MARKER_COLORS, PLAYER_MARKER_SHAPES};
 use crate::sound_rules::Category;
 use anyhow::{Context, Result};
 use std::{
@@ -110,10 +109,6 @@ pub fn path() -> PathBuf {
     root().join("options.txt")
 }
 
-fn map_text_size(size: u8) -> &'static str {
-    ["Small", "Medium", "Large"][usize::from(size)]
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     /// One of the Music & Sounds screen's sliders.
@@ -188,39 +183,6 @@ pub enum Setting {
     PetAge,
     DiscordPresence,
     Renderer,
-    Minimap,
-    MapZoom,
-    MapShape,
-    MapCorner,
-    MapOrientation,
-    MapPlayerMarkerShape,
-    MapPlayerMarkerColor,
-    MapCoordinates,
-    MapCave,
-    MapRadar,
-    MapRadarHeading,
-    MapRadarPlayers,
-    MapRadarAnimals,
-    MapRadarMobs,
-    MapRadarSlimes,
-    MapRadarSquid,
-    MapWaypoints,
-    MapDeathPoint,
-    MapMenuHint,
-    MapTransparent,
-    MapRelief,
-    MapBiome,
-    MapDepth,
-    MapLighting,
-    MapSnow,
-    MapSlime,
-    MapFiltering,
-    MapScale,
-    MapCompassSize,
-    MapCoordinateSize,
-    MapMenuHintSize,
-    MapRadarPlayerSize,
-    MapRadarUnannounced,
 }
 impl Setting {
     pub const GENERAL: [Self; 4] = [
@@ -229,65 +191,6 @@ impl Setting {
         Self::InvertMouse,
         Self::Sensitivity,
     ];
-    pub const MAP: [Self; 4] = [
-        Self::Minimap,
-        Self::MapCave,
-        Self::MapDeathPoint,
-        Self::MapRadarUnannounced,
-    ];
-    pub const MAP_DISPLAY: [Self; 15] = [
-        Self::MapShape,
-        Self::MapCorner,
-        Self::MapOrientation,
-        Self::MapPlayerMarkerShape,
-        Self::MapPlayerMarkerColor,
-        Self::MapScale,
-        Self::MapCompassSize,
-        Self::MapTransparent,
-        Self::MapFiltering,
-        Self::MapCoordinates,
-        Self::MapCoordinateSize,
-        Self::MapMenuHint,
-        Self::MapMenuHintSize,
-        Self::MapZoom,
-        Self::MapWaypoints,
-    ];
-    pub const MAP_SURFACE: [Self; 6] = [
-        Self::MapLighting,
-        Self::MapRelief,
-        Self::MapDepth,
-        Self::MapBiome,
-        Self::MapSnow,
-        Self::MapSlime,
-    ];
-    pub const MAP_RADAR: [Self; 8] = [
-        Self::MapRadar,
-        Self::MapRadarPlayers,
-        Self::MapRadarPlayerSize,
-        Self::MapRadarAnimals,
-        Self::MapRadarMobs,
-        Self::MapRadarSlimes,
-        Self::MapRadarSquid,
-        Self::MapRadarHeading,
-    ];
-
-    pub fn radar_category(self) -> Option<(u8, &'static str)> {
-        use crate::minimap::*;
-        Some(match self {
-            Self::MapRadarPlayers => (RADAR_PLAYER, "Players"),
-            Self::MapRadarAnimals => (RADAR_ANIMAL, "Animals"),
-            Self::MapRadarMobs => (RADAR_MOB, "Monsters"),
-            Self::MapRadarSlimes => (RADAR_SLIME, "Slimes"),
-            Self::MapRadarSquid => (RADAR_SQUID, "Squid"),
-            _ => return None,
-        })
-    }
-    pub fn is_player_marker(self) -> bool {
-        matches!(
-            self,
-            Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
-        )
-    }
     /// The pet and its age are set on the Pets screen (`pets_menu`).
     pub const OXIDE: [Self; 9] = [
         Self::MenuLogo,
@@ -481,35 +384,6 @@ pub fn logo_text(text: &str) -> String {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    pub minimap: bool,
-    pub map_zoom: u8,
-    pub map_corner: u8,
-    pub map_round: bool,
-    pub map_heading_up: bool,
-    pub map_player_marker_shape: u8,
-    pub map_player_marker_color: u8,
-    pub map_coordinates: bool,
-    pub map_cave: bool,
-    pub map_radar: bool,
-    pub map_radar_heading: bool,
-    pub map_radar_player_size: u8,
-    pub map_radar_unannounced: bool,
-    pub map_radar_categories: u8,
-    pub map_waypoints: bool,
-    pub map_death_point: bool,
-    pub map_menu_hint: bool,
-    pub map_transparent: bool,
-    pub map_relief: bool,
-    pub map_biome: bool,
-    pub map_depth: bool,
-    pub map_lighting: bool,
-    pub map_snow: bool,
-    pub map_slime: bool,
-    pub map_filtering: bool,
-    pub map_scale: u8,
-    pub map_compass_size: u8,
-    pub map_coordinate_size: u8,
-    pub map_menu_hint_size: u8,
     pub graphics_backend: GraphicsBackend,
     /// How loud each [`Category`] is, in percent, in their order ([`Self::volume`]).
     pub volumes: [u8; Category::ALL.len()],
@@ -627,6 +501,12 @@ pub struct Settings {
     pub voice_indicator: u8,
     /// Each other player's voice as this player has set it, by their name in lower case.
     pub voice_players: BTreeMap<String, VoicePlayer>,
+    /// Playing with friends without a server: the relay to host through, as host or
+    /// host:port (empty for none); whether the players' games may connect directly, which
+    /// shows them each other's IP address; and whether the warning about that has been read.
+    pub p2p_relay: String,
+    pub p2p_direct: bool,
+    pub p2p_warned: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
     /// The name last typed where the game asked for one, to offer it again; empty for none. A
@@ -670,36 +550,33 @@ impl Default for VoicePlayer {
 }
 pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
-/// Oxide's minimap keys follow the Controls screen's; they have their own page.
-pub const MINIMAP_BINDINGS: std::ops::Range<usize> = 13..17;
 /// The wheel's arrangement now: 3 since the rat dance took the hat tip's place on the first
 /// page, the hat tip going to the page after.
 pub const EMOTE_WHEEL_VERSION: u8 = 3;
-/// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
-/// existed keep every key they had.
-pub const EMOTE_BINDING: usize = 17;
+/// Held to open the emote wheel.
+pub const EMOTE_BINDING: usize = 13;
 /// Voice chat's keys, held to talk and pressed to mute the microphone. They are newer than the
 /// emote wheel's and have their place on the Voice Chat screen.
-pub const PUSH_TO_TALK_BINDING: usize = 18;
-pub const MIC_MUTE_BINDING: usize = 19;
+pub const PUSH_TO_TALK_BINDING: usize = 14;
+pub const MIC_MUTE_BINDING: usize = 15;
 /// Flight speed is changed with the wheel while this is held.
 pub const FLIGHT_SPEED_BINDING: usize = 11;
 /// Held to show the tab list, as release 1.6.4's List Players key is; Tab as there. It took Tab
 /// from Flight speed.
-pub const LIST_BINDING: usize = 20;
+pub const LIST_BINDING: usize = 16;
 /// Opens chat with a slash typed, as release 1.6.4's Open Command key does.
-pub const COMMAND_BINDING: usize = 21;
+pub const COMMAND_BINDING: usize = 17;
 /// The keys from here on were fixed before they could be bound.
-pub const HIDE_HUD_BINDING: usize = 22;
-pub const SCREENSHOT_BINDING: usize = 23;
-pub const DEBUG_BINDING: usize = 24;
-pub const CAMERA_BINDING: usize = 25;
-pub const FULLSCREEN_BINDING: usize = 26;
+pub const HIDE_HUD_BINDING: usize = 18;
+pub const SCREENSHOT_BINDING: usize = 19;
+pub const DEBUG_BINDING: usize = 20;
+pub const CAMERA_BINDING: usize = 21;
+pub const FULLSCREEN_BINDING: usize = 22;
 /// The hotbar's nine slots.
-pub const HOTBAR_BINDINGS: std::ops::Range<usize> = 27..36;
+pub const HOTBAR_BINDINGS: std::ops::Range<usize> = 23..32;
 /// Turns the 360 camera on and off (`camera::Orbit`).
-pub const ORBIT_BINDING: usize = 36;
-pub const CONTROLS: [(&str, KeyCode); 37] = [
+pub const ORBIT_BINDING: usize = 32;
+pub const CONTROLS: [(&str, KeyCode); 33] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -713,10 +590,6 @@ pub const CONTROLS: [(&str, KeyCode); 37] = [
     ("Toggle flight", KeyCode::KeyR),
     ("Flight speed", KeyCode::KeyG),
     ("Zoom", KeyCode::ControlLeft),
-    ("Minimap menu", KeyCode::KeyM),
-    ("Minimap zoom", KeyCode::KeyZ),
-    ("Large map", KeyCode::KeyX),
-    ("Add waypoint", KeyCode::KeyC),
     ("Emote wheel", KeyCode::KeyB),
     ("Push to talk", KeyCode::KeyV),
     ("Mute microphone", KeyCode::KeyN),
@@ -738,6 +611,19 @@ pub const CONTROLS: [(&str, KeyCode); 37] = [
     ("Hotbar Slot 9", KeyCode::Digit9),
     ("360 Camera", KeyCode::F6),
 ];
+/// The name of an action's key in the options file. The numbers there are older than the
+/// actions' places here: 13 to 16 were the four keys of the minimap that was built into the
+/// game, which its mod may still read (`modding::old_minimap`).
+pub fn key_line(index: usize) -> String {
+    format!(
+        "key_{}",
+        if index > ZOOM_BINDING {
+            index + 4
+        } else {
+            index
+        }
+    )
+}
 /// One of the keys at the top of the keyboard, which type nothing.
 pub fn function_key(key: KeyCode) -> bool {
     use KeyCode::*;
@@ -749,35 +635,6 @@ pub fn function_key(key: KeyCode) -> bool {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            minimap: true,
-            map_zoom: 1,
-            map_corner: 1,
-            map_round: false,
-            map_heading_up: false,
-            map_player_marker_shape: 0,
-            map_player_marker_color: 0,
-            map_coordinates: true,
-            map_cave: false,
-            map_radar: true,
-            map_radar_heading: false,
-            map_radar_player_size: 1,
-            map_radar_unannounced: true,
-            map_radar_categories: crate::minimap::RADAR_PLAYER,
-            map_waypoints: true,
-            map_death_point: false,
-            map_menu_hint: true,
-            map_transparent: false,
-            map_relief: true,
-            map_biome: true,
-            map_depth: true,
-            map_lighting: true,
-            map_snow: true,
-            map_slime: false,
-            map_filtering: true,
-            map_scale: 0,
-            map_compass_size: 0,
-            map_coordinate_size: 0,
-            map_menu_hint_size: 0,
             graphics_backend: GraphicsBackend::Auto,
             volumes: [100; Category::ALL.len()],
             invert_mouse: false,
@@ -840,6 +697,9 @@ impl Default for Settings {
             voice_quality: 1,
             voice_indicator: 1,
             voice_players: BTreeMap::new(),
+            p2p_relay: String::new(),
+            p2p_direct: true,
+            p2p_warned: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
             username: String::new(),
@@ -1185,71 +1045,6 @@ impl Settings {
         use Setting::*;
         let on = |v| if v { "ON" } else { "OFF" };
         match setting {
-            Minimap => format!("Minimap: {}", on(self.minimap)),
-            MapZoom => format!("Zoom: {}x", crate::minimap::ZOOM[self.map_zoom as usize]),
-            MapShape => format!("Shape: {}", if self.map_round { "Round" } else { "Square" }),
-            MapCorner => format!(
-                "Corner: {}",
-                ["Top left", "Top right", "Bottom left", "Bottom right"][self.map_corner as usize]
-            ),
-            MapOrientation => format!(
-                "Orientation: {}",
-                if self.map_heading_up {
-                    "Heading up"
-                } else {
-                    "North up"
-                }
-            ),
-            MapPlayerMarkerShape => format!(
-                "Player indicator: {}",
-                PLAYER_MARKER_SHAPES[usize::from(self.map_player_marker_shape)].0
-            ),
-            MapPlayerMarkerColor => format!(
-                "Indicator colour: {}",
-                PLAYER_MARKER_COLORS[usize::from(self.map_player_marker_color)].0
-            ),
-            MapCoordinates => format!("Coordinates: {}", on(self.map_coordinates)),
-            MapCave => format!(
-                "Map layer: {}",
-                if self.map_cave { "Cave" } else { "Surface" }
-            ),
-            MapRadar => format!("Entity radar: {}", on(self.map_radar)),
-            MapRadarPlayerSize => format!(
-                "Player head size: {}",
-                map_text_size(self.map_radar_player_size)
-            ),
-            MapRadarUnannounced => format!(
-                "Radar without server flags: {}",
-                on(self.map_radar_unannounced)
-            ),
-            MapRadarHeading => format!("Entity headings: {}", on(self.map_radar_heading)),
-            MapRadarPlayers | MapRadarAnimals | MapRadarMobs | MapRadarSlimes | MapRadarSquid => {
-                let (category, name) = setting.radar_category().unwrap();
-                format!("{name}: {}", on(self.map_radar_categories & category != 0))
-            }
-            MapWaypoints => format!("Show waypoints: {}", on(self.map_waypoints)),
-            MapDeathPoint => format!("Death waypoint: {}", on(self.map_death_point)),
-            MapMenuHint => format!("Menu hint: {}", on(self.map_menu_hint)),
-            MapTransparent => format!("Transparent map: {}", on(self.map_transparent)),
-            MapRelief => format!("Terrain shading: {}", on(self.map_relief)),
-            MapBiome => format!("Biome colors: {}", on(self.map_biome)),
-            MapDepth => format!("Water depth: {}", on(self.map_depth)),
-            MapLighting => format!("World lighting: {}", on(self.map_lighting)),
-            MapSnow => format!("Show snow: {}", on(self.map_snow)),
-            MapSlime => format!("Slime chunks: {}", on(self.map_slime)),
-            MapFiltering => format!("Map filtering: {}", on(self.map_filtering)),
-            MapCompassSize => format!("Compass size: {}", map_text_size(self.map_compass_size)),
-            MapCoordinateSize => format!(
-                "Coordinate size: {}",
-                map_text_size(self.map_coordinate_size)
-            ),
-            MapMenuHintSize => {
-                format!("Menu hint size: {}", map_text_size(self.map_menu_hint_size))
-            }
-            MapScale => format!(
-                "Map scale: {}",
-                ["Match GUI", "Classic", "Small", "Medium", "Large"][usize::from(self.map_scale)]
-            ),
             Renderer => format!("Renderer: {}", self.graphics_backend.label()),
             // GuiScreenOptionsSounds (release 1.8.9).
             Volume(category) => match self.volume(category) {
@@ -1441,55 +1236,9 @@ impl Settings {
             ),
         }
     }
-    pub fn cycle_player_marker(&mut self, setting: Setting, forward: bool) {
-        let (value, count) = match setting {
-            Setting::MapPlayerMarkerShape => (
-                &mut self.map_player_marker_shape,
-                PLAYER_MARKER_SHAPES.len() as u8,
-            ),
-            Setting::MapPlayerMarkerColor => (
-                &mut self.map_player_marker_color,
-                PLAYER_MARKER_COLORS.len() as u8,
-            ),
-            _ => return,
-        };
-        let step = if forward { 1 } else { count - 1 };
-        *value = (*value + step) % count;
-    }
-
     pub fn change(&mut self, setting: Setting) {
         use Setting::*;
         match setting {
-            Minimap => self.minimap = !self.minimap,
-            MapZoom => self.map_zoom = (self.map_zoom + 1) % crate::minimap::ZOOM.len() as u8,
-            MapShape => self.map_round = !self.map_round,
-            MapCorner => self.map_corner = (self.map_corner + 1) % 4,
-            MapOrientation => self.map_heading_up = !self.map_heading_up,
-            MapPlayerMarkerShape | MapPlayerMarkerColor => self.cycle_player_marker(setting, true),
-            MapCoordinates => self.map_coordinates = !self.map_coordinates,
-            MapCave => self.map_cave = !self.map_cave,
-            MapRadar => self.map_radar = !self.map_radar,
-            MapRadarPlayerSize => self.map_radar_player_size = (self.map_radar_player_size + 1) % 3,
-            MapRadarUnannounced => self.map_radar_unannounced = !self.map_radar_unannounced,
-            MapRadarHeading => self.map_radar_heading = !self.map_radar_heading,
-            MapRadarPlayers | MapRadarAnimals | MapRadarMobs | MapRadarSlimes | MapRadarSquid => {
-                self.map_radar_categories ^= setting.radar_category().unwrap().0;
-            }
-            MapWaypoints => self.map_waypoints = !self.map_waypoints,
-            MapDeathPoint => self.map_death_point = !self.map_death_point,
-            MapMenuHint => self.map_menu_hint = !self.map_menu_hint,
-            MapTransparent => self.map_transparent = !self.map_transparent,
-            MapRelief => self.map_relief = !self.map_relief,
-            MapBiome => self.map_biome = !self.map_biome,
-            MapDepth => self.map_depth = !self.map_depth,
-            MapLighting => self.map_lighting = !self.map_lighting,
-            MapSnow => self.map_snow = !self.map_snow,
-            MapSlime => self.map_slime = !self.map_slime,
-            MapFiltering => self.map_filtering = !self.map_filtering,
-            MapCompassSize => self.map_compass_size = (self.map_compass_size + 1) % 3,
-            MapCoordinateSize => self.map_coordinate_size = (self.map_coordinate_size + 1) % 3,
-            MapMenuHintSize => self.map_menu_hint_size = (self.map_menu_hint_size + 1) % 3,
-            MapScale => self.map_scale = (self.map_scale + 1) % 5,
             Renderer => {
                 self.graphics_backend = self
                     .graphics_backend
@@ -1808,48 +1557,6 @@ impl Settings {
         s.hand_fov = s.hand_fov.max(30);
         number!(gamma, 100);
         s.chunk_uploads = s.chunk_uploads.max(1);
-        boolean!(minimap, "minimap");
-        number!(map_zoom, crate::minimap::ZOOM.len() as u8 - 1);
-        number!(map_corner, 3);
-        boolean!(map_round, "map_round");
-        boolean!(map_heading_up, "map_heading_up");
-        number!(
-            map_player_marker_shape,
-            PLAYER_MARKER_SHAPES.len() as u8 - 1
-        );
-        number!(
-            map_player_marker_color,
-            PLAYER_MARKER_COLORS.len() as u8 - 1
-        );
-        boolean!(map_coordinates, "map_coordinates");
-        boolean!(map_cave, "map_cave");
-        boolean!(map_radar, "map_radar");
-        boolean!(map_radar_heading, "map_radar_heading");
-        number!(map_radar_categories, crate::minimap::RADAR_ALL);
-        s.map_radar_categories &= crate::minimap::RADAR_ALL;
-        boolean!(map_waypoints, "map_waypoints");
-        boolean!(map_death_point, "map_death_point");
-        boolean!(map_menu_hint, "map_menu_hint");
-        boolean!(map_transparent, "map_transparent");
-        boolean!(map_relief, "map_relief");
-        boolean!(map_biome, "map_biome");
-        boolean!(map_depth, "map_depth");
-        boolean!(map_lighting, "map_lighting");
-        boolean!(map_snow, "map_snow");
-        boolean!(map_slime, "map_slime");
-        boolean!(map_filtering, "map_filtering");
-        if values
-            .get("map_follow_gui")
-            .is_some_and(|value| value == "false")
-        {
-            s.map_scale = 1;
-        }
-        number!(map_scale, 4);
-        number!(map_compass_size, 2);
-        number!(map_radar_player_size, 2);
-        boolean!(map_radar_unannounced, "map_radar_unannounced");
-        number!(map_coordinate_size, 2);
-        number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(classic_walk, "classic_walk");
         boolean!(chat_oxide_mark, "chat_oxide_mark");
@@ -1886,6 +1593,14 @@ impl Settings {
         if let Some(v) = values.get("voice_players") {
             s.voice_players = voice_players_from_json(v);
         }
+        if let Some(v) = values
+            .get("p2p_relay")
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+        {
+            s.p2p_relay = relay_text(&v);
+        }
+        boolean!(p2p_direct, "p2p_direct");
+        boolean!(p2p_warned, "p2p_warned");
         boolean!(debug_watermark, "debug_watermark");
         boolean!(pet_kitten, "pet_kitten");
         if let Some(v) = values.get("pet") {
@@ -1965,46 +1680,26 @@ impl Settings {
             if i >= 10 && !keep_flight_bindings {
                 continue;
             }
-            if let Some(v) = values.get(&format!("key_{i}")).and_then(|v| parse_key(v)) {
+            if let Some(v) = values.get(&key_line(i)).and_then(|v| parse_key(v)) {
                 *key = v;
             }
         }
-        zoom[0] =
-            values
-                .get(&format!("key_{ZOOM_BINDING}"))
-                .and_then(|v| parse_key(v))
-                .unwrap_or_else(|| {
-                    // Old options can already use Left Ctrl for another action.
-                    [CONTROLS[ZOOM_BINDING].1, KeyCode::ControlRight]
-                        .into_iter()
-                        .chain(bindable_keys().filter(|key| {
-                            !CONTROLS[MINIMAP_BINDINGS].iter().any(|(_, k)| k == key)
-                        }))
-                        .find(|key| !bindings.contains(key))
-                        .expect("more bindable keys than actions")
-                });
-        // The minimap keys were fixed before they could be bound, so an older file may
-        // already use one for another action: that keeps it, and the minimap takes a free key.
-        for i in MINIMAP_BINDINGS {
-            let saved = values.get(&format!("key_{i}")).and_then(|v| parse_key(v));
-            let earlier = &s.bindings[..i];
-            let key = saved.unwrap_or_else(|| {
-                std::iter::once(CONTROLS[i].1)
-                    .chain(bindable_keys().filter(|key| {
-                        !CONTROLS[i + 1..MINIMAP_BINDINGS.end]
-                            .iter()
-                            .any(|(_, k)| k == key)
-                    }))
-                    .find(|key| !earlier.contains(key))
+        zoom[0] = values
+            .get(&key_line(ZOOM_BINDING))
+            .and_then(|v| parse_key(v))
+            .unwrap_or_else(|| {
+                // Old options can already use Left Ctrl for another action.
+                [CONTROLS[ZOOM_BINDING].1, KeyCode::ControlRight]
+                    .into_iter()
+                    .chain(bindable_keys())
+                    .find(|key| !bindings.contains(key))
                     .expect("more bindable keys than actions")
             });
-            s.bindings[i] = key;
-        }
         // The emote wheel's key is newer than any of those: where an older file already uses
         // it, that action keeps it and the wheel takes a free key.
         let earlier = &s.bindings[..EMOTE_BINDING];
         let emote = values
-            .get(&format!("key_{EMOTE_BINDING}"))
+            .get(&key_line(EMOTE_BINDING))
             .and_then(|v| parse_key(v))
             .unwrap_or_else(|| {
                 std::iter::once(CONTROLS[EMOTE_BINDING].1)
@@ -2017,7 +1712,7 @@ impl Settings {
         for i in [PUSH_TO_TALK_BINDING, MIC_MUTE_BINDING] {
             let earlier = &s.bindings[..i];
             let key = values
-                .get(&format!("key_{i}"))
+                .get(&key_line(i))
                 .and_then(|v| parse_key(v))
                 .unwrap_or_else(|| {
                     std::iter::once(CONTROLS[i].1)
@@ -2031,7 +1726,7 @@ impl Settings {
         // speed, which had it before and goes to G or a free key. Another action the
         // player put on Tab keeps it, and the list takes a free key.
         let list = match values
-            .get(&format!("key_{LIST_BINDING}"))
+            .get(&key_line(LIST_BINDING))
             .and_then(|v| parse_key(v))
         {
             Some(key) => key,
@@ -2057,7 +1752,7 @@ impl Settings {
         // it did then, and what the key did takes a free one; so do actions newer than the file.
         for i in COMMAND_BINDING..CONTROLS.len() {
             let earlier = &s.bindings[..i];
-            let saved = values.get(&format!("key_{i}")).and_then(|v| parse_key(v));
+            let saved = values.get(&key_line(i)).and_then(|v| parse_key(v));
             s.bindings[i] = saved.unwrap_or_else(|| {
                 std::iter::once(CONTROLS[i].1)
                     .chain(bindable_keys())
@@ -2160,7 +1855,9 @@ impl Settings {
             voice_volume,
             voice_mic_muted,
             voice_quality,
-            voice_indicator
+            voice_indicator,
+            p2p_direct,
+            p2p_warned
         );
         values.insert(
             "voice_input".into(),
@@ -2171,43 +1868,14 @@ impl Settings {
             serde_json::to_string(&self.voice_output)?,
         );
         values.insert(
+            "p2p_relay".into(),
+            serde_json::to_string(&relay_text(&self.p2p_relay))?,
+        );
+        values.insert(
             "voice_players".into(),
             voice_players_to_json(&self.voice_players),
         );
         values.insert("ao".into(), self.smooth_lighting.to_string());
-        put!(
-            minimap,
-            map_zoom,
-            map_corner,
-            map_round,
-            map_heading_up,
-            map_player_marker_shape,
-            map_player_marker_color,
-            map_coordinates
-        );
-        put!(
-            map_cave,
-            map_radar,
-            map_radar_heading,
-            map_radar_player_size,
-            map_radar_unannounced,
-            map_radar_categories,
-            map_waypoints,
-            map_death_point,
-            map_menu_hint,
-            map_transparent,
-            map_relief,
-            map_biome,
-            map_depth,
-            map_lighting,
-            map_snow,
-            map_slime,
-            map_filtering,
-            map_scale,
-            map_compass_size,
-            map_coordinate_size,
-            map_menu_hint_size
-        );
         values.insert(
             "graphics_backend".into(),
             self.graphics_backend.key().into(),
@@ -2242,7 +1910,7 @@ impl Settings {
             serde_json::to_string(&logo_text(&self.classic_logo_text))?,
         );
         for (i, k) in self.bindings.iter().enumerate() {
-            values.insert(format!("key_{i}"), format!("{k:?}"));
+            values.insert(key_line(i), format!("{k:?}"));
         }
         if let Some(parent) = path.parent() {
             crate::fs::create_dir_all(parent)?;
@@ -2255,6 +1923,15 @@ impl Settings {
         crate::fs::write(&tmp, text).context("Writing options")?;
         crate::fs::rename(tmp, path).context("Saving options")
     }
+}
+/// The longest relay address kept, in letters.
+pub const RELAY_LENGTH: usize = 120;
+/// A relay's address as it is kept: without what no address has in it, and not too long.
+pub fn relay_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .take(RELAY_LENGTH)
+        .collect()
 }
 /// The voice players as a JSON object on one line: `{"name":{"muted":true,"volume":80}}`.
 fn voice_players_to_json(players: &BTreeMap<String, VoicePlayer>) -> String {
@@ -2286,7 +1963,8 @@ fn voice_players_from_json(text: &str) -> BTreeMap<String, VoicePlayer> {
         .filter(|(_, player)| *player != VoicePlayer::default())
         .collect()
 }
-fn read(path: &Path) -> BTreeMap<String, String> {
+/// The lines of an options file, by their names.
+pub fn read(path: &Path) -> BTreeMap<String, String> {
     crate::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()

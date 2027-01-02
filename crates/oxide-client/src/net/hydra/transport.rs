@@ -31,7 +31,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     io::{BufReader, ErrorKind, Write},
-    net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
+    net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
     sync::{
         Arc, Condvar, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -43,6 +43,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use super::channel::{self, Frame};
+use crate::socket::Socket;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the server has to accept our token.
@@ -190,7 +191,10 @@ struct Datagrams {
 }
 
 struct Inner {
-    socket: TcpStream,
+    socket: Socket,
+    /// The connection to a friend's game, whose own datagrams carry the realtime messages:
+    /// they need no offer, key or probes, being encrypted and known to pass.
+    friend: Option<oxide_p2p::Peer>,
     channels: Arc<Channels>,
     open: AtomicBool,
     outgoing: Mutex<Outgoing>,
@@ -207,7 +211,7 @@ pub struct Link {
 }
 
 /// A new connection's reading half, for [`Link::serve`].
-pub struct Incoming(BufReader<TcpStream>);
+pub struct Incoming(BufReader<Socket>);
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -227,17 +231,70 @@ impl Link {
         socket.set_nodelay(true)?;
         socket.set_read_timeout(Some(WELCOME_TIMEOUT))?;
         (&socket).write_all(&channel::hello(token)?)?;
-        let mut incoming = BufReader::new(socket.try_clone()?);
-        match channel::read_frame(&mut incoming, channel::MAX_WELCOME_FRAME) {
+        let mut incoming = Incoming(BufReader::new(Socket::Tcp(socket.try_clone()?)));
+        match channel::read_frame(&mut incoming.0, channel::MAX_WELCOME_FRAME) {
             Ok(Some(frame)) if frame.kind == channel::WELCOME => {}
             Ok(Some(frame)) => bail!("expected WELCOME, got message {}", frame.kind),
             Ok(None) => bail!("the server refused our token"),
             Err(error) => return Err(error).context("the server refused our token"),
         }
         socket.set_read_timeout(None)?;
+        let link = Self::start(Socket::Tcp(socket), channels, None)?;
+        Ok((link, incoming))
+    }
+
+    /// The channel of a friend's world, on a stream of the connection to their game. That
+    /// connection already proved who is at each end, so nobody asks to be welcomed.
+    pub fn to_friend(
+        stream: oxide_p2p::Stream,
+        peer: oxide_p2p::Peer,
+        channels: Arc<Channels>,
+    ) -> Result<(Self, Incoming)> {
+        let incoming = Incoming(BufReader::new(Socket::Friend(stream.clone())));
+        let link = Self::start(Socket::Friend(stream), channels, Some(peer))?;
+        let voices = link.clone();
+        thread::Builder::new()
+            .name("hydra-datagrams".into())
+            .spawn(move || voices.receive_from_friend())
+            .context("Could not start the Hydra datagram thread")?;
+        Ok((link, incoming))
+    }
+
+    /// The channel of this player's own world, which their own game serves.
+    pub fn to_self(stream: oxide_p2p::Stream, channels: Arc<Channels>) -> Result<(Self, Incoming)> {
+        let incoming = Incoming(BufReader::new(Socket::Friend(stream.clone())));
+        let link = Self::start(Socket::Friend(stream), channels, None)?;
+        Ok((link, incoming))
+    }
+
+    fn receive_from_friend(&self) {
+        let Some(friend) = &self.inner.friend else {
+            return;
+        };
+        while self.is_open() && friend.closed().is_none() {
+            let Some(datagram) = friend.recv_datagram(Duration::from_millis(500)) else {
+                continue;
+            };
+            if let Some((&kind, payload)) = datagram.split_first() {
+                let frame = Frame {
+                    kind,
+                    payload: payload.to_vec(),
+                };
+                let _ = self.inner.channels.deliver(&frame, true);
+            }
+        }
+    }
+
+    /// Starts the writer of a connection that is ready.
+    fn start(
+        socket: Socket,
+        channels: Arc<Channels>,
+        friend: Option<oxide_p2p::Peer>,
+    ) -> Result<Self> {
         let link = Self {
             inner: Arc::new(Inner {
                 socket,
+                friend,
                 channels,
                 open: AtomicBool::new(true),
                 outgoing: Mutex::default(),
@@ -251,7 +308,7 @@ impl Link {
             .name("hydra-writer".into())
             .spawn(move || writer.write())
             .context("Could not start the Hydra writer thread")?;
-        Ok((link, Incoming(incoming)))
+        Ok(link)
     }
 
     /// Reads what the server says and hands each message to its channel, until the connection
@@ -298,7 +355,11 @@ impl Link {
         if port == 0 || self.inner.datagrams.get().is_some() {
             return;
         }
-        let datagrams = match open_datagrams(&self.inner.socket, key, port) {
+        // A friend's game has datagrams of its own, and sends nobody to another address.
+        let Some(connection) = self.inner.socket.tcp() else {
+            return;
+        };
+        let datagrams = match open_datagrams(connection, key, port) {
             Ok(datagrams) => datagrams,
             Err(error) => {
                 eprintln!("Hydra channel: no datagrams, voices travel over TCP: {error:#}");
@@ -452,6 +513,12 @@ impl Link {
         if !self.is_open() {
             return false;
         }
+        if let Some(friend) = &self.inner.friend
+            && let Some(message) = frame.get(4..)
+            && message.len() <= friend.max_datagram()
+        {
+            return friend.send_datagram(message.to_vec());
+        }
         if let Some(datagrams) = self.inner.datagrams.get()
             && datagrams.reached.load(Ordering::Relaxed)
         {
@@ -509,7 +576,7 @@ impl Link {
         outgoing.reliable.clear();
         drop(outgoing);
         self.inner.ready.notify_all();
-        let _ = self.inner.socket.shutdown(Shutdown::Both);
+        self.inner.socket.close();
     }
 }
 

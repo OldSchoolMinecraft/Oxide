@@ -1,4 +1,5 @@
 use super::*;
+use crate::modding::mod_ui::Filter;
 
 fn camera() -> CameraView {
     // Looking along +X from far from the origin, where a float holds no part of a block.
@@ -59,7 +60,7 @@ fn lines_and_pictures_face_the_camera() {
     list.billboard(
         Image {
             texture: 5,
-            linear: false,
+            filter: Filter::Nearest,
         },
         eye + DVec3::new(10., 0., 0.),
         [2., 4.],

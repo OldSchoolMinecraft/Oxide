@@ -278,9 +278,14 @@ impl Entity {
     }
 
     /// EntityFish(World, EntityPlayer): from the angler's eyes, as a snowball is thrown.
-    pub(crate) fn hook(eyes: DVec3, yaw: f32, pitch: f32, seed: u64) -> Self {
-        let player = Some(crate::world_mobs::Target::Player);
-        let mut entity = Self::thrown(eyes, yaw, pitch, player, false, seed);
+    pub(crate) fn hook(
+        eyes: DVec3,
+        yaw: f32,
+        pitch: f32,
+        angler: crate::world_mobs::Target,
+        seed: u64,
+    ) -> Self {
+        let mut entity = Self::thrown(eyes, yaw, pitch, Some(angler), false, seed);
         let kind = std::mem::replace(&mut entity.kind, Kind::Tnt { fuse: 0 });
         if let Kind::Thrown { flight, .. } = kind {
             entity.kind = Kind::Fish {

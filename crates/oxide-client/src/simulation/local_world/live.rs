@@ -1,19 +1,36 @@
 //! The singleplayer world lent to the mods for the game's turn (`crate::modding::mod_live`).
 
 use super::*;
-use crate::modding::mod_live::{Container, LiveWorld, LooseItem};
+use crate::modding::mod_live::{Actor, Container, LiveWorld, LooseItem};
 
 /// The world and the player's inventory, as the mods' turn borrows them.
 pub(crate) struct Live<'a> {
     pub(crate) world: &'a mut LocalWorld,
     pub(crate) inventory: &'a mut Inventory,
+    /// The guest whose doing the mods are told of, if it is one's.
+    guest: Option<i32>,
+}
+
+impl<'a> Live<'a> {
+    pub(crate) fn new(world: &'a mut LocalWorld, inventory: &'a mut Inventory) -> Self {
+        Self {
+            world,
+            inventory,
+            guest: None,
+        }
+    }
+
+    /// Runs `f` as the player the mods are told of; `None` once they have left.
+    fn acting<R>(&mut self, f: impl FnOnce(&mut LocalWorld) -> R) -> Option<R> {
+        self.world.as_player(self.guest.unwrap_or(HOST), f)
+    }
 }
 
 /// A creature as the mods read it.
 fn creature_of(id: i32, e: &Entity) -> Option<crate::modding::mod_live::Creature> {
     let l = e.living()?;
     let who = |target: Target| match target {
-        Target::Player => 0,
+        Target::Player(_) => 0,
         Target::Entity(id) => id,
     };
     let (width, height) = {
@@ -102,13 +119,7 @@ impl LiveWorld for Live<'_> {
         id: i32,
         change: crate::modding::mod_live::CreatureChange,
     ) -> bool {
-        let who = |target: i32| {
-            if target == 0 {
-                Target::Player
-            } else {
-                Target::Entity(target)
-            }
-        };
+        let player = self.guest.unwrap_or(HOST);
         // A path is found before the creature is borrowed: it reads the land.
         let path = change.path.map(|to| {
             let e = self
@@ -160,7 +171,12 @@ impl LiveWorld for Live<'_> {
         }
         l.steer(change.strafe, change.forward, change.jump);
         if let Some(target) = change.target {
-            l.target = target.map(who);
+            l.target = target.map(|target| match (target, l.target) {
+                // Mods know every player as 0: one it is after already stays the one.
+                (0, Some(Target::Player(now))) => Target::Player(now),
+                (0, _) => Target::Player(player),
+                (id, _) => Target::Entity(id),
+            });
         }
         if let Some(data) = change.data {
             l.data = data.map(std::sync::Arc::new);
@@ -198,86 +214,69 @@ impl LiveWorld for Live<'_> {
             return false;
         };
         e.dead = true;
-        if self.world.vehicle == Some(id) {
-            self.world.vehicle = None;
+        let riders = self.world.players().filter(|p| p.vehicle == Some(id));
+        for rider in riders.map(|p| p.id).collect::<Vec<_>>() {
+            self.world.unseat(Target::Player(rider));
         }
         true
     }
 
     fn hurt_creature(&mut self, id: i32, amount: i32, from: Option<DVec3>, player: bool) -> bool {
-        let Some(mut mob) = self
-            .world
-            .entities
-            .remove(&id)
-            .filter(|e| e.living().is_some())
-        else {
-            return false;
-        };
-        let by = (from.is_some() || player).then(|| Attacker {
-            at: from.unwrap_or_else(|| self.world.eyes()),
-            who: player.then_some(Target::Player),
+        let hit = self.acting(|world| {
+            let Some(mut mob) = (world.entities.remove(&id)).filter(|e| e.living().is_some())
+            else {
+                return false;
+            };
+            let by = (from.is_some() || player).then(|| Attacker {
+                at: from.unwrap_or_else(|| world.eyes()),
+                who: player.then_some(world.me()),
+            });
+            mob.living_mut().mod_hit = true;
+            let hit = mob.attack_mob(by, amount, world);
+            mob.living_mut().mod_hit = false;
+            world.entities.insert(id, mob);
+            hit
         });
-        mob.living_mut().mod_hit = true;
-        let hit = mob.attack_mob(by, amount, self.world);
-        mob.living_mut().mod_hit = false;
-        self.world.entities.insert(id, mob);
-        hit
+        hit.unwrap_or(false)
     }
 
     fn hurt_player(&mut self, amount: i32, from: Option<DVec3>, by: Option<i32>) -> bool {
-        let attacker = (from.is_some() || by.is_some()).then(|| Attacker {
-            at: from.unwrap_or(self.world.player.feet),
-            who: by.map(Target::Entity),
+        let hit = self.acting(|world| {
+            let attacker = (from.is_some() || by.is_some()).then(|| Attacker {
+                at: from.unwrap_or(world.player.feet),
+                who: by.map(Target::Entity),
+            });
+            world.attack_by(attacker, amount, false)
         });
-        self.world.attack_by(attacker, amount, false)
+        hit.unwrap_or(false)
     }
 
     fn heal_player(&mut self, amount: i32) -> bool {
-        if self.world.player.health <= 0 {
-            return false;
-        }
-        self.world.heal(amount.clamp(0, 1000) as i16);
-        true
+        let healed = self.acting(|world| {
+            if world.player.health <= 0 {
+                return false;
+            }
+            world.heal(amount.clamp(0, 1000) as i16);
+            true
+        });
+        healed.unwrap_or(false)
     }
 
     fn set_max_health(&mut self, health: i32) -> bool {
-        self.world.max_health = health.clamp(1, 200) as i16;
-        self.world.player.health = self.world.player.health.min(self.world.max_health);
-        true
+        self.acting(|world| {
+            world.max_health = health.clamp(1, 200) as i16;
+            world.player.health = world.player.health.min(world.max_health);
+        })
+        .is_some()
     }
 
     fn mount(&mut self, id: Option<i32>) -> bool {
-        match (id, self.world.vehicle) {
-            (None, None) => false,
-            // Down from what they ride: Entity.mountEntity on the same mount.
-            (None, Some(vehicle)) | (Some(vehicle), Some(_))
-                if id.is_none_or(|id| id == vehicle) =>
-            {
-                let Some(mut mob) = self.world.entities.remove(&vehicle) else {
-                    self.world.vehicle = None;
-                    return true;
-                };
-                self.world.mount(vehicle, &mut mob);
-                self.world.entities.insert(vehicle, mob);
-                true
-            }
-            (Some(id), _) => {
-                let Some(mut mob) = self.world.entities.remove(&id) else {
-                    return false;
-                };
-                let living = mob.living().is_some();
-                if living {
-                    self.world.mount(id, &mut mob);
-                }
-                self.world.entities.insert(id, mob);
-                living
-            }
-            (None, Some(_)) => false,
-        }
+        self.acting(|world| world.mount_for_mod(id))
+            .unwrap_or(false)
     }
 
     fn mounted(&self) -> Option<i32> {
-        self.world.vehicle
+        self.world.someone(self.guest.unwrap_or(HOST))?.vehicle
     }
 
     fn explode(&mut self, at: DVec3, size: f32, flaming: bool) -> bool {
@@ -445,11 +444,57 @@ impl LiveWorld for Live<'_> {
             _ => return None,
         };
         self.world.entities.remove(&entity);
-        self.world.gone.push((entity, false));
+        self.world.gone.push((entity, None));
         Some(stack)
     }
 
     fn order(&mut self, order: crate::content::WorldOrder) {
-        self.world.order(order, self.inventory);
+        use crate::content::WorldOrder as Order;
+        let Some(guest) = self.guest else {
+            return self.world.order(order, self.inventory);
+        };
+        if self.world.someone(guest).is_none() {
+            // They left: what is about the world is done, and what is about them is not.
+            let theirs = matches!(
+                order,
+                Order::Give(_) | Order::SetSlot { .. } | Order::Launch(_) | Order::Travel { .. }
+            );
+            if !theirs {
+                self.world.order(order, self.inventory);
+            }
+            return;
+        }
+        self.world.as_player(guest, |w| {
+            let mut inventory = Inventory::default();
+            inventory.slots = w.player.slots;
+            w.order(order, &mut inventory);
+            w.player.slots = inventory.slots;
+        });
+    }
+
+    fn act_as(&mut self, guest: Option<i32>) -> Option<Actor> {
+        self.guest = guest;
+        let Some(player) = self.world.someone(guest?) else {
+            return Some(Actor::default());
+        };
+        Some(Actor {
+            position: player.data.feet.to_array(),
+            yaw: player.data.yaw,
+            pitch: player.data.pitch,
+            health: player.data.health,
+            dimension: player.data.dimension,
+            on_ground: player.data.on_ground,
+            sneaking: player.sneaking,
+            slots: player.data.slots,
+            selected: player.selected,
+        })
+    }
+
+    fn tell(&mut self, line: String) {
+        if let Some(guest) = self.guest
+            && self.world.mod_lines.len() < 256
+        {
+            self.world.mod_lines.push((guest, line));
+        }
     }
 }

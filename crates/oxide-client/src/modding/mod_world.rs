@@ -90,6 +90,8 @@ pub struct WorldList {
     up: Vec3,
     /// A call was left out this frame because the list was full.
     pub overflowed: bool,
+    /// What is pushed now is drawn with; `None` when there is no room for another batch.
+    open: Option<(Material, Pass)>,
 }
 
 impl WorldList {
@@ -113,14 +115,14 @@ impl WorldList {
         self.up = (at(0., 1.) - middle).try_normalize().unwrap_or(Vec3::Y);
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
     /// Four corners, in order round the shape.
     pub fn quad(&mut self, source: Source, linear: bool, corners: [Corner; 4], look: Look) {
         let places = corners.map(|(place, uv)| (place - self.eye, uv));
-        if !look.alpha.is_finite()
-            || places.iter().any(|(place, uv)| {
-                !place.is_finite() || place.length() > REACH || uv.iter().any(|v| !v.is_finite())
-            })
-        {
+        if !look.alpha.is_finite() || !Self::sound(&places) {
             return;
         }
         let material = Material {
@@ -128,19 +130,38 @@ impl WorldList {
             linear,
             mask: None,
         };
-        let pass = look.pass();
-        let fits = self
-            .batches
-            .last()
+        self.open = self.batch(material, look.pass());
+        self.push(places, mod_ui::color(look.rgb, look.alpha));
+    }
+
+    /// Whether corners, from the eye, are places and near enough to draw.
+    fn sound(places: &[Corner; 4]) -> bool {
+        places.iter().all(|(place, uv)| {
+            // What is no number is not within reach either.
+            place.length_squared() <= REACH * REACH && uv[0].is_finite() && uv[1].is_finite()
+        })
+    }
+
+    /// The batch what is pushed next goes to: the last one, or one more unless there are too
+    /// many. It is made only when something is pushed.
+    fn batch(&mut self, material: Material, pass: Pass) -> Option<(Material, Pass)> {
+        let fits = (self.batches.last())
             .is_some_and(|batch| batch.material == material && batch.pass == pass);
-        if self.vertices.len() + 4 > MAX_WORLD_VERTICES
-            || !fits && self.batches.len() >= MAX_BATCHES
-        {
+        (fits || self.batches.len() < MAX_BATCHES).then_some((material, pass))
+    }
+
+    fn push(&mut self, places: [Corner; 4], color: [u8; 4]) {
+        let Some((material, pass)) = self
+            .open
+            .filter(|_| self.vertices.len() + 4 <= MAX_WORLD_VERTICES)
+        else {
             self.overflowed = true;
             return;
-        }
-        let start = self.indices.len() as u32;
-        if !fits {
+        };
+        if !(self.batches.last())
+            .is_some_and(|batch| batch.material == material && batch.pass == pass)
+        {
+            let start = self.indices.len() as u32;
             self.batches.push(WorldBatch {
                 material,
                 pass,
@@ -148,7 +169,6 @@ impl WorldList {
             });
         }
         let base = self.vertices.len() as u32;
-        let color = mod_ui::color(look.rgb, look.alpha);
         self.vertices.extend(places.map(|(place, uv)| WorldVertex {
             position: place.as_vec3().to_array(),
             uv,
@@ -261,7 +281,7 @@ impl WorldList {
             let uvs = [[0., high], [wide, high], [wide, 0.], [0., 0.]];
             self.quad(
                 Source::Texture(image.texture),
-                image.linear,
+                image.filter.linear(),
                 std::array::from_fn(|n| (corner(face[n]), uvs[n])),
                 look,
             );
@@ -361,7 +381,7 @@ impl WorldList {
         self.billboard(
             Image {
                 texture,
-                linear: false,
+                filter: super::mod_ui::Filter::Nearest,
             },
             center,
             [size, size],
@@ -387,7 +407,12 @@ impl WorldList {
             (self.facing(center, w, h), [u1, v0]),
             (self.facing(center, -w, h), [u0, v0]),
         ];
-        self.quad(Source::Texture(image.texture), image.linear, corners, look);
+        self.quad(
+            Source::Texture(image.texture),
+            image.filter.linear(),
+            corners,
+            look,
+        );
     }
 
     /// A line of text that faces the camera, its middle at `center` and its letters `scale`
@@ -444,17 +469,62 @@ impl WorldList {
         place: glam::Mat3,
         look: Look,
     ) {
+        self.begin_faces(image, look);
         for (corners, shade) in faces {
-            let dim = |shift: u32| ((look.rgb >> shift & 255) as f32 * shade).min(255.) as u32;
-            self.quad(
-                Source::Texture(image.texture),
-                image.linear,
-                corners.map(|(at, uv)| (foot + (place * at).as_dvec3(), uv)),
-                Look {
-                    rgb: dim(16) << 16 | dim(8) << 8 | dim(0),
-                    ..look
-                },
-            );
+            self.face(corners, *shade, foot, place, look);
+        }
+    }
+
+    /// Before the faces (`face`) of a model wearing `image`.
+    pub fn begin_faces(&mut self, image: Image, look: Look) {
+        self.open = self.batch(
+            Material {
+                source: Source::Texture(image.texture),
+                linear: image.filter.linear(),
+                mask: None,
+            },
+            look.pass(),
+        );
+    }
+
+    /// A cube of a model that stands at `foot`, after `begin_faces`.
+    pub fn cube(
+        &mut self,
+        (corners, faces): crate::entity_mesh::HeldCube<'_>,
+        foot: DVec3,
+        place: glam::Mat3,
+        look: Look,
+    ) {
+        if !look.alpha.is_finite() {
+            return;
+        }
+        let corners = corners.map(|at| foot + (place * at).as_dvec3() - self.eye);
+        for (quad, uvs, shade) in faces {
+            let places = std::array::from_fn(|at| (corners[quad[at]], uvs[at]));
+            if Self::sound(&places) {
+                self.push(places, Self::shaded(look, shade));
+            }
+        }
+    }
+
+    /// The colour of a model's face of this shade.
+    fn shaded(look: Look, shade: f32) -> [u8; 4] {
+        let dim = |shift: u32| ((look.rgb >> shift & 255) as f32 * shade).min(255.) as u32;
+        mod_ui::color(dim(16) << 16 | dim(8) << 8 | dim(0), look.alpha)
+    }
+
+    /// One face of a model that stands at `foot`, as `quad` would draw it.
+    pub fn face(
+        &mut self,
+        corners: &[(Vec3, [f32; 2]); 4],
+        shade: f32,
+        foot: DVec3,
+        place: glam::Mat3,
+        look: Look,
+    ) {
+        let places = corners.map(|(at, uv)| (foot + (place * at).as_dvec3() - self.eye, uv));
+        if look.alpha.is_finite() && Self::sound(&places) {
+            self.push(places, Self::shaded(look, shade));
         }
     }
 }

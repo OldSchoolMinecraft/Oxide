@@ -138,7 +138,7 @@ fn source(image: &Value) -> mlua::Result<(Source, bool)> {
         Value::Nil => Ok((Source::White, false)),
         Value::UserData(data) => {
             let image = picture(data)?;
-            Ok((Source::Texture(image.texture), image.linear))
+            Ok((Source::Texture(image.texture), image.filter.linear()))
         }
         _ => Err(mlua::Error::runtime(
             "a shape is drawn from an image, or from nil for a plain colour",
@@ -303,6 +303,8 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
         )?,
     )?;
     let drawing = context.clone();
+    // The pose being read, kept between calls.
+    let parts = std::cell::RefCell::new(Vec::new());
     canvas.raw_set(
         "model",
         lua.create_function(
@@ -315,9 +317,16 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                 f64,
                 Option<Table>,
             )| {
-                let (model, bones) = model
+                let (model, bones, ready) = model
                     .borrow::<ModelHandle>()
-                    .map(|handle| (handle.model.clone(), handle.bones.clone()))
+                    .map(|handle| {
+                        let handle = &*handle;
+                        (
+                            handle.model.clone(),
+                            handle.bones.clone(),
+                            handle.ready.clone(),
+                        )
+                    })
                     .map_err(|_| {
                         mlua::Error::runtime(
                             "a model is what oxide.assets.model or oxide.assets.parts returned",
@@ -349,6 +358,15 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                     return Ok(());
                 };
                 // Held as the pose says: each bone named, its turn in ModelRenderer's angles.
+                let mut parts = parts.borrow_mut();
+                if super::raw::pose(lua, &held, &ready, &mut parts).is_some() {
+                    with_list(&drawing, |list| {
+                        list.begin_faces(image, look);
+                        ready.held(&parts, |cube| list.cube(cube, foot, place, look));
+                    });
+                    return Ok(());
+                }
+                // Something in it is not as a pose is: it is read again, to tell what.
                 let mut poses: Vec<(String, crate::entity_mesh::PartPose)> = Vec::new();
                 for pair in held.pairs::<String, Value>() {
                     let (name, value) = pair?;

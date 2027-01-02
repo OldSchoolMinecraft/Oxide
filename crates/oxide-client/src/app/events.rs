@@ -51,6 +51,7 @@ impl ApplicationHandler for App {
                 self.occluded = occluded;
                 self.resume_redraw(was_drawable);
             }
+            WindowEvent::Focused(false) if self.rehearsal.is_some() => {}
             WindowEvent::Focused(false) => {
                 self.gui.release_server_scroll();
                 self.gui.release();
@@ -262,7 +263,7 @@ impl ApplicationHandler for App {
         // Minecraft.isGamePaused: every screen pauses singleplayer but containers (shown over
         // Game) and GuiGameOver.
         let paused = (self.local_server.is_some()
-            || self.remote.as_ref().is_some_and(|s| s.is_local()))
+            || self.remote.as_ref().is_some_and(|s| !s.is_shared()))
             && !matches!(
                 self.gui.screen,
                 gui::Screen::Game
@@ -320,9 +321,12 @@ impl ApplicationHandler for App {
             self.remote = None;
             self.gui.active_mesh_threads = None;
         }
+        self.update_friends();
         if let Some(reason) = self.remote.as_ref().and_then(|s| s.disconnected.clone()) {
-            self.gui.error = reason;
-            self.gui.screen = gui::Screen::Error;
+            if !self.return_to_friend() {
+                self.gui.error = reason;
+                self.gui.screen = gui::Screen::Error;
+            }
             self.capture(false);
             self.remote = None;
             self.chunk_stream = None;
@@ -331,6 +335,9 @@ impl ApplicationHandler for App {
         #[cfg(debug_assertions)]
         self.sync_debug_shaders();
         // The mods' timers, events and ticks, before the player moves.
+        if self.rehearsal.is_some() {
+            self.drive_rehearsal(event_loop);
+        }
         self.update_mods(paused);
         if !paused {
             self.update_commands();
@@ -391,6 +398,9 @@ impl ApplicationHandler for App {
         let mut due = self.last_stat_save + Duration::from_secs(10);
         if self.remote.is_some() || self.local_server.is_some() {
             due = due.min(update_started + Duration::from_millis(50));
+        }
+        if let Some(again) = self.return_due() {
+            due = due.min(again.max(now));
         }
         // A web join is stepped here; no worker wakes the loop when it is done.
         #[cfg(target_arch = "wasm32")]

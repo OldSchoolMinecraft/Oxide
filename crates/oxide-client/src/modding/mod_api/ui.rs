@@ -52,6 +52,12 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
     ui.raw_set(
         "open",
         lua.create_function(move |_, screen: Table| {
+            if opening.state.borrow().for_guest {
+                crate::modding::mod_live::with(|world| {
+                    world.tell("Only the host can open this so far.".into());
+                });
+                return Ok(false);
+            }
             // A screen opens over the game or over the mod's own screen, not over a menu.
             {
                 let view = opening.view.borrow();
@@ -86,7 +92,7 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
         "close",
         lua.create_function(move |_, ()| {
             let mut state = closing.state.borrow_mut();
-            if !state.screen {
+            if !state.screen || state.for_guest {
                 return Ok(false);
             }
             state.screen = false;
@@ -256,6 +262,23 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
     )?;
     let drawing = context.clone();
     canvas.raw_set(
+        "head",
+        lua.create_function(
+            move |_, (_, name, x, y, size, alpha): (Value, String, f32, f32, f32, Option<f32>)| {
+                drawing.state.borrow_mut().reads_heads = true;
+                // A name the client has no skin for has the texture pack's.
+                let skin = (drawing.view.borrow().heads)
+                    .get(&name.to_ascii_lowercase())
+                    .map_or(mod_ui::DEFAULT_SKIN, |layer| mod_ui::PLAYER_SHEET + layer);
+                with_list(&drawing, |list| {
+                    list.head(skin, [x, y, size], alpha.unwrap_or(1.));
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let drawing = context.clone();
+    canvas.raw_set(
         "image",
         lua.create_function(
             move |_,
@@ -278,9 +301,9 @@ pub(super) fn canvas(lua: &Lua, context: &Context) -> mlua::Result<Table> {
                     }
                     color = options.get::<Option<u32>>("color")?.unwrap_or(color);
                     alpha = options.get::<Option<f32>>("alpha")?.unwrap_or(alpha);
-                    picture.linear = super::assets::filter(
+                    picture.filter = super::assets::filter(
                         options.get::<Option<String>>("filter")?.as_deref(),
-                        picture.linear,
+                        picture.filter,
                     )?;
                 }
                 with_list(&drawing, |list| {

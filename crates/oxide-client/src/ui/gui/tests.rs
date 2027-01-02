@@ -1,93 +1,4 @@
 #[test]
-fn minimap_settings_pages() {
-    use super::*;
-    use crate::settings::Setting;
-
-    let mut gui = Gui::new(true);
-    let size = (960, 720);
-    let (scale, (w, h)) = gui_size(size);
-    let mut click = |screen, action| {
-        gui.screen = screen;
-        let button = buttons(&gui, w, h)
-            .into_iter()
-            .find(|button| button.action == action)
-            .unwrap();
-        let [x, y, width, height] = button.rect;
-        gui.click([(x + width / 2.) * scale, (y + height / 2.) * scale], size)
-    };
-    assert_eq!(
-        click(Screen::MinimapSettings, Action::MinimapDisplay),
-        Some(Action::MinimapDisplay)
-    );
-    assert_eq!(
-        click(Screen::MinimapDisplay, Action::Change(Setting::MapScale)),
-        Some(Action::Change(Setting::MapScale))
-    );
-    for setting in [Setting::MapPlayerMarkerShape, Setting::MapPlayerMarkerColor] {
-        assert_eq!(
-            click(Screen::MinimapDisplay, Action::Change(setting)),
-            Some(Action::Change(setting))
-        );
-        assert_eq!(
-            click(
-                Screen::MinimapDisplay,
-                Action::PreviousPlayerMarker(setting)
-            ),
-            Some(Action::PreviousPlayerMarker(setting))
-        );
-    }
-    assert_eq!(
-        click(Screen::MinimapSurface, Action::SettingsDone),
-        Some(Action::SettingsDone)
-    );
-    gui.screen = Screen::MinimapSettings;
-    gui.minimap_access = Some(Default::default());
-    let rows = buttons(&gui, w, h);
-    assert!(
-        rows.iter()
-            .any(|button| button.action == Action::MinimapRadar && !button.enabled)
-    );
-    assert!(
-        rows.iter()
-            .any(|button| button.action == Action::Change(Setting::MapCave) && !button.enabled)
-    );
-}
-
-#[test]
-fn minimap_controls_rebind_and_fit() {
-    use super::*;
-    let mut gui = Gui::new(true);
-    let size = (320, 240);
-    let (scale, (w, h)) = gui_size(size);
-    gui.screen = Screen::MinimapSettings;
-    let hub = buttons(&gui, w, h);
-    assert!(hub.iter().any(|b| b.action == Action::MinimapControls));
-    assert!(hub.iter().all(|b| b.rect[1] + b.rect[3] <= h));
-    gui.screen = Screen::MinimapControls;
-    let rows = buttons(&gui, w, h);
-    for i in crate::settings::MINIMAP_BINDINGS {
-        let row = rows
-            .iter()
-            .find(|b| b.action == Action::Rebind(i))
-            .expect("a row per minimap key");
-        assert!(row.label.starts_with(crate::settings::CONTROLS[i].0));
-        let [x, y, width, height] = row.rect;
-        assert_eq!(
-            gui.click([(x + width / 2.) * scale, (y + height / 2.) * scale], size),
-            Some(Action::Rebind(i))
-        );
-    }
-    assert!(rows.iter().any(|b| b.action == Action::SettingsDone));
-    gui.pending_binding = Some(crate::settings::MINIMAP_BINDINGS.start);
-    gui.options.bind(
-        crate::settings::MINIMAP_BINDINGS.start,
-        winit::keyboard::KeyCode::KeyN,
-    );
-    let rows = buttons(&gui, w, h);
-    assert!(rows.iter().any(|b| b.label == "Minimap menu: > N <"));
-}
-
-#[test]
 fn pets_screen_picks_a_pet_and_names_it() {
     use super::*;
     use crate::pet::{Coat, Pet};
@@ -424,7 +335,7 @@ fn chat_preferences_apply() {
     gui.options.chat_focused_height = 36;
     gui.options.chat_opacity = 50;
     gui.options.chat_colors = false;
-    let (messages, _) = gui.build_layers(size, [0.; 2], &widths, Some(&chat), None);
+    let (messages, _) = gui.build_layers(size, [0.; 2], &widths, Some(&chat));
     assert_eq!(gui.chat_link_hits.borrow().len(), 4);
     assert!(messages.vertices.iter().any(|vertex| {
         vertex.mode == 13. && vertex.shade == 128. / 255. && vertex.tint == [1.; 3]
@@ -471,7 +382,7 @@ fn chat_omega_is_an_option() {
     );
 }
 
-/// Chat Omega and Invert Front View share the eighth row of Oxide Settings, over Done; Discord Status says
+/// Chat Omega is on the eighth row of Oxide Settings, over Done; Discord Status says
 /// why it shows nothing when the pointer is over it.
 #[test]
 fn chat_omega_sits_in_oxide_settings() {
@@ -497,7 +408,7 @@ fn chat_omega_sits_in_oxide_settings() {
         assert_eq!(front.label, "Invert Front View: OFF");
         assert_eq!(
             front.rect,
-            [omega.rect[0] + 160., omega.rect[1], omega.rect[2], 20.]
+            [omega.rect[0], omega.rect[1] - 96., omega.rect[2], 20.]
         );
         for button in &all {
             if button.action != omega.action {
@@ -857,16 +768,18 @@ fn server_background_and_refresh() {
         Action::ServerRefresh,
         Action::Main,
     ] {
-        // GuiMultiplayer's second row: 28 from the foot, 70 wide, and Cancel 75.
+        // What is done to the list, 28 from the foot.
         let b = buttons.iter().find(|b| b.action == action).unwrap();
-        assert_eq!(b.rect[1], 212.);
-        assert_eq!(b.rect[2], if action == Action::Main { 75. } else { 70. });
+        let width = if action == Action::Main { 60. } else { 58. };
+        assert_eq!(b.rect[1..], [212., width, 20.]);
     }
-    // And its first: 52 from the foot and 100 wide.
+    let add = buttons.iter().find(|b| b.action == Action::ServerAdd);
+    assert_eq!(add.unwrap().rect, [6., 212., 58., 20.]);
+    // The ways into a game: 52 from the foot and 100 wide.
     for (action, x) in [
         (Action::ServerJoin, 6.),
         (Action::DirectConnect, 110.),
-        (Action::ServerAdd, 214.),
+        (Action::Friends(FriendsAction::OpenJoin), 214.),
     ] {
         let b = buttons.iter().find(|b| b.action == action).unwrap();
         assert_eq!(b.rect, [x, 188., 100., 20.]);
@@ -1542,7 +1455,7 @@ fn chat_below_screens_and_fades() {
     ] {
         gui.screen = screen;
         gui.options_parent = Screen::Pause;
-        let (messages, modal) = gui.build_layers((960, 720), [0.; 2], &[6; 256], Some(&chat), None);
+        let (messages, modal) = gui.build_layers((960, 720), [0.; 2], &[6; 256], Some(&chat));
         assert!(!messages.indices.is_empty(), "{screen:?}");
         let combined = gui.build((960, 720), [0.; 2], &[6; 256], Some(&chat));
         assert_eq!(
@@ -2037,7 +1950,8 @@ fn video_settings_notices() {
     assert_notices(&gui, &[]);
     assert_eq!(gui.click([240., 60.], size), Some(Action::Performance));
     assert_eq!(gui.click([240., 84.], size), Some(renderer));
-    gui.options.change(Setting::Renderer);
+    // Not the button's next: on Linux that is OpenGL, which has a notice of its own.
+    gui.options.graphics_backend = GraphicsBackend::Auto;
     assert_notices(&gui, &[("Restart required", 200.)]);
 
     gui.settings_back();
@@ -2166,7 +2080,7 @@ fn hmi_screens_match_layout() {
             .find(|button| button.action == action)
             .map(|button| (button.rect, button.label, button.enabled))
     };
-    // Oxide Settings opens HMI's options beside the minimap's.
+    // Oxide Settings opens HMI's options beside the pets.
     gui.screen = Screen::OxideSettings;
     let (rect, label, _) = at(&gui, Action::ItemsSettings).unwrap();
     assert_eq!(
@@ -2174,7 +2088,7 @@ fn hmi_screens_match_layout() {
         ([w / 2. + 5., h / 6. + 10., 150., 20.], "HowManyItems...")
     );
     assert_eq!(
-        at(&gui, Action::MinimapSettings).unwrap().0,
+        at(&gui, Action::Pets).unwrap().0,
         [w / 2. - 155., h / 6. + 10., 150., 20.]
     );
     // GuiOptionsHMI: six GuiSmallButtons in two columns, then Keybinds, the viewer's
@@ -2866,14 +2780,13 @@ fn opengl_is_acknowledged_at_launch() {
 }
 
 /// Every key there is can be bound somewhere, and only in one place: the Controls screen's two
-/// pages, the minimap's page and the Voice Chat screen.
+/// pages and the Voice Chat screen.
 #[test]
 fn every_key_has_a_place_to_be_bound() {
-    use crate::settings::{CONTROLS, MIC_MUTE_BINDING, MINIMAP_BINDINGS, PUSH_TO_TALK_BINDING};
+    use crate::settings::{CONTROLS, MIC_MUTE_BINDING, PUSH_TO_TALK_BINDING};
     let mut places: Vec<usize> = CONTROL_ORDER
         .into_iter()
         .chain(MORE_CONTROLS)
-        .chain(MINIMAP_BINDINGS)
         .chain([PUSH_TO_TALK_BINDING, MIC_MUTE_BINDING])
         .collect();
     places.sort_unstable();
@@ -2890,11 +2803,488 @@ fn every_key_has_a_place_to_be_bound() {
         label(Action::Rebind(crate::settings::SCREENSHOT_BINDING)),
         Some("F2")
     );
-    assert_eq!(label(Action::Rebind(35)), Some("9"));
+    assert_eq!(label(Action::Rebind(31)), Some("9"));
     assert_eq!(
         label(Action::Rebind(crate::settings::ORBIT_BINDING)),
         Some("F6")
     );
     assert_eq!(label(Action::MoreControls), Some("Main Keys"));
     assert!(shown.iter().all(|b| b.rect[1] + b.rect[3] <= 240.));
+}
+
+/// The screens for playing with friends in every state they have, each with a name.
+fn friends_screens() -> Vec<(&'static str, super::Gui)> {
+    use super::*;
+    let long = "a long line of another player's words ".repeat(20);
+    let gui = |screen, direct| {
+        let mut gui = Gui::new(true);
+        gui.screen = screen;
+        gui.friends.returns = Some(Screen::Pause);
+        gui.options.p2p_direct = direct;
+        gui
+    };
+    let hosting = |guests, waiting| Hosting {
+        status: long.clone(),
+        invite_ready: true,
+        shut: (guests == 0).then(|| long.clone()),
+        guests: (0..guests)
+            .map(|id| GuestRow {
+                id: id + 100,
+                name: format!("Guest{id}WithALongNameThatGoesOnAndOnAndOn"),
+                detail: long.clone(),
+            })
+            .collect(),
+        waiting: (0..waiting).map(|i| format!("Knocker{i}")).collect(),
+    };
+    let mods = |count| Joining::Mods {
+        world: long.clone(),
+        mods: (0..count)
+            .map(|i| (format!("Mod {i} {long}"), format!("1.0.{i}, 12 KB {long}")))
+            .collect(),
+    };
+    let mut screens = Vec::new();
+    for direct in [true, false] {
+        screens.push(("warning", gui(Screen::P2pWarning, direct)));
+        screens.push(("host form", gui(Screen::HostGame, direct)));
+        screens.push(("connection", gui(Screen::FriendsConnection, direct)));
+        screens.push(("join form, empty", gui(Screen::JoinFriend, direct)));
+        let mut join = gui(Screen::JoinFriend, direct);
+        join.friends.invite = format!("OXP1-{}", "Ab9_".repeat(149));
+        join.focus(false);
+        screens.push(("join form", join));
+        let mut relayed = gui(Screen::JoinFriend, direct);
+        relayed.friends.invite = "OXP1-abc".into();
+        relayed.friends.by = Some("relay.example.org:25571".into());
+        screens.push(("join form, relayed", relayed));
+        for (guests, waiting) in [(0, 0), (2, 1), (16, 16)] {
+            let mut host = gui(Screen::HostGame, direct);
+            host.friends.hosting = Some(hosting(guests, waiting));
+            screens.push(("hosting", host));
+        }
+        screens.push(("no progress yet", gui(Screen::JoinProgress, direct)));
+        for fraction in [None, Some(0.4), Some(7.), Some(f32::NAN)] {
+            let mut progress = gui(Screen::JoinProgress, direct);
+            progress.friends.joining = Some(Joining::Progress {
+                title: long.clone(),
+                detail: long.clone(),
+                fraction,
+            });
+            screens.push(("progress", progress));
+        }
+        for count in [0, 1, 40] {
+            let mut consent = gui(Screen::ModConsent, direct);
+            consent.friends.joining = Some(mods(count));
+            screens.push(("consent", consent));
+        }
+    }
+    // Each once more with as much gone wrong as there is room for.
+    let with_notice = screens.len();
+    for i in 0..with_notice {
+        let (name, from) = &screens[i];
+        let mut gui = gui(from.screen, from.options.p2p_direct);
+        gui.friends.hosting = from.friends.hosting.clone();
+        gui.friends.joining = from.friends.joining.clone();
+        gui.friends.invite = from.friends.invite.clone();
+        gui.friends.by = from.friends.by.clone();
+        gui.friends.notice = long.clone();
+        screens.push((name, gui));
+    }
+    screens
+}
+
+/// Every button and line of the friends' screens is on the smallest screen, and none is over
+/// another, whatever the other players' games send.
+#[test]
+fn friends_screens_fit() {
+    use super::*;
+    let widths = [6; 256];
+    for (name, gui) in friends_screens() {
+        for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
+            let controls = buttons(&gui, w, h);
+            assert!(!controls.is_empty(), "{name} has no way out");
+            for (index, button) in controls.iter().enumerate() {
+                let [x, y, width, height] = button.rect;
+                assert!(
+                    x >= 0. && y >= 0. && x + width <= w && y + height <= h,
+                    "{name}: {} at {:?}",
+                    button.label,
+                    button.rect
+                );
+                assert!(button.label.len() as f32 * 6. <= width, "{}", button.label);
+                for other in &controls[index + 1..] {
+                    let [ox, oy, ow, oh] = other.rect;
+                    assert!(
+                        x + width <= ox || ox + ow <= x || y + height <= oy || oy + oh <= y,
+                        "{name}: {} is over {}",
+                        button.label,
+                        other.label
+                    );
+                }
+            }
+            let mut b = Builder {
+                mesh: Mesh::default(),
+                scale: 1.,
+                glyph_widths: &widths,
+            };
+            gui.draw_friends(&mut b, w, h);
+            assert!(!b.mesh.vertices.is_empty(), "{name} draws nothing");
+            // Left, top, right, bottom, and whether it is plain colour and no letter.
+            let quads: Vec<[f32; 4]> = b
+                .mesh
+                .vertices
+                .chunks(4)
+                .map(|quad| {
+                    let edge = |axis: usize, pick: fn(f32, f32) -> f32| {
+                        quad.iter().map(|v| v.position[axis]).reduce(pick).unwrap()
+                    };
+                    [
+                        edge(0, f32::min),
+                        edge(1, f32::min),
+                        edge(0, f32::max),
+                        edge(1, f32::max),
+                    ]
+                })
+                .collect();
+            let letters: Vec<bool> = b
+                .mesh
+                .vertices
+                .chunks(4)
+                .map(|quad| quad[0].mode != 8.)
+                .collect();
+            for (i, quad) in quads.iter().enumerate() {
+                let [left, top, right, bottom] = *quad;
+                assert!(
+                    left >= 0. && top >= 0. && right <= w && bottom <= h,
+                    "{name}: something is drawn off a {w} by {h} screen at {quad:?}"
+                );
+                for button in &controls {
+                    let [x, y, width, height] = button.rect;
+                    assert!(
+                        right <= x || x + width <= left || bottom <= y || y + height <= top,
+                        "{name}: something is drawn at {quad:?}, under {}",
+                        button.label
+                    );
+                }
+                for (other, letter) in quads[i + 1..].iter().zip(&letters[i + 1..]) {
+                    // A letter's shadow is a pixel down; lines are nine apart.
+                    let apart = (other[1] - top).abs();
+                    assert!(
+                        !letters[i]
+                            || !letter
+                            || apart <= 1.
+                            || apart >= 8.
+                            || right <= other[0]
+                            || other[2] <= left,
+                        "{name}: lines run into each other at {quad:?} and {other:?}"
+                    );
+                }
+            }
+            // And the whole screen is built, with its background and buttons.
+            gui.build((w as u32, h as u32), [0.; 2], &widths, None);
+        }
+    }
+}
+
+/// The button that does `action`, if the screen has one that can be pressed.
+fn friends_button(gui: &super::Gui, action: super::Action) -> Option<bool> {
+    super::buttons(gui, 320., 240.)
+        .into_iter()
+        .find(|b| b.action == action)
+        .map(|b| b.enabled)
+}
+
+#[test]
+fn friends_open_from_the_pause_menu_and_multiplayer() {
+    use super::*;
+    let open = Action::Friends(FriendsAction::OpenHost);
+    let mut gui = Gui::new(false);
+    // Neither a server's world nor one played through the server JAR is this client's own.
+    gui.pause(false);
+    assert_eq!(friends_button(&gui, open), None);
+    gui.pause(true);
+    let label = |gui: &Gui| {
+        let button = buttons(gui, 320., 240.)
+            .into_iter()
+            .find(|b| b.action == open)
+            .unwrap();
+        assert_eq!(button.rect, [162., 116., 98., 20.]);
+        button.label
+    };
+    assert_eq!(label(&gui), "Open to Friends");
+    gui.friends.hosting = Some(Hosting::default());
+    assert_eq!(label(&gui), "Friends: 0 here");
+    let guest = |id| GuestRow {
+        id,
+        name: "Bob".into(),
+        detail: String::new(),
+    };
+    gui.friends.hosting.as_mut().unwrap().guests = vec![guest(2), guest(3)];
+    assert_eq!(label(&gui), "Friends: 2 here");
+    assert_eq!(gui.click([210., 126.], (320, 240)), Some(open));
+    // Leaving stays the menu's last button, and nothing is below it.
+    let last = |gui: &Gui| {
+        let all = buttons(gui, 320., 240.);
+        let lowest = all.iter().max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+        lowest.unwrap().action
+    };
+    assert_eq!(last(&gui), Action::Disconnect);
+    gui.screen = Screen::Multiplayer;
+    let join = Action::Friends(FriendsAction::OpenJoin);
+    assert_eq!(friends_button(&gui, join), Some(true));
+}
+
+#[test]
+fn the_warning_comes_once_before_playing_with_friends() {
+    use super::*;
+    use winit::keyboard::KeyCode;
+    let size = (320, 240);
+    for (from, to) in [
+        (Screen::Pause, Screen::HostGame),
+        (Screen::Multiplayer, Screen::JoinFriend),
+    ] {
+        let mut gui = Gui::new(true);
+        gui.screen = from;
+        gui.open_friends(to);
+        assert_eq!(gui.screen, Screen::P2pWarning);
+        assert_eq!(gui.shows_world(), from == Screen::Pause);
+        let accept = Action::Friends(FriendsAction::AcceptWarning);
+        let back = Action::Friends(FriendsAction::Back);
+        assert_eq!(gui.click([110., 220.], size), Some(accept));
+        assert_eq!(gui.click([210., 220.], size), Some(back));
+        assert_eq!(gui.friends_key(KeyCode::Escape, size), Some(Some(back)));
+        assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(accept)));
+        // Not accepted: back, and it comes again.
+        gui.close_friends();
+        assert_eq!(gui.screen, from);
+        assert!(!gui.options.p2p_warned);
+        gui.open_friends(to);
+        assert_eq!(gui.screen, Screen::P2pWarning);
+        gui.accept_friends_warning();
+        assert_eq!(gui.screen, to);
+        assert!(gui.options.p2p_warned);
+        gui.close_friends();
+        assert_eq!(gui.screen, from);
+        // Read once, it stays away.
+        gui.open_friends(to);
+        assert_eq!(gui.screen, to);
+        gui.close_friends();
+        assert_eq!(gui.screen, from);
+    }
+}
+
+/// A held Enter repeats: it reads the warning away, and must not then open the world.
+#[test]
+fn enter_held_on_the_warning_opens_nothing_more() {
+    use super::*;
+    use winit::keyboard::KeyCode;
+    let size = (320, 240);
+    let mut gui = Gui::new(false);
+    gui.pause(true);
+    gui.open_friends(Screen::HostGame);
+    let accept = Action::Friends(FriendsAction::AcceptWarning);
+    let start = Action::Friends(FriendsAction::StartHosting);
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(accept)));
+    gui.accept_friends_warning();
+    assert_eq!(gui.screen, Screen::HostGame);
+    for _ in 0..3 {
+        assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
+    }
+    // Let go of and pressed again later.
+    gui.friends.entered = Instant::now().checked_sub(std::time::Duration::from_secs(2));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(start)));
+}
+
+#[test]
+fn friends_boxes_take_what_is_typed_and_pasted() {
+    use super::*;
+    use winit::keyboard::KeyCode;
+    let size = (320, 240);
+    let mut gui = Gui::new(true);
+    gui.options.p2p_warned = true;
+    gui.options.p2p_direct = false;
+    gui.options.p2p_relay = "relay.example".into();
+    let address = gui.address.clone();
+    let start = Action::Friends(FriendsAction::StartHosting);
+    let join = Action::Friends(FriendsAction::Join);
+
+    // Hosting itself asks for nothing: the relay has a screen of its own.
+    gui.screen = Screen::Pause;
+    gui.open_friends(Screen::HostGame);
+    assert!(!gui.screen.accepts_text());
+    assert_eq!(gui.friends_key(KeyCode::KeyA, size), Some(None));
+    let connection = Action::Friends(FriendsAction::OpenConnection);
+    assert_eq!(friends_button(&gui, connection), Some(true));
+    gui.open_friends(Screen::FriendsConnection);
+    assert!(gui.screen.accepts_text());
+    assert_eq!(gui.friends.relay, "relay.example", "the one kept");
+    assert_eq!(gui.friends_key(KeyCode::KeyA, size), None);
+    gui.text(":25571\n");
+    assert_eq!(gui.friends.relay, "relay.example:25571");
+    let back = Action::Friends(FriendsAction::Back);
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(back)));
+    assert_eq!(gui.friends_key(KeyCode::Escape, size), Some(Some(back)));
+    assert!(gui.keep_relay());
+    assert_eq!(gui.options.p2p_relay, "relay.example:25571");
+    assert!(!gui.keep_relay());
+    let select = Some(Action::Friends(FriendsAction::Select));
+    assert_eq!(gui.click([160., 115.], size), select);
+    // Its Done leads to the hosting screen, and that one's Back to the pause menu.
+    gui.close_friends();
+    assert_eq!(gui.screen, Screen::HostGame);
+    assert_eq!(friends_button(&gui, start), Some(true));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(start)));
+    // Relay only and no relay: nothing to start with, and it says where to give one.
+    gui.open_friends(Screen::FriendsConnection);
+    gui.select_all();
+    gui.backspace();
+    assert!(gui.keep_relay());
+    gui.close_friends();
+    assert_eq!(friends_button(&gui, start), Some(false));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
+    assert_eq!(
+        gui.friends_privacy(),
+        "Relay Only needs a relay address. Set it under Connection."
+    );
+    gui.options.p2p_direct = true;
+    assert_eq!(friends_button(&gui, start), Some(true));
+    assert_eq!(
+        gui.friends_privacy(),
+        "Guests and the meeting server see your IP address."
+    );
+    gui.options.p2p_relay = "relay.example".into();
+    assert_eq!(gui.friends_privacy(), "Guests can see your IP address.");
+    gui.options.p2p_relay.clear();
+    gui.open_friends(Screen::FriendsConnection);
+    gui.text(&"r".repeat(200));
+    assert_eq!(gui.friends.relay.len(), 120);
+    assert!(gui.friends.invite.is_empty());
+    gui.close_friends();
+    gui.close_friends();
+    assert_eq!(gui.screen, Screen::Pause);
+
+    gui.screen = Screen::Multiplayer;
+    gui.open_friends(Screen::JoinFriend);
+    assert!(gui.screen.accepts_text());
+    assert_eq!(friends_button(&gui, join), Some(false));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
+    // A new one pasted over an old one, not behind it.
+    gui.text("OXP1-old");
+    // Pasted out of a message that had wrapped it.
+    gui.text("  OXP1-abc\n def ");
+    assert_eq!(gui.friends.invite, "OXP1-abcdef");
+    assert_eq!(gui.friends.relay.len(), 120, "the other box is left alone");
+    assert_eq!(friends_button(&gui, join), Some(true));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(Some(join)));
+    assert_eq!(gui.click([160., 65.], size), select);
+    // Direct or by a relay is asked only where the invite names a relay, or Relay Only is set.
+    let toggle = Action::Friends(FriendsAction::ToggleDirect);
+    assert_eq!(friends_button(&gui, toggle), None);
+    gui.friends.by = Some("relay.example:25571".into());
+    assert_eq!(friends_button(&gui, toggle), Some(true));
+    gui.friends.by = None;
+    gui.options.p2p_direct = false;
+    assert_eq!(friends_button(&gui, toggle), Some(true));
+    gui.text(&"x".repeat(700));
+    gui.text("END");
+    assert_eq!(gui.friends.invite.len(), 600);
+    // A long invite shows its end, where the cursor is.
+    gui.backspace();
+    gui.text("Z");
+    let shown = gui.shown_field(&gui.friends.invite, 31, false);
+    assert!(shown.len() == 31 && shown.ends_with("xZ"));
+    assert_eq!(gui.address, address);
+}
+
+#[test]
+fn hosting_lists_its_guests_and_scrolls() {
+    use super::*;
+    use winit::keyboard::KeyCode;
+    let size = (320, 240);
+    let mut gui = Gui::new(false);
+    gui.options.p2p_warned = true;
+    gui.pause(true);
+    gui.open_friends(Screen::HostGame);
+    gui.friends.hosting = Some(Hosting {
+        guests: (0..16)
+            .map(|id| GuestRow {
+                id: id + 100,
+                name: format!("Guest{id}"),
+                detail: "Direct, 20 ms".into(),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let friend = Action::Friends;
+    let copy = friend(FriendsAction::CopyInvite);
+    assert_eq!(friends_button(&gui, copy), Some(false), "no way in yet");
+    gui.friends.hosting.as_mut().unwrap().invite_ready = true;
+    assert_eq!(friends_button(&gui, copy), Some(true));
+    for action in [FriendsAction::NewInvite, FriendsAction::StopHosting] {
+        assert_eq!(friends_button(&gui, friend(action)), Some(true));
+    }
+    let listed = |gui: &Gui| -> Vec<i32> {
+        buttons(gui, 320., 240.)
+            .into_iter()
+            .filter_map(|b| match b.action {
+                Action::Friends(FriendsAction::Kick(id)) => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(listed(&gui), [100, 101, 102, 103, 104]);
+    let ban = friend(FriendsAction::Ban(101));
+    assert_eq!(gui.click([270., 115.], size), Some(ban));
+    gui.wheel(-1., size);
+    assert_eq!(listed(&gui)[0], 101);
+    gui.wheel(1., size);
+    assert_eq!(gui.friends_key(KeyCode::ArrowDown, size), Some(None));
+    assert_eq!(gui.friends_key(KeyCode::PageDown, size), Some(None));
+    assert_eq!(listed(&gui)[0], 106);
+    gui.wheel(-100., size);
+    assert_eq!(listed(&gui), [111, 112, 113, 114, 115]);
+    // The bar's thumb taken from its foot up to its top, past the end.
+    assert_eq!(gui.click([307., 190.], size), None);
+    gui.drag([307., 0.], size);
+    assert_eq!(listed(&gui)[0], 100);
+    gui.release();
+    gui.drag([307., 190.], size);
+    assert_eq!(listed(&gui)[0], 100, "let go of");
+    // Guests who left do not leave the list scrolled past its end.
+    gui.wheel(-100., size);
+    gui.friends.hosting.as_mut().unwrap().guests.truncate(2);
+    assert_eq!(listed(&gui), [100, 101]);
+    // No key types into the relay's box, which is not there now.
+    assert_eq!(gui.friends_key(KeyCode::KeyA, size), Some(None));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
+    assert_eq!(
+        gui.friends_key(KeyCode::Escape, size),
+        Some(Some(Action::Resume))
+    );
+    assert_eq!(gui.click([210., 225.], size), Some(Action::Resume));
+}
+
+#[test]
+fn joining_a_friend_can_be_cancelled_and_mods_need_a_click() {
+    use super::*;
+    use winit::keyboard::KeyCode;
+    let size = (320, 240);
+    let friend = Action::Friends;
+    let cancel = friend(FriendsAction::CancelJoin);
+    let allow = friend(FriendsAction::AllowMods);
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::JoinProgress;
+    assert_eq!(gui.friends_key(KeyCode::Escape, size), Some(Some(cancel)));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
+    assert_eq!(friends_button(&gui, cancel), Some(true));
+    gui.screen = Screen::ModConsent;
+    assert_eq!(friends_button(&gui, allow), Some(false), "nothing to allow");
+    gui.friends.joining = Some(Joining::Mods {
+        world: "World".into(),
+        mods: vec![("BuildCraft".into(), "1.0, 90 KB".into()); 30],
+    });
+    assert_eq!(friends_button(&gui, allow), Some(true));
+    assert_eq!(gui.friends_key(KeyCode::Escape, size), Some(Some(cancel)));
+    assert_eq!(gui.friends_key(KeyCode::Enter, size), Some(None));
+    assert_eq!(gui.friends_key(KeyCode::PageDown, size), Some(None));
+    assert_eq!(gui.friends.scroll, 10);
 }

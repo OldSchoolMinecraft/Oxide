@@ -16,7 +16,7 @@ pub const STORAGE_KEYS: usize = 256;
 const KEY_BYTES: usize = 64;
 
 /// Writes `bytes` to `path` whole or not at all: to a file beside it, then a rename.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

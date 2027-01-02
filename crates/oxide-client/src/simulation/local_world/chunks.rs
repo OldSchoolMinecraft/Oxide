@@ -106,6 +106,7 @@ impl LocalWorld {
     pub(super) fn in_window(&self, key: ChunkKey) -> bool {
         (key.0 - self.centre.0).abs() <= self.chunk_limit
             && (key.1 - self.centre.1).abs() <= self.chunk_limit
+            || self.near_guest(key, true)
     }
 
     /// ChunkProviderLoadOrGenerate.provideChunk: read or generate the chunk, then populate the
@@ -150,6 +151,19 @@ impl LocalWorld {
         decoration::decorate_around(self, &generator, key);
     }
 
+    /// Whether this is a falling block that has not begun to fall: at rest in the middle of
+    /// the block it is made from.
+    fn never_fell(&self, entity: &Entity) -> bool {
+        let Kind::Falling { block, .. } = entity.kind else {
+            return false;
+        };
+        let cell = entity.position.floor();
+        entity.motion.velocity == DVec3::ZERO
+            && entity.position == cell + DVec3::splat(0.5)
+            && block != block::AIR
+            && self.terrain.block(cell.as_ivec3()) == block
+    }
+
     /// Chunk.onChunkLoad for a chunk read from its save: it joins the world, with its
     /// entities, tile entities and signs.
     pub(super) fn join_loaded(&mut self, key: ChunkKey, mut loaded: LoadedChunk) {
@@ -162,6 +176,14 @@ impl LocalWorld {
                 let seed = self.entity_seeds.long() as u64;
                 // World.addLoadedEntities joins them wherever they are.
                 match Entity::from_nbt(&tag, seed) {
+                    // Made where no entity moved, as earlier versions did, and never moved: the
+                    // block is still a block, and is to fall by itself (`spawn_falling`).
+                    Some(entity) if self.never_fell(&entity) => {
+                        let p = entity.position.floor().as_ivec3();
+                        let id = self.terrain.block(p);
+                        let when = self.time + block_update::tick_rate(id);
+                        self.ticks.wait(p, id, when);
+                    }
                     Some(entity) => self.join(entity),
                     None => kept.push(tag),
                 }
@@ -470,22 +492,30 @@ impl LocalWorld {
     pub(super) fn plan_stream(&mut self) {
         let radius = self.view.min(self.chunk_limit);
         let window = (self.centre, radius);
-        if self.stream_origin == Some(window) {
+        if self.stream_origin == Some(window) && self.stream_guests == self.guest_centres {
             return;
         }
         self.stream_origin = Some(window);
+        self.stream_guests.clone_from(&self.guest_centres);
+        let guests = &self.stream_guests;
+        let guest = |key: ChunkKey, radius: i32| {
+            (guests.iter()).any(|&centre| within(key, centre, radius, false))
+        };
         let rounded = radius > 16;
         let centre @ (cx, cz) = self.centre;
         let limit = self.chunk_limit;
         self.stream_departures.clear();
         self.stream_departures.extend(
-            self.terrain
-                .chunks
-                .keys()
-                .copied()
-                .filter(|&key| !within(key, centre, limit, rounded)),
+            self.terrain.chunks.keys().copied().filter(|&key| {
+                !within(key, centre, limit, rounded) && !guest(key, seats::GUEST_KEEP)
+            }),
         );
         self.stream_wanted.clear();
+        // What is nearest anybody comes first, and a chunk near two of them once.
+        let rank = |key: ChunkKey| {
+            let far = |c: ChunkKey| (key.0 - c.0).pow(2) + (key.1 - c.1).pow(2);
+            guests.iter().fold(far(centre), |best, &c| best.min(far(c)))
+        };
         for x in -radius..=radius {
             for z in -radius..=radius {
                 let key = (cx + x, cz + z);
@@ -493,13 +523,23 @@ impl LocalWorld {
                     && !self.terrain.chunks.contains_key(&key)
                     && !self.settling.has(key)
                 {
-                    self.stream_wanted.insert((x * x + z * z, key));
+                    self.stream_wanted.insert((rank(key), key));
+                }
+            }
+        }
+        for &(gx, gz) in guests {
+            for x in -GUEST_VIEW..=GUEST_VIEW {
+                for z in -GUEST_VIEW..=GUEST_VIEW {
+                    let key = (gx + x, gz + z);
+                    if !self.terrain.chunks.contains_key(&key) && !self.settling.has(key) {
+                        self.stream_wanted.insert((rank(key), key));
+                    }
                 }
             }
         }
         if self.building.is_empty() {
             self.prefetch
-                .retain(|&key, _| within(key, centre, radius, rounded));
+                .retain(|&key, _| within(key, centre, radius, rounded) || guest(key, GUEST_VIEW));
         }
     }
 
@@ -547,7 +587,7 @@ impl LocalWorld {
             // Chunk.onChunkUnload: its entities leave the world.
             for id in left {
                 self.entities.remove(&id);
-                self.gone.push((id, false));
+                self.gone.push((id, None));
             }
             take_chunk(&mut self.tiles, key);
             take_chunk(&mut self.serials, key);
@@ -580,7 +620,7 @@ impl LocalWorld {
         let started = Instant::now();
         self.collect_autosave();
         self.collect_unloads()?;
-        self.centre = current_chunk(self.player.feet);
+        self.gather();
         self.plan_stream();
         self.generating.collect();
         self.take_settled(started, budget);
@@ -623,14 +663,17 @@ impl LocalWorld {
                 break;
             }
         }
-        // Keeps what's near the player and what a loading screen still has to build.
+        // Keeps what's near the players and what a loading screen still has to build.
         let near =
             |k: ChunkKey, c: ChunkKey, r: i32| (k.0 - c.0).abs() <= r && (k.1 - c.1).abs() <= r;
         let centre = self.centre;
         let building = self.building.first().map(|b| current_chunk(b.centre));
         let limit = self.chunk_limit;
+        let guests = &self.guest_centres;
         self.generating.retain(|k| {
-            near(k, centre, limit) || building.is_some_and(|c| near(k, c, BUILT_RADIUS))
+            near(k, centre, limit)
+                || building.is_some_and(|c| near(k, c, BUILT_RADIUS))
+                || guests.iter().any(|&c| near(k, c, seats::GUEST_KEEP))
         });
         Ok(())
     }

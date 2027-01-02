@@ -67,11 +67,12 @@ struct Pose {
     motion: DVec3,
 }
 
-/// Where among the entities a tick is to go on, and whether the player has had theirs.
+/// Where among the entities a tick is to go on, and the player last updated, by their place
+/// in the order and their ID.
 #[derive(Clone, Copy)]
 struct EntityCursor {
     next: i32,
-    player: bool,
+    updated: (i32, i32),
 }
 
 /// The next step of a tick under way.
@@ -96,6 +97,17 @@ pub struct LocalWorld {
     stream_origin: Option<(ChunkKey, i32)>,
     stream_wanted: BTreeSet<(i32, ChunkKey)>,
     stream_departures: Vec<ChunkKey>,
+    /// Everybody else in this world, and the ID of the player the fields here are now
+    /// (`seats`), with how many turns are borrowed at the moment.
+    seats: BTreeMap<i32, seats::Seat>,
+    acting: i32,
+    swapped: u32,
+    /// Where the player acting is still to be set down.
+    landing: Option<seats::Landing>,
+    /// How often the host has gone to another dimension, taking everybody along.
+    pub(crate) travels: u64,
+    /// Everybody's ears for a tick's cave sounds, kept so each needn't allocate its own list.
+    listeners: Vec<DVec3>,
     last_frame: Option<Instant>,
     /// A tick some of which is still to run: from where on, where the player was as it began,
     /// and how long it has taken so far.
@@ -148,6 +160,9 @@ pub struct LocalWorld {
     pub(crate) spawn: IVec3,
     /// ChunkProviderLoadOrGenerate.curChunkX/Y, set from the player each tick.
     centre: ChunkKey,
+    /// The chunks the guests are in, and those the last streaming plan was made for.
+    guest_centres: Vec<ChunkKey>,
+    stream_guests: Vec<ChunkKey>,
     /// How far around the player the renderer asks for chunks.
     view: i32,
     chunk_limit: i32,
@@ -174,11 +189,11 @@ pub struct LocalWorld {
     /// asks only them what is solid rather than every entity. None outside the pass, and
     /// from when a boat joins during it.
     boat_ids: Option<Vec<i32>>,
-    /// Entity.nextEntityID. The player is 1.
+    /// Entity.nextEntityID. The host is 1, and guests take theirs from here.
     next_entity: i32,
-    /// Entities that left the world since the session last looked, and whether the player
-    /// picked them up.
-    pub(crate) gone: Vec<(i32, bool)>,
+    /// Entities that left the world since the session last looked, and the player who picked
+    /// them up, if one did.
+    pub(crate) gone: Vec<(i32, Option<i32>)>,
     /// World.setEntityState since the session last looked: an entity and its status.
     pub(crate) statuses: Vec<(i32, u8)>,
     /// Math.random, which entity constructors use.
@@ -203,6 +218,9 @@ pub struct LocalWorld {
     block_random: JavaRandom,
     /// Notes played since the session last looked: where, the instrument and the pitch.
     pub(crate) notes: Vec<(IVec3, u8, u8)>,
+    /// Pistons that moved while guests were here: where, pushing (0) or pulling (1), and the
+    /// way each faces.
+    pub(crate) piston_moves: Vec<(IVec3, u8, u8)>,
     /// Seeds each entity's own Entity.rand, a new Random().
     entity_seeds: JavaRandom,
     /// Where the player stands in World.loadedEntityList: entities with lower IDs update
@@ -239,16 +257,18 @@ pub struct LocalWorld {
     /// The player's name (a tame wolf's owner) and the hotbar slot in hand.
     pub(crate) username: String,
     pub(crate) selected: u8,
+    /// Entity.isSneaking, for the others to see; the session sets it for a guest.
+    pub(crate) sneaking: bool,
     /// The mob taken out of `entities` while it ticks.
     ticking: Option<(i32, crate::world_mobs::Species)>,
     /// EntityPlayer.bedChunkCoordinates: the bed slept in.
     pub(crate) bed: Option<IVec3>,
-    /// World.allPlayersSleeping.
-    all_sleeping: bool,
     /// Where the world moved the player (waking up), for the session's movement.
     pub(crate) moved: Option<DVec3>,
     /// Chat lines for the player (EntityPlayerSP.addChatMessage).
     pub(crate) messages: Vec<&'static str>,
+    /// Lines the mods have for the guests' chats, each with whom it is for.
+    pub(crate) mod_lines: Vec<(i32, String)>,
     /// TileEntityDispenser.dispenserRandom: each dispenser's own in Beta, seeded by the clock.
     dispenser_random: JavaRandom,
     /// How far moving blocks pushed the player since the session last looked.
@@ -642,6 +662,14 @@ impl LocalWorld {
             stream_origin: None,
             stream_wanted: BTreeSet::new(),
             stream_departures: Vec::new(),
+            guest_centres: Vec::new(),
+            stream_guests: Vec::new(),
+            seats: BTreeMap::new(),
+            acting: seats::HOST,
+            swapped: 0,
+            landing: None,
+            travels: 0,
+            listeners: Vec::new(),
             last_frame: None,
             ticking_on: None,
             last_tick: Duration::ZERO,
@@ -692,6 +720,7 @@ impl LocalWorld {
             window_id: 0,
             block_random: JavaRandom::new(clock ^ 0x7F4A_7C15),
             notes: Vec::new(),
+            piston_moves: Vec::new(),
             entity_seeds: JavaRandom::new(clock ^ 0x3C6E_F372),
             player_order: 0,
             serials: BTreeMap::new(),
@@ -710,11 +739,12 @@ impl LocalWorld {
             knocked: None,
             username: String::new(),
             selected: 0,
+            sneaking: false,
             ticking: None,
             bed: None,
-            all_sleeping: false,
             moved: None,
             messages: Vec::new(),
+            mod_lines: Vec::new(),
             dispenser_random: JavaRandom::new(clock ^ 0x5BE0_CD19),
             shove: DVec3::ZERO,
             vehicle: None,
@@ -776,7 +806,7 @@ impl LocalWorld {
                 world.load((x + dx, z + dz))?;
             }
             world.bed = Some(bed);
-            world.wake(true, true, false);
+            world.wake(true, false);
             world.centre = current_chunk(world.player.feet);
         }
         world.player_order = world.next_entity;
@@ -873,7 +903,7 @@ impl LocalWorld {
     }
 
     /// Runs block code on the world with World.rand.
-    fn blocks<R>(&mut self, f: impl FnOnce(&mut Blocks<'_, Self>) -> R) -> R {
+    pub(crate) fn blocks<R>(&mut self, f: impl FnOnce(&mut Blocks<'_, Self>) -> R) -> R {
         let random = std::mem::replace(&mut self.random, JavaRandom::new(0));
         let mut blocks = Blocks::new(self, JavaRandom::new(0), random);
         let result = f(&mut blocks);
@@ -914,6 +944,14 @@ impl LocalWorld {
         placed
     }
 
+    /// The chunks whose light is still being worked out.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn unlit(&self) -> std::collections::HashSet<ChunkKey> {
+        let mut unlit = self.lights.chunks();
+        self.settling.unlit(&mut unlit);
+        unlit
+    }
+
     /// Grows the forest of `--benchmark-forest` about the player. Without `leaves` it is bare
     /// trunks, and the leaves the world came with are taken away too. Gives the blocks of the
     /// forest that stand.
@@ -933,8 +971,8 @@ impl LocalWorld {
         if !leaves {
             let mut found = Vec::new();
             for (&(cx, cz), chunk) in &self.terrain.chunks {
-                for (index, _) in (chunk.block.iter().enumerate())
-                    .filter(|(_, id)| **id == block::LEAVES)
+                for (index, _) in
+                    (chunk.block.iter().enumerate()).filter(|(_, id)| **id == block::LEAVES)
                 {
                     let (x, z, y) = (index / 2048, index / 128 % 16, index % 128);
                     found.push(IVec3::new(cx * 16 + x as i32, y as i32, cz * 16 + z as i32));
@@ -1029,7 +1067,8 @@ impl LocalWorld {
         let (mut step, began, spent) = match self.ticking_on.take() {
             Some(under_way) => under_way,
             None => {
-                self.centre = current_chunk(self.player.feet);
+                self.gather();
+                self.land_guests();
                 let from = self.begin_entities();
                 (Step::Entities(from), now, Duration::ZERO)
             }
@@ -1085,11 +1124,11 @@ impl LocalWorld {
                 None => Step::Random(0),
             },
             Step::Random(from) => match self.tick_random(from, until) {
-                world_tick::RANDOM_CHUNKS => {
+                Some(next) => Step::Random(next),
+                None => {
                     self.tick_journeys()?;
                     return Ok(None);
                 }
-                next => Step::Random(next),
             },
         }))
     }
@@ -1169,16 +1208,13 @@ impl LocalWorld {
         }
         // World.isAllPlayersFullyAsleep: unless a monster comes for the sleeper, morning,
         // everyone up, and the rain stops.
-        if self.all_sleeping
-            && self.player.sleeping
-            && self.player.sleep_timer >= 100
-            && !(self.difficulty >= 1 && self.sleep_spawn())
-        {
+        if self.everybody_asleep() && !(self.difficulty >= 1 && self.sleep_spawns()) {
             let time = self.time + 24000;
             self.time = time - time % 24000;
-            self.all_sleeping = false;
-            if self.player.sleeping {
-                self.wake(false, false, true);
+            let mut last = 0;
+            while let Some(id) = self.next_present(last, |p| p.data.sleeping) {
+                last = id;
+                self.as_player(id, |w| w.wake(false, true));
             }
             self.weather.rain_time = 0;
             self.weather.raining = false;
@@ -1209,19 +1245,31 @@ impl LocalWorld {
     }
 
     /// World.updateBlocksAndPlayCaveSounds from the `from`th chunk on, until it is `until`,
-    /// and the chunk to go on with.
-    fn tick_random(&mut self, from: usize, until: Option<Instant>) -> usize {
+    /// and the chunk to go on with, if any are left.
+    fn tick_random(&mut self, from: usize, until: Option<Instant>) -> Option<usize> {
         let (centre, mut lcg) = (self.centre, self.lcg);
         // EntityLightningBolt sets fire only at difficulty Normal or Hard.
         let ignite = self.difficulty >= 2;
         let mut seeds = std::mem::replace(&mut self.entity_seeds, JavaRandom::new(0));
         let mut cave = self.cave;
-        let listener = Some(self.eyes());
+        let guests = std::mem::take(&mut self.guest_centres);
+        let mut listeners = std::mem::take(&mut self.listeners);
+        listeners.clear();
+        listeners.extend(self.present().map(|p| p.eyes()));
         let (bolts, next) = self.blocks(|b| {
             b.random_ticks(
-                centre, &mut lcg, ignite, &mut seeds, &mut cave, listener, from, until,
+                (centre, &guests),
+                &mut lcg,
+                ignite,
+                &mut seeds,
+                &mut cave,
+                &listeners,
+                from,
+                until,
             )
         });
+        self.guest_centres = guests;
+        self.listeners = listeners;
         self.cave = cave;
         self.entity_seeds = seeds;
         self.lcg = lcg;
@@ -1319,6 +1367,18 @@ impl LocalWorld {
         Ok(())
     }
 
+    /// Has the mods hear of something the player whose turn it is did.
+    pub(super) fn tell_mods(&mut self, event: crate::content::WorldEvent) {
+        self.mod_events.push(if self.acting == seats::HOST {
+            event
+        } else {
+            crate::content::WorldEvent::ByGuest {
+                guest: self.acting,
+                event: Box::new(event),
+            }
+        });
+    }
+
     /// Does what a mod asked of the world (`crate::content::WorldOrder`).
     pub(crate) fn order(&mut self, order: crate::content::WorldOrder, inventory: &mut Inventory) {
         use crate::content::WorldOrder;
@@ -1335,6 +1395,8 @@ impl LocalWorld {
                     }
                 }
             }
+            // Only the host's journeys take everybody along.
+            WorldOrder::Travel { .. } if self.acting != seats::HOST => {}
             WorldOrder::Travel { to, x, y, z } => {
                 self.journey = Some(Journey { to, x, y, z });
             }
@@ -1509,6 +1571,7 @@ impl LocalWorld {
         {
             mount.rider = None;
         }
+        self.guests_leave(to);
         self.player.feet = feet;
         self.player.dimension = to;
         // Minecraft.changeWorld: the old world is saved and left.
@@ -1522,8 +1585,7 @@ impl LocalWorld {
         self.loaded_areas.clear();
         self.terrain.pistons.clear();
         self.terrain.spawners.clear();
-        self.gone
-            .extend(self.entities.keys().map(|&id| (id, false)));
+        self.gone.extend(self.entities.keys().map(|&id| (id, None)));
         self.entities.clear();
         self.bolts.clear();
         self.tiles.clear();
@@ -1548,7 +1610,7 @@ impl LocalWorld {
         self.stream_origin = None;
         self.generator = Arc::new(made);
         self.terrain.lighting.dimension = to;
-        self.centre = current_chunk(self.player.feet);
+        self.gather();
         Ok(())
     }
 
@@ -1673,6 +1735,7 @@ mod commands;
 pub(crate) use commands::{Cheats, Class, Npcs};
 mod entity_map;
 pub(crate) use entity_map::EntityMap;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use live::Live;
 mod entity_ticks;
 mod fishing;
@@ -1683,6 +1746,12 @@ mod live;
 mod minecarts;
 mod projectiles;
 mod saving;
+mod seats;
+#[cfg_attr(
+    any(not(test), target_arch = "wasm32"),
+    allow(unused_imports, reason = "the host server's, and the browser has none")
+)]
+pub(crate) use seats::{GUEST_VIEW, HOST, Someone};
 mod settling;
 mod spawning;
 #[cfg(test)]

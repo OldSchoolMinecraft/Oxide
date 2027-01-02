@@ -6,7 +6,7 @@
 use std::cell::Cell;
 
 use glam::{DVec3, IVec3};
-use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Variadic};
+use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Value, Variadic};
 
 use super::{
     Context,
@@ -16,7 +16,8 @@ use crate::{
     generation::Biome,
     geometry::BoundingBox,
     modding::mod_events::{
-        EntityView, MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView, next_texture,
+        ALL_ENTITIES, EntityView, MAX_MAPS, MapSlot, TextureSlot, TextureUpload, WorldView,
+        entity_kind, next_texture,
     },
 };
 
@@ -42,6 +43,9 @@ pub(super) fn entity_row(lua: &Lua, entity: &EntityView) -> mlua::Result<Table> 
     row.raw_set("y", entity.position[1])?;
     row.raw_set("z", entity.position[2])?;
     row.raw_set("yaw", entity.yaw)?;
+    if entity.invisible {
+        row.raw_set("invisible", true)?;
+    }
     if let Some(pose) = &entity.pose {
         row.raw_set("body_yaw", pose.body_yaw)?;
         row.raw_set("head_turn", pose.head_turn)?;
@@ -355,12 +359,14 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
                 side,
                 busy: false,
                 drawn: None,
+                asked: None,
+                stale: true,
             });
             Ok(Handle {
                 texture: slot.id,
                 width: side,
                 height: side,
-                linear: Cell::new(false),
+                filter: Cell::default(),
                 map: Some(state.maps.len() - 1),
                 state: mapping.state.clone(),
                 view: mapping.view.clone(),
@@ -371,19 +377,33 @@ pub(super) fn install(lua: &Lua, oxide: &Table, context: &Context) -> mlua::Resu
 
     let entities = lua.create_table()?;
     let listing = context.clone();
+    let rows = super::entity_rows::Rows::new(lua)?;
     entities.raw_set(
         "list",
-        lua.create_function(move |lua, ()| {
-            listing.state.borrow_mut().reads_entities = true;
+        lua.create_function(move |lua, kinds: Value| {
+            let mut wanted = 0;
+            match kinds {
+                Value::Nil => wanted = ALL_ENTITIES,
+                Value::String(kind) => wanted = entity_kind(&kind.to_str()?),
+                Value::Table(kinds) => {
+                    for kind in kinds.sequence_values::<mlua::LuaString>() {
+                        wanted |= entity_kind(&kind?.to_str()?);
+                    }
+                }
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "the kinds of entity to list are a string or a list of them",
+                    ));
+                }
+            }
+            listing.state.borrow_mut().reads_entities |= wanted;
             let view = listing.view.borrow();
-            let list = lua.create_table_with_capacity(view.entities.len(), 0)?;
             if !view.in_world {
-                return Ok(list);
+                return lua.create_table();
             }
-            for entity in &view.entities {
-                list.raw_push(entity_row(lua, entity)?)?;
-            }
-            Ok(list)
+            // Other mods may have asked for more kinds than this one.
+            let listed = (view.entities.iter()).filter(|e| entity_kind(e.kind) & wanted != 0);
+            rows.list(lua, listed)
         })?,
     )?;
     oxide.raw_set("entities", entities)

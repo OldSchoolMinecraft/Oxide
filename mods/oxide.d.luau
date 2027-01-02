@@ -1,4 +1,4 @@
--- The Oxide mod API, version 0.13. Written by the client from its API list
+-- The Oxide mod API, version 0.14. Written by the client from its API list
 -- (crates/oxide-client/src/modding/mod_api/registry.rs); do not edit it by hand.
 
 export type Movement = {
@@ -55,6 +55,10 @@ export type MapOptions = {
 	radius: number?,
 	-- `surface` (the default) or `cave`: open space around `y`, in green.
 	mode: string?,
+	-- `rei` (the default): Rei's Minimap's own colours and shading. `pack`: each block in the average colour of its tile in the texture pack in use, mods' blocks too, with water darker as it deepens; `depth`, `omit_height` and `light_angle` do nothing there, and the Nether is read from `y` down, below its ceiling. The cave view is the same in both.
+	style: string?,
+	-- What shows, as `0xRRGGBB`, where no chunk is loaded and through what is seen through. Those parts are clear if left out.
+	background: number?,
 	-- `dynamic` (the default: the sky as it is), `day`, `night` or `none`.
 	lighting: string?,
 	-- Slopes are lit from one side and shaded on the other. On if left out.
@@ -71,7 +75,7 @@ export type MapOptions = {
 	omit_height: boolean?,
 	-- Snow cover is looked through. Off if left out.
 	hide_snow: boolean?,
-	-- Chunks slimes spawn in are tinted red, in the overworld. Off if left out.
+	-- Chunks slimes spawn in are tinted, red or in the `pack` style green, in the overworld, where the world's seed is known. Off if left out.
 	slime: boolean?,
 }
 
@@ -283,7 +287,7 @@ export type Image = {
 	width: number,
 	-- The image's height in pixels.
 	height: number,
-	-- `nearest` or `linear`: how the image is drawn from now on.
+	-- `nearest`, `linear` or `sharp`: how the image is drawn from now on. `sharp` keeps each texel one flat colour with a smooth edge a pixel wide, however large or turned the image is.
 	set_filter: (self: Image, filter: string) -> (),
 }
 
@@ -292,12 +296,14 @@ export type Map = {
 	width: number,
 	-- The image's height in pixels.
 	height: number,
-	-- `nearest` or `linear`: how the image is drawn from now on.
+	-- `nearest`, `linear` or `sharp`: how the image is drawn from now on. `sharp` keeps each texel one flat colour with a smooth edge a pixel wide, however large or turned the image is.
 	set_filter: (self: Image, filter: string) -> (),
 	-- Maps only. Asks for a picture of the terrain, centred on the block `x`, `z`; it is drawn on a worker and takes the texture's place when done. False while the last one is still being drawn, or outside a world. The options are listed below.
 	render: (self: Map, options: MapOptions) -> boolean,
 	-- Maps only. Whether a picture is still being drawn.
 	busy: (self: Map) -> boolean,
+	-- Maps only. Whether the land of the last picture asked for has changed since: a chunk of it loaded or was built in, the sky over it grew darker or lighter, or the texture pack changed. True before the first. It does not say that the player has walked off: compare `drawn`.
+	stale: (self: Map) -> boolean,
 	-- Maps only. The `x` and `z` at the centre of the picture the texture holds, and how many pictures it has held; nothing before the first.
 	drawn: (self: Map) -> (number?, number?, number?),
 }
@@ -321,6 +327,8 @@ export type Canvas = {
 	rect: (self: Canvas, x: number, y: number, width: number, height: number, color: number?, alpha: number?) -> (),
 	-- An item's icon over a square from `x`, `y`, `size` units a side (16, a slot's, if left out), as the game's slots show one: a block that is a whole cube turned to show its top and sides, anything else flat, and the count in the corner when there are more than one. `item` is an id, `{ id, count, damage }` or a stack as `inventory.slots` gives one.
 	item: (self: Canvas, item: number | { [any]: any }, x: number, y: number, options: { size: number?, alpha: number? }?) -> (),
+	-- A player's head from the front, hat and all, `size` units a side with its middle at `x`, `y`. A player whose skin the client has not got, as before it comes, has the texture pack's; names are taken in any case.
+	head: (self: Canvas, name: string, x: number, y: number, size: number, alpha: number?) -> (),
 	-- Draws an image or a map over a rectangle. `u0`, `v0`, `u1`, `v1` choose the part shown, from 0 to 1 across the image; `color` tints it.
 	image: (self: Canvas, image: Image, x: number, y: number, width: number, height: number, options: { u0: number?, v0: number?, u1: number?, v1: number?, color: number?, alpha: number?, filter: string? }?) -> (),
 	-- Draws a four-cornered shape. `corners` holds 16 numbers: `x`, `y`, `u`, `v` for each corner in order round the shape. With nil for the image the shape is filled with the colour.
@@ -563,7 +571,7 @@ export type FormSpec = {
 	closed: ((reason: string, form: Form) -> ())?,
 }
 
-export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number, body_yaw: number?, head_turn: number?, pitch: number?, limb_phase: number?, limb_amount: number?, hurt: number?, dying: number?, health: number?, flags: number?, burning: boolean?, partial: number?, shown: { number }?, shown_before: { number }? }
+export type Entity = { id: number, kind: string, species: number?, name: string?, x: number, y: number, z: number, yaw: number, invisible: boolean?, body_yaw: number?, head_turn: number?, pitch: number?, limb_phase: number?, limb_amount: number?, hurt: number?, dying: number?, health: number?, flags: number?, burning: boolean?, partial: number?, shown: { number }?, shown_before: { number }? }
 
 export type Creature = { id: number, name: string, mod: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, yaw: number, pitch: number, width: number, height: number, health: number, hurt: number, dying: number, on_ground: boolean, in_water: boolean, collided: boolean, fire: number, ticks: number, fall: number, target: number?, rider: number?, riding: number?, flags: number, data: any, shown: { number }, has_path: boolean, strafe: number, forward: number, jumping: boolean }
 
@@ -635,10 +643,14 @@ declare oxide: {
 		singleplayer: () -> boolean,
 		-- The address of the server joined, or nil.
 		server: () -> string?,
+		-- In a friend's world, a word of 32 letters and digits for its host, the same on every visit, to keep things by; `client.server` says the same of every friend's. It is not the invite and does not say who they are. Nil anywhere else.
+		friend: () -> string?,
 		-- The name of the singleplayer world's folder, or nil on a server.
 		world: () -> string?,
 		-- How many pixels a GUI unit is: 1, 2, 3 or more.
 		gui_scale: () -> number,
+		-- What the minimap that was built into the game before it became a mod left on this computer, for a map mod to go on from: its options as `options.txt` has them (`map_zoom` is `"1"`), its keys by Beta's names (`menu`, `zoom`, `large` and `waypoint`), and its waypoints in the world being played. Nil if it left nothing, or outside a world. Nothing can be written there: keep what you take in `oxide.storage`.
+		old_minimap: () -> { options: { [string]: string }, keys: { [string]: string }, waypoints: { { name: string, x: number, y: number, z: number, dimension: number } } }?,
 		-- Whether the F3 debug screen is showing. A HUD layer that would cover its text can leave itself out.
 		debug_shown: () -> boolean,
 	},
@@ -695,7 +707,7 @@ declare oxide: {
 		send: (text: string) -> boolean,
 	},
 	ui: {
-		-- Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called every frame the HUD is shown.
+		-- Adds a HUD layer, or replaces the mod's layer of that name. `draw` is called while the HUD is shown, for every frame up to 250 a second; past that what it last drew is shown again, unless it asked where the camera is and that moved.
 		hud: (name: string, draw: (d: Canvas) -> ()) -> (),
 		-- Removes a HUD layer. True if there was one.
 		remove_hud: (name: string) -> boolean,
@@ -709,7 +721,7 @@ declare oxide: {
 		form: (form: FormSpec) -> Form,
 	},
 	assets: {
-		-- An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default) or `linear`. A mod holds 256 images and maps, 16 MiB decoded, none over 1024 pixels a side.
+		-- An image from the mod's pack: a PNG under `assets/`, named by its path from there. `filter` is `nearest` (the default), `linear` or `sharp` (`set_filter`). A mod holds 256 images and maps, 16 MiB decoded, none over 1024 pixels a side.
 		image: (path: string, options: { filter: string? }?) -> Image,
 		-- One of the game's own sheets, as the texture pack in use has it: `gui` (buttons, the hotbar), `icons` (hearts, the crosshair), `items` or `terrain`. Its parts are told by `u0` to `v1`, in shares of the sheet. It counts as none of the mod's images.
 		game: (sheet: string) -> Image,
@@ -827,8 +839,8 @@ declare oxide: {
 		place_line: (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, look: PlacedLook?) -> Placed,
 	},
 	entities: {
-		-- The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it.
-		list: () -> { Entity },
+		-- The other entities the client knows of, each with `id`, `kind` (`player`, `animal`, `mob`, `slime`, `squid`, `item`, `object`, `painting`, or `mod` for a creature a mod added), `x`, `y`, `z`, `yaw` in degrees, for a player or a mod's creature `name`, and for a mob `species`, its number in Beta's entity list (50 a creeper, 56 a ghast). `invisible` is true for one the game draws nothing of. They are where the frame being drawn has them, between two ticks. A creature also has what one is drawn by: `body_yaw`, `head_turn` and `pitch` in degrees, `limb_phase` and `limb_amount` (how far along their stride its legs are, and how wide it is), `hurt` and `dying` (Beta's hurtTime and deathTime), `health`, `flags`, `burning`, and `partial`, how far the frame is into the tick from 0 to 1; a mod's creature has its `shown` numbers of this tick and `shown_before` of the last. The first call may give none: the game fills the list while a mod reads it. With `kinds`, one of the kinds or a list of them, only those are given: ask for what you use, as a world may hold thousands of arrows and each one listed costs time.
+		list: (kinds: (string | { string })?) -> { Entity },
 	},
 	inventory: {
 		-- What the player carries, by Beta's slot numbers: 0 the crafted item, 1 to 4 the crafting square, 5 to 8 the armour from the head down, 9 to 35 the bag and 36 to 44 the hotbar. An empty slot is nil. Nothing outside a world, as with every `inventory` read.

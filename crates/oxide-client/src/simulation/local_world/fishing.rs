@@ -25,7 +25,8 @@ impl LocalWorld {
         let eyes = feet + DVec3::Y * (f64::from(1.62_f32) + 1.62 - f64::from(1.62_f32));
         let (yaw, pitch) = (self.player.yaw, self.player.pitch);
         let seed = self.seed_entity();
-        self.hook = self.add_entity(Entity::hook(eyes, yaw, pitch, seed));
+        let angler = self.me();
+        self.hook = self.add_entity(Entity::hook(eyes, yaw, pitch, angler, seed));
     }
 
     /// EntityFish.catchFish: an entity it caught is pulled toward the player (3 wear), a
@@ -60,7 +61,9 @@ impl LocalWorld {
         let mut worn = 0;
         if let Some(bobber) = bobber {
             match bobber {
-                Target::Player => self.push += pull(toward),
+                Target::Player(p) => {
+                    self.as_player(p, |w| w.push += pull(toward));
+                }
                 Target::Entity(b) => {
                     if let Some(e) = self.entities.get_mut(&b) {
                         e.motion.velocity += pull(toward);
@@ -91,7 +94,14 @@ impl LocalWorld {
     /// EntityFish.onUpdate.
     pub(super) fn tick_hook(&mut self, id: i32) {
         let mut hook = self.entities.remove(&id).expect("ticked by ID");
-        self.hook_update(id, &mut hook);
+        // Its angler's to follow, and gone with them.
+        let angler = match hook.flight_mut().and_then(|flight| flight.owner) {
+            Some(Target::Player(angler)) => angler,
+            _ => HOST,
+        };
+        if (self.as_player(angler, |w| w.hook_update(id, &mut hook))).is_none() {
+            hook.dead = true;
+        }
         self.entities.insert(id, hook);
     }
 
@@ -99,7 +109,7 @@ impl LocalWorld {
         self.flight_start(hook);
         // Gone without its angler holding the rod within 32 blocks.
         let eyes = self.eyes();
-        let rod = crate::world_mobs::Surroundings::held(self).is_some_and(|s| s.id == 346);
+        let rod = self.myself().held().is_some_and(|s| s.id == 346);
         if self.hook != Some(id)
             || self.player.health <= 0
             || !rod
@@ -117,7 +127,7 @@ impl LocalWorld {
         };
         if let Some(target) = *bobber {
             let held = match target {
-                Target::Player => Some(self.player_box()),
+                Target::Player(p) => self.someone_present(p).map(|p| p.bounds()),
                 Target::Entity(b) => self
                     .entities
                     .get(&b)
@@ -162,7 +172,7 @@ impl LocalWorld {
         if let Some(target) = self.projectile_target(hook, from, to) {
             let by = Attacker {
                 at: eyes,
-                who: Some(Target::Player),
+                who: Some(self.me()),
             };
             if crate::world_mobs::Surroundings::hit(self, target, Some(by), 0, false)
                 && let Kind::Fish { bobber, .. } = &mut hook.kind

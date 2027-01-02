@@ -544,7 +544,7 @@ fn new_world_is_built_mined_and_saved() -> Result<()> {
     for _ in 0..12 {
         world.tick()?;
     }
-    assert!(world.gone.contains(&(item, true)));
+    assert!(world.gone.contains(&(item, Some(1))));
     let held = |w: &LocalWorld| {
         w.player
             .slots
@@ -1208,7 +1208,7 @@ fn monsters_fight_and_leave_in_peaceful() -> Result<()> {
     assert!(knocked);
     assert_eq!(
         world.entities[&zombie].living().unwrap().target,
-        Some(Target::Player)
+        Some(Target::Player(1))
     );
     // A skeleton shoots from a distance; its arrow flies and hurts or sticks.
     monsters(&mut world);
@@ -1983,7 +1983,7 @@ fn ghasts_spit_and_pigmen_anger() -> Result<()> {
         assert!((400..800).contains(&anger(&world, id)));
         assert_eq!(
             world.entities[&id].living().unwrap().target,
-            Some(Target::Player)
+            Some(Target::Player(1))
         );
     }
     assert_eq!(anger(&world, far), 0);
@@ -2439,7 +2439,7 @@ fn wolves_tame_and_turn_hostile() -> Result<()> {
     for wolf in [wild, other] {
         let l = world.entities[&wolf].living().unwrap();
         assert_eq!(l.flags & 2, 2);
-        assert_eq!(l.target, Some(Target::Player));
+        assert_eq!(l.target, Some(Target::Player(1)));
     }
     // The player's own wolf joins in (EntityPlayer.alertWolves).
     assert_eq!(
@@ -2621,7 +2621,7 @@ fn nearby_drops_merge() -> Result<()> {
     counts.sort();
     assert_eq!(counts, [(3, 2), (4, 8), (4, 60), (269, 1), (269, 1)]);
     // The merged ones went from the session's view as plain removals, not pickups.
-    assert!(world.gone.iter().all(|&(_, picked)| !picked));
+    assert!(world.gone.iter().all(|(_, picked)| picked.is_none()));
     drop(world);
     std::fs::remove_dir_all(dir)?;
     Ok(())
@@ -3027,11 +3027,11 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
         }
         world.update_entities();
     }
-    assert_eq!(hunted(&world), Some(Target::Player));
+    assert_eq!(hunted(&world), Some(Target::Player(1)));
     world.set_creative(true);
     // In Creative nothing hunts the player: the zombie forgets it and finds nobody.
-    assert!(Surroundings::player(&world).is_some());
-    assert!(Surroundings::prey(&world).is_none());
+    assert!(Surroundings::nearest_player(&world, beside).is_some());
+    assert!(Surroundings::prey(&world, beside).is_none());
     world.entities.get_mut(&zombie).unwrap().living_mut().target = None;
     let health = world.player.health;
     for _ in 0..60 {
@@ -3144,6 +3144,71 @@ fn creative_mode_spares_player_and_items() -> Result<()> {
     assert_eq!(session.inventory.slots[36], stack(block::GLASS.into(), 2));
     drop(session);
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// Sand that is to fall past where entities move, in land drawn further out than Beta had it
+/// loaded, lands at once: no entity hangs there with its block still in place. The entities
+/// earlier versions saved so are blocks again when their chunk is loaded.
+#[test]
+fn sand_far_from_the_player_falls_without_an_entity() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("oxide-far-sand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut world = LocalWorld::open(&dir, "Sand", "173", 2, &AtomicBool::new(false))?;
+    let at = world.player.feet.floor().as_ivec3();
+    let floor = IVec3::new(at.x, 90, at.z);
+    let high = floor + IVec3::Y * 5;
+    let falling = |w: &LocalWorld| {
+        (w.entities.values())
+            .filter(|e| {
+                matches!(e.kind, Kind::Falling { .. }) && e.position.distance(high.as_dvec3()) < 8.
+            })
+            .count()
+    };
+    world.set_block(floor, block::STONE, 0);
+    let home = world.centre;
+    for (centre, entities) in [(home, 1), ((home.0 + 14, home.1), 0)] {
+        world.centre = centre;
+        for y in 1..=5 {
+            world.set_block(floor + IVec3::Y * y, block::AIR, 0);
+        }
+        world.set_block(high, block::SAND, 0);
+        world.blocks(|b| b.fall(high, block::SAND));
+        assert_eq!(falling(&world), entities);
+        let landed = world.terrain.block(floor + IVec3::Y) == block::SAND;
+        assert_eq!(landed, entities == 0);
+        world.entities.clear();
+    }
+    // One an earlier version left, and one that was on its way.
+    world.centre = home;
+    world.set_block(high, block::SAND, 0);
+    let middle = high.as_dvec3() + DVec3::splat(0.5);
+    let stuck = Entity::falling(middle, block::SAND, 1);
+    let mut moving = Entity::falling(middle - DVec3::Y, block::SAND, 1);
+    moving.motion.velocity.y = -0.2;
+    let key = chunk_of(high);
+    let mut extra = Tag::Compound(Vec::new());
+    extra.set(
+        "Entities",
+        Tag::List(10, vec![stuck.to_nbt(), stuck.to_nbt(), moving.to_nbt()]),
+    );
+    let chunk = world.terrain.chunks.get(&key).expect("loaded").clone();
+    let waiting = world.ticks.waiting();
+    world.join_loaded(
+        key,
+        LoadedChunk {
+            chunk,
+            extra,
+            signs: Vec::new(),
+        },
+    );
+    assert_eq!(falling(&world), 1, "only the one that was falling");
+    assert!(
+        world.ticks.waiting() <= waiting + 1,
+        "one tick for them all"
+    );
+    assert!((world.ticks.scheduled().iter()).any(|(_, tick)| *tick == (high, block::SAND)));
+    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
 
@@ -3310,7 +3375,7 @@ fn chunks_wait_for_a_light_backlog() -> Result<()> {
 /// A new world with a lit stone floor up in the sky, `radius` blocks out from the player
 /// standing at its middle, and nothing else on it. `clock` seeds its randoms, so two worlds
 /// opened with the same one go the same way. Returns the floor's middle block and the folder.
-fn sky_floor(
+pub(crate) fn sky_floor(
     tag: &str,
     radius: i32,
     clock: i64,
@@ -3410,10 +3475,10 @@ fn stuck_arrows_wait_where_they_are() -> Result<()> {
     }
     world.tick()?;
     assert!(world.entities.contains_key(&id));
-    assert!(!world.gone.contains(&(id, false)));
+    assert!(!world.gone.contains(&(id, None)));
     world.tick()?;
     assert!(!world.entities.contains_key(&id));
-    assert!(world.gone.contains(&(id, false)));
+    assert!(world.gone.contains(&(id, None)));
     drop(world);
     std::fs::remove_dir_all(dir)?;
     Ok(())
@@ -4428,10 +4493,7 @@ fn a_lent_world_is_changed_at_once() -> Result<()> {
     let mut world = LocalWorld::open(&dir, "Test", "173", 2, &cancel)?;
     let mut inventory = Inventory::default();
     let at = world.player.feet.floor().as_ivec3() + IVec3::new(3, 2, 0);
-    let mut live = Live {
-        world: &mut world,
-        inventory: &mut inventory,
-    };
+    let mut live = Live::new(&mut world, &mut inventory);
     let _lent = mod_live::lend(&mut live);
     let cobble = ItemStack {
         id: 4,
@@ -4904,10 +4966,7 @@ fn buildcraft_machines_work_in_a_world() -> Result<()> {
     let turn = |world: &mut LocalWorld, host: &mut ModHost, inventory: &mut Inventory| {
         host.world_events(std::mem::take(&mut world.mod_events));
         {
-            let mut live = Live {
-                world: &mut *world,
-                inventory: &mut *inventory,
-            };
+            let mut live = Live::new(world, inventory);
             let _lent = crate::modding::mod_live::lend(&mut live);
             host.advance(view.clone(), false, Vec::new(), &[], 0.05);
         }
@@ -5437,10 +5496,7 @@ return mod
     let turn = |world: &mut LocalWorld, host: &mut ModHost, inventory: &mut Inventory| {
         host.world_events(std::mem::take(&mut world.mod_events));
         {
-            let mut live = Live {
-                world: &mut *world,
-                inventory: &mut *inventory,
-            };
+            let mut live = Live::new(&mut *world, &mut *inventory);
             let _lent = crate::modding::mod_live::lend(&mut live);
             host.advance(view.clone(), false, Vec::new(), &[], 0.05);
         }
@@ -5751,10 +5807,7 @@ fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
         host.world_events(std::mem::take(&mut world.mod_events));
         let began = Instant::now();
         {
-            let mut live = Live {
-                world: &mut world,
-                inventory: &mut inventory,
-            };
+            let mut live = Live::new(&mut world, &mut inventory);
             let _lent = crate::modding::mod_live::lend(&mut live);
             host.advance(view.clone(), false, Vec::new(), &[], 0.05);
         }
@@ -5867,6 +5920,7 @@ fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
                     name: l.species.saved_name(),
                     position: e.position.to_array(),
                     yaw: e.yaw,
+                    invisible: false,
                     pose: Some(crate::modding::mod_events::PoseView {
                         body_yaw: l.body_yaw,
                         head_turn: e.yaw - l.body_yaw,
@@ -5883,7 +5937,8 @@ fn a_mod_from_a_folder_runs_in_a_world() -> Result<()> {
                     }),
                 })
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         host.frame(Some(drawn), 0.05, true);
         let mut composite = crate::modding::mod_world::WorldComposite::default();
         host.compose_world(&mut composite);
@@ -5957,12 +6012,9 @@ fn a_mods_creature_steps_as_high_as_its_kind_says() -> Result<()> {
         }
     }
     let mut spawn = |name: &str, x: f64| {
-        Live {
-            world: &mut world,
-            inventory: &mut inventory,
-        }
-        .spawn_creature(name, base.as_dvec3() + DVec3::new(x, 0., 0.5), 0., None)
-        .unwrap_or_else(|| panic!("no {name}"))
+        Live::new(&mut world, &mut inventory)
+            .spawn_creature(name, base.as_dvec3() + DVec3::new(x, 0., 0.5), 0., None)
+            .unwrap_or_else(|| panic!("no {name}"))
     };
     let (high, low) = (spawn("steps:high", -1.5), spawn("steps:low", 2.5));
     for _ in 0..80 {
@@ -5972,11 +6024,7 @@ fn a_mods_creature_steps_as_high_as_its_kind_says() -> Result<()> {
                 yaw: Some(0.),
                 ..CreatureChange::default()
             };
-            Live {
-                world: &mut world,
-                inventory: &mut inventory,
-            }
-            .change_creature(id, walk);
+            Live::new(&mut world, &mut inventory).change_creature(id, walk);
         }
         world.tick()?;
     }

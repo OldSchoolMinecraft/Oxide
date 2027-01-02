@@ -79,7 +79,7 @@ pub enum Texture {
     /// One of the game's own pictures, by its layer: the sun or the moon.
     Game(u8),
     /// A tile of the terrain atlas.
-    Tile(u8),
+    Tile(u16),
 }
 
 impl Texture {
@@ -91,13 +91,19 @@ impl Texture {
             Self::Glow => 2,
             Self::Streak => 3,
             Self::Game(layer) => 4 | u32::from(layer) << 8,
-            Self::Tile(tile) => 5 | u32::from(tile) << 8,
+            // The eight bits hold a tile of Beta's rows; the kind says it is of those below.
+            Self::Tile(tile) => {
+                let kind = if tile < 256 { 5 } else { LOW_TILE };
+                kind | u32::from(tile % 256) << 8
+            }
         }
     }
 }
 
 /// The kind of a line among the stars.
 const LINE: u32 = 6;
+/// The kind of a tile from the atlas's rows below Beta's.
+const LOW_TILE: u32 = 8;
 
 /// A shape that hides part of a sprite: the moon before the sun.
 #[derive(Clone, Copy, Debug, PartialEq)]

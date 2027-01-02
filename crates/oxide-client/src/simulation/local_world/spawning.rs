@@ -4,37 +4,50 @@ use super::*;
 
 impl LocalWorld {
     /// SpawnerAnimals.performSpawning, for monsters (not in Peaceful) and then animals. In the
-    /// 17 by 17 chunks around the player, roughly in the order Java's HashSet gives them, while
+    /// 17 by 17 chunks around each player, roughly in the order Java's HashSet gives them, while
     /// there are no more of the kind than 70 (monsters) or 15 per 256 of those chunks: a kind
     /// by the biome's weights, a random point in the chunk with air, then three groups of four
     /// hops of up to 5 blocks, each spawning where the mob could stand and its getCanSpawnHere
-    /// allows, at least 24 blocks from the player and the spawn point, up to four a chunk.
+    /// allows, at least 24 blocks from any player and the spawn point, up to four a chunk.
     pub(super) fn spawn_mobs(&mut self) {
         // A dimension a mod added has none of Beta's creatures.
         if crate::content::dimension(self.player.dimension).is_some() {
             return;
         }
-        let eyes = self.eyes();
-        let centre = IVec3::new(
-            (eyes.x / 16.).floor() as i32,
-            0,
-            (eyes.z / 16.).floor() as i32,
-        );
+        let centre = |p: Someone| {
+            let eyes = p.eyes();
+            ((eyes.x / 16.).floor() as i32, (eyes.z / 16.).floor() as i32)
+        };
         let mut chunks = Vec::new();
-        for dx in -8..=8 {
-            for dz in -8..=8 {
-                chunks.push((centre.x + dx, centre.z + dz));
+        for p in self.present() {
+            let (cx, cz) = centre(p);
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    let key = (cx + dx, cz + dz);
+                    // Not a second time for the next player along.
+                    let had = self.present().take_while(|q| q.id < p.id).any(|q| {
+                        let (x, z) = centre(q);
+                        (x - key.0).abs().max((z - key.1).abs()) <= 8
+                    });
+                    if !had {
+                        chunks.push(key);
+                    }
+                }
             }
         }
-        // ChunkCoordIntPair.hashCode, in a HashSet grown to 512 buckets (Java 8 turns buckets of
+        // ChunkCoordIntPair.hashCode, in a HashSet grown to 512 buckets or more (Java 8 turns buckets of
         // 9 or more into trees, whose order this doesn't follow; World.rand is unseeded anyway).
+        let mut buckets = 512;
+        while chunks.len() > buckets / 4 * 3 {
+            buckets *= 2;
+        }
         let hash = |&(x, z): &(i32, i32)| {
             let h = (if x < 0 { i32::MIN } else { 0 })
                 | (x & 32767) << 16
                 | (if z < 0 { 32768 } else { 0 })
                 | z & 32767;
             let h = h as u32;
-            (h ^ h >> 16) & 511
+            (h ^ h >> 16) & (buckets as u32 - 1)
         };
         chunks.sort_by_key(hash);
         // EnumCreatureType: monsters, creatures and water creatures, in that order.
@@ -46,7 +59,7 @@ impl LocalWorld {
                 .entities
                 .values()
                 .filter(|e| e.living().is_some_and(|l| Pass::of(l.species) == pass))
-                .filter(|e| simulated(self.centre, chunk_of(e.position.floor().as_ivec3())))
+                .filter(|e| self.simulated(chunk_of(e.position.floor().as_ivec3())))
                 .count();
             let cap = match pass {
                 Pass::Monster => 70,
@@ -62,7 +75,6 @@ impl LocalWorld {
     /// One pass of SpawnerAnimals.performSpawning over `chunks`.
     fn spawn_kind(&mut self, pass: Pass, chunks: &[(i32, i32)]) {
         use crate::world_mobs::Species;
-        let eyes = self.eyes();
         'chunks: for &(cx, cz) in chunks {
             // BiomeGenBase's lists.
             let list: &[(Option<Species>, i32)] = if self.in_nether() {
@@ -145,7 +157,7 @@ impl LocalWorld {
                         f64::from(p.y as f32),
                         f64::from(p.z as f32 + 0.5),
                     );
-                    if (eyes - at).length_squared() < 576. {
+                    if self.anybody_within(at, 24.) {
                         continue;
                     }
                     let from_spawn = (at.as_vec3() - self.spawn.as_vec3()).length_squared();
@@ -246,7 +258,7 @@ impl LocalWorld {
                             | Kind::Minecart { .. }
                     )
                     && e.bounds().intersects(bb)
-            }) || w.life.death_time <= 20 && w.player_box().intersects(bb)
+            }) || (w.present()).any(|p| !p.gone() && p.bounds().intersects(bb))
         };
         match species {
             // EntitySlime: small ones even in Peaceful, one try in ten, in a slime chunk

@@ -56,6 +56,9 @@ local function entityColor(entity): number?
 	return nil
 end
 
+-- What the radar may show: a world can hold thousands of arrows besides.
+local LIVING = { "player", "animal", "mob", "slime", "squid" }
+
 local function pointColor(pt): number
 	local function byte(v: number): number
 		return math.clamp(math.floor(v * 255 + 0.5), 0, 255)
@@ -95,7 +98,7 @@ local function renderRoundMap(d, x: number, y: number)
 	drawMap(d, x - 32, y - 32, x + 32, y + 32, 0.5 - a + slideX, 0.5 - a + slideY, 0.5 + a + slideX, 0.5 + a + slideY)
 	d:pop()
 	if S.visibleEntitiesRadar then
-		for _, entity in oxide.entities.list() do
+		for _, entity in oxide.entities.list(LIVING) do
 			local color = entityColor(entity)
 			if color then
 				local wayX = S.posX - entity.x
@@ -173,7 +176,7 @@ local function renderSquareMap(d, x: number, y: number)
 	local slideX, slideY = slide()
 	drawMap(d, x - 32, y - 32, x + 32, y + 32, 0.5 - a + slideX, 0.5 - a + slideY, 0.5 + a + slideX, 0.5 + a + slideY)
 	if S.visibleEntitiesRadar then
-		for _, entity in oxide.entities.list() do
+		for _, entity in oxide.entities.list(LIVING) do
 			local color = entityColor(entity)
 			if color then
 				local wayX = (S.posX - entity.x) * zoom * 0.5
@@ -250,7 +253,7 @@ local function renderFullMap(d)
 		0.96875 + slideY
 	)
 	if S.visibleEntitiesRadar then
-		for _, entity in oxide.entities.list() do
+		for _, entity in oxide.entities.list(LIVING) do
 			local color = entityColor(entity)
 			if color then
 				local wayX = S.posX - entity.x

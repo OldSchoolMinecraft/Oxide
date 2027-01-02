@@ -1038,6 +1038,8 @@ pub(super) struct Settling {
     missed: u32,
     /// How much light the workers have.
     lamps: usize,
+    /// The chunks that light is in.
+    lamps_at: HashSet<ChunkKey>,
     /// And how many boxes that was, of which some may be done.
     lamp_boxes: usize,
     late: Late,
@@ -1072,6 +1074,7 @@ impl Settling {
             saves: HashMap::new(),
             missed: 0,
             lamps: 0,
+            lamps_at: HashSet::new(),
             lamp_boxes: 0,
             late: Late::default(),
             touched: Vec::new(),
@@ -1085,6 +1088,11 @@ impl Settling {
     /// Whether the workers have `key`, so that nobody else need fetch it.
     pub(super) fn has(&self, key: ChunkKey) -> bool {
         self.saves.contains_key(&key)
+    }
+
+    /// Adds the chunks whose light the workers are at.
+    pub(super) fn unlit(&self, found: &mut HashSet<ChunkKey>) {
+        found.extend(&self.lamps_at);
     }
 
     /// Has a worker free a chunk that has left the world, which takes time too.
@@ -1218,6 +1226,7 @@ impl LocalWorld {
         }
         if self.settling.lamps == 0 {
             self.settling.lamp_boxes = 0;
+            self.settling.lamps_at.clear();
         }
         if self.settling.lamps > 0 || self.lights.len() < LIGHT_ASIDE {
             return;
@@ -1226,6 +1235,8 @@ impl LocalWorld {
         let parts = self
             .lights
             .split(LIGHT_JOBS, LIGHT_REACH, 2 * LIGHT_SIGHT + 1);
+        let places = parts.iter().flat_map(|(_, boxes)| boxes.chunks());
+        self.settling.lamps_at = places.collect();
         let lamps: Vec<_> = (parts.into_iter())
             .map(|(at, boxes)| Lamp {
                 generator: self.generator.clone(),

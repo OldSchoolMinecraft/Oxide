@@ -100,6 +100,7 @@ fn a_mods_creatures_are_drawn() -> Result<()> {
             name: name.clone(),
             position: feet.to_array(),
             yaw: 180.,
+            invisible: false,
             pose: Some(PoseView {
                 body_yaw: 180.,
                 head_turn: 0.,
@@ -142,7 +143,7 @@ fn a_mods_creatures_are_drawn() -> Result<()> {
             }),
             blocks: Some(blocks.clone()),
             time: Some(time),
-            entities: vec![entity],
+            entities: vec![entity].into(),
             ..HostView::default()
         };
         // Twice: the first frame loads the kind's model and pictures.

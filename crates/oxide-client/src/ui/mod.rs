@@ -1,4 +1,4 @@
-//! Menus, the HUD, the debug overlay, the minimap and text input helpers.
+//! Menus, the HUD, the debug overlay and text input helpers.
 
 pub mod chat_links;
 pub mod chat_sender;
@@ -13,7 +13,6 @@ pub mod item_browser;
 pub mod key_names;
 pub mod lang;
 pub mod menus;
-pub mod minimap;
 pub mod pets_menu;
 pub mod recipe_viewer;
 pub mod tooltip;

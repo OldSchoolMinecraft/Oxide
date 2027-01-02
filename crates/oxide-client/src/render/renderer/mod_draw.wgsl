@@ -36,13 +36,24 @@ fn vs_mod(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>,
 
 @fragment
 fn fs_mod(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(picture, picture_sampler, in.uv);
+    // Sharp (4): the smoothing between two texels is held to one pixel of the screen.
+    let size = vec2<f32>(textureDimensions(picture));
+    let source = in.uv * size;
+    let step = vec2(length(vec2(dpdx(source.x), dpdy(source.x))),
+        length(vec2(dpdx(source.y), dpdy(source.y))));
+    let between = source - 0.5;
+    let low = floor(between);
+    let weight = clamp((between - low - 0.5) * max(vec2(1.0), 1.0 / max(step, vec2(1e-6))) + 0.5,
+        vec2(0.0), vec2(1.0));
+    let sharp = (low + 0.5 + weight) / size;
+    let texel = textureSample(picture, picture_sampler, select(in.uv, sharp, (in.flags & 4u) != 0u));
     let cover = textureSample(mask, mask_sampler, in.mask).a;
-    if in.flags != 0u {
+    let masking = in.flags & 3u;
+    if masking != 0u {
         // Outside the mask's image counts as clear.
         let inside = all(in.mask >= vec2(0.0)) && all(in.mask <= vec2(1.0));
         let solid = inside && cover > 0.1;
-        if (in.flags == 1u && solid) || (in.flags == 2u && !solid) {
+        if (masking == 1u && solid) || (masking == 2u && !solid) {
             discard;
         }
     }

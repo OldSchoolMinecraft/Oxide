@@ -7,9 +7,11 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::*;
+use crate::frame_metrics::mod_time::{Stage, stage};
 use crate::modding::{
+    mod_host::Drawn,
     mod_placed::{Geometry, Instance, Seen, ShapeVertex},
-    mod_ui::{self, Composite, Material, Source, Vertex},
+    mod_ui::{self, Material, Source, Vertex},
     mod_world::{Pass, WorldComposite, WorldVertex},
 };
 
@@ -40,6 +42,13 @@ pub(super) struct ModDraw {
     /// Layers of the game's GUI sheets, as textures of their own: the font's pages.
     fonts: HashMap<u32, wgpu::TextureView>,
     groups: HashMap<Material, wgpu::BindGroup>,
+    /// Goes up when groups are let go of: batches holding them show what is no longer so.
+    regrouped: u64,
+    /// What the layers were last filled from: the versions of the HUD's and the screen's
+    /// drawing, and `regrouped` then.
+    filled: [Option<(u64, u64)>; 2],
+    /// The size of the window `screen` holds.
+    sized: Option<(u32, u32)>,
     /// The HUD layers, then the open screen.
     layers: [Layer; 2],
     /// What they draw in the world, and the pipeline of each `Pass`.
@@ -359,8 +368,15 @@ impl ModDraw {
             textures: HashMap::new(),
             fonts: HashMap::new(),
             groups: HashMap::new(),
+            regrouped: 0,
+            filled: [None; 2],
+            sized: None,
             layers: Default::default(),
         }
+    }
+
+    fn draws_world(&self) -> bool {
+        !self.world.batches.is_empty() || !self.standing.is_empty()
     }
 
     fn has_batches(&self) -> bool {
@@ -490,6 +506,7 @@ impl Renderer {
             for layer in &mut draw.standing {
                 layer.version = 0;
             }
+            draw.regrouped += 1;
             draw.groups.retain(|material, _| {
                 material.source != Source::Texture(id) && material.mask != Some(id)
             });
@@ -520,6 +537,7 @@ impl Renderer {
         self.forget_standing();
         let draw = &mut self.mod_draw;
         if draw.textures.remove(&id).is_some() {
+            draw.regrouped += 1;
             draw.groups.retain(|material, _| {
                 material.source != Source::Texture(id) && material.mask != Some(id)
             });
@@ -531,9 +549,10 @@ impl Renderer {
         self.forget_standing();
         let draw = &mut self.mod_draw;
         draw.fonts.clear();
+        draw.regrouped += 1;
         draw.groups.retain(|material, _| match material.source {
             Source::Font(_) => false,
-            Source::Texture(id) => id < mod_ui::GAME_SHEET,
+            Source::Texture(id) => id < mod_ui::PLAYER_SHEET,
             Source::White => true,
         });
     }
@@ -570,6 +589,23 @@ impl Renderer {
             Source::White => &draw.white,
             Source::Texture(mod_ui::TERRAIN_SHEET) => {
                 &self.atlas_texture.create_view(&Default::default())
+            }
+            Source::Texture(id @ mod_ui::PLAYER_SHEET..mod_ui::GAME_SHEET) => {
+                let (texture, layer) = if id == mod_ui::DEFAULT_SKIN {
+                    (&self.skin_texture, crate::assets::Skin::Player as u32)
+                } else {
+                    (&self.player_textures, id - mod_ui::PLAYER_SHEET)
+                };
+                if layer >= texture.depth_or_array_layers() {
+                    return None;
+                }
+                &texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("Mod draw skin"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
             }
             Source::Font(_) | Source::Texture(_) if sheet.is_some() => draw.fonts.get(&sheet?)?,
             Source::Font(_) => return None,
@@ -611,22 +647,39 @@ impl Renderer {
 
     /// This frame's drawing by the mods: their HUD layers, and the open screen. `split` is
     /// how many of the UI mesh's indices come before the HUD layers: the game's own HUD and
-    /// chat. The rest of the mesh, its menus, is drawn over them.
-    pub fn replace_mod_draw(&mut self, hud: &Composite, screen: &Composite, split: u32) {
+    /// chat. The rest of the mesh, its menus, is drawn over them. What is the same drawing as
+    /// the last frame's is on the card already.
+    pub fn replace_mod_draw(&mut self, drawn: &Drawn, split: u32) {
         self.ui_split = split;
-        let (scale, _) = crate::hud::gui_size(self.size);
-        self.queue.write_buffer(
-            &self.mod_draw.screen,
-            0,
-            bytemuck::cast_slice(&[self.size.0 as f32, self.size.1 as f32, scale, 0.]),
-        );
-        for (layer, composite) in [hud, screen].into_iter().enumerate() {
+        if self.mod_draw.sized != Some(self.size) {
+            self.mod_draw.sized = Some(self.size);
+            let (scale, _) = crate::hud::gui_size(self.size);
+            self.queue.write_buffer(
+                &self.mod_draw.screen,
+                0,
+                bytemuck::cast_slice(&[self.size.0 as f32, self.size.1 as f32, scale, 0.]),
+            );
+        }
+        let layers = [
+            (&drawn.hud, drawn.hud_version),
+            (&drawn.screen, drawn.screen_version),
+        ];
+        for (layer, (composite, version)) in layers.into_iter().enumerate() {
+            let filled = Some((version, self.mod_draw.regrouped));
+            if self.mod_draw.filled[layer] == filled {
+                continue;
+            }
+            self.mod_draw.filled[layer] = filled;
             let mut batches = Vec::with_capacity(composite.batches.len());
             for batch in &composite.batches {
                 // A batch whose image is gone is left out.
                 if let Some(group) = self.mod_group(batch.material) {
                     batches.push((group, batch.indices.clone()));
                 }
+            }
+            // One whose image is still to come is looked for again.
+            if batches.len() < composite.batches.len() {
+                self.mod_draw.filled[layer] = None;
             }
             let target = &mut self.mod_draw.layers[layer];
             target.batches = batches;
@@ -652,6 +705,9 @@ impl Renderer {
 
     /// This frame's drawing by the mods in the world, about the frame's eye.
     pub fn replace_mod_world(&mut self, world: &WorldComposite) {
+        if world.batches.is_empty() && world.standing.is_empty() && !self.mod_draw.draws_world() {
+            return;
+        }
         self.replace_standing(&world.standing);
         let mut batches = Vec::with_capacity(world.batches.len());
         for batch in &world.batches {
@@ -682,6 +738,7 @@ impl Renderer {
 
     /// One part of what mods draw in the world.
     pub(super) fn draw_mod_world(&self, pass: &mut wgpu::RenderPass<'_>, part: Pass) {
+        let _counting = stage(Stage::Encode);
         self.mod_draw.draw_world(pass, part);
         // What stands has its own bindings where the coloured lights' are, which what is
         // drawn after it in the pass is lit by.
@@ -813,12 +870,15 @@ impl Renderer {
         // The crosshair belongs to the game's HUD: a mod's map covers it, as a menu would.
         pass.set_pipeline(&self.crosshair_pipeline);
         draw_dynamic(pass, &self.crosshair);
+        let counting = stage(Stage::Encode);
         self.mod_draw.draw(pass, 0);
+        drop(counting);
         if split < self.hud.count {
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_pipeline(&self.hud_pipeline);
             draw_dynamic_range(pass, &self.hud, split..self.hud.count);
         }
+        let _counting = stage(Stage::Encode);
         self.mod_draw.draw(pass, 1);
     }
 }

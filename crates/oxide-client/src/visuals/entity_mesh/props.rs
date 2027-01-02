@@ -321,6 +321,109 @@ pub(crate) fn posed_faces(
     }
 }
 
+/// A model with all that is the same however it is held worked out: one a mod draws many times
+/// a frame, each time in another pose.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ReadyModel {
+    bones: Vec<ReadyBone>,
+    /// Where the bones are, for the pose being drawn.
+    placed: std::cell::RefCell<Vec<Option<Mat4>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ReadyBone {
+    name: String,
+    parent: Option<usize>,
+    pivot: [f32; 3],
+    rotation: [f32; 3],
+    cubes: Vec<ReadyCube>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ReadyCube {
+    /// Its own turn within the bone, if it has one.
+    turned: Option<Mat4>,
+    corners: [Vec3; 8],
+    faces: Vec<CubeFace>,
+}
+
+/// A cube as it is held: its corners, and the faces of it, each which corners it has, their
+/// places on the texture, and its shade.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type HeldCube<'a> = (
+    [Vec3; 8],
+    &'a mut dyn Iterator<Item = ([usize; 4], [[f32; 2]; 4], f32)>,
+);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadyModel {
+    pub fn new(model: &crate::emote::model::Model) -> Self {
+        let cube = |cube: &Cube| ReadyCube {
+            turned: (cube.rotation != [0.; 3])
+                .then(|| at(cube.pivot) * turn(cube.rotation) * at(-Vec3::from(cube.pivot))),
+            corners: cube_corners(cube),
+            faces: (quads_of(cube, model.uv_size).into_iter().flatten()).collect(),
+        };
+        Self {
+            bones: (model.bones.iter())
+                .map(|bone| ReadyBone {
+                    name: bone.name.clone(),
+                    parent: bone.parent,
+                    pivot: bone.pivot,
+                    rotation: bone.rotation,
+                    cubes: bone.cubes.iter().map(cube).collect(),
+                })
+                .collect(),
+            placed: Default::default(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.bones.len()
+    }
+
+    /// The number of the bone of this name.
+    pub fn bone(&self, name: &[u8]) -> Option<usize> {
+        (self.bones.iter()).position(|bone| bone.name.as_bytes() == name)
+    }
+
+    pub fn pivot(&self, bone: usize) -> [f32; 3] {
+        self.bones[bone].pivot
+    }
+
+    /// `posed_faces`, cube by cube.
+    pub fn held(&self, poses: &[PartPose], mut each: impl FnMut(HeldCube<'_>)) {
+        let frame = Mat4::from_scale(Vec3::new(-1., -1., 1.) / 16.) * at([0., -24., 0.]);
+        let mut placed = self.placed.borrow_mut();
+        placed.clear();
+        for (bone, held) in self.bones.iter().zip(poses) {
+            let parent = match bone.parent {
+                Some(parent) => placed[parent],
+                None => Some(frame),
+            };
+            let Some(parent) = parent.filter(|_| !held.hidden) else {
+                placed.push(None);
+                continue;
+            };
+            let own = at(held.pivot.unwrap_or(bone.pivot))
+                * turn(held.rotation.unwrap_or(bone.rotation))
+                * Mat4::from_scale(Vec3::from(held.scale))
+                * at(-Vec3::from(bone.pivot));
+            let matrix = parent * own;
+            placed.push(Some(matrix));
+            for cube in &bone.cubes {
+                let transform = cube.turned.map_or(matrix, |turned| matrix * turned);
+                let corners = cube.corners.map(|at| transform.transform_point3(at));
+                let mut faces = cube.faces.iter().filter_map(|(quad, uvs)| {
+                    let shade = face_shade(quad.map(|corner| corners[corner]))?;
+                    Some((*quad, *uvs, shade))
+                });
+                each((corners, &mut faces));
+            }
+        }
+    }
+}
+
 /// The faces of one cube, each its corners with their places on the texture, and its shade.
 fn each_face(
     transform: Mat4,
@@ -333,8 +436,30 @@ fn each_face(
     } else {
         transform * at(cube.pivot) * turn(cube.rotation) * at(-Vec3::from(cube.pivot))
     };
+    let corners = cube_corners(cube).map(|corner| transform.transform_point3(corner));
+    for (quad, uvs) in quads_of(cube, uv_size).into_iter().flatten() {
+        let quad = quad.map(|corner| corners[corner]);
+        if let Some(shade) = face_shade(quad) {
+            each(
+                std::array::from_fn(|corner| (quad[corner], uvs[corner])),
+                shade,
+            );
+        }
+    }
+}
+
+/// The shade of a face with these corners; `None` for a flat cube's sides, or a bone's scaled
+/// away to nothing.
+fn face_shade(quad: [Vec3; 4]) -> Option<f32> {
+    let normal = (quad[1] - quad[0]).cross(quad[2] - quad[0]);
+    (normal.length_squared() >= 1e-12 && normal.is_finite())
+        .then(|| crate::lighting::model_light(normal.normalize()))
+}
+
+/// The eight corners of a cube as its bone rests.
+fn cube_corners(cube: &Cube) -> [Vec3; 8] {
     let (min, size) = (Vec3::from(cube.min), Vec3::from(cube.size));
-    let corners = [
+    [
         [0., 0., 0.],
         [1., 0., 0.],
         [1., 1., 0.],
@@ -349,10 +474,15 @@ fn each_face(
         if cube.mirror {
             corner.x = 1. - corner.x;
         }
-        let point =
-            min - Vec3::splat(cube.inflate) + corner * (size + Vec3::splat(cube.inflate * 2.));
-        transform.transform_point3(point)
-    });
+        min - Vec3::splat(cube.inflate) + corner * (size + Vec3::splat(cube.inflate * 2.))
+    })
+}
+
+/// One face of a cube: which of its corners it has, and the place of each on the texture.
+type CubeFace = ([usize; 4], [[f32; 2]; 4]);
+
+/// The faces of a cube that have a place on the texture.
+fn quads_of(cube: &Cube, uv_size: [f32; 2]) -> [Option<CubeFace>; 6] {
     const INDICES: [[usize; 4]; 6] = [
         [5, 1, 2, 6],
         [0, 4, 7, 3],
@@ -381,41 +511,27 @@ fn each_face(
     const SPREAD: [[f32; 2]; 4] = [[1., 0.], [0., 0.], [0., 1.], [1., 1.]];
     // Kept a twentieth of a layer's texel inside the rectangle, so no neighbour bleeds in.
     let inset = 0.05 / emote_texture_side();
-    for (face, rect) in rects.into_iter().enumerate() {
-        let Some([u, v, width, height]) = rect else {
-            continue;
-        };
-        let mut quad = INDICES[face].map(|corner| corners[corner]);
+    std::array::from_fn(|face| {
+        let [u, v, width, height] = rects[face]?;
+        let mut quad = INDICES[face];
         let mut spread = SPREAD;
         if cube.mirror {
             quad.reverse();
             spread.reverse();
         }
-        let normal = (quad[1] - quad[0]).cross(quad[2] - quad[0]);
-        // A flat cube's sides, or a bone scaled away to nothing.
-        if normal.length_squared() < 1e-12 || !normal.is_finite() {
-            continue;
-        }
-        let shade = crate::lighting::model_light(normal.normalize());
         let along = |start: f32, extent: f32, share: f32, side: f32| {
             let edge = (start + extent * share) / side;
             let middle = (start + extent * 0.5) / side;
             edge + (middle - edge).signum() * inset * f32::from(extent != 0.)
         };
-        each(
-            std::array::from_fn(|corner| {
-                let [s, t] = spread[corner];
-                (
-                    quad[corner],
-                    [
-                        along(u, width, s, uv_size[0]),
-                        along(v, height, t, uv_size[1]),
-                    ],
-                )
-            }),
-            shade,
-        );
-    }
+        let uvs = spread.map(|[s, t]| {
+            [
+                along(u, width, s, uv_size[0]),
+                along(v, height, t, uv_size[1]),
+            ]
+        });
+        Some((quad, uvs))
+    })
 }
 
 fn emote_texture_side() -> f32 {

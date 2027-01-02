@@ -120,7 +120,9 @@ impl LocalWorld {
             return;
         }
         match cart.rider {
-            Some(Target::Player) => self.mount(id, cart),
+            Some(Target::Player(p)) => {
+                self.as_player(p, |w| w.mount(id, cart));
+            }
             Some(rider) => {
                 cart.rider = None;
                 self.unseat(rider);
@@ -196,6 +198,8 @@ impl LocalWorld {
     pub(super) fn use_minecart(&mut self, id: i32, cart: &mut Entity, inventory: &mut Inventory) {
         let feet = self.player.feet;
         match cart_type(cart) {
+            // Another player rides it already.
+            0 if matches!(cart.rider, Some(Target::Player(p)) if p != self.acting) => {}
             0 => self.mount(id, cart),
             1 => self.open_cart(id, cart, inventory),
             _ => {

@@ -7,7 +7,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -19,14 +19,22 @@ use super::{
     mod_api::{Budget, CallError, Failure, Peers, Pointer, Vm},
     mod_console::Console,
     mod_events::{
-        ClipRequest, EmoteRequest, Event, HostView, Level, LoopCommand, MAX_DISPLAY_TICKS,
-        MapRequest, ModCommand, ModState, SoundRequest, TextureUpload, TileSlot, WorldView,
+        ALL_ENTITIES, CameraView, ClipRequest, ENTITY_KINDS, EmoteRequest, Event, HostView, Level,
+        LoopCommand, MAX_DISPLAY_TICKS, MapRequest, ModCommand, ModState, SoundRequest,
+        TextureUpload, TileSlot, WorldView,
     },
     mod_pack::{self, Pack},
     mod_store::{Choices, Storage},
     mod_ui::Composite,
 };
-use crate::{ambient_particles::ModParticle, mesh::BlockModel};
+use crate::{
+    ambient_particles::ModParticle,
+    frame_metrics::mod_time::{Stage, stage},
+    mesh::BlockModel,
+};
+
+mod session;
+pub use session::MAX_SESSION_PACKS;
 
 /// The game's tick, which the `tick` event follows.
 const TICK: f64 = 0.05;
@@ -34,13 +42,28 @@ const TICK: f64 = 0.05;
 /// stuck, not slow ones: BuildCraft with hundreds of engines takes a few milliseconds a tick,
 /// and a mod that is stopped for being slow is worse for the player than a slow frame. The
 /// game stands still until the limit, so a mod that meets it is stopped the first time.
-/// `BATCH_LIMIT` is the time all the mods' callbacks share in one update or frame; once it
-/// is spent the rest wait for the next, and nobody is stopped for it.
+/// `BATCH_LIMIT` is the time all the mods' callbacks share in one update; once it is spent the
+/// rest wait for the next, and nobody is stopped for it. A frame has no such limit: what is
+/// not drawn in it is not there, so one slow mod would have the others' HUDs flash and their
+/// screens never show.
 /// The tests run many at once on every core, and a test's thread can be kept waiting longer
 /// than a mod may run: there the limits are wide, so that only a runaway script meets them.
 /// What the limits do is tested with limits of the tests' own (`mod_api/tests.rs`).
 const CALL_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
 const BATCH_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 8 });
+#[cfg(not(test))]
+const fn batch_limit() -> Duration {
+    BATCH_LIMIT
+}
+#[cfg(test)]
+thread_local! {
+    /// The batch limit of this thread's test, for one that has the mods run out of it.
+    static BATCH: std::cell::Cell<Duration> = const { std::cell::Cell::new(BATCH_LIMIT) };
+}
+#[cfg(test)]
+fn batch_limit() -> Duration {
+    BATCH.get()
+}
 const LOAD_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 2000 } else { 10_000 });
 const SHUTDOWN_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 3000 });
 /// This many failed callbacks in this long stop a mod.
@@ -63,9 +86,81 @@ const WORLD_ORDERS: usize = 16384;
 /// Blocks told of as changed in one chunk at a time: more than this is another chunk in its
 /// place, and is told of as that.
 const CHUNK_CHANGES: usize = 512;
+/// How long what a HUD layer drew is drawn again without asking the mod: 250 times a second is
+/// as often as any screen shows.
+const HUD_KEPT: f64 = 0.004;
 /// Escape pressed again within this long closes a screen whatever the screen says.
 const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 const NOTICE: &str = "§e[Mods]§f ";
+
+/// What the HUD layers are given to draw by, but for what moves with the player.
+#[derive(Clone, Copy, PartialEq)]
+pub struct HudLook {
+    pub camera: Option<CameraView>,
+    pub gui: (f32, f32),
+    pub gui_scale: f32,
+    pub window: (u32, u32),
+    pub screen: Option<&'static str>,
+    pub debug_shown: bool,
+    pub dimension: i8,
+    pub in_world: bool,
+}
+
+impl HudLook {
+    fn of(view: &HostView) -> Self {
+        Self {
+            camera: view.camera,
+            gui: view.gui,
+            gui_scale: view.gui_scale,
+            window: view.window,
+            screen: view.screen,
+            debug_shown: view.debug_shown,
+            dimension: view.player.dimension,
+            in_world: view.in_world,
+        }
+    }
+
+    /// Whether it is as `last` but for the camera, and whether that moved.
+    fn beside(&self, last: Option<Self>) -> (bool, bool) {
+        let Some(last) = last else {
+            return (false, true);
+        };
+        let still = Self {
+            camera: self.camera,
+            ..last
+        };
+        (still == *self, last.camera != self.camera)
+    }
+}
+
+/// What the mods drew, as the renderer takes it. The versions are others when what they are of
+/// is.
+#[derive(Default)]
+pub struct Drawn {
+    pub hud: Composite,
+    pub screen: Composite,
+    pub hud_version: u64,
+    pub screen_version: u64,
+    /// Whose screen it is.
+    screen_of: Option<String>,
+    pub scene: super::mod_world::WorldComposite,
+    /// The host's `hud_drawn` that `hud` was put together from.
+    hud_drawn: Option<u64>,
+    /// For the next one, which is compared with the last.
+    spare: Composite,
+}
+
+impl Drawn {
+    /// Puts `next` in the place of `held` if it is not the same drawing.
+    fn replace(held: &mut Composite, next: &mut Composite, version: &mut u64) {
+        if held != next {
+            static VERSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            std::mem::swap(held, next);
+            // No two drawings have the same, whoever holds them.
+            *version = VERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -95,6 +190,8 @@ pub enum Source {
     Local,
     /// The folder given with `--mod-dev`, loaded again whenever a file in it changes.
     Dev,
+    /// Sent by the player whose world this one is visiting, for as long as the visit lasts.
+    Session,
 }
 
 struct Slot {
@@ -104,6 +201,7 @@ struct Slot {
     source: Source,
     path: PathBuf,
     pack: Option<Pack>,
+    reach: session::Reach,
     status: Status,
     state: Rc<RefCell<ModState>>,
     vm: Option<Vm>,
@@ -124,6 +222,8 @@ pub struct Row {
     pub description: String,
     pub source: Source,
     pub status: Status,
+    /// Why it cannot be switched on or off now, if it cannot.
+    pub held: Option<&'static str>,
     /// The bytes its VM holds; 0 when it is not running.
     pub memory: usize,
     /// Each binding's id, its name and its key.
@@ -144,6 +244,10 @@ pub type GamePictures = std::collections::HashMap<String, image::RgbaImage>;
 pub struct ModHost {
     /// `mods` in the data folder.
     root: PathBuf,
+    /// The visit to another player's world, while there is one.
+    session: Option<session::Visit>,
+    /// While this player's world is open to others, the ids of the mods these run as well.
+    frozen: Option<BTreeSet<String>>,
     active: bool,
     slots: Vec<Slot>,
     view: Rc<RefCell<HostView>>,
@@ -152,6 +256,8 @@ pub struct ModHost {
     /// Seconds of updates so far: the mods' clock.
     clock: f64,
     last_update: Option<Instant>,
+    /// The time since the mods last had a turn.
+    since_turn: f64,
     in_world: bool,
     tick_debt: f64,
     last_scan: Instant,
@@ -160,8 +266,6 @@ pub struct ModHost {
     rotation: usize,
     /// Keys the game's own controls have, which a mod's default may not take.
     taken: Vec<KeyCode>,
-    /// The keys of each part of the game a mod may stand in for: free while one does.
-    freed: Vec<(&'static str, Vec<KeyCode>)>,
     chat: VecDeque<String>,
     sends: Vec<String>,
     /// The mod whose screen is open, by its id.
@@ -177,7 +281,15 @@ pub struct ModHost {
     game_filled: std::collections::HashSet<u32>,
     map_requests: Vec<MapRequest>,
     /// The mods' clock when the entities need no longer be filled in.
-    entities_until: f64,
+    /// For each of `ENTITY_KINDS`.
+    entities_until: [f64; ENTITY_KINDS.len()],
+    /// What the HUD layers' drawing depends on besides the time, when they last ran.
+    hud_look: Option<HudLook>,
+    /// Goes up when any mod's HUD layers are drawn anew or taken away.
+    hud_drawn: u64,
+    /// Frames went by that the mods had nothing to do in: `view` is not of the last one.
+    view_old: bool,
+    heads_until: f64,
     /// And when the blocks near the player need not be.
     world_until: f64,
     /// The mods' atlas tiles or block models changed since the game last took them.
@@ -269,6 +381,8 @@ impl ModHost {
     pub fn inactive() -> Self {
         Self {
             root: PathBuf::new(),
+            session: None,
+            frozen: None,
             active: false,
             slots: Vec::new(),
             view: Rc::default(),
@@ -276,6 +390,7 @@ impl ModHost {
             choices: Choices::default(),
             clock: 0.,
             last_update: None,
+            since_turn: 0.,
             in_world: false,
             tick_debt: 0.,
             last_scan: Instant::now(),
@@ -283,7 +398,6 @@ impl ModHost {
             last_flush: 0.,
             rotation: 0,
             taken: Vec::new(),
-            freed: Vec::new(),
             chat: VecDeque::new(),
             sends: Vec::new(),
             screen: None,
@@ -293,7 +407,11 @@ impl ModHost {
             game_pictures: None,
             game_filled: Default::default(),
             map_requests: Vec::new(),
-            entities_until: 0.,
+            heads_until: 0.,
+            entities_until: [0.; ENTITY_KINDS.len()],
+            hud_look: None,
+            hud_drawn: 0,
+            view_old: false,
             world_until: 0.,
             tiles_dirty: false,
             item_tiles_dirty: false,
@@ -321,21 +439,8 @@ impl ModHost {
 
     /// Finds the mods under `root` and the one being developed, and starts them. `taken`
     /// are the keys the game's controls already have.
-    #[cfg(test)]
     pub fn new(root: PathBuf, dev: Option<PathBuf>, taken: Vec<KeyCode>) -> Self {
-        Self::with_keys(root, dev, taken, Vec::new())
-    }
-
-    /// `new`, with the keys of the parts of the game a mod may stand in for (`replaces`):
-    /// they are among `taken`, and free while a mod replaces their part.
-    pub fn with_keys(
-        root: PathBuf,
-        dev: Option<PathBuf>,
-        taken: Vec<KeyCode>,
-        freed: Vec<(&'static str, Vec<KeyCode>)>,
-    ) -> Self {
         let mut host = Self::inactive();
-        host.freed = freed;
         host.choices = Choices::load(root.join("state.json"));
         host.root = root;
         host.active = true;
@@ -394,6 +499,9 @@ impl ModHost {
     /// stopped and forgotten, and a pack that could not be read is read again; the mods
     /// already running are left as they are. True if the list changed.
     pub fn rescan(&mut self) -> bool {
+        if self.fixed().is_some() {
+            return false;
+        }
         self.guard(false, |host| {
             let found = host.local_packs();
             let gone: Vec<usize> = (0..host.slots.len())
@@ -493,11 +601,15 @@ impl ModHost {
     }
 
     fn open(path: &Path, source: Source) -> Slot {
+        Self::slot(path, source, Pack::open(path))
+    }
+
+    fn slot(path: &Path, source: Source, pack: anyhow::Result<Pack>) -> Slot {
         let fallback = path
             .file_stem()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (pack, status) = match Pack::open(path) {
+        let (pack, status) = match pack {
             Ok(pack) => (Some(pack), Status::Enabled),
             Err(error) => (None, Status::Rejected(format!("{error:#}"))),
         };
@@ -508,6 +620,7 @@ impl ModHost {
             version: manifest.map_or_else(String::new, |m| m.version.to_string()),
             source,
             path: path.to_owned(),
+            reach: pack.as_ref().map(session::Reach::of).unwrap_or_default(),
             pack,
             status,
             state: Rc::default(),
@@ -599,10 +712,16 @@ impl ModHost {
         self.slots.extend(rejected);
     }
 
-    fn storage_path(&self, id: &str) -> PathBuf {
+    /// A mod another player sent keeps what it stores apart: it neither reads nor writes over
+    /// what the player's own mod of that id has.
+    fn storage_path(&self, id: &str, source: Source) -> PathBuf {
+        let scope = match (&self.session, source) {
+            (Some(visit), Source::Session) => visit.scope(),
+            _ => "local",
+        };
         self.root
             .join("data")
-            .join("local")
+            .join(scope)
             .join(id)
             .join("storage.json")
     }
@@ -622,7 +741,8 @@ impl ModHost {
             self.console.push(Level::Error, &pack.manifest.id, &line);
             return;
         }
-        if self.choices.disabled(&pack.manifest.id) {
+        let source = self.slots[index].source;
+        if source != Source::Session && self.choices.disabled(&pack.manifest.id) {
             self.slots[index].status = Status::Disabled;
             return;
         }
@@ -630,7 +750,7 @@ impl ModHost {
             id: pack.manifest.id.clone(),
             name: pack.manifest.name.clone(),
             version: pack.manifest.version.to_string(),
-            storage: Storage::open(self.storage_path(&pack.manifest.id)),
+            storage: Storage::open(self.storage_path(&pack.manifest.id, source)),
             peers: self.peers.clone(),
             ..ModState::default()
         }));
@@ -684,6 +804,7 @@ impl ModHost {
                 );
             }
         }
+        self.hud_drawn += 1;
         let slot = &mut self.slots[index];
         slot.vm = None;
         let state = std::mem::take(&mut slot.state);
@@ -747,8 +868,14 @@ impl ModHost {
         let (log, commands, overflowed, rebinds) = {
             let mut state = state.borrow_mut();
             self.uploads.append(&mut state.uploads);
-            if std::mem::take(&mut state.reads_entities) {
-                self.entities_until = self.clock + ENTITIES_KEPT;
+            let read = std::mem::take(&mut state.reads_entities);
+            for (kind, until) in self.entities_until.iter_mut().enumerate() {
+                if read & 1 << kind != 0 {
+                    *until = self.clock + ENTITIES_KEPT;
+                }
+            }
+            if std::mem::take(&mut state.reads_heads) {
+                self.heads_until = self.clock + ENTITIES_KEPT;
             }
             if std::mem::take(&mut state.reads_world) {
                 self.world_until = self.clock + WORLD_KEPT;
@@ -914,7 +1041,7 @@ impl ModHost {
         if let Some(vm) = &self.slots[index].vm {
             vm.screen_closed(
                 reason,
-                &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                &mut Budget::new(CALL_LIMIT, batch_limit()),
                 &mut errors,
             );
         }
@@ -959,7 +1086,7 @@ impl ModHost {
                 vm.screen_pointer(
                     pointer,
                     at,
-                    &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                    &mut Budget::new(CALL_LIMIT, batch_limit()),
                     &mut errors,
                 );
             }
@@ -998,7 +1125,7 @@ impl ModHost {
                     crate::key_names::name(Some(key)),
                     text.as_deref().filter(|text| !text.is_empty()),
                     shift,
-                    &mut Budget::new(CALL_LIMIT, BATCH_LIMIT),
+                    &mut Budget::new(CALL_LIMIT, batch_limit()),
                     &mut errors,
                 )
             });
@@ -1012,26 +1139,7 @@ impl ModHost {
         });
     }
 
-    /// Whether a mod that is switched on stands in for this part of the game (`replaces` in
-    /// its manifest).
-    pub fn replaces(&self, part: &str) -> bool {
-        self.active
-            && self.slots.iter().any(|slot| {
-                slot.status == Status::Enabled
-                    && slot
-                        .pack
-                        .as_ref()
-                        .is_some_and(|pack| pack.manifest.replaces.iter().any(|p| p == part))
-            })
-    }
-
-    /// The keys of the game's parts a mod may stand in for, as the player has them now.
-    pub fn set_freed_keys(&mut self, freed: Vec<(&'static str, Vec<KeyCode>)>) {
-        self.freed = freed;
-    }
-
-    /// The keys the game's own controls have now: all of them, less those of the parts a
-    /// mod stands in for.
+    /// The keys the game's own controls have now.
     fn game_keys(&self) -> Vec<KeyCode> {
         let mut keys = Vec::new();
         self.game_keys_into(&mut keys);
@@ -1040,18 +1148,22 @@ impl ModHost {
 
     fn game_keys_into(&self, keys: &mut Vec<KeyCode>) {
         keys.clone_from(&self.taken);
-        for (part, freed) in &self.freed {
-            if self.replaces(part) {
-                keys.retain(|key| !freed.contains(key));
-            }
-        }
     }
 
-    /// Whether a mod read the entities lately: the game's view should hold them.
-    pub fn wants_entities(&self) -> bool {
-        self.clock < self.entities_until
-            || self.listened("entity_added")
-            || self.listened("entity_removed")
+    /// The kinds of entity a mod read lately, as a mask: the game's view should hold them.
+    pub fn wanted_entities(&self) -> u16 {
+        if self.listened("entity_added") || self.listened("entity_removed") {
+            return ALL_ENTITIES;
+        }
+        (self.entities_until.iter().enumerate())
+            .filter(|(_, until)| self.clock < **until)
+            .fold(0, |kinds, (kind, _)| kinds | 1 << kind)
+    }
+
+    /// Whether a mod drew a player's head lately: the game's view should say where the skins
+    /// are.
+    pub fn wants_heads(&self) -> bool {
+        self.clock < self.heads_until
     }
 
     /// Whether a mod read the blocks or the weather lately: the game's view should hold
@@ -1087,6 +1199,7 @@ impl ModHost {
 
     /// Works out from the view what happened since it was last looked at.
     fn notice(&mut self, joined: bool) {
+        let _counting = stage(Stage::Notice);
         let view = self.view.clone();
         let view = view.borrow();
         let seen = std::mem::take(&mut self.seen);
@@ -1145,7 +1258,7 @@ impl ModHost {
                 for gone in before.difference(&ids) {
                     self.tell(Event::EntityRemoved(*gone));
                 }
-                for entity in &view.entities {
+                for entity in view.entities.iter() {
                     if !before.contains(&entity.id) {
                         self.tell(Event::EntityAdded(entity.clone()));
                     }
@@ -1396,7 +1509,7 @@ impl ModHost {
         }
         self.guard((), |host| {
             let hits = &hits[..hits.len().min(MAX_DISPLAY_TICKS)];
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::new(CALL_LIMIT, batch_limit());
             host.each(&mut budget, |vm, budget, errors| {
                 vm.display_ticks(hits, budget, errors);
             });
@@ -1478,16 +1591,44 @@ impl ModHost {
     pub fn map_drawn(&mut self, texture: u32, center: Option<[i32; 2]>) -> bool {
         for slot in &self.slots {
             let mut state = slot.state.borrow_mut();
+            let state = &mut *state;
             if let Some(map) = state.maps.iter_mut().find(|map| map.texture == texture) {
                 map.busy = false;
+                // Its HUD is of the picture before.
+                state.hud_at = None;
                 if let Some(center) = center {
                     let count = map.drawn.map_or(0, |(_, count)| count);
                     map.drawn = Some((center, count.wrapping_add(1)));
+                } else {
+                    map.stale = true;
                 }
                 return true;
             }
         }
         false
+    }
+
+    /// Chunks the maps may have been drawn from have changed: a map that shows one is stale.
+    pub fn chunks_changed<'a>(&self, chunks: impl Iterator<Item = &'a (i32, i32)> + Clone) {
+        let _counting = stage(Stage::Maps);
+        for slot in &self.slots {
+            for map in &mut slot.state.borrow_mut().maps {
+                if !map.stale
+                    && let Some(area) = map.asked
+                {
+                    map.stale = chunks.clone().any(|&chunk| area.holds(chunk));
+                }
+            }
+        }
+    }
+
+    /// Every map is drawn in colours the game no longer has.
+    pub fn colours_changed(&self) {
+        for slot in &self.slots {
+            for map in &mut slot.state.borrow_mut().maps {
+                map.stale = true;
+            }
+        }
     }
 
     /// Gives each binding the mod just made its key: the player's choice if they made one,
@@ -1567,15 +1708,44 @@ impl ModHost {
         }
     }
 
-    /// The game's turn: `view` is the game now, `chat` the lines that arrived, `taken` the
-    /// keys its own controls have. Runs timers, the session's events and the ticks owed.
-    pub fn update(&mut self, view: HostView, paused: bool, chat: Vec<String>, taken: &[KeyCode]) {
+    /// Lets the time since the last call pass, and says whether the mods have to be given a
+    /// turn (`update`): a tick, a timer or something to be told of is due. A turn finishes the
+    /// singleplayer world's tick and costs time whether or not a script runs in it, and at a
+    /// thousand frames a second hardly any has one to run.
+    pub fn due(&mut self, in_world: bool, paused: bool, chat: bool) -> bool {
         let now = Instant::now();
         let seconds = self
             .last_update
-            .map_or(0., |last| now.duration_since(last).as_secs_f64());
+            .map_or(TICK, |last| now.duration_since(last).as_secs_f64());
         self.last_update = Some(now);
-        self.advance(view, paused, chat, taken, seconds);
+        self.pass(in_world, paused, chat, seconds)
+    }
+
+    fn pass(&mut self, in_world: bool, paused: bool, chat: bool, seconds: f64) -> bool {
+        self.clock += seconds.clamp(0., 1.);
+        self.since_turn += seconds;
+        if in_world && !paused {
+            self.tick_debt = (self.tick_debt + seconds).min(TICK * 5.);
+        }
+        // What the mods may ask of the world between two turns starts anew all the same.
+        for slot in &self.slots {
+            slot.state.borrow_mut().world_asked = 0;
+        }
+        chat || in_world != self.in_world
+            || self.tick_debt >= TICK
+            || self.since_turn >= TICK
+            || !self.events.is_empty()
+            || !self.world_told.is_empty()
+            || (self.slots.iter())
+                .filter_map(|slot| slot.vm.as_ref())
+                .any(|vm| vm.timer_due(self.clock))
+    }
+
+    /// The game's turn, when it is `due`: `view` is the game now, `chat` the lines that
+    /// arrived, `taken` the keys its own controls have. Runs timers, the session's events and
+    /// the ticks owed.
+    pub fn update(&mut self, view: HostView, paused: bool, chat: Vec<String>, taken: &[KeyCode]) {
+        self.advance(view, paused, chat, taken, 0.);
     }
 
     /// `update` with the time passed given, as the tests give it.
@@ -1589,6 +1759,8 @@ impl ModHost {
     ) {
         self.guard((), |host| {
             host.clock += seconds.clamp(0., 1.);
+            host.since_turn = 0.;
+            host.view_old = false;
             view.now = host.clock;
             let (in_world, singleplayer, server) =
                 (view.in_world, view.singleplayer, view.server.clone());
@@ -1628,7 +1800,7 @@ impl ModHost {
             for event in std::mem::take(&mut host.world_told) {
                 host.tell(event);
             }
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::new(CALL_LIMIT, batch_limit());
             let clock = host.clock;
             host.each(&mut budget, |vm, budget, errors| {
                 if vm.has_timers() {
@@ -1710,7 +1882,7 @@ impl ModHost {
 
     /// Loads the mod being developed again when a file of it has changed.
     fn reload_changed(&mut self) {
-        if self.last_scan.elapsed() < Duration::from_secs(1) {
+        if self.last_scan.elapsed() < Duration::from_secs(1) || self.fixed().is_some() {
             return;
         }
         self.last_scan = Instant::now();
@@ -1754,6 +1926,7 @@ impl ModHost {
         self.guard((), |host| {
             if let Some(mut view) = view {
                 view.now = host.clock;
+                host.view_old = false;
                 {
                     // The last frame's lists of keys, seldom other than this one's.
                     let mut last = host.view.borrow_mut();
@@ -1769,11 +1942,10 @@ impl ModHost {
             };
             for slot in &host.slots {
                 let mut state = slot.state.borrow_mut();
-                state.draw.clear();
                 state.screen_draw.clear();
                 state.world_draw.begin(camera);
             }
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::single(CALL_LIMIT);
             let event = Event::Frame(seconds);
             host.each(&mut budget, |vm, budget, errors| {
                 if vm.listens("frame") {
@@ -1785,10 +1957,8 @@ impl ModHost {
                     }
                     vm.show_things();
                 }
-                if hud && vm.draws() {
-                    vm.draw_hud(budget, errors);
-                }
             });
+            host.draw_huds(hud, &mut budget);
             if let Some(index) = host.screen_slot() {
                 let mut errors = Vec::new();
                 if let Some(vm) = &host.slots[index].vm {
@@ -1799,8 +1969,137 @@ impl ModHost {
         });
     }
 
+    /// Has the HUD layers draw. What each drew stands for `HUD_KEPT`, far shorter than a
+    /// screen shows a frame for, so that a HUD costs what it is worth and not what the frame
+    /// rate makes of it. It is drawn again at once when the screen or the window is another,
+    /// a map it may show has a new picture, or, for one that follows the camera, when that
+    /// moved.
+    fn draw_huds(&mut self, shown: bool, budget: &mut Budget) {
+        let look = HudLook::of(&self.view.borrow());
+        let beside = look.beside(self.hud_look.replace(look));
+        let clock = self.clock;
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            let Some(vm) = slot.vm.as_ref().filter(|vm| shown && vm.draws()) else {
+                let mut state = slot.state.borrow_mut();
+                if state.hud_at.take().is_some() || !state.draw.is_empty() {
+                    state.draw.clear();
+                    self.hud_drawn += 1;
+                }
+                continue;
+            };
+            {
+                let mut state = slot.state.borrow_mut();
+                if Self::hud_kept(&state, clock, beside) {
+                    continue;
+                }
+                self.hud_drawn += 1;
+                state.draw.clear();
+                state.hud_at = Some(clock);
+                state.reads_camera = false;
+            }
+            let mut errors = Vec::new();
+            vm.draw_hud(budget, &mut errors);
+            {
+                let mut state = slot.state.borrow_mut();
+                state.hud_follows_camera = state.reads_camera;
+            }
+            self.settle(index, errors);
+        }
+    }
+
+    /// Whether what a mod's HUD layers drew stands for a frame whose look is `beside` the last
+    /// one's.
+    fn hud_kept(state: &ModState, clock: f64, (same, moved): (bool, bool)) -> bool {
+        same && !(moved && state.hud_follows_camera)
+            && (state.hud_at).is_some_and(|at| at < clock && clock < at + HUD_KEPT)
+    }
+
+    /// Whether the mods have anything to do in a frame of this look: a script to run, or
+    /// drawing of theirs to change. For one they have not, `pass_by` is all there is to it.
+    pub fn draws_frame(&self, look: &HudLook, hud: bool) -> bool {
+        if !self.active {
+            return false;
+        }
+        let beside = look.beside(self.hud_look);
+        let camera = look.camera.is_some() && look.in_world;
+        self.screen_slot().is_some()
+            || self.slots.iter().any(|slot| {
+                let Some(vm) = &slot.vm else {
+                    return false;
+                };
+                let state = slot.state.borrow();
+                let hud = if hud && vm.draws() {
+                    !Self::hud_kept(&state, self.clock, beside)
+                } else {
+                    state.hud_at.is_some() || !state.draw.is_empty()
+                };
+                hud || vm.listens("frame")
+                    || camera && (vm.draws_world() || !state.things.is_empty())
+                    || !state.world_draw.is_empty()
+                    || !state.screen_draw.is_empty()
+            })
+    }
+
+    /// A frame in which the mods have nothing to do.
+    pub fn pass_by(&mut self, look: HudLook) {
+        self.hud_look = Some(look);
+        self.view_old = true;
+        let mut view = self.view.borrow_mut();
+        (view.camera, view.now) = (look.camera, self.clock);
+    }
+
+    /// Whether the view is of an earlier frame than the last: it is to be given anew (`show`)
+    /// before a script is run that is not part of a turn or a frame.
+    pub fn view_old(&self) -> bool {
+        self.view_old
+    }
+
+    /// Gives the scripts the game as it is now, between a turn or a frame and the next.
+    pub fn show(&mut self, mut view: HostView) {
+        self.view_old = false;
+        view.now = self.clock;
+        self.fill_keys(&mut view);
+        let mut held = self.view.borrow_mut();
+        if view.camera.is_none() {
+            view.camera = held.camera;
+        }
+        *held = view;
+    }
+
+    /// What the mods drew this frame, into `drawn`: what is the same drawing as before stays.
+    pub fn put_together(&self, drawn: &mut Drawn) {
+        if drawn.hud_drawn != Some(self.hud_drawn) {
+            drawn.hud_drawn = Some(self.hud_drawn);
+            drawn.spare.clear();
+            for slot in self.slots.iter().filter(|slot| slot.vm.is_some()) {
+                drawn.spare.append(&slot.state.borrow().draw);
+            }
+            Drawn::replace(&mut drawn.hud, &mut drawn.spare, &mut drawn.hud_version);
+        }
+        drawn.spare.clear();
+        if let Some(index) = self.screen_slot() {
+            drawn
+                .spare
+                .append(&self.slots[index].state.borrow().screen_draw);
+        }
+        Drawn::replace(
+            &mut drawn.screen,
+            &mut drawn.spare,
+            &mut drawn.screen_version,
+        );
+        drawn.screen_of.clone_from(&self.screen);
+        self.compose_world(&mut drawn.scene);
+    }
+
+    /// Whether another screen is open than when `drawn` was put together.
+    pub fn screen_changed(&self, drawn: &Drawn) -> bool {
+        drawn.screen_of != self.screen
+    }
+
     /// What the mods drew this frame: their HUD layers into `hud`, and the open screen into
     /// `screen`.
+    #[cfg(test)]
     pub fn compose(&self, hud: &mut Composite, screen: &mut Composite) {
         hud.clear();
         screen.clear();
@@ -1857,7 +2156,7 @@ impl ModHost {
         })?;
         self.guard(Some(Vec::new()), |host| {
             let mut errors = Vec::new();
-            let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+            let mut budget = Budget::new(CALL_LIMIT, batch_limit());
             if let Some(vm) = &host.slots[index].vm {
                 vm.command_typed(name, arguments, line, &mut budget, &mut errors);
             }
@@ -1885,7 +2184,7 @@ impl ModHost {
                 }
                 pressed = true;
                 let mut errors = Vec::new();
-                let mut budget = Budget::new(CALL_LIMIT, BATCH_LIMIT);
+                let mut budget = Budget::new(CALL_LIMIT, batch_limit());
                 if let Some(vm) = &host.slots[index].vm {
                     for id in &ids {
                         vm.binding_pressed(id, &mut budget, &mut errors);
@@ -2035,6 +2334,7 @@ impl ModHost {
                     .map_or_else(String::new, |pack| pack.manifest.description.clone()),
                 source: slot.source,
                 status: slot.status.clone(),
+                held: self.held(slot),
                 memory: slot.vm.as_ref().map_or(0, Vm::memory),
                 bindings: slot
                     .state
@@ -2054,9 +2354,15 @@ impl ModHost {
             .ok_or_else(|| format!("There is no mod \"{id}\". /mods lists them."))
     }
 
-    /// Switches a mod on or off, and remembers it.
+    /// Switches a mod on or off, and remembers it. While others play in the same world, only
+    /// one that is this player's own affair.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<String, String> {
         let index = self.find(id)?;
+        let fixed = self.fixed();
+        if let (Some(until), Some(why)) = (fixed, self.held(&self.slots[index])) {
+            let name = &self.slots[index].name;
+            return Err(format!("{name} is locked: {why}. {until}"));
+        }
         self.guard(Err("Mods are off.".into()), |host| {
             let name = host.slots[index].name.clone();
             if let Status::Rejected(reason) = &host.slots[index].status {
@@ -2065,7 +2371,18 @@ impl ModHost {
             host.choices.set_disabled(id, !enabled);
             if enabled {
                 if host.slots[index].vm.is_none() {
-                    host.reload(index);
+                    let before = host.slots[index].status.clone();
+                    match fixed {
+                        None => host.reload(index),
+                        // As it was read and looked over, whatever its files are now.
+                        Some(_) => host.start(index),
+                    }
+                    // Its scripts did not show that it adds to the world until they ran.
+                    if let (Some(until), Some(why)) = (fixed, host.held(&host.slots[index])) {
+                        host.choices.set_disabled(id, before == Status::Disabled);
+                        host.stop(index, Some("disable"), before);
+                        return Err(format!("{name} is locked: {why}. {until}"));
+                    }
                 }
                 Ok(match &host.slots[index].status {
                     Status::Enabled => format!("{name} is on."),
@@ -2217,6 +2534,9 @@ impl ModHost {
                 }
                 (Some("enable"), Some(id), ..) => reply(self.set_enabled(id, true)),
                 (Some("disable"), Some(id), ..) => reply(self.set_enabled(id, false)),
+                (Some("reload"), ..) if self.fixed().is_some() => {
+                    reply(Err(self.fixed().unwrap_or_default().into()))
+                }
                 (Some("reload"), id, ..) => {
                     let found = match id {
                         Some(id) => self.find(id).map(|index| vec![index]),

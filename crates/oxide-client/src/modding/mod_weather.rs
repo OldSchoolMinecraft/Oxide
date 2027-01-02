@@ -108,8 +108,8 @@ pub struct WeatherSpec {
     pub frequent_rain: bool,
     /// The atlas tile of a cloud cell's picture, and of the six frames of the rings rain
     /// makes on water, if the mod draws them.
-    pub cloud_tile: u8,
-    pub circle_tiles: Option<[u8; 6]>,
+    pub cloud_tile: u16,
+    pub circle_tiles: Option<[u16; 6]>,
     /// How strong a front the world's own rain lays over everything, from 0 to 1. At 1 the
     /// sky is one blanket of cloud; at a quarter a third of it stays open, and it rains
     /// under a third of the land.

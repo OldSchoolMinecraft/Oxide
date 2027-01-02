@@ -91,10 +91,7 @@ impl Scene {
         self.host
             .world_events(std::mem::take(&mut self.world.mod_events));
         {
-            let mut live = Live {
-                world: &mut self.world,
-                inventory: &mut self.inventory,
-            };
+            let mut live = Live::new(&mut self.world, &mut self.inventory);
             let _lent = crate::modding::mod_live::lend(&mut live);
             self.host.advance(view, false, Vec::new(), &[], 0.05);
         }

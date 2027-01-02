@@ -25,9 +25,7 @@ impl Session {
                 Some(Err(mpsc::TryRecvError::Disconnected)) => {
                     // A saturated queue can prevent a writer's best-effort
                     // Disconnect event. Draining it must still expose shutdown.
-                    self.disconnected
-                        .get_or_insert_with(|| "Network workers stopped".into());
-                    self.connection = None;
+                    self.ended("Network workers stopped".into());
                     break;
                 }
                 _ => break,
@@ -39,7 +37,7 @@ impl Session {
     }
 
     /// Applies one packet from the server.
-    fn apply(&mut self, packet: Packet) -> Result<()> {
+    pub(super) fn apply(&mut self, packet: Packet) -> Result<()> {
         match packet {
             Packet::SpawnPoint(pos) => self.spawn_point = pos,
             Packet::Explosion {
@@ -245,8 +243,6 @@ impl Session {
                 seed,
                 dimension,
             } => {
-                self.minimap_access = Default::default();
-                self.minimap_welcome_until = Some(Instant::now() + Duration::from_secs(10));
                 println!(
                     "{} login accepted: entity {entity}, seed {seed}, dimension {dimension}",
                     self.version().name()
@@ -371,14 +367,6 @@ impl Session {
                 )?;
             }
             Packet::Chat(message) => {
-                if self
-                    .minimap_welcome_until
-                    .is_some_and(|deadline| Instant::now() < deadline)
-                    && let Some(access) = crate::minimap::Access::from_welcome(&message)
-                {
-                    self.minimap_access = Some(access);
-                    self.minimap_welcome_until = None;
-                }
                 // The line by itself, and then the message it may be the end of:
                 // MobDisguise's word that a player disguise is off is too long for one line.
                 let whole = self.whole_chat(&message, Instant::now());
@@ -411,8 +399,7 @@ impl Session {
             Packet::Disconnect(reason) => {
                 self.own_disguise = None;
                 eprintln!("Disconnected: {reason}");
-                self.disconnected = Some(reason);
-                self.connection.take();
+                self.ended(reason);
             }
             _ => {}
         }

@@ -184,7 +184,7 @@ impl block_update::Level for LocalWorld {
             .any(|e| matches!(e.kind, Kind::Minecart(_)) && e.bounds().intersects(bb))
     }
     fn entity_in(&self, bb: BoundingBox, everything: bool) -> bool {
-        self.player_box().intersects(bb)
+        self.present().any(|p| p.bounds().intersects(bb))
             || self
                 .entities
                 .values()
@@ -233,6 +233,12 @@ impl block_update::Level for LocalWorld {
         shot.aim(heading, 1.1, 6.);
         self.add_entity(shot);
     }
+    fn piston_told(&mut self, p: IVec3, action: u8, facing: u8) {
+        // Only the guests are told: the host's game draws the world's own pistons.
+        if !self.seats.is_empty() {
+            self.piston_moves.push((p, action, facing));
+        }
+    }
     fn piston(&mut self, p: IVec3) -> Option<Piston> {
         match self.tiles.get(&tile_key(p)) {
             Some(Tile::Piston(m)) => Some(*m),
@@ -256,6 +262,13 @@ impl block_update::Level for LocalWorld {
         }
     }
     fn spawn_falling(&mut self, p: IVec3, id: u8) -> bool {
+        // Beta has no chunk loaded where entities do not move (`loaded_around`), and the block
+        // lands at once there. An entity would hang in the air until the player came, its block
+        // still in place to make another with every tick.
+        let around = IVec3::new(32, 0, 32);
+        if !self.simulated(chunk_of(p - around)) || !self.simulated(chunk_of(p + around)) {
+            return false;
+        }
         let at = p.as_dvec3() + DVec3::splat(0.5);
         let seed = self.seed_entity();
         self.add_entity(Entity::falling(at, id, seed));
@@ -274,12 +287,19 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     fn rained_on(&mut self, p: IVec3) -> bool {
         self.blocks(|b| b.rained_on(p))
     }
-    /// The dead player stays in World.playerEntities until the respawn.
-    fn player(&self) -> Option<DVec3> {
-        Some(self.eyes())
+    /// The dead player stays in World.playerEntities until the respawn, but only counts once
+    /// it has left the world if nobody else is in it.
+    fn nearest_player(&self, from: DVec3) -> Option<(i32, DVec3)> {
+        self.nearest(from, |p| !p.gone())
+            .or_else(|| self.nearest(from, |_| true))
     }
-    fn prey(&self) -> Option<DVec3> {
-        (!self.creative).then(|| self.eyes())
+    /// The living before the dead, whom a mob left alone with them still turns to.
+    fn prey(&self, from: DVec3) -> Option<(i32, DVec3)> {
+        if self.creative {
+            return None;
+        }
+        self.nearest(from, |p| p.data.health > 0)
+            .or_else(|| self.nearest(from, |_| true))
     }
     fn sound(&mut self, sound: crate::sound_rules::Sound) {
         LocalWorld::sound(self, sound);
@@ -296,11 +316,11 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     fn body(&self, target: Target) -> Option<crate::world_mobs::Body> {
         use crate::world_mobs::Body;
         match target {
-            Target::Player => Some(Body {
-                position: self.eyes(),
+            Target::Player(id) => self.someone_present(id).map(|p| Body {
+                position: p.eyes(),
                 eyes: 0.12,
-                bounds: self.player_box(),
-                alive: self.player.health > 0,
+                bounds: p.bounds(),
+                alive: p.data.health > 0,
                 species: None,
             }),
             Target::Entity(id) => self.entities.get(&id).map(|e| Body {
@@ -322,7 +342,9 @@ impl crate::world_mobs::Surroundings for LocalWorld {
     }
     fn hit(&mut self, target: Target, by: Option<Attacker>, amount: i32, monster: bool) -> bool {
         match target {
-            Target::Player => self.attack_by(by, amount, monster),
+            Target::Player(id) => self
+                .as_player(id, |w| w.attack_by(by, amount, monster))
+                .unwrap_or(false),
             Target::Entity(id) => {
                 let Some(mut entity) = self.entities.remove(&id) else {
                     return false;
@@ -373,24 +395,16 @@ impl crate::world_mobs::Surroundings for LocalWorld {
         match rider {
             // EntityLiving.fall for the player, with the landing sound; off a pig past five
             // blocks, "When Pigs Fly" (EntityPig.fall).
-            Target::Player => {
-                let damage = (distance - 3.).ceil() as i32;
-                if damage > 0 {
-                    self.queue_movement_damage(damage, true);
-                    let feet = self.player.feet;
-                    let below = (feet - DVec3::Y * f64::from(0.2_f32)).floor().as_ivec3();
-                    let id = self.terrain.block(below);
-                    let land = crate::sound_rules::BlockEvent::Land;
-                    if let Some(sound) = crate::sound_rules::block(id, land, feet) {
-                        self.sound(sound);
-                    }
-                }
+            Target::Player(id) => {
                 let pig = self
                     .ticking
                     .is_some_and(|(_, s)| s == crate::world_mobs::Species::Pig);
-                if distance > 5. && pig {
-                    self.flew_pig = true;
-                }
+                self.as_player(id, |w| {
+                    w.landed(distance);
+                    if distance > 5. && pig {
+                        w.flew_pig = true;
+                    }
+                });
             }
             Target::Entity(id) => {
                 if let Some(mut mob) = self.entities.remove(&id) {
@@ -402,11 +416,14 @@ impl crate::world_mobs::Surroundings for LocalWorld {
             }
         }
     }
-    fn username(&self) -> &str {
-        &self.username
+    fn named(&self, name: &str) -> Option<i32> {
+        self.present().find(|p| p.name == name).map(|p| p.id)
     }
-    fn held(&self) -> Option<ItemStack> {
-        self.player.slots[36 + usize::from(self.selected).min(8)]
+    fn name_of(&self, player: i32) -> &str {
+        self.someone(player).map_or("", |p| p.name)
+    }
+    fn held(&self, player: i32) -> Option<ItemStack> {
+        self.someone(player).and_then(|p| p.held())
     }
     fn world_rand(&mut self, bound: u32) -> u32 {
         self.random.int(bound) as u32

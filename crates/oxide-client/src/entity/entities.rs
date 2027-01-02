@@ -83,6 +83,11 @@ pub enum Update {
         id: i32,
         status: u8,
     },
+    /// The numbers a mod's creature is drawn by (`Entity::shown`).
+    Shown {
+        id: i32,
+        values: [f32; 8],
+    },
 }
 
 pub struct Entity {
@@ -101,6 +106,8 @@ pub struct Entity {
     pub mob_animation: crate::mob_animation::MobAnimation,
     /// The numbers a mod's creature is drawn by, on the tick before the last and on the last.
     pub shown: ([f32; 8], [f32; 8]),
+    /// What a server says they are to be, and in how many ticks, as with where it is.
+    shown_next: ([f32; 8], u8),
     pub kind: Kind,
     previous_position: DVec3,
     position: DVec3,
@@ -362,6 +369,17 @@ impl Entity {
             self.previous_pitch = self.pitch;
             self.previous_body_yaw = self.body_yaw;
             self.previous_head_turn = self.head_turn;
+            let (next, ticks) = &mut self.shown_next;
+            self.shown.0 = self.shown.1;
+            if *ticks > 0 {
+                for (now, next) in self.shown.1.iter_mut().zip(*next) {
+                    *now += (next - *now) / f32::from(*ticks);
+                    if *ticks == 1 {
+                        *now = next;
+                    }
+                }
+                *ticks -= 1;
+            }
             if let Some(terrain) = terrain
                 && let Kind::Object {
                     kind: kind @ (60..=62),
@@ -1036,6 +1054,7 @@ impl Entities {
                         airborne: false,
                         mob_animation: Default::default(),
                         shown: Default::default(),
+                        shown_next: Default::default(),
                         kind,
                         previous_position: position,
                         position,
@@ -1126,6 +1145,11 @@ impl Entities {
                     e.death_ticks = Some(21);
                 } else if self.tracked.get(&id).is_none_or(|e| !e.dying()) {
                     self.tracked.remove(&id);
+                }
+            }
+            Update::Shown { id, values } => {
+                if let Some(entity) = self.tracked.get_mut(&id) {
+                    entity.shown_next = (values, 3);
                 }
             }
             Update::Metadata { id, values } => {

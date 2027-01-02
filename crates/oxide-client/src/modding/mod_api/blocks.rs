@@ -198,7 +198,7 @@ fn block_id(value: f64) -> mlua::Result<u8> {
 }
 
 /// A tile of the terrain atlas from a script's number.
-fn tile(value: f64) -> mlua::Result<u16> {
+pub(super) fn tile(value: f64) -> mlua::Result<u16> {
     let most = f64::from(crate::assets::ATLAS_TILES - 1);
     if value.fract() != 0. || !(0. ..=most).contains(&value) {
         return Err(mlua::Error::runtime(format!(

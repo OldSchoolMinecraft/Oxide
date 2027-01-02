@@ -182,6 +182,15 @@ impl Save {
     pub fn set_dimension(&mut self, dimension: i8) -> Result<()> {
         self.files.set_dimension(dimension)
     }
+    /// A guest's file, by their key.
+    #[cfg(test)]
+    pub fn load_guest(&self, key: &str) -> Result<Option<PlayerData>> {
+        self.files.load_guest(key)
+    }
+    #[cfg(test)]
+    pub fn save_guest(&mut self, key: &str, player: &PlayerData) -> Result<()> {
+        self.files.save_guest(key, &player.to_nbt())
+    }
     #[cfg(test)]
     pub fn save_level(&mut self, time: i64) -> Result<()> {
         self.update_level_time(time);
@@ -470,12 +479,9 @@ impl SaveFiles {
     }
 }
 
-impl<T> Save<T> {
-    /// WorldInfo.getPlayerNBTTagCompound: singleplayer keeps its one player in `Data.Player`.
-    pub fn load_player(&self) -> Result<Option<PlayerData>> {
-        let Some(raw) = self.data().compound("Player").cloned() else {
-            return Ok(None);
-        };
+impl PlayerData {
+    /// Entity.readFromNBT and EntityPlayer.readEntityFromNBT.
+    fn from_nbt(raw: Tag) -> Result<Self> {
         let pos = raw.doubles("Pos");
         let rotation = raw.floats("Rotation");
         ensure!(
@@ -517,7 +523,7 @@ impl<T> Save<T> {
             .iter()
             .all(|k| raw.get(k).is_some())
             .then(|| glam::IVec3::new(raw.int("SpawnX"), raw.int("SpawnY"), raw.int("SpawnZ")));
-        Ok(Some(PlayerData {
+        Ok(Self {
             // Beta's own two, or one a mod added: a number that is none of them is the
             // Overworld, as it is in Beta.
             dimension: i8::try_from(raw.int("Dimension")).unwrap_or(0),
@@ -547,10 +553,11 @@ impl<T> Save<T> {
             health,
             slots,
             raw,
-        }))
+        })
     }
-    /// EntityPlayer.writeEntityToNBT fields Oxide owns, into `Data.Player`; the rest is kept.
-    pub fn save_player(&mut self, player: &PlayerData) -> Result<()> {
+    /// EntityPlayer.writeEntityToNBT fields Oxide owns; the rest is kept as it was read.
+    pub fn to_nbt(&self) -> Tag {
+        let player = self;
         let mut tag = player.raw.clone();
         // posY: yOffset is 0.2 lying in bed.
         let y = player.feet.y + f64::from(if player.sleeping { 0.2_f32 } else { 1.62 });
@@ -612,7 +619,18 @@ impl<T> Save<T> {
             })
             .collect();
         tag.set("Inventory", Tag::List(10, inventory));
-        self.data_mut().set("Player", tag);
+        tag
+    }
+}
+
+impl<T> Save<T> {
+    /// WorldInfo.getPlayerNBTTagCompound: singleplayer keeps its one player in `Data.Player`.
+    pub fn load_player(&self) -> Result<Option<PlayerData>> {
+        let raw = self.data().compound("Player").cloned();
+        raw.map(PlayerData::from_nbt).transpose()
+    }
+    pub fn save_player(&mut self, player: &PlayerData) -> Result<()> {
+        self.data_mut().set("Player", player.to_nbt());
         Ok(())
     }
 
@@ -667,6 +685,36 @@ impl SaveFiles {
         }
         crate::fs::rename(&new, &current).context("Replacing level.dat")?;
         Ok(())
+    }
+
+    /// SaveHandler.getPlayerData: a guest's file in `players`, beside level.dat, as Beta's
+    /// server keeps its players'. `key` names the guest, in hexadecimal digits and no more,
+    /// so that nothing else can be read or written by it.
+    pub fn load_guest(&self, key: &str) -> Result<Option<PlayerData>> {
+        let path = self.guest_file(key)?;
+        if !crate::fs::is_file(&path) {
+            return Ok(None);
+        }
+        PlayerData::from_nbt(nbt::read_gzip(&crate::fs::read(&path)?)?).map(Some)
+    }
+
+    /// SaveHandler.writePlayerData: beside the old file, then in its place.
+    pub fn save_guest(&self, key: &str, player: &Tag) -> Result<()> {
+        let path = self.guest_file(key)?;
+        self.check_lock()?;
+        crate::fs::create_dir_all(self.dir.join("players"))?;
+        let new = path.with_extension("dat_new");
+        crate::fs::write(&new, nbt::write_gzip(player)?)?;
+        crate::fs::rename(&new, &path).context("Replacing a guest's file")?;
+        Ok(())
+    }
+
+    fn guest_file(&self, key: &str) -> Result<PathBuf> {
+        ensure!(
+            (1..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "A guest's file is named by hexadecimal digits"
+        );
+        Ok(self.dir.join("players").join(format!("{key}.dat")))
     }
 }
 

@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub const FORMAT: u64 = 1;
 /// The API this client implements, as major and minor. Major 0 is not frozen: a minor step
 /// may still change what a function does.
-pub const API_VERSION: (u32, u32) = (0, 13);
+pub const API_VERSION: (u32, u32) = (0, 14);
 /// The API's features: the names a manifest may list under `uses`, and the names a server
 /// will be able to block.
 pub const FEATURES: [&str; 21] = [
@@ -48,8 +48,6 @@ const MAX_SCRIPT: u64 = 1024 * 1024;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 /// An image a mod may load, as the file it is in the pack.
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
-/// The parts of the game a mod may say it stands in for (`replaces`).
-pub const REPLACEABLE: [&str; 1] = ["minimap"];
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 /// A zip entry may inflate to this many times its packed size, past the first mebibyte.
 const MAX_RATIO: u64 = 200;
@@ -153,9 +151,6 @@ pub struct Manifest {
     pub uses: Vec<String>,
     pub depends: Vec<(String, Range)>,
     pub conflicts: Vec<String>,
-    /// The parts of the game this mod stands in for while it runs, from `REPLACEABLE`: the
-    /// game's own is switched off, and its keys are free.
-    pub replaces: Vec<String>,
     /// `"scope": "server"`: the mod belongs to the server that sent it.
     pub server_scope: bool,
     pub memory_mib: u32,
@@ -280,14 +275,6 @@ impl Manifest {
                 "\"conflicts\" names {other:?}, which is not an id"
             );
         }
-        let replaces = list("replaces", 32)?;
-        for part in &replaces {
-            ensure!(
-                REPLACEABLE.contains(&part.as_str()),
-                "\"replaces\" names {part:?}; a mod can replace: {}",
-                REPLACEABLE.join(", ")
-            );
-        }
         let server_scope = match text("scope", 16)?.as_deref() {
             None | Some("any") => false,
             Some("server") => true,
@@ -317,7 +304,6 @@ impl Manifest {
             uses,
             depends,
             conflicts,
-            replaces,
             server_scope,
             memory_mib,
         })
@@ -384,6 +370,8 @@ pub struct Files {
 #[derive(Clone, Debug)]
 pub struct Pack {
     pub manifest: Manifest,
+    /// `mod.json` as it was read, which `archive` hands on unchanged.
+    pub source: Arc<Vec<u8>>,
     /// The Luau sources by module name (`main`, `shop/window`), and the data under
     /// `assets/` by their path from there after an `@`.
     pub scripts: BTreeMap<String, String>,
@@ -397,17 +385,26 @@ pub struct Pack {
 impl Pack {
     /// Reads the pack at `path`: a folder holding `mod.json`, or an `.oxmod` zip of one.
     pub fn open(path: &Path) -> Result<Self> {
-        let Files {
-            manifest,
-            scripts,
-            images,
-            sounds,
-        } = if path.is_dir() {
+        Self::checked(if path.is_dir() {
             read_folder(path)?
         } else {
             read_zip(path)?
-        };
-        let manifest = Manifest::parse(&manifest)?;
+        })
+    }
+
+    /// Reads an `.oxmod` held in memory, as another player's game sent it.
+    pub fn from_archive(bytes: &[u8]) -> Result<Self> {
+        Self::checked(read_archive(std::io::Cursor::new(bytes))?)
+    }
+
+    fn checked(files: Files) -> Result<Self> {
+        let Files {
+            manifest: source,
+            scripts,
+            images,
+            sounds,
+        } = files;
+        let manifest = Manifest::parse(&source)?;
         ensure!(
             scripts.contains_key(&manifest.entry),
             "the entry script scripts/{}.luau is not in the pack",
@@ -415,10 +412,45 @@ impl Pack {
         );
         Ok(Self {
             manifest,
+            source: Arc::new(source),
             scripts,
             images,
             sounds,
         })
+    }
+
+    /// How much there is of it: what it takes to hold.
+    pub fn unpacked(&self) -> u64 {
+        let scripts = self.scripts.values().map(String::len);
+        let files = self.images.values().chain(self.sounds.values());
+        scripts.chain(files.map(|file| file.len())).sum::<usize>() as u64
+    }
+
+    /// The pack as an `.oxmod` for another player's game: what a mod can use of it, in one
+    /// order and with one date, so that the same pack always makes the same bytes.
+    pub fn archive(&self) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
+        // Pictures and sounds are packed already.
+        let stored = options.compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("mod.json", options)?;
+        zip.write_all(&self.source)?;
+        for (name, text) in &self.scripts {
+            let file = match name.strip_prefix('@') {
+                Some(path) => format!("assets/{path}"),
+                None => format!("scripts/{name}.luau"),
+            };
+            zip.start_file(file, options)?;
+            zip.write_all(text.as_bytes())?;
+        }
+        for (name, bytes) in self.images.iter().chain(&self.sounds) {
+            zip.start_file(format!("assets/{name}"), stored)?;
+            zip.write_all(bytes)?;
+        }
+        Ok(zip.finish()?.into_inner())
     }
 }
 

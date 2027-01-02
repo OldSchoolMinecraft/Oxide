@@ -142,20 +142,6 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let minimap_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Minimap terrain"),
-            size: wgpu::Extent3d {
-                width: crate::minimap::TEXTURE_SIDE,
-                height: crate::minimap::TEXTURE_SIDE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
         let layout = scene_layout(&device);
         let light_table = light_table_texture(&device);
         write_light_table(&queue, &light_table, 0);
@@ -171,7 +157,6 @@ impl Renderer {
                     &player_textures,
                     &paintings,
                     &particles,
-                    &minimap_texture,
                     &light_table,
                 ],
             )
@@ -365,8 +350,7 @@ impl Renderer {
             prism_label_mesh: DynamicMesh::default(),
             #[cfg(debug_assertions)]
             prism_lightning_mesh: DynamicMesh::default(),
-            #[cfg(debug_assertions)]
-            prism_skins: skins.clone(),
+            skin_texture: skins.clone(),
             #[cfg(debug_assertions)]
             prism_material_maps,
             #[cfg(debug_assertions)]
@@ -419,7 +403,6 @@ impl Renderer {
             pack_animation_tick: 0,
             instruments: crate::item_animation::Instruments::new(&atlas.ui),
             ui_texture,
-            minimap_texture,
             light_table,
             light_table_dimension: 0,
             light_table_gamma: crate::lighting::display_gamma(),
@@ -469,6 +452,7 @@ impl Renderer {
             section_walk: Default::default(),
             visible_chunks: Vec::new(),
             visibility_settings: None,
+            looked_ms: 0.,
             entities: DynamicMesh::default(),
             lightning_mesh: DynamicMesh::default(),
             hand: DynamicMesh::default(),
@@ -806,16 +790,6 @@ fn scene_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 7,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 8,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },

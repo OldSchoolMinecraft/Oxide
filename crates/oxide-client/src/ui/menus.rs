@@ -398,7 +398,7 @@ pub struct ModRow {
     pub detail: String,
     /// It is switched on and running.
     pub on: bool,
-    /// Its pack is sound, so it can be switched on and off.
+    /// Its pack is sound and nothing holds it as it is, so it can be switched on and off.
     pub usable: bool,
     /// Its box is ticked: Enable and Disable act on it.
     pub checked: bool,
@@ -508,7 +508,7 @@ pub fn check_box(b: &mut Builder<'_>, x: f32, y: f32, checked: bool) {
 }
 
 /// A mod's slot: its tick box, its name and version with ON or OFF at the right, what it says
-/// of itself, and its id or the reason it is not running. A mod that cannot run has no box.
+/// of itself, and its id or the reason it is not running. A mod that cannot run or be switched has no box.
 pub fn mods(b: &mut Builder<'_>, l: &Layout, scrolled: f32, rows: &[ModRow]) {
     // The text starts past the box, and runs to the slot's right edge.
     const INDENT: f32 = 16.;
@@ -524,7 +524,7 @@ pub fn mods(b: &mut Builder<'_>, l: &Layout, scrolled: f32, rows: &[ModRow]) {
         let x = x + 2. + INDENT;
         let (state, color) = if row.on {
             ("ON", [85. / 255., 1., 85. / 255.])
-        } else if !row.usable {
+        } else if row.failed && !row.usable {
             ("ERROR", red)
         } else if row.failed {
             ("STOPPED", red)

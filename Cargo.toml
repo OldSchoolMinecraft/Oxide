@@ -1,6 +1,7 @@
 [workspace]
-members = ["crates/oxide-client", "crates/oxide-modkit"]
-# What a plain `cargo build` and `cargo run` mean: the client. The modkit is built by name.
+members = ["crates/oxide-client", "crates/oxide-modkit", "crates/oxide-p2p"]
+# What a plain `cargo build` and `cargo run` mean: the client. The modkit and
+# the relay (oxide-p2p) are built by name.
 default-members = ["crates/oxide-client"]
 # prism/ is the shader pack converter with a Cargo workspace of its own (its tests run there);
 # the client builds its crates as path dependencies.

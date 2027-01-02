@@ -153,6 +153,13 @@ struct Options {
     /// release builds have no shader packs.
     #[arg(long, value_name = "PACK", requires = "benchmark")]
     benchmark_shaders: Option<PathBuf>,
+    /// Play one of the saved worlds from a script, with the saved options and the mods, and exit
+    /// (`benchmark::rehearsal`). For a frame log of a real world: use it on a copy of the data
+    /// folder (OXIDE_HOME), as the world is played and saved.
+    #[arg(long, value_name = "FILE", conflicts_with_all = [
+        "benchmark", "server", "snapshot", "entity_preview", "import_world",
+    ])]
+    rehearse: Option<PathBuf>,
     /// Local legacy resources or Minecraft/launcher directory for sounds and music.
     #[arg(long)]
     sounds: Option<PathBuf>,
@@ -606,6 +613,9 @@ fn main() -> Result<()> {
         .map(frame_metrics::FrameLog::create)
         .transpose()
         .context("Opening frame timing log")?;
+    let rehearsal = (options.rehearse.as_deref())
+        .map(benchmark::rehearsal::Rehearsal::read)
+        .transpose()?;
     let mut statistics = match &benchmark {
         Some(b) => statistics::Statistics::from_path(&b.root().join("stats.json")),
         None => statistics::Statistics::load(&options.username),
@@ -621,36 +631,33 @@ fn main() -> Result<()> {
     {
         auto_login.begin(address, &options.username)?;
     }
-    let mut minimap = minimap::Minimap::default();
-    if let Some(address) = &options.server
-        && let Err(error) = minimap.set_scope(format!("server:{address}"), &waypoint_path())
-    {
-        eprintln!("Loading waypoints: {error:#}");
-    }
     let event_loop = EventLoop::<()>::with_user_event().build()?;
     // mod_HowManyItems: Config.init.
     let item_config = item_browser::Config::load(&item_browser::Config::path());
     let spc = commands::Spc::new(commands::Spc::folder());
     // Lua mods. The previews run without them, and so does the benchmark unless it is given one.
     #[cfg(not(target_arch = "wasm32"))]
-    let mods = if benchmark.is_some() && options.mod_dev.is_none()
-        || options.entity_preview
-        || options.no_mods
-    {
-        mod_host::ModHost::inactive()
-    } else {
-        mod_host::ModHost::with_keys(
-            settings::root().join("mods"),
-            options.mod_dev.clone(),
-            app::mods::taken_keys(&saved),
-            app::mods::freed_keys(&saved),
-        )
-    };
+    let mods = mod_lane::Lane::new(
+        if benchmark.is_some() && options.mod_dev.is_none()
+            || options.entity_preview
+            || options.no_mods
+        {
+            mod_host::ModHost::inactive()
+        } else {
+            mod_host::ModHost::new(
+                settings::root().join("mods"),
+                options.mod_dev.clone(),
+                app::mods::taken_keys(&saved),
+            )
+        },
+    );
     let mut app = App {
         #[cfg(not(target_arch = "wasm32"))]
         mods,
         #[cfg(not(target_arch = "wasm32"))]
         mod_draw: Default::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        party: Default::default(),
         far_land: Default::default(),
         items: item_browser::ItemBrowser::new(&item_config),
         spc,
@@ -670,8 +677,6 @@ fn main() -> Result<()> {
         frame_meter: frame_metrics::FrameMeter::default(),
         frame_log,
         update_cpu_ms: 0.,
-        minimap,
-        minimap_palette: minimap::Palette::from_atlas(&atlas.pixels),
         gui: {
             let mut gui = gui::Gui::new(main_menu);
             gui.startup_graphics_backend = saved.graphics_backend;
@@ -776,10 +781,15 @@ fn main() -> Result<()> {
         last_frame: Instant::now(),
         redraw_requested: None,
         error: None,
+        rehearsal,
+        rehearsed: Instant::now(),
         benchmark_root: benchmark.as_ref().map(|b| b.root().to_owned()),
         benchmark,
         benchmark_valid: None,
     };
+    if let Some(address) = app.options.server.clone() {
+        app.read_old_minimap(&format!("server:{address}"));
+    }
     event_loop.set_control_flow(ControlFlow::Wait);
     // The browser's own event loop drives the page; this returns at once.
     #[cfg(target_arch = "wasm32")]
@@ -844,14 +854,15 @@ impl Drop for Connecting {
 struct App {
     /// The Lua mods (`app::mods`).
     #[cfg(not(target_arch = "wasm32"))]
-    mods: mod_host::ModHost,
+    mods: mod_lane::Lane,
     /// What the mods draw, their maps being drawn, and whether a mod's screen is shown.
     #[cfg(not(target_arch = "wasm32"))]
     mod_draw: app::mods::Drawing,
+    /// The worlds of friends, and this player's own open to them (`app::friends`).
+    #[cfg(not(target_arch = "wasm32"))]
+    party: app::friends::Party,
     far_land: app::far_land::FarLand,
     wake: EventLoopProxy<()>,
-    minimap: minimap::Minimap,
-    minimap_palette: minimap::Palette,
     local_server: Option<singleplayer::LocalServer>,
     saving: Option<std::sync::mpsc::Receiver<Result<()>>>,
     save_return: gui::Screen,
@@ -985,6 +996,9 @@ struct App {
     redraw_requested: Option<Instant>,
     error: Option<anyhow::Error>,
     benchmark: Option<benchmark::Benchmark>,
+    /// The script the game is played from (`--rehearse`), and when it was last looked at.
+    rehearsal: Option<benchmark::rehearsal::Rehearsal>,
+    rehearsed: Instant,
     benchmark_root: Option<PathBuf>,
     benchmark_valid: Option<bool>,
 }
@@ -998,10 +1012,6 @@ fn spawn_job(job: impl FnOnce() + Send + 'static) {
 #[cfg(target_arch = "wasm32")]
 fn spawn_job(job: impl FnOnce() + 'static) {
     web::defer(job);
-}
-
-fn waypoint_path() -> PathBuf {
-    settings::root().join("waypoints.json")
 }
 
 fn frame_deadline(

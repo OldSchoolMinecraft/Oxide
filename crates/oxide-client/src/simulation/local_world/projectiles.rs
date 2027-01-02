@@ -53,7 +53,7 @@ impl LocalWorld {
     }
 
     /// The nearest entity that canBeCollidedWith (mobs, falling blocks, TNT, fireballs and the
-    /// player) a projectile flying from `from` to `to` would hit, its box grown by 0.3; not its
+    /// players) a projectile flying from `from` to `to` would hit, its box grown by 0.3; not its
     /// owner in its first 5 ticks (25 for a fireball).
     pub(super) fn projectile_target(
         &self,
@@ -105,10 +105,13 @@ impl LocalWorld {
                 consider(Target::Entity(other), reach(e.bounds()));
             }
         }
-        let body = self.player_box();
-        let shooter = owner == Some(Target::Player) && air_ticks < grace;
-        if self.life.death_time <= 20 && !shooter && body.intersects(sweep) {
-            consider(Target::Player, reach(body));
+        for p in self.present() {
+            let who = Target::Player(p.id);
+            let shooter = owner == Some(who) && air_ticks < grace;
+            let body = p.bounds();
+            if !p.gone() && !shooter && body.intersects(sweep) {
+                consider(who, reach(body));
+            }
         }
         nearest.map(|(target, _)| target)
     }

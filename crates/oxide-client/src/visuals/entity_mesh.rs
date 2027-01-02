@@ -2280,7 +2280,7 @@ mod models;
 mod parrot;
 mod props;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use props::{PartPose, posed_faces, rest_faces};
+pub(crate) use props::{HeldCube, PartPose, ReadyModel, posed_faces, rest_faces};
 mod upright;
 use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, rabbit, spider, wolf};
 #[cfg(test)]

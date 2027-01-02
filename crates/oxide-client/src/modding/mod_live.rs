@@ -35,6 +35,38 @@ pub struct LooseItem {
     pub arrow: bool,
 }
 
+/// A guest in the player's world, for the mods to read in the player's place while they are
+/// told of something the guest did. One who has left since carries nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Actor {
+    pub position: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub health: i16,
+    pub dimension: i8,
+    pub on_ground: bool,
+    pub sneaking: bool,
+    /// As `InventoryView` has them.
+    pub slots: [Option<ItemStack>; 45],
+    pub selected: u8,
+}
+
+impl Default for Actor {
+    fn default() -> Self {
+        Self {
+            position: [0.; 3],
+            yaw: 0.,
+            pitch: 0.,
+            health: 0,
+            dimension: 0,
+            on_ground: false,
+            sneaking: false,
+            slots: [None; 45],
+            selected: 0,
+        }
+    }
+}
+
 /// A creature in the world as a mod reads it: one of a mod's own, or one of Beta's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Creature {
@@ -189,6 +221,10 @@ pub trait LiveWorld {
     fn take(&mut self, entity: i32) -> Option<ItemStack>;
     /// Does what a mod asks of the world (`WorldOrder`) now.
     fn order(&mut self, order: WorldOrder);
+    /// Has the orders that follow be about this guest, or the player again (`None`).
+    fn act_as(&mut self, guest: Option<i32>) -> Option<Actor>;
+    /// Puts a line in the chat of the guest it is about.
+    fn tell(&mut self, line: String);
 }
 
 thread_local! {

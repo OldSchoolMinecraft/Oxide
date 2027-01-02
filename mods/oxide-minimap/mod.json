@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "oxide-minimap",
+  "name": "Oxide Minimap",
+  "version": "1.0.0",
+  "authors": ["Oxide"],
+  "description": "Oxide's own minimap: the land around you in your texture pack's colours, with waypoints, a cave view, an entity radar and a large map.",
+  "api": "0.14",
+  "entry": "scripts/main.luau",
+  "uses": ["ui", "input", "storage", "client.read", "player.read", "world.read", "entities.read", "chat.read", "audio"]
+}

@@ -16,7 +16,7 @@ fn csv_columns_stay_aligned() -> std::io::Result<()> {
         },
         ..Default::default()
     };
-    log.record(16., 12., 1., stats, glam::Vec3::ZERO)?;
+    log.record(16., 12., 1., stats, glam::Vec3::ZERO, None)?;
     drop(log);
     let csv = std::fs::read_to_string(&path)?;
     std::fs::remove_file(path)?;

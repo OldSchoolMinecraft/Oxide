@@ -189,8 +189,9 @@ impl Drop for VoiceLink {
     }
 }
 
-/// The server's side, for tests that stand in for the plugin.
-#[cfg(test)]
+/// The server's side: for a world hosted for friends (`p2p::hub`), and for tests that stand
+/// in for the plugin, which alone use some of it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub mod server {
     use super::*;
 

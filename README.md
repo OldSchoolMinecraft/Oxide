@@ -25,7 +25,7 @@ Beta 1.1_02 and Alpha 1.2.6 servers.
     <td width="50%" align="center"><img src="docs/images/recipes.jpg" alt="The recipe for a sticky piston"><br><b>HowManyItems</b> for looking up recipes</td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/images/map.jpg" alt="The large map"><br><b>Minimap</b>, large map and waypoints</td>
+    <td width="50%" align="center"><img src="docs/images/map.jpg" alt="The large map"><br><b>Minimap</b>, large map and waypoints: the <a href="mods/oxide-minimap">Oxide Minimap</a> mod</td>
     <td width="50%" align="center"><img src="docs/images/pet.jpg" alt="Mr Chonks the cat beside the player"><br><b>32 pets</b>, including Mr Chonks</td>
   </tr>
   <tr>
@@ -53,7 +53,7 @@ organizer, and per-emote shortcuts. See [emote controls](docs/PLAYER_GUIDE.md#em
   </tr>
 </table>
 
-- **Lua mods:** install any of the eight in [`mods/`](mods) from **Mods > Get Mods...**, or [write your own](docs/MODDING.md).
+- **Lua mods:** install any of the nine in [`mods/`](mods) from **Mods > Get Mods...**, or [write your own](docs/MODDING.md).
 - **[Raytraced audio](docs/PLAYER_GUIDE.md#raytraced-audio):** walls muffle, caves echo and rain drums on the roof.
 - **[Voice chat](docs/PLAYER_GUIDE.md#voice-chat):** hear players from where they stand, on HydraProtocol servers.
 

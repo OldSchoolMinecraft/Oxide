@@ -483,6 +483,16 @@ pub fn mob_number(name: &str) -> Option<u8> {
     Some((names.len() - 1) as u8)
 }
 
+/// The number of a kind of creature that is here now; a name nothing here has gets none.
+pub fn mob_called(name: &str) -> Option<u8> {
+    let names = MOB_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let at = names.iter().position(|known| known == name)? as u8;
+    drop(names);
+    mob(at).map(|_| at)
+}
+
 /// The name a number was given for.
 pub fn mob_name(number: u8) -> Option<String> {
     let names = MOB_NAMES
@@ -609,6 +619,9 @@ pub enum WorldEvent {
         block: (u8, u8),
         data: std::sync::Arc<serde_json::Value>,
     },
+    /// The same, done by a guest in the player's world, whom it says by their entity: what
+    /// the mods answer with is done to them.
+    ByGuest { guest: i32, event: Box<WorldEvent> },
     /// A creature of a mod's own was hurt and lives: by the player, by another entity, or
     /// by nothing that has a name (a fall, fire).
     EntityHurt {
@@ -664,6 +677,30 @@ pub enum WorldEvent {
 }
 
 impl WorldEvent {
+    /// The name mods listen for it by.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ticked { .. } => "block_ticked",
+            Self::Broken { .. } => "block_broken",
+            Self::Used { .. } => "block_used",
+            Self::Placed { .. } => "block_placed",
+            Self::ItemUsed { .. } => "item_used",
+            Self::Arrived { .. } => "arrived",
+            Self::WorldTick { .. } => "world_tick",
+            Self::ChunkGenerated { .. } => "chunk_generated",
+            Self::TileLoaded { .. } => "tile_loaded",
+            Self::TileUnloaded { .. } => "tile_unloaded",
+            Self::TileRemoved { .. } => "tile_removed",
+            Self::EntityHurt { .. } => "entity_hurt",
+            Self::EntityAttacked { .. } => "entity_attacked",
+            Self::EntityDied { .. } => "entity_died",
+            Self::EntityUsed { .. } => "entity_used",
+            Self::PlayerHurt { .. } => "player_hurt",
+            Self::PlayerAttack { .. } => "attack",
+            Self::ByGuest { event, .. } => event.name(),
+        }
+    }
+
     /// The mod the event is for alone, where it is one mod's own data.
     pub fn owner(&self) -> Option<&str> {
         match self {
@@ -674,6 +711,7 @@ impl WorldEvent {
             | Self::EntityAttacked { owner, .. }
             | Self::EntityDied { owner, .. }
             | Self::EntityUsed { owner, .. } => Some(owner),
+            Self::ByGuest { event, .. } => event.owner(),
             _ => None,
         }
     }

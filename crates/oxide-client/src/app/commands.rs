@@ -17,6 +17,14 @@ impl App {
         self.show_command_lines();
     }
 
+    /// Whether a chat line is for SinglePlayerCommands: all of them are in singleplayer, and
+    /// with friends about only what is marked as a command.
+    pub(super) fn chat_is_command(&self, line: &str) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|s| s.is_local() && (!s.is_shared() || line.starts_with(['/', '@'])))
+    }
+
     /// EntityPlayerSP.sendChatMessage in singleplayer: PlayerHelper.processCommand.
     pub(super) fn run_command(&mut self, line: &str) {
         let Some(session) = self.remote.as_mut().filter(|s| s.is_local()) else {

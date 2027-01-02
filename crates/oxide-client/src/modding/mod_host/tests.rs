@@ -804,11 +804,8 @@ fn rei(name: &str) -> (PathBuf, ModHost) {
     let root = scratch(name).join("mods");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/rei-minimap");
     copy_pack(&source, &root.join("local/rei-minimap"));
-    // The minimap's own keys are among the game's until a mod stands in for it.
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut taken = vec![KeyCode::ControlLeft, KeyCode::KeyW];
-    taken.extend(&minimap);
-    let host = ModHost::with_keys(root.clone(), None, taken, vec![("minimap", minimap)]);
+    let taken = vec![KeyCode::ControlLeft, KeyCode::KeyW];
+    let host = ModHost::new(root.clone(), None, taken);
     (root, host)
 }
 
@@ -856,8 +853,7 @@ fn the_rei_minimap_port_draws_its_map_and_its_menu() {
         "{:#?}",
         host.log(20)
     );
-    // It stands in for the game's minimap, whose keys are then its own: the original's.
-    assert!(host.replaces("minimap"));
+    // Its keys are the original's.
     let bound: Vec<(String, Option<KeyCode>)> = row
         .bindings
         .iter()
@@ -1022,6 +1018,132 @@ fn a_screen_closes_on_escape_unless_it_takes_the_key() {
     cleanup(&root);
 }
 
+/// What a HUD layer drew stands for a few milliseconds of frames, and is drawn anew at once
+/// where it would be wrong: the camera under a mark in the world, a map's new picture, another
+/// window or screen.
+#[test]
+fn a_hud_is_not_drawn_again_for_every_frame() {
+    let counting = |more: &str| {
+        format!(
+            r#"local n = 0
+            local map = oxide.world.map(64)
+            oxide.input.bind({{ id = "map", default = "M" }}, function()
+                map:render({{ x = 0, y = 0, z = 0 }})
+            end)
+            oxide.ui.hud("it", function(d) n += 1 d:rect(n, 0, 1, 1) {more} end)"#
+        )
+    };
+    let (plain, marks) = (counting(""), counting("oxide.camera.project(0, 0, 0)"));
+    let root = mods_folder(
+        "host-kept",
+        &[("a-plain", "", &plain), ("b-marks", "", &marks)],
+    );
+    let mut host = host(&root);
+    let mut view = in_world();
+    view.camera = Some(crate::modding::mod_events::CameraView {
+        matrix: glam::Mat4::IDENTITY,
+        eye: glam::DVec3::ZERO,
+    });
+    // How often each has drawn, which is where its rectangle is.
+    let drawn = |host: &mut ModHost, view: &HostView, seconds: f64| {
+        host.pass(true, false, false, seconds);
+        host.frame(Some(view.clone()), seconds, true);
+        let (mut hud, mut screen) = Default::default();
+        host.compose(&mut hud, &mut screen);
+        assert_eq!(hud.vertices.len(), 8);
+        [hud.vertices[3].position[0], hud.vertices[7].position[0]]
+    };
+    step(&mut host, &view, 0.05);
+    assert_eq!(drawn(&mut host, &view, 0.001), [1., 1.]);
+    assert_eq!(drawn(&mut host, &view, 0.001), [1., 1.]);
+    assert_eq!(drawn(&mut host, &view, 0.001), [1., 1.]);
+    assert_eq!(drawn(&mut host, &view, 0.0035), [2., 2.]);
+    view.camera.as_mut().unwrap().eye.x = 1.;
+    assert_eq!(drawn(&mut host, &view, 0.001), [2., 3.]);
+    view.gui = (100., 50.);
+    assert_eq!(drawn(&mut host, &view, 0.001), [3., 4.]);
+    view.screen = Some("chat");
+    assert_eq!(drawn(&mut host, &view, 0.001), [4., 5.]);
+    assert!(host.key_pressed(KeyCode::KeyM));
+    for request in host.take_map_requests() {
+        host.map_drawn(request.texture, Some([0, 0]));
+    }
+    // The key is the first mod's, and so is the picture.
+    assert_eq!(drawn(&mut host, &view, 0.001), [5., 5.]);
+    drop(host);
+    cleanup(&root);
+}
+
+/// The mods have a turn when something is due in it, and not for every frame.
+#[test]
+fn a_turn_waits_for_something_to_be_due() {
+    let main = r#"
+        local timers, ticks = 0, 0
+        oxide.timer.every(0.02, function() timers += 1 end)
+        oxide.events.on("tick", function() ticks += 1 end)
+        oxide.events.on("chat", function()
+            print(`{ticks >= 19 and ticks <= 20} {timers >= 19 and timers <= 20} {ticks} {timers}`)
+        end)
+    "#;
+    let root = mods_folder("host-due", &[("a", "", main)]);
+    let mut host = host(&root);
+    let view = in_world();
+    // Going into the world is told at once.
+    assert!(host.pass(true, false, false, 0.));
+    host.advance(view.clone(), false, Vec::new(), &[], 0.);
+    let mut turns = 0;
+    for _ in 0..1000 {
+        if host.pass(true, false, false, 0.001) {
+            turns += 1;
+            host.advance(view.clone(), false, Vec::new(), &[], 0.);
+        }
+    }
+    assert!(turns < 80, "{turns} turns");
+    // A second of play: each tick in its time, each timer in its own (a tick at the least), and a line of chat at once.
+    assert!(host.pass(true, false, true, 0.));
+    host.advance(view, false, vec!["said".into()], &[], 0.);
+    assert!(logged(&host, "true true"), "{:?}", host.log(5));
+    drop(host);
+    cleanup(&root);
+}
+
+/// However long one mod takes over a frame, the others' HUD layers and the open screen are
+/// drawn in it: they do not flash, or stay away for good.
+#[test]
+fn a_slow_mod_does_not_keep_the_others_from_drawing() {
+    // Nothing is left for whoever comes after the first.
+    BATCH.set(Duration::from_nanos(1));
+    let slow = (
+        "a-slow",
+        "",
+        r#"oxide.render.world("slow", function() for _ = 1, 20000 do math.sqrt(2) end end)"#,
+    );
+    let drawing = r#"
+        oxide.events.on("frame", function() print("frame") end)
+        oxide.ui.hud("map", function(d) d:rect(0, 0, 10, 10, 0xFF0000) end)
+        oxide.input.bind({ id = "menu", default = "M" }, function()
+            oxide.ui.open({ draw = function(d) d:rect(0, 0, 5, 5, 0x00FF00) end })
+        end)
+    "#;
+    let root = mods_folder("host-slow", &[slow, ("b-map", "", drawing)]);
+    let mut host = host(&root);
+    let mut view = in_world();
+    view.camera = Some(crate::modding::mod_events::CameraView {
+        matrix: glam::Mat4::IDENTITY,
+        eye: glam::DVec3::ZERO,
+    });
+    for turn in 0..6 {
+        assert_eq!(frame(&mut host, &view), (4, 0), "turn {turn}");
+    }
+    assert!(host.key_pressed(KeyCode::KeyM));
+    view.screen = Some("mod");
+    for turn in 0..6 {
+        assert_eq!(frame(&mut host, &view), (4, 4), "turn {turn}");
+    }
+    drop(host);
+    cleanup(&root);
+}
+
 #[test]
 fn a_stopped_mod_gives_up_its_images_and_maps() {
     let root = mods_folder(
@@ -1083,82 +1205,6 @@ fn a_stopped_mod_gives_up_its_images_and_maps() {
     assert!(uploads.is_empty());
     assert_eq!(dropped, [image, map]);
     assert!(!host.map_drawn(map, Some([0, 0])));
-    drop(host);
-    cleanup(&root);
-}
-
-#[test]
-fn a_mod_that_replaces_part_of_the_game_has_its_keys() {
-    let stand_in = (
-        "stand-in",
-        r#","replaces":["minimap"]"#,
-        r#"
-        oxide.input.bind({ id = "menu", default = "M" }, function() end)
-        oxide.input.bind({ id = "walk", default = "W" }, function() end)
-        oxide.events.on("tick", function()
-            print("set: " .. tostring(oxide.input.set_key("walk", "Z")))
-        end)
-        "#,
-    );
-    let other = (
-        "bystander",
-        "",
-        r#"oxide.input.bind({ id = "map", default = "X" }, function() end)"#,
-    );
-    let keys = |host: &ModHost, id: &str| -> Vec<Option<KeyCode>> {
-        host.rows()
-            .into_iter()
-            .find(|row| row.id == id)
-            .unwrap()
-            .bindings
-            .iter()
-            .map(|(_, _, key)| *key)
-            .collect()
-    };
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX];
-    let taken = vec![KeyCode::KeyW, KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX];
-    let root = mods_folder("host-replaces", &[stand_in, other]);
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        taken.clone(),
-        vec![("minimap", minimap.clone())],
-    );
-    assert!(host.replaces("minimap") && !host.replaces("chat"));
-    // The minimap's keys are free, for every mod; the game's other keys are not.
-    assert_eq!(keys(&host, "stand-in"), [Some(KeyCode::KeyM), None]);
-    assert_eq!(keys(&host, "bystander"), [Some(KeyCode::KeyX)]);
-    host.advance(in_world(), false, Vec::new(), &taken, 0.05);
-    assert!(logged(&host, "set: true"));
-    assert_eq!(
-        keys(&host, "stand-in"),
-        [Some(KeyCode::KeyM), Some(KeyCode::KeyZ)]
-    );
-    // A key a mod gave itself is remembered like one the player chose.
-    let saved = std::fs::read_to_string(root.join("state.json")).unwrap();
-    assert!(
-        saved.contains("\"walk\"") && saved.contains("\"Z\""),
-        "{saved}"
-    );
-    assert!(
-        host.rebind("bystander", "map", Some(KeyCode::KeyW))
-            .is_err()
-    );
-    // Switched off, it replaces nothing: the minimap's keys are the game's again.
-    host.set_enabled("stand-in", false).unwrap();
-    assert!(!host.replaces("minimap"));
-    assert!(
-        host.rebind("bystander", "map", Some(KeyCode::KeyM))
-            .is_err()
-    );
-    drop(host);
-    cleanup(&root);
-
-    // Without such a mod the minimap's keys are taken, as any of the game's are.
-    let root = mods_folder("host-replaces-none", &[other]);
-    let host = ModHost::with_keys(root.clone(), None, taken, vec![("minimap", minimap)]);
-    assert!(!host.replaces("minimap"));
-    assert_eq!(keys(&host, "bystander"), [None]);
     drop(host);
     cleanup(&root);
 }
@@ -1239,13 +1285,7 @@ fn the_rei_minimap_port_keeps_waypoints_and_follows_its_keys() {
         r#"{"options":{"MAP_SHAPE":"ROUND","DEATH_POINT":"ENABLE","DEFAULT_ZOOM":"X2_0"}}"#,
     )
     .unwrap();
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     let view = standing(true, (0., 0.));
     frame(&mut host, &view);
     healthy(&mut host);
@@ -1340,13 +1380,7 @@ fn the_rei_minimap_port_keeps_waypoints_and_follows_its_keys() {
     assert_eq!(saved["options"]["MAP_SHAPE"], "ROUND");
 
     // The waypoints are there again the next time the world is entered.
-    let minimap = vec![KeyCode::KeyM];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     frame(&mut host, &view);
     assert_eq!(
         host.take_chat(),
@@ -1373,9 +1407,11 @@ fn rei_minimap_frame_cost() {
                 -20.5 + f64::from(i / 9) * 3.,
             ],
             yaw: 0.,
+            invisible: false,
             pose: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     frame(&mut host, &view);
     draw_maps(&mut host);
     let time = |label: &str, host: &mut ModHost, view: &HostView| {
@@ -1421,13 +1457,7 @@ fn the_rei_minimap_port_marks_waypoints_in_the_world() {
             "-1":[["Portal",10,65,-31,true,255,0]]}}"#,
     )
     .unwrap();
-    let minimap = vec![KeyCode::KeyM, KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC];
-    let mut host = ModHost::with_keys(
-        root.clone(),
-        None,
-        minimap.clone(),
-        vec![("minimap", minimap)],
-    );
+    let mut host = ModHost::new(root.clone(), None, Vec::new());
     let mut view = standing(true, (0., 0.));
     frame(&mut host, &view);
     draw_maps(&mut host);
@@ -1790,6 +1820,31 @@ fn the_no_fog_port_moves_the_fog_out_of_sight() {
     cleanup(&root);
 }
 
+/// Beta's own unused tiles all taken, as beside The Aether, mods are given those of the rows
+/// below, and the weather draws from these as well.
+#[test]
+fn the_weather_takes_tiles_past_betas_own() {
+    use crate::modding::mod_events::{FREE_TILES, TileClaims};
+    let mut others = TileClaims::default();
+    while others.claim().is_some_and(|tile| tile < 255) {}
+    let past = FREE_TILES.iter().position(|tile| *tile == 257).unwrap();
+    let (root, mut host) = bundled("host-better-weather-beside", "better-weather");
+    assert_eq!(
+        host.rows()[0].status,
+        Status::Enabled,
+        "{:#?}",
+        host.log(20)
+    );
+    let weather = host.take_weather().flatten().expect("the mod set one");
+    assert_eq!(weather.cloud_tile, FREE_TILES[past]);
+    assert_eq!(
+        weather.circle_tiles.unwrap(),
+        FREE_TILES[past + 1..past + 7]
+    );
+    drop(host);
+    cleanup(&root);
+}
+
 #[test]
 fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     use crate::modding::mod_events::{FREE_TILES, LoopCommand, WeatherHere};
@@ -1838,10 +1893,10 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
         .take_weather()
         .expect("the weather changed")
         .expect("the mod set one");
-    assert_eq!(u16::from(weather.cloud_tile), FREE_TILES[0]);
+    assert_eq!(weather.cloud_tile, FREE_TILES[0]);
     assert_eq!(
         weather.circle_tiles,
-        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame] as u8))
+        Some(std::array::from_fn(|frame| FREE_TILES[1 + frame]))
     );
     assert_eq!(*weather, {
         let mut expected = crate::modding::mod_weather::tests::better_weather();
@@ -1920,6 +1975,7 @@ fn the_better_weather_port_sets_its_weather_and_its_rain_sound() {
     cleanup(&root);
 }
 
+mod minimap;
 mod play;
 mod sky;
 mod visitor;

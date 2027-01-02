@@ -2,7 +2,10 @@
 //! read, the events it is told of, and the changes it asks for. Nothing here holds a
 //! reference into the game, so a script can keep none.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use winit::keyboard::KeyCode;
 
@@ -68,6 +71,18 @@ impl MovementChange {
     }
 }
 
+/// The kinds of entity a mod may read, each a bit of a mask by its place here.
+pub const ENTITY_KINDS: [&str; 9] = [
+    "player", "animal", "mob", "slime", "squid", "item", "object", "painting", "mod",
+];
+/// The mask of every kind.
+pub const ALL_ENTITIES: u16 = (1 << ENTITY_KINDS.len()) - 1;
+
+/// A kind's bit; none for a word that is no kind.
+pub fn entity_kind(name: &str) -> u16 {
+    (ENTITY_KINDS.iter().position(|kind| *kind == name)).map_or(0, |at| 1 << at)
+}
+
 /// Another entity in the world, as a mod may read it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntityView {
@@ -81,6 +96,8 @@ pub struct EntityView {
     pub position: [f64; 3],
     /// Degrees.
     pub yaw: f32,
+    /// The game draws nothing of it.
+    pub invisible: bool,
     /// A living thing's pose as the frame sees it; `None` for the rest.
     pub pose: Option<PoseView>,
 }
@@ -287,13 +304,16 @@ pub struct HostView {
     pub singleplayer: bool,
     /// The address joined, empty in singleplayer.
     pub server: String,
+    /// What the host of the friend's world joined is known by, if it is one.
+    pub friend: Option<String>,
     /// The singleplayer world's folder name, empty on a server.
     pub world: String,
     pub player: PlayerView,
     /// The camera of the frame being drawn; between frames, the last one's.
     pub camera: Option<CameraView>,
-    /// The other entities the client knows of. Filled only while a mod reads them.
-    pub entities: Vec<EntityView>,
+    /// The other entities the client knows of, as the last frame drawn has them: those of the
+    /// kinds the mods read, and only while they do.
+    pub entities: Arc<Vec<EntityView>>,
     /// The blocks near the player. Filled only while a mod reads them; a view without
     /// them keeps the last one's.
     pub blocks: Option<Arc<WorldView>>,
@@ -318,6 +338,11 @@ pub struct HostView {
     pub climate: Option<Arc<crate::biome::Climate>>,
     /// How far the hour and the weather darken the sky's light, from 0 to 11.
     pub darkness: u8,
+    /// The layer the renderer holds each player's skin in, by the player's name in lower
+    /// case. Filled only while a mod draws heads.
+    pub heads: Arc<HashMap<String, u32>>,
+    /// What the minimap that was built into the game left behind for the world being played.
+    pub old_minimap: Option<Arc<super::old_minimap::OldMinimap>>,
     /// The emote the player is playing, by its id, and those the client knows: each its id
     /// and its name.
     pub emote: Option<String>,
@@ -338,10 +363,11 @@ impl Default for HostView {
             in_world: false,
             singleplayer: false,
             server: String::new(),
+            friend: None,
             world: String::new(),
             player: PlayerView::default(),
             camera: None,
-            entities: Vec::new(),
+            entities: Arc::default(),
             blocks: None,
             weather: None,
             time: None,
@@ -352,6 +378,8 @@ impl Default for HostView {
             glyph_widths: [6; 256],
             inventory: InventoryView::default(),
             entities_known: false,
+            heads: Arc::default(),
+            old_minimap: None,
             climate: None,
             darkness: 0,
             emote: None,
@@ -430,25 +458,7 @@ impl Event {
             Self::EntityRemoved(_) => "entity_removed",
             Self::EmoteStarted(_) => "emote_started",
             Self::EmoteEnded(_) => "emote_ended",
-            Self::World(event) => match event {
-                crate::content::WorldEvent::Ticked { .. } => "block_ticked",
-                crate::content::WorldEvent::Broken { .. } => "block_broken",
-                crate::content::WorldEvent::Used { .. } => "block_used",
-                crate::content::WorldEvent::Placed { .. } => "block_placed",
-                crate::content::WorldEvent::ItemUsed { .. } => "item_used",
-                crate::content::WorldEvent::Arrived { .. } => "arrived",
-                crate::content::WorldEvent::WorldTick { .. } => "world_tick",
-                crate::content::WorldEvent::ChunkGenerated { .. } => "chunk_generated",
-                crate::content::WorldEvent::TileLoaded { .. } => "tile_loaded",
-                crate::content::WorldEvent::TileUnloaded { .. } => "tile_unloaded",
-                crate::content::WorldEvent::TileRemoved { .. } => "tile_removed",
-                crate::content::WorldEvent::EntityHurt { .. } => "entity_hurt",
-                crate::content::WorldEvent::EntityAttacked { .. } => "entity_attacked",
-                crate::content::WorldEvent::EntityDied { .. } => "entity_died",
-                crate::content::WorldEvent::EntityUsed { .. } => "entity_used",
-                crate::content::WorldEvent::PlayerHurt { .. } => "player_hurt",
-                crate::content::WorldEvent::PlayerAttack { .. } => "attack",
-            },
+            Self::World(event) => event.name(),
             Self::Message { name, .. } => name,
         }
     }
@@ -562,10 +572,45 @@ pub struct PackPicture {
     pub of: [u32; 2],
 }
 
+/// Which of `FREE_TILES` are taken, and which of `FREE_ITEM_TILES`.
+#[derive(Default)]
+struct Taken {
+    tiles: std::sync::Mutex<Vec<u16>>,
+    items: std::sync::Mutex<Vec<u8>>,
+}
+
+/// The tiles taken by the mods of a game: those of the thread that has it, which it shares with
+/// the thread the mods draw on.
+#[derive(Clone, Default)]
+pub struct TilesTaken(Arc<Taken>);
+
 thread_local! {
-    /// Which of `FREE_TILES` are taken. The mods run on the game's thread alone.
-    static TILES_TAKEN: std::cell::RefCell<[bool; FREE_TILES.len()]> =
-        const { std::cell::RefCell::new([false; FREE_TILES.len()]) };
+    static TILES_TAKEN: std::cell::RefCell<TilesTaken> = std::cell::RefCell::default();
+}
+
+impl TilesTaken {
+    pub fn here() -> Self {
+        TILES_TAKEN.with_borrow(Clone::clone)
+    }
+
+    /// Has this thread's mods take from these.
+    pub fn share(self) {
+        TILES_TAKEN.set(self);
+    }
+}
+
+/// The first of `free` that is not taken, now taken.
+fn take_free<T: Copy + PartialEq>(free: &[T], taken: &std::sync::Mutex<Vec<T>>) -> Option<T> {
+    let mut taken = taken.lock().ok()?;
+    let tile = *free.iter().find(|tile| !taken.contains(tile))?;
+    taken.push(tile);
+    Some(tile)
+}
+
+fn give_back<T: Copy + PartialEq>(tiles: &[T], taken: &std::sync::Mutex<Vec<T>>) {
+    if let Ok(mut taken) = taken.lock() {
+        taken.retain(|tile| !tiles.contains(tile));
+    }
 }
 
 /// The atlas tiles a mod holds. They are free again when this is dropped, with the mod.
@@ -575,11 +620,7 @@ pub struct TileClaims(Vec<u16>);
 impl TileClaims {
     /// One more tile, or `None` when every free tile of the atlas is taken.
     pub fn claim(&mut self) -> Option<u16> {
-        let tile = TILES_TAKEN.with_borrow_mut(|taken| {
-            let index = taken.iter().position(|taken| !taken)?;
-            taken[index] = true;
-            Some(FREE_TILES[index])
-        })?;
+        let tile = take_free(&FREE_TILES, &TilesTaken::here().0.tiles)?;
         self.0.push(tile);
         Some(tile)
     }
@@ -588,21 +629,8 @@ impl TileClaims {
 impl Drop for TileClaims {
     fn drop(&mut self) {
         // The thread's own store may already be gone when the game is closing.
-        let _ = TILES_TAKEN.try_with(|taken| {
-            let mut taken = taken.borrow_mut();
-            for tile in &self.0 {
-                if let Some(index) = FREE_TILES.iter().position(|free| free == tile) {
-                    taken[index] = false;
-                }
-            }
-        });
+        let _ = TILES_TAKEN.try_with(|taken| give_back(&self.0, &taken.borrow().0.tiles));
     }
-}
-
-thread_local! {
-    /// Which of `FREE_ITEM_TILES` are taken.
-    static ITEM_TILES_TAKEN: std::cell::RefCell<[bool; FREE_ITEM_TILES.len()]> =
-        const { std::cell::RefCell::new([false; FREE_ITEM_TILES.len()]) };
 }
 
 /// The tiles of the sheet of items a mod holds. They are free again when this is dropped.
@@ -612,11 +640,7 @@ pub struct ItemTileClaims(Vec<u8>);
 impl ItemTileClaims {
     /// One more tile, or `None` when every free tile of the sheet is taken.
     pub fn claim(&mut self) -> Option<u8> {
-        let tile = ITEM_TILES_TAKEN.with_borrow_mut(|taken| {
-            let index = taken.iter().position(|taken| !taken)?;
-            taken[index] = true;
-            Some(FREE_ITEM_TILES[index])
-        })?;
+        let tile = take_free(&FREE_ITEM_TILES, &TilesTaken::here().0.items)?;
         self.0.push(tile);
         Some(tile)
     }
@@ -624,14 +648,7 @@ impl ItemTileClaims {
 
 impl Drop for ItemTileClaims {
     fn drop(&mut self) {
-        let _ = ITEM_TILES_TAKEN.try_with(|taken| {
-            let mut taken = taken.borrow_mut();
-            for tile in &self.0 {
-                if let Some(index) = FREE_ITEM_TILES.iter().position(|free| free == tile) {
-                    taken[index] = false;
-                }
-            }
-        });
+        let _ = TILES_TAKEN.try_with(|taken| give_back(&self.0, &taken.borrow().0.items));
     }
 }
 
@@ -676,7 +693,8 @@ pub const FREE_TILES: [u16; 70 + 256] = {
     tiles
 };
 
-/// A picture of the terrain from above, one texel a block, as Rei's Minimap draws it.
+/// A picture of the terrain from above, one texel a block, as Rei's Minimap draws it or in
+/// the texture pack's colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MapRequest {
     /// The host texture the picture goes to, `side` texels square.
@@ -688,6 +706,12 @@ pub struct MapRequest {
     pub radius: u32,
     /// Open space around `y`, in green, instead of the surface.
     pub cave: bool,
+    /// Each block in the colour of its tile in the texture pack in use (`mod_map/pack.rs`),
+    /// not in Rei's.
+    pub pack: bool,
+    /// What shows where there is nothing to draw and through what is seen through, as
+    /// `0xRRGGBB`; those parts are left clear if `None`.
+    pub background: Option<u32>,
     /// 0 the sky as it is, 1 day, 2 night, 3 no lighting.
     pub lighting: u8,
     /// Slopes are lit from one side and shaded on the other.
@@ -735,6 +759,28 @@ pub struct MapSlot {
     pub busy: bool,
     /// The centre of the picture the texture holds, and how many it has held.
     pub drawn: Option<([i32; 2], u32)>,
+    /// The land the last picture was asked of.
+    pub asked: Option<MapArea>,
+    /// Something in it has changed since, or the picture could not be drawn.
+    pub stale: bool,
+}
+
+/// The land of a map's picture, and how dark the sky over it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapArea {
+    pub center: [i32; 2],
+    /// How many blocks out from the centre it goes.
+    pub reach: i32,
+    pub darkness: u8,
+}
+
+impl MapArea {
+    /// Whether a chunk is in it.
+    pub fn holds(&self, (x, z): (i32, i32)) -> bool {
+        [(x, self.center[0]), (z, self.center[1])]
+            .iter()
+            .all(|&(chunk, at)| ((at - self.reach) >> 4..=(at + self.reach) >> 4).contains(&chunk))
+    }
 }
 
 /// A new id for a host texture.
@@ -836,6 +882,9 @@ pub struct ModState {
     pub id: String,
     /// What the mod asked of the world since the game's last turn (`MAX_WORLD_ORDERS`).
     pub world_asked: usize,
+    /// It is being told of a guest's doing (`ModVm::emit`), which this game's own screens
+    /// have no part in.
+    pub for_guest: bool,
     pub name: String,
     pub version: String,
     pub commands: Vec<ModCommand>,
@@ -870,8 +919,13 @@ pub struct ModState {
     /// The other running mods, and what each lets the rest call.
     pub peers: super::mod_api::Peers,
     pub storage: Storage,
-    /// This frame's drawing, layer after layer.
+    /// What its HUD layers last drew, layer after layer.
     pub draw: DrawList,
+    /// When its HUD layers last ran, by the host's clock, and whether they asked where the
+    /// camera is: `draw` stands for a few milliseconds, or until the camera moves.
+    pub hud_at: Option<f64>,
+    pub reads_camera: bool,
+    pub hud_follows_camera: bool,
     /// This frame's drawing of the mod's screen, over everything else.
     pub screen_draw: DrawList,
     /// The mod has a screen it means to be open.
@@ -885,7 +939,10 @@ pub struct ModState {
     pub uploads: Vec<TextureUpload>,
     pub maps: Vec<MapSlot>,
     /// The mod read the entities lately: the game goes on filling them in.
-    pub reads_entities: bool,
+    /// The kinds it read, as a mask.
+    pub reads_entities: u16,
+    /// The mod drew a player's head lately: the game goes on saying where the skins are.
+    pub reads_heads: bool,
     /// The mod read the blocks or the weather lately: the game goes on filling them in.
     pub reads_world: bool,
     /// The atlas tiles the mod filled, and whether the host has still to take them up.
