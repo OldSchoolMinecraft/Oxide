@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "fps-counter",
+  "name": "FPS Counter",
+  "version": "1.0.0",
+  "authors": ["Oxide"],
+  "description": "Shows your frames per second in the top left corner.",
+  "api": "0.2",
+  "entry": "scripts/main.luau",
+  "uses": ["ui", "client.read"]
+}

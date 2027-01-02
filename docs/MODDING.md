@@ -18,7 +18,7 @@ done with the functions listed here, which any mod can call on the same terms, a
 the client looks at which mod is asking. Where two mods want the same thing, the function's
 description says what comes of it.
 
-Nine mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a small one; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
+Ten mods are in this repository's `mods/` folder, to install or to read: `toggle-sneak`, a small one; `fps-counter`, a smaller one that writes on the HUD; `rei-minimap`, a port of Rei's Minimap v1.8 that uses most of the HUD and screen
 API; `oxide-minimap`, the minimap that was built into Oxide until it became a mod; `cave-sounds`, which reads blocks and light and plays a sound; `better-leaves`,
 which grows leaf blocks past their edges and drops particles from them; `better-light`,
 which fills the dark with coloured light and has lamps glow; `better-weather`, which puts clouds with
